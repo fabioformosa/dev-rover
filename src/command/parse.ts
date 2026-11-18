@@ -1,6 +1,8 @@
 import type { ConfigOverride } from "../config/index.ts"
 
 export type Command =
+  | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
+  | { kind: "plan"; task: string }
   | { kind: "run"; task: string; overrides: ConfigOverride[]; yes: boolean }
   | { kind: "resume"; task: string }
   | { kind: "status"; task?: string }
@@ -17,17 +19,22 @@ export class CommandError extends Error {
   }
 }
 
-export const RESERVED = ["resume", "status", "stop", "init", "doctor", "config", "help"] as const
+export const SUBCOMMANDS = ["explore", "plan", "run", "resume", "status", "stop", "init", "doctor", "config", "help"] as const
 
 const USAGE = `Usage:
-  /dev-rover <TASK-ID> [flags]       start a run
-  /dev-rover resume <TASK-ID>        resume a stopped run
+  /dev-rover explore new [<idea>]    shape an idea into work items (or drop it)
+  /dev-rover explore <TASK-ID>       shape a work item too large for one run
+  /dev-rover plan <TASK-ID>          refine one work item until a run can develop it
+  /dev-rover run <TASK-ID> [flags]   develop a planned work item
+  /dev-rover resume <TASK-ID>        resume a stopped run, from any machine
   /dev-rover status [<TASK-ID>]      show the status board
   /dev-rover stop <TASK-ID>          stop a run cleanly
   /dev-rover init [--repo <path>]    configure the project or one repository
   /dev-rover doctor                  check configuration and integrations
   /dev-rover config [<key>]          show the effective configuration and its sources
-  /dev-rover help [<topic>]          help`
+  /dev-rover help [<topic>]          help
+
+Explore, plan and run each need a session of their own.`
 
 type FlagKind = "string" | "integer" | "list"
 
@@ -48,6 +55,20 @@ export function parseCommand(text: string): Command {
   if (first === undefined) return { kind: "help" }
 
   switch (first) {
+    case "explore":
+      return parseExplore(rest)
+    case "plan": {
+      const [task, ...extra] = rest
+      if (task === undefined || task.startsWith("--")) throw new CommandError("plan needs a task id")
+      if (task === "new") throw new CommandError("an idea starts with /dev-rover explore new <idea>; plan refines a work item that exists")
+      if (extra.some((word) => word.startsWith("--"))) throw new CommandError("plan takes no flags")
+      if (extra.length > 0) {
+        throw new CommandError(`a plan works on one work item: got "${task}" and "${extra.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
+      }
+      return { kind: "plan", task }
+    }
+    case "run":
+      return parseRun(rest)
     case "resume":
     case "stop": {
       const [task, ...extra] = rest
@@ -71,8 +92,24 @@ export function parseCommand(text: string): Command {
     case "init":
       return parseInit(rest)
     default:
-      return parseRun(words)
+      throw new CommandError(first.startsWith("--")
+        ? `start with a subcommand, e.g. /dev-rover run <TASK-ID> ${first}`
+        : `unknown subcommand "${first}": to plan it, /dev-rover plan ${first}; to develop it, /dev-rover run ${first}; to start from an idea, /dev-rover explore new <idea>`)
   }
+}
+
+function parseExplore(rest: string[]): Command {
+  const [first, ...more] = rest
+  if (first === undefined) throw new CommandError("explore needs a task id, or \"new\" followed by the idea")
+  if (rest.some((word) => word.startsWith("--"))) throw new CommandError("explore takes no flags")
+  if (first === "new") {
+    const idea = more.join(" ").trim()
+    return { kind: "explore", source: { kind: "idea", ...(idea ? { idea } : {}) } }
+  }
+  if (more.length > 0) {
+    throw new CommandError(`explore takes one work item: got "${first}" and "${more.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
+  }
+  return { kind: "explore", source: { kind: "work-item", id: first } }
 }
 
 function parseRun(words: string[]): Command {
@@ -107,7 +144,7 @@ function parseRun(words: string[]): Command {
     }
     overrides.push({ path: flag.path, value: convert(name, flag.kind, raw), source: `flag ${name}` })
   }
-  if (task === undefined) throw new CommandError("missing task id")
+  if (task === undefined) throw new CommandError("run needs a task id")
   return { kind: "run", task, overrides, yes }
 }
 

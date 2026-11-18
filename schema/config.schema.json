@@ -40,6 +40,8 @@
     },
     "vcs": { "$ref": "#/definitions/vcs" },
     "checks": { "$ref": "#/definitions/checks" },
+    "explore": { "$ref": "#/definitions/explore" },
+    "plan": { "$ref": "#/definitions/plan" },
     "policy": { "$ref": "#/definitions/policy" },
     "limits": {
       "description": "Project-only. Allowed values for policy keys, by dotted path (e.g. \"policy.human_review_point\").",
@@ -92,7 +94,8 @@
         "options": { "type": "object" }
       }
     },
-    "logicalState": { "enum": ["ready", "in_progress", "in_review", "done", "blocked"] },
+    "logicalState": { "enum": ["draft", "ready", "in_progress", "in_review", "done", "blocked"] },
+    "logicalStates": { "type": "array", "items": { "$ref": "#/definitions/logicalState" }, "minItems": 1, "uniqueItems": true },
     "tracker": {
       "type": "object",
       "additionalProperties": false,
@@ -104,6 +107,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "draft": { "type": ["string", "null"] },
             "ready": { "type": ["string", "null"] },
             "in_progress": { "type": ["string", "null"] },
             "in_review": { "type": ["string", "null"] },
@@ -111,10 +115,22 @@
             "blocked": { "type": ["string", "null"] }
           }
         },
-        "entry_states": { "type": "array", "items": { "$ref": "#/definitions/logicalState" }, "minItems": 1, "uniqueItems": true },
+        "entry_states": { "description": "Logical states a run starts from.", "$ref": "#/definitions/logicalStates" },
         "require_acceptance_criteria": { "type": "boolean" },
         "comments": { "enum": ["full", "summary", "none"] },
-        "language": { "type": "string", "minLength": 2 }
+        "language": { "type": "string", "minLength": 2 },
+        "hierarchy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "container_types": {
+              "description": "Work item types that hold other work items and are never developed (case-insensitive). The first one is the type explore creates.",
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "uniqueItems": true
+            }
+          }
+        }
       }
     },
     "vcs": {
@@ -155,6 +171,48 @@
       }
     },
     "duration": { "type": "string", "pattern": "^[0-9]+(s|m|h)$" },
+    "templateRef": {
+      "description": "\"builtin:<name>\" or a markdown file, relative to <project>/.dev-rover/.",
+      "type": "string",
+      "minLength": 1
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "templates": {
+          "description": "Work item type -> template. \"*\" applies to every type without its own entry; types match case-insensitively. null removes an inherited entry.",
+          "type": "object",
+          "additionalProperties": { "anyOf": [{ "$ref": "#/definitions/templateRef" }, { "type": "null" }] }
+        },
+        "entry_states": {
+          "description": "Logical states a plan accepts a work item in.",
+          "$ref": "#/definitions/logicalStates"
+        },
+        "target_state": {
+          "description": "Logical state a planned work item is left in. Must be one of tracker.entry_states, so that run accepts it.",
+          "$ref": "#/definitions/logicalState"
+        }
+      }
+    },
+    "explore": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "templates": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "container": { "description": "Template of the work item that holds the others.", "$ref": "#/definitions/templateRef" },
+            "item": { "description": "Template of a work item sketched by explore, refined later by plan.", "$ref": "#/definitions/templateRef" }
+          }
+        },
+        "target_state": {
+          "description": "Logical state the work items written by explore are left in. Must be one of plan.entry_states.",
+          "$ref": "#/definitions/logicalState"
+        }
+      }
+    },
     "drive": { "enum": ["manual", "eco", "cruise", "expedition"] },
     "policy": {
       "type": "object",

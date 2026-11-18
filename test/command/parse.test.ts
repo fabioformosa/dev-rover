@@ -3,12 +3,30 @@ import { describe, it } from "node:test"
 import { CommandError, parseCommand } from "../../src/command/parse.ts"
 
 describe("parseCommand — run", () => {
-  it("treats a non-reserved first word as a task id", () => {
-    assert.deepEqual(parseCommand("ABC-12"), { kind: "run", task: "ABC-12", overrides: [], yes: false })
+  it("takes the task id after run", () => {
+    assert.deepEqual(parseCommand("run ABC-12"), { kind: "run", task: "ABC-12", overrides: [], yes: false })
+  })
+
+  it("does not guess the phase from a bare task id", () => {
+    assert.throws(() => parseCommand("ABC-12"), (error: unknown) => {
+      assert.ok(error instanceof CommandError)
+      assert.match(error.message, /\/dev-rover plan ABC-12/)
+      assert.match(error.message, /\/dev-rover run ABC-12/)
+      return true
+    })
+  })
+
+  it("requires a task id", () => {
+    assert.throws(() => parseCommand("run"), /run needs a task id/)
+    assert.throws(() => parseCommand("run --yes"), /run needs a task id/)
+  })
+
+  it("accepts a subcommand name as task id, since the subcommand comes first", () => {
+    assert.deepEqual(parseCommand("run status"), { kind: "run", task: "status", overrides: [], yes: false })
   })
 
   it("turns policy flags into config overrides labelled with the flag", () => {
-    const command = parseCommand("ABC-12 --drive=eco --human-review-point never --review-gate=all")
+    const command = parseCommand("run ABC-12 --drive=eco --human-review-point never --review-gate=all")
 
     assert.deepEqual(command, {
       kind: "run",
@@ -23,7 +41,7 @@ describe("parseCommand — run", () => {
   })
 
   it("parses integer flags as numbers", () => {
-    const command = parseCommand("ABC-12 --max-dev-turns=2 --max-fix-turns 1")
+    const command = parseCommand("run ABC-12 --max-dev-turns=2 --max-fix-turns 1")
 
     assert.equal(command.kind, "run")
     assert.deepEqual(command.kind === "run" && command.overrides, [
@@ -33,25 +51,25 @@ describe("parseCommand — run", () => {
   })
 
   it("parses the reviewer list, with none meaning no independent reviewer", () => {
-    const some = parseCommand("ABC-12 --reviewers=security,test")
-    const none = parseCommand("ABC-12 --reviewers=none")
+    const some = parseCommand("run ABC-12 --reviewers=security,test")
+    const none = parseCommand("run ABC-12 --reviewers=none")
 
     assert.deepEqual(some.kind === "run" && some.overrides[0]?.value, ["security", "test"])
     assert.deepEqual(none.kind === "run" && none.overrides[0]?.value, [])
   })
 
   it("accepts --yes to skip the launch confirmation", () => {
-    const command = parseCommand("ABC-12 --yes")
+    const command = parseCommand("run ABC-12 --yes")
 
     assert.equal(command.kind === "run" && command.yes, true)
   })
 
   it("accepts a local-md task path as id", () => {
-    assert.equal(parseCommand("tasks/export-csv.md").kind, "run")
+    assert.equal(parseCommand("run tasks/export-csv.md").kind, "run")
   })
 
   it("rejects an unknown flag and lists the known ones", () => {
-    assert.throws(() => parseCommand("ABC-12 --turbo"), (error: unknown) => {
+    assert.throws(() => parseCommand("run ABC-12 --turbo"), (error: unknown) => {
       assert.ok(error instanceof CommandError)
       assert.match(error.message, /--turbo/)
       assert.match(error.message, /--drive/)
@@ -60,19 +78,62 @@ describe("parseCommand — run", () => {
   })
 
   it("rejects a flag without value", () => {
-    assert.throws(() => parseCommand("ABC-12 --drive"), /--drive needs a value/)
+    assert.throws(() => parseCommand("run ABC-12 --drive"), /--drive needs a value/)
   })
 
   it("rejects a non-integer turn count", () => {
-    assert.throws(() => parseCommand("ABC-12 --max-dev-turns=many"), /--max-dev-turns.*integer/)
+    assert.throws(() => parseCommand("run ABC-12 --max-dev-turns=many"), /--max-dev-turns.*integer/)
   })
 
   it("rejects the same flag twice", () => {
-    assert.throws(() => parseCommand("ABC-12 --drive=eco --drive=cruise"), /--drive.*more than once/)
+    assert.throws(() => parseCommand("run ABC-12 --drive=eco --drive=cruise"), /--drive.*more than once/)
   })
 
   it("rejects a second task id", () => {
-    assert.throws(() => parseCommand("ABC-12 ABC-13"), /one task/)
+    assert.throws(() => parseCommand("run ABC-12 ABC-13"), /one task/)
+  })
+})
+
+describe("parseCommand — explore", () => {
+  it("shapes an existing work item", () => {
+    assert.deepEqual(parseCommand("explore ABC-12"), { kind: "explore", source: { kind: "work-item", id: "ABC-12" } })
+  })
+
+  it("starts from an idea after new, quoted or not", () => {
+    assert.deepEqual(parseCommand("explore new Export invoices as CSV"), { kind: "explore", source: { kind: "idea", idea: "Export invoices as CSV" } })
+    assert.deepEqual(parseCommand(`explore new "Export invoices as CSV"`), { kind: "explore", source: { kind: "idea", idea: "Export invoices as CSV" } })
+  })
+
+  it("starts from an idea to be told in the interview when none is given", () => {
+    assert.deepEqual(parseCommand("explore new"), { kind: "explore", source: { kind: "idea" } })
+  })
+
+  it("requires a task id or new, and points to new when free text follows", () => {
+    assert.throws(() => parseCommand("explore"), /explore needs a task id, or "new"/)
+    assert.throws(() => parseCommand("explore Export invoices as CSV"), /explore new <idea>/)
+  })
+
+  it("takes no flags", () => {
+    assert.throws(() => parseCommand("explore new --yes"), /explore takes no flags/)
+  })
+})
+
+describe("parseCommand — plan", () => {
+  it("refines one existing work item", () => {
+    assert.deepEqual(parseCommand("plan ABC-12"), { kind: "plan", task: "ABC-12" })
+  })
+
+  it("requires a task id", () => {
+    assert.throws(() => parseCommand("plan"), /plan needs a task id/)
+  })
+
+  it("sends ideas to explore", () => {
+    assert.throws(() => parseCommand("plan new Export invoices"), /\/dev-rover explore new <idea>/)
+    assert.throws(() => parseCommand("plan Export invoices as CSV"), /\/dev-rover explore new <idea>/)
+  })
+
+  it("takes no flags", () => {
+    assert.throws(() => parseCommand("plan ABC-12 --drive=eco"), /plan takes no flags/)
   })
 })
 

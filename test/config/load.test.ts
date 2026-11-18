@@ -345,6 +345,83 @@ describe("loadConfig — team limits", () => {
   })
 })
 
+describe("loadConfig — plan", () => {
+  it("defaults to the built-in templates and the ready state", () => {
+    const ws = workspace()
+    ws.project(minimalProject)
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.plan.templates, { "*": "builtin:work-item", bug: "builtin:bug" })
+    assert.deepEqual(config.plan.entry_states, ["draft", "ready", "in_progress", "blocked"])
+    assert.equal(config.plan.target_state, "ready")
+    assert.deepEqual(config.explore, { templates: { container: "builtin:initiative", item: "builtin:draft" }, target_state: "draft" })
+    assert.deepEqual(config.tracker.hierarchy, { container_types: ["epic"] })
+  })
+
+  it("rejects an explore target state that plan would not accept", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, plan: { entry_states: ["ready"] } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "explore.target_state",
+      "plan.entry_states",
+    )
+  })
+
+  it("maps the draft state like any other", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", states: { draft: "Backlog" }, hierarchy: { container_types: ["Epic", "Initiative"] } } })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.tracker.states.draft, "Backlog")
+    assert.deepEqual(config.tracker.hierarchy.container_types, ["Epic", "Initiative"])
+  })
+
+  it("lets the team replace one template and keep the others", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, plan: { templates: { "*": "templates/story.md" } } })
+
+    const { config, sources } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.plan.templates, { "*": "templates/story.md", bug: "builtin:bug" })
+    assert.equal(sources["plan.templates.*"], ".dev-rover/config.jsonc")
+  })
+
+  it("rejects a target state that run would not accept", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, plan: { target_state: "in_review" } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "plan.target_state",
+      "tracker.entry_states",
+    )
+  })
+
+  it("accepts a target state the team added to the entry states", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", entry_states: ["in_review"] }, plan: { target_state: "in_review" } })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.plan.target_state, "in_review")
+  })
+
+  it("requires a default template", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, plan: { templates: { "*": null } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "plan.templates",
+      `"*"`,
+    )
+  })
+})
+
 describe("loadConfig — repository layer", () => {
   it("takes checks and the main branch from the repository file", () => {
     const ws = workspace()

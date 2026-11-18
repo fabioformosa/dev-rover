@@ -1,0 +1,110 @@
+# dev-rover — Plan
+
+One work item, refined until `/dev-rover run` can develop it without asking anything. The plan runs
+in the main session, with the human; it writes nothing until the human approves the result, and it
+never writes code. An idea, or a work item too large for one run, is not planned: it is explored
+first (`/dev-rover explore`).
+
+**Input** (from `/dev-rover plan <ID>`): the plan brief: the work item (title, type, status,
+description, what it lacks against its template), its parent with the other work items it holds,
+the work items that block it, the state it will be left in, the content language. After a stopped
+run, the brief also says why the run stopped: the plan is then an **amendment**.
+
+**Output:** the work item updated, conforming to its template. A first plan leaves it in a state
+`run` accepts, with a `[dev-rover] Planned` comment; an amendment leaves the state alone and adds a
+`[dev-rover] Plan amendment` comment. The engine does all the writing when you submit; you never
+call the tracker yourself.
+
+**Skills:** `interview-me`, `spec-driven-development` (Specify, for this one work item);
+`idea-refine` when a choice inside the work item is still open; `api-and-interface-design` when it
+touches a contract, `documentation-and-adrs` when it takes an architectural decision. The
+specification lives in the work item: no spec file in the repository.
+
+## 1. Echo
+
+The first reply lets the human spot a wrong input at once: id, title, type, status, and a one-line
+verdict from the brief's conformance list: *refined* (nothing missing), *partially written* (name
+what is missing) or *empty*. Status says nothing about this: check the content.
+
+- With a **parent**, say in one line which larger piece of work this is and which of its decisions
+  apply here.
+- With **blockers**, name them and their status.
+- With an **amendment**, quote why the run stopped. Interview on that gap only, and ask what else
+  would stop the next run.
+
+## 2. Context
+
+Read the parent's decisions and boundaries: they bind this work item, and the run will not read the
+parent. Skim the parts of the code the work item touches, just enough to ask informed questions. No
+changes to the code, no branches, no worktrees.
+
+## 3. Interview until ~95% confidence
+
+Apply `interview-me`: **one question at a time**, building on the previous answers, until you are
+~95% sure what the human actually wants: goal, scope boundaries, edge cases, non-goals. Surface
+your assumptions and let the human correct them. For a work item that is already refined, keep it
+short: confirm the open points, do not re-ask what the work item already answers.
+
+If the work item turns out too large for one run (acceptance criteria that do not fit in a handful
+of items, two independent parts of the system), stop and propose `/dev-rover explore <ID>` instead
+of splitting it here.
+
+## 4. Write into the template
+
+Follow each section's guidance; the guidance itself is never copied. Write in the content language
+of the brief; talk with the human in theirs.
+
+- **Summary first**, for a reader with zero context on this work item and its neighbours.
+- **Self-sufficient.** The run reads this work item only: bring in the parent's decisions that
+  apply, in Context.
+- **Acceptance criteria**: a list, each item observable and verifiable through Testability.
+- **Out of scope**: what this work item deliberately leaves out, and where it goes instead.
+- **Testability leaves no trace**: every precondition and every artifact the test creates is tagged
+  _(revert)_ (the default) or _(keep: reason)_; every _(revert)_ has a concrete cleanup. What cannot
+  be undone is said explicitly. If the test needs a change with no way back, raise it in the
+  interview: it is a design input.
+- **Strong actions need an explicit yes.** An action on a shared environment that affects other
+  people or cannot be undone (creating tenants, identities or users, changing platform-wide
+  settings, deleting shared configuration) goes into the work item only after the human confirms
+  it here. If they say no, find a way to verify with what already exists.
+- **Autonomy check.** A run works unattended. Before going on, settle with the human:
+  - **decisions**: every choice the acceptance criteria depend on (contract, failure behaviour,
+    security) is taken, or cut out as a follow-up; never left for development to discover;
+  - **tools and access** the tasks assume (binaries, registries, credentials): available to the
+    run, or the task is rewritten around evidence the run can produce;
+  - **verification without a human**: no interactive login, account choice or strong action that
+    only a person can perform.
+  What stays open goes into Open questions, and the human knows the run will stop on it.
+
+## 5. Approve and submit
+
+Show the human the whole result: title and every section. Revise until they agree, then submit it
+with the dev-rover plan tool:
+
+```json
+{ "title": "…", "sections": { "Summary": "…", "Acceptance criteria": "- …" } }
+```
+
+- An **amendment** also needs `"amendment"`: the gap it closes and the decisions taken. The run
+  receives it as the change request of its next development turn.
+- The type of a work item never changes in a plan.
+- **Rejected**: fix exactly the listed problems (ask the human when the fix needs a decision) and
+  submit again.
+- The human then sees exactly what will be written and approves it. **Not approved**: ask what to
+  change, revise, submit again.
+
+## 6. Wrap up
+
+Give the work item id with its link, the state it is in, and the next step: `/dev-rover run <ID>`
+**in a new session** (after an amendment: `/dev-rover resume <ID>`). Say why in one line: the run
+must start from the work item alone, so anything decided here but not written there surfaces as a
+gap, not as a guess.
+
+## Guardrails
+
+- Nothing is written to the tracker except through the plan tool, after the human's approval.
+- No code changes, no branches, no worktrees: that is the run.
+- One work item per plan: a split is an exploration.
+- Never invent requirements to fill a section: ask, or write the open question explicitly.
+- No strong action in Testability without an explicit yes in this conversation.
+- Every Testability item is _(revert)_ or _(keep: reason)_; every _(revert)_ has a concrete cleanup.

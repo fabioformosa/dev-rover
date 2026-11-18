@@ -1,4 +1,4 @@
-export type LogicalState = "ready" | "in_progress" | "in_review" | "done" | "blocked"
+export type LogicalState = "draft" | "ready" | "in_progress" | "in_review" | "done" | "blocked"
 export type Drive = "manual" | "eco" | "cruise" | "expedition"
 export type ReviewerKind = "code" | "security" | "test"
 export type Role = "dev" | "check-fixer" | `reviewer.${ReviewerKind}` | "coordinator" | "ci-fixer"
@@ -12,10 +12,15 @@ export interface PortConfig {
 
 export interface TrackerConfig extends PortConfig {
   states: Partial<Record<LogicalState, string>>
+  /** Logical states a run starts from. */
   entry_states: LogicalState[]
   require_acceptance_criteria: boolean
   comments: "full" | "summary" | "none"
   language: string
+  hierarchy: {
+    /** Work item types that hold other work items and are never developed (case-insensitive). */
+    container_types: string[]
+  }
 }
 
 export interface CheckConfig {
@@ -41,6 +46,29 @@ export interface PolicyConfig {
   }
 }
 
+export interface PlanConfig {
+  /**
+   * Work item type -> template: "builtin:<name>" or a path relative to <project>/.dev-rover/.
+   * "*" is the template of every type without its own entry. Types match case-insensitively.
+   */
+  templates: Record<string, string>
+  /** Logical states a plan accepts a work item in. */
+  entry_states: LogicalState[]
+  /** Logical state a planned work item is left in. Must be one of tracker.entry_states. */
+  target_state: LogicalState
+}
+
+export interface ExploreConfig {
+  templates: {
+    /** The work item that holds the others: objective, decisions, capability map. */
+    container: string
+    /** A work item sketched by explore, to be refined by plan. */
+    item: string
+  }
+  /** Logical state the work items written by explore are left in. Must be one of plan.entry_states. */
+  target_state: LogicalState
+}
+
 export type LimitRule = unknown[] | { min?: number; max?: number }
 
 export type DriveModes = Partial<Record<Drive, Record<string, string>>>
@@ -61,6 +89,8 @@ export interface DevRoverConfig {
     cleanup: Array<"worktree" | "local-branch" | "remote-branch">
   }
   checks: CheckConfig[]
+  explore: ExploreConfig
+  plan: PlanConfig
   policy: PolicyConfig
   limits: Record<string, LimitRule>
   drive_modes: DriveModes

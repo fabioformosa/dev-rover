@@ -1,9 +1,15 @@
 import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
+import type { ExploreDeps } from "../../src/engine/explore.ts"
+import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
-  CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MergeResult,
-  PushResult, RunEvent, RunState, StorePort, Task, TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
+  CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
+  PlanEvent, PushResult, RunEvent, RunState, SessionRecord, StorePort, Task, TrackerPort, WorkerInput, WorkerPort,
+  WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
+import { acceptanceCriteria, loadTemplate, loadTemplates } from "../../src/template/index.ts"
+
+const WORK_ITEM = loadTemplate("builtin:work-item", ".")
 
 /** Shared, ordered record of side effects across all fakes. */
 export type Journal = string[]
@@ -11,7 +17,7 @@ export type Journal = string[]
 export function testConfig(edit: (config: DevRoverConfig) => void = () => {}): DevRoverConfig {
   const config = defaults() as unknown as DevRoverConfig
   config.tracker.adapter = "fake"
-  config.tracker.states = { ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done" }
+  config.tracker.states = { draft: "Draft", ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done" }
   config.ci.adapter = "fake"
   config.vcs.main_branch = "main"
   config.checks = [{ id: "test", run: "npm test" }]
@@ -30,40 +36,95 @@ export function testTask(edit: Partial<Task> = {}): Task {
   }
 }
 
+/** An in-memory tracker holding several work items. Share one between harnesses to play another machine. */
 export class FakeTracker implements TrackerPort {
+  items = new Map<string, Task>()
+  /** Marker comments per work item, including those that were there before the test acted. */
+  log = new Map<string, MarkerComment[]>()
+  /** Comments written during the test, in order. */
+  comments: Array<{ id: string; marker: Marker; body: string; data?: Record<string, unknown> }> = []
   transitions: string[] = []
-  comments: Array<{ marker: Marker; body: string }> = []
-  private task: Task
-  private journal: Journal
-  constructor(task: Task, journal: Journal) {
-    this.task = task
+  moves: Array<{ id: string; state: string }> = []
+  created: Array<{ id: string; type?: string; title: string; description: string; parent?: string }> = []
+  updates: Array<{ id: string; title: string; description: string; parent?: string }> = []
+  links: Array<[string, string]> = []
+  journal: Journal
+  private next = 0
+
+  constructor(tasks: Task | Task[], journal: Journal, options: { planned?: boolean } = {}) {
     this.journal = journal
+    for (const task of [tasks].flat()) {
+      this.items.set(task.id, structuredClone(task))
+      if (options.planned ?? true) this.log.set(task.id, [{ marker: "Planned", body: "**[dev-rover] Planned**" }])
+    }
   }
 
   async fetch(id: string): Promise<Task> {
-    if (id !== this.task.id) throw new Error(`no task ${id}`)
-    return structuredClone(this.task)
+    const task = this.items.get(id)
+    if (!task) throw new Error(`no task ${id}`)
+    return structuredClone(task)
   }
 
-  async transition(_id: string, state: string): Promise<void> {
+  async children(id: string): Promise<Task[]> {
+    return [...this.items.values()].filter((task) => task.parent === id).map((task) => structuredClone(task))
+  }
+
+  async create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }> {
+    const id = `NEW-${++this.next}`
+    this.created.push({ id, ...input })
+    this.items.set(id, { id, title: input.title, status: "Backlog", description: input.description, acceptanceCriteria: [], ...(input.type ? { type: input.type } : {}), ...(input.parent ? { parent: input.parent } : {}) })
+    this.journal.push(`create:${id}`)
+    return { id, status: "Backlog", url: `https://tracker.test/${id}` }
+  }
+
+  async update(id: string, input: { title: string; description: string; parent?: string }): Promise<void> {
+    const task = this.items.get(id)!
+    this.updates.push({ id, ...input })
+    task.title = input.title
+    task.description = input.description
+    // Like a real adapter: the criteria are read back from the description's section.
+    const criteria = acceptanceCriteria(WORK_ITEM, input.description)
+    if (criteria.length > 0) task.acceptanceCriteria = criteria
+    if (input.parent) task.parent = input.parent
+    this.journal.push(`update:${id}`)
+  }
+
+  async link(from: string, to: string): Promise<void> {
+    this.links.push([from, to])
+    const target = this.items.get(to)!
+    target.blockedBy = [...(target.blockedBy ?? []), from]
+    this.journal.push(`link:${from}>${to}`)
+  }
+
+  async transition(id: string, state: string): Promise<void> {
     this.transitions.push(state)
-    this.task.status = state
+    this.moves.push({ id, state })
+    this.items.get(id)!.status = state
     this.journal.push(`transition:${state}`)
   }
 
-  async comment(_id: string, marker: Marker, body: string): Promise<{ url?: string }> {
-    this.comments.push({ marker, body })
+  async comment(id: string, marker: Marker, body: string, data?: Record<string, unknown>): Promise<{ url?: string }> {
+    const entry = { marker, body, ...(data ? { data: structuredClone(data) } : {}) }
+    this.log.set(id, [...(this.log.get(id) ?? []), entry])
+    this.comments.push({ id, ...entry })
     this.journal.push(`comment:${marker}`)
-    return { url: `https://tracker.test/ABC-1#comment-${this.comments.length}` }
+    return { url: `https://tracker.test/${id}#comment-${this.comments.length}` }
   }
 
-  markers(): Marker[] {
+  async markers(id: string): Promise<MarkerComment[]> {
+    return structuredClone(this.log.get(id) ?? [])
+  }
+
+  /** Markers written during the test, in order. */
+  written(): Marker[] {
     return this.comments.map((c) => c.marker)
   }
 }
 
 export class FakeGit implements GitPort {
   workspaces = 0
+  restored: Workspace[] = []
+  published = 0
   diffText = ""
   merges: MergeResult[] = []
   pushes: string[] = []
@@ -80,6 +141,16 @@ export class FakeGit implements GitPort {
     this.workspaces++
     this.journal.push("workspace")
     return { path: `/worktrees/${input.taskId}`, branch: input.branch, baseSha: "base0" }
+  }
+
+  async restoreWorkspace(workspace: Workspace): Promise<Workspace> {
+    this.restored.push(workspace)
+    this.journal.push("restore")
+    return { ...workspace, path: `/other-machine${workspace.path}` }
+  }
+
+  async publish(): Promise<void> {
+    this.published++
   }
 
   async diff(): Promise<string> {
@@ -105,6 +176,7 @@ export class FakeGit implements GitPort {
     this.journal.push("cleanup")
   }
 }
+
 
 export class FakeChecks implements ChecksPort {
   calls = 0
@@ -148,13 +220,15 @@ export class FakeCi implements CiPort {
 export class FakeGate implements GatePort {
   answers: boolean[] = []
   calls: GateAction[] = []
+  summaries: string[] = []
   private journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
 
-  async approve(input: { action: GateAction }): Promise<boolean> {
+  async approve(input: { action: GateAction; summary: string }): Promise<boolean> {
     this.calls.push(input.action)
+    this.summaries.push(input.summary)
     const answer = this.answers.shift() ?? true
     this.journal.push(`gate:${input.action}:${answer ? "yes" : "no"}`)
     return answer
@@ -163,6 +237,7 @@ export class FakeGate implements GatePort {
 
 export class MemoryStore implements StorePort {
   states = new Map<string, RunState>()
+  sessions = new Map<string, SessionRecord>()
 
   async load(taskId: string): Promise<RunState | undefined> {
     const state = this.states.get(taskId)
@@ -171,6 +246,15 @@ export class MemoryStore implements StorePort {
 
   async save(state: RunState): Promise<void> {
     this.states.set(state.taskId, structuredClone(state))
+  }
+
+  async loadSession(sessionId: string): Promise<SessionRecord | undefined> {
+    const record = this.sessions.get(sessionId)
+    return record ? structuredClone(record) : undefined
+  }
+
+  async saveSession(record: SessionRecord): Promise<void> {
+    this.sessions.set(record.sessionId, structuredClone(record))
   }
 }
 
@@ -218,17 +302,76 @@ export class ScriptedWorker implements WorkerPort {
   }
 }
 
-export function harness(options: { config?: DevRoverConfig; task?: Task } = {}) {
-  const journal: Journal = []
+/** A plan that fits the built-in work item template. */
+export const refined = {
+  title: "Export invoices as CSV",
+  sections: {
+    Summary: "Accountants copy the invoice list by hand. A CSV export saves them the work.",
+    Context: "The invoice list page already loads every invoice of the period.",
+    "Acceptance criteria": "- The invoice list has an Export CSV button\n- The file contains one row per invoice",
+    Tasks: "- [ ] Add the export endpoint\n- [ ] Add the button",
+    Testability: "**Preconditions**\n- two invoices _(revert)_\n\n**Steps**\n1. Export\n\n**Cleanup**\n- delete the invoices",
+  },
+}
+
+interface HarnessOptions {
+  config?: DevRoverConfig
+  task?: Task
+  /** Seed a "Planned" record on the task (default true for runs). */
+  planned?: boolean
+  /** Share these between harnesses: same tracker = same team, other store = other machine. */
+  tracker?: FakeTracker
+  store?: MemoryStore
+  sessionId?: string
+}
+
+export function harness(options: HarnessOptions = {}) {
+  const tracker = options.tracker ?? new FakeTracker(options.task ?? testTask(), [], { planned: options.planned ?? true })
+  const journal = tracker.journal
   const events: RunEvent[] = []
-  const tracker = new FakeTracker(options.task ?? testTask(), journal)
   const git = new FakeGit(journal)
   const checks = new FakeChecks(journal)
   const ci = new FakeCi(journal)
   const gate = new FakeGate(journal)
-  const store = new MemoryStore()
+  const store = options.store ?? new MemoryStore()
   const worker = new ScriptedWorker(journal)
   const config = options.config ?? testConfig()
-  const deps = { config, tracker, git, checks, ci, gate, store, worker, observe: (event: RunEvent) => events.push(event) }
+  const sessionId = options.sessionId ?? "ses_run"
+  const deps = { config, tracker, git, checks, ci, gate, store, worker, sessionId, observe: (event: RunEvent) => events.push(event) }
   return { deps, journal, events, tracker, git, checks, ci, gate, store, worker, config }
+}
+
+/** Plan dependencies over the same kind of fakes, with the built-in templates. */
+export function planHarness(options: HarnessOptions = {}) {
+  const config = options.config ?? testConfig()
+  const tracker = options.tracker
+    ?? new FakeTracker(options.task ?? testTask({ status: "Draft", description: "Export invoices.", acceptanceCriteria: [] }), [], { planned: options.planned ?? false })
+  const journal = tracker.journal
+  const events: PlanEvent[] = []
+  const gate = new FakeGate(journal)
+  const store = options.store ?? new MemoryStore()
+  const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
+  const deps: PlanDeps = {
+    config, templates, tracker, gate, store,
+    sessionId: options.sessionId ?? "ses_plan",
+    observe: (event: PlanEvent) => events.push(event),
+  }
+  return { deps, journal, events, tracker, gate, store, config }
+}
+
+/** Explore dependencies with the built-in templates; the tracker starts empty unless a task is given. */
+export function exploreHarness(options: HarnessOptions & { tasks?: Task[] } = {}) {
+  const config = options.config ?? testConfig()
+  const tracker = options.tracker ?? new FakeTracker(options.tasks ?? (options.task ? [options.task] : []), [], { planned: false })
+  const journal = tracker.journal
+  const events: PlanEvent[] = []
+  const gate = new FakeGate(journal)
+  const store = options.store ?? new MemoryStore()
+  const templates = { container: loadTemplate(config.explore.templates.container, "."), item: loadTemplate(config.explore.templates.item, ".") }
+  const deps: ExploreDeps = {
+    config, templates, tracker, gate, store,
+    sessionId: options.sessionId ?? "ses_explore",
+    observe: (event: PlanEvent) => events.push(event),
+  }
+  return { deps, journal, events, tracker, gate, store, config }
 }

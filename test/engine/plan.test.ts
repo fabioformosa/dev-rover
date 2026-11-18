@@ -1,0 +1,266 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+import { resumeRun, startRun } from "../../src/engine/engine.ts"
+import { changedSections, PlanRefusedError, startPlan, submitPlan } from "../../src/engine/plan.ts"
+import { SessionKindError } from "../../src/engine/sessions.ts"
+import { FakeTracker, harness, MemoryStore, planHarness, refined, testConfig, testTask } from "../support/fakes.ts"
+
+describe("plan — refining a work item", () => {
+  it("echoes the work item with what it lacks against its template, writing nothing", async () => {
+    const h = planHarness()
+
+    const brief = await startPlan(h.deps, "ABC-1")
+
+    assert.equal(brief.task.id, "ABC-1")
+    assert.equal(brief.template.name, "builtin:work-item")
+    assert.equal(brief.targetState, "Ready")
+    assert.ok(brief.conformance.includes("text before the first section"))
+    assert.ok(brief.conformance.includes('section "Acceptance criteria" is missing'))
+    assert.equal(brief.amendment, undefined)
+    assert.deepEqual(h.journal, [])
+  })
+
+  it("writes the plan after approval, moves the item to the run's entry state and records it", async () => {
+    const h = planHarness()
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, refined)
+
+    assert.deepEqual(outcome, { status: "written", id: "ABC-1", state: "Ready", amendment: false })
+    assert.deepEqual(h.journal, ["gate:plan:yes", "update:ABC-1", "transition:Ready", "comment:Planned"])
+    assert.match(h.tracker.updates[0]!.description, /^## Summary\n\nAccountants/)
+    assert.match(h.tracker.comments[0]!.body, /\/dev-rover run ABC-1` in a new session/)
+  })
+
+  it("shows the human exactly what will be written", async () => {
+    const h = planHarness()
+    await startPlan(h.deps, "ABC-1")
+
+    await submitPlan(h.deps, refined)
+
+    assert.match(h.gate.summaries[0]!, /^Update ABC-1: Export invoices as CSV\n\n## Summary/)
+    assert.ok(h.gate.summaries[0]!.endsWith(h.tracker.updates[0]!.description))
+  })
+
+  it("leaves the state alone when the item is already where run starts", async () => {
+    const h = planHarness({ task: testTask({ status: "Ready" }) })
+    await startPlan(h.deps, "ABC-1")
+
+    await submitPlan(h.deps, refined)
+
+    assert.deepEqual(h.tracker.transitions, [])
+  })
+
+  it("uses the configured target state", async () => {
+    const config = testConfig((c) => {
+      c.tracker.states.in_review = "Refined"
+      c.tracker.entry_states = ["in_review"]
+      c.plan.target_state = "in_review"
+    })
+    const h = planHarness({ config })
+    await startPlan(h.deps, "ABC-1")
+
+    await submitPlan(h.deps, refined)
+
+    assert.deepEqual(h.tracker.transitions, ["Refined"])
+  })
+
+  it("records the plan even when the team turned tracker comments off", async () => {
+    const h = planHarness({ config: testConfig((c) => { c.tracker.comments = "none" }) })
+    await startPlan(h.deps, "ABC-1")
+
+    await submitPlan(h.deps, refined)
+
+    assert.deepEqual(h.tracker.written(), ["Planned"])
+  })
+
+  it("rejects a draft that does not fit the template, writing nothing", async () => {
+    const h = planHarness()
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, { title: "Export", sections: { Summary: "TBD", Risks: "none" } })
+
+    assert.equal(outcome.status, "rejected")
+    assert.ok(outcome.status === "rejected" && outcome.problems.some((p) => /Acceptance criteria" is missing/.test(p)))
+    assert.deepEqual(h.journal, [])
+  })
+
+  it("rejects a malformed draft and a change of type", async () => {
+    const h = planHarness()
+    await startPlan(h.deps, "ABC-1")
+
+    assert.deepEqual(await submitPlan(h.deps, "a plan in prose"), { status: "rejected", problems: ["the submission is not JSON"] })
+    assert.equal((await submitPlan(h.deps, { title: "", sections: [] })).status, "rejected")
+    const typed = await submitPlan(h.deps, { ...refined, type: "Bug" })
+    assert.ok(typed.status === "rejected" && /does not change the type/.test(typed.problems[0]!))
+  })
+
+  it("writes nothing when the human does not approve, and lets the planner try again", async () => {
+    const h = planHarness()
+    h.gate.answers = [false]
+    await startPlan(h.deps, "ABC-1")
+
+    assert.deepEqual(await submitPlan(h.deps, refined), { status: "not-approved" })
+    assert.deepEqual(h.tracker.updates, [])
+
+    assert.equal((await submitPlan(h.deps, refined)).status, "written")
+  })
+})
+
+describe("plan — what it accepts", () => {
+  it("refuses a container and points to explore", async () => {
+    const h = planHarness({ task: testTask({ type: "Epic", status: "Draft" }) })
+
+    await assert.rejects(startPlan(h.deps, "ABC-1"), /holds other work items.*\/dev-rover explore ABC-1/)
+  })
+
+  it("refuses a work item outside the plan's entry states", async () => {
+    const h = planHarness({ task: testTask({ status: "Done" }) })
+
+    await assert.rejects(startPlan(h.deps, "ABC-1"), /"Done"; a plan starts only from: Draft, Ready, In Progress, blocked/)
+  })
+
+  it("refuses while a run is active, here or on another machine", async () => {
+    const store = new MemoryStore()
+    const run = harness({ store })
+    run.ci.queue = [new Error("connection lost")]
+    await assert.rejects(startRun(run.deps, "ABC-1"))
+
+    await assert.rejects(startPlan(planHarness({ store, tracker: run.tracker }).deps, "ABC-1"), PlanRefusedError)
+    await assert.rejects(startPlan(planHarness({ tracker: run.tracker }).deps, "ABC-1"), /a run on ABC-1 is active/)
+  })
+
+  it("gives the planner the parent, the other work items and the blockers", async () => {
+    const parent = testTask({ id: "EPIC-1", type: "Epic", title: "Invoice exports", status: "Draft", description: "## Decisions\n\nCSV only." })
+    const blocker = testTask({ id: "ABC-0", title: "Invoice list endpoint", status: "In Progress", parent: "EPIC-1" })
+    const task = testTask({ status: "Draft", parent: "EPIC-1", blockedBy: ["ABC-0"] })
+    const h = planHarness({ tracker: new FakeTracker([parent, blocker, task], [], { planned: false }) })
+
+    const brief = await startPlan(h.deps, "ABC-1")
+
+    assert.equal(brief.parent?.task.description, "## Decisions\n\nCSV only.")
+    assert.deepEqual(brief.parent?.siblings, [{ id: "ABC-0", title: "Invoice list endpoint", status: "In Progress" }])
+    assert.deepEqual(brief.blockedBy, [{ id: "ABC-0", title: "Invoice list endpoint", status: "In Progress" }])
+  })
+})
+
+describe("plan — amendment after a stopped run", () => {
+  async function stoppedRun() {
+    const run = harness()
+    run.worker.script("dev", { status: "BLOCKED", summary: "ambiguous", blocker: "Which currency format?" })
+    await startRun(run.deps, "ABC-1")
+    return run
+  }
+
+  it("turns the plan into an amendment, with the stop it answers", async () => {
+    const run = await stoppedRun()
+    const h = planHarness({ tracker: run.tracker })
+
+    const brief = await startPlan(h.deps, "ABC-1")
+
+    assert.match(brief.amendment!.stopReason!, /Which currency format/)
+  })
+
+  it("requires the amendment note, then records it without moving the work item", async () => {
+    const run = await stoppedRun()
+    const h = planHarness({ tracker: run.tracker })
+    await startPlan(h.deps, "ABC-1")
+    const before = run.tracker.transitions.length
+
+    const missing = await submitPlan(h.deps, refined)
+    const outcome = await submitPlan(h.deps, { ...refined, amendment: "Amounts are in EUR with two decimals." })
+
+    assert.ok(missing.status === "rejected" && /amendment/.test(missing.problems[0]!))
+    assert.equal(outcome.status === "written" && outcome.amendment, true)
+    assert.equal(run.tracker.transitions.length, before)
+    const amendment = run.tracker.comments.at(-1)!
+    assert.equal(amendment.marker, "Plan amendment")
+    assert.match(amendment.body, /EUR with two decimals[\s\S]*Sections changed: Summary, Context/)
+  })
+
+  it("resumes with a development turn on the amendment that does not count as rework", async () => {
+    const run = await stoppedRun()
+    const h = planHarness({ tracker: run.tracker })
+    await startPlan(h.deps, "ABC-1")
+    await submitPlan(h.deps, { ...refined, amendment: "Amounts are in EUR with two decimals." })
+
+    const state = await resumeRun(run.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const turn = run.worker.callsOf("dev")[1]!
+    assert.equal(turn.brief.turn, 1)
+    assert.equal(turn.brief.changeRequest[0]!.source, "plan-amendment")
+    assert.match(turn.brief.changeRequest[0]!.detail!, /EUR with two decimals/)
+    assert.match(turn.brief.task.description, /Accountants copy the invoice list/)
+  })
+
+  it("lists the sections that changed", () => {
+    assert.deepEqual(changedSections("## A\n\nx\n\n## B\n\ny", "## A\n\nx\n\n## B\n\nz\n\n## C\n\nw"), ["B", "C"])
+  })
+})
+
+describe("plan and run — separate phases, separate sessions", () => {
+  it("refuses to run a work item that has not been planned", async () => {
+    const h = harness({ planned: false })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /has not been planned: run \/dev-rover plan ABC-1 in a separate session/)
+    assert.equal(h.git.workspaces, 0)
+    assert.deepEqual(h.tracker.transitions, [])
+  })
+
+  it("runs a work item planned in another session", async () => {
+    const store = new MemoryStore()
+    const plan = planHarness({ store, sessionId: "ses_plan" })
+    await startPlan(plan.deps, "ABC-1")
+    await submitPlan(plan.deps, refined)
+    const run = harness({ store, tracker: plan.tracker, sessionId: "ses_run" })
+
+    const state = await startRun(run.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+  })
+
+  it("refuses to run in the session that planned, explaining why", async () => {
+    const store = new MemoryStore()
+    const plan = planHarness({ store, sessionId: "ses_1" })
+    await startPlan(plan.deps, "ABC-1")
+    const run = harness({ store, sessionId: "ses_1" })
+
+    await assert.rejects(startRun(run.deps, "ABC-1"), (error: unknown) => {
+      assert.ok(error instanceof SessionKindError)
+      assert.match(error.message, /this session hosts a plan: start the run in a new session/)
+      assert.match(error.message, /context/)
+      return true
+    })
+    assert.equal(run.git.workspaces, 0)
+  })
+
+  it("refuses to plan in a session that hosts a run", async () => {
+    const store = new MemoryStore()
+    await startRun(harness({ store, sessionId: "ses_1" }).deps, "ABC-1")
+    const plan = planHarness({ store, sessionId: "ses_1" })
+
+    await assert.rejects(startPlan(plan.deps, "ABC-1"), /start the plan in a new session/)
+  })
+
+  it("does not bind a session to run when the run is refused", async () => {
+    const store = new MemoryStore()
+    await startRun(harness({ store, planned: false, sessionId: "ses_1" }).deps, "ABC-1")
+    const plan = planHarness({ store, sessionId: "ses_1" })
+
+    const brief = await startPlan(plan.deps, "ABC-1")
+
+    assert.equal(brief.task.id, "ABC-1")
+  })
+
+  it("accepts a plan only from the session that started it", async () => {
+    const store = new MemoryStore()
+    await startPlan(planHarness({ store, sessionId: "ses_1" }).deps, "ABC-1")
+    const other = planHarness({ store, sessionId: "ses_2" })
+
+    await assert.rejects(submitPlan(other.deps, refined), /no plan in progress in this session/)
+  })
+})

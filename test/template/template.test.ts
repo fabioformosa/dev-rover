@@ -1,0 +1,138 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { describe, it } from "node:test"
+import {
+  acceptanceCriteria, conform, loadTemplate, loadTemplates, parseTemplate, renderWorkItem, templateFor, TemplateError,
+} from "../../src/template/index.ts"
+
+const defaults = { "*": "builtin:work-item", bug: "builtin:bug" }
+
+describe("templates — built-in", () => {
+  it("loads the default work item and bug templates", () => {
+    const templates = loadTemplates(defaults, { projectDir: ".", requireAcceptanceCriteria: true })
+
+    assert.deepEqual(templates["*"]!.sections.map((s) => s.title), ["Summary", "Context", "Acceptance criteria", "Out of scope", "Tasks", "Testability", "Open questions"])
+    assert.deepEqual(templates["*"]!.sections.filter((s) => !s.required).map((s) => s.title), ["Out of scope", "Open questions"])
+    assert.deepEqual(templates.bug!.sections.map((s) => s.title), ["Summary", "Context", "Steps to reproduce", "Expected vs actual", "Acceptance criteria"])
+    assert.equal(templates["*"]!.sections.find((s) => s.acceptanceCriteria)?.title, "Acceptance criteria")
+    assert.match(templates["*"]!.guidance, /refined/)
+  })
+
+  it("loads the explore templates: a container without criteria and a light draft", () => {
+    const container = loadTemplate("builtin:initiative", ".")
+    const draft = loadTemplate("builtin:draft", ".")
+
+    assert.deepEqual(container.sections.map((s) => s.title), ["Summary", "Objective", "Capability map", "Decisions", "Risks", "Out of scope", "Open questions"])
+    assert.ok(container.sections.every((s) => !s.acceptanceCriteria))
+    assert.deepEqual(draft.sections.map((s) => [s.title, s.required]), [["Summary", true], ["Scope", true], ["Acceptance criteria", false]])
+  })
+
+  it("picks the template by type, case-insensitively, falling back to *", () => {
+    const templates = loadTemplates(defaults, { projectDir: ".", requireAcceptanceCriteria: true })
+
+    assert.equal(templateFor(templates, "Bug").name, "builtin:bug")
+    assert.equal(templateFor(templates, "Story").name, "builtin:work-item")
+    assert.equal(templateFor(templates, undefined).name, "builtin:work-item")
+  })
+
+  it("rejects an unknown built-in", () => {
+    assert.throws(() => loadTemplates({ "*": "builtin:epic" }, { projectDir: ".", requireAcceptanceCriteria: true }), /no built-in template "epic"/)
+  })
+})
+
+describe("templates — project files", () => {
+  function project(files: Record<string, string>) {
+    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-template-"))
+    for (const [name, content] of Object.entries(files)) {
+      const file = path.join(dir, ".dev-rover", name)
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, content)
+    }
+    return dir
+  }
+
+  it("reads a template relative to .dev-rover/", () => {
+    const projectDir = project({ "templates/story.md": "## Goal\n\n## Done when\n<!-- dev-rover: acceptance-criteria -->\nOne per line." })
+
+    const templates = loadTemplates({ "*": "templates/story.md" }, { projectDir, requireAcceptanceCriteria: true })
+
+    assert.deepEqual(templates["*"]!.sections.map((s) => s.title), ["Goal", "Done when"])
+    assert.equal(templates["*"]!.sections[1]!.guidance, "One per line.")
+  })
+
+  it("requires an acceptance criteria section when the tracker requires criteria", () => {
+    const projectDir = project({ "story.md": "## Goal\n\n## Notes\n" })
+
+    assert.throws(() => loadTemplates({ "*": "story.md" }, { projectDir, requireAcceptanceCriteria: true }), /acceptance-criteria/)
+    assert.doesNotThrow(() => loadTemplates({ "*": "story.md" }, { projectDir, requireAcceptanceCriteria: false }))
+  })
+
+  it("names the missing file", () => {
+    assert.throws(() => loadTemplates({ "*": "missing.md" }, { projectDir: ".", requireAcceptanceCriteria: false }), /file not found/)
+  })
+})
+
+describe("templates — parsing", () => {
+  it("reads the optional directive and keeps it out of the guidance", () => {
+    const template = parseTemplate("## Notes\n<!-- dev-rover: optional -->\nAnything else.", "t")
+
+    assert.deepEqual(template.sections, [{ title: "Notes", required: false, acceptanceCriteria: false, guidance: "Anything else." }])
+  })
+
+  it("ignores headings inside fenced code", () => {
+    const template = parseTemplate("## Example\n```md\n## Not a section\n```\n", "t")
+
+    assert.deepEqual(template.sections.map((s) => s.title), ["Example"])
+  })
+
+  it("rejects a template without sections, duplicates, unknown directives and two criteria sections", () => {
+    assert.throws(() => parseTemplate("Just text", "t"), TemplateError)
+    assert.throws(() => parseTemplate("## A\n## a\n", "t"), /appears twice/)
+    assert.throws(() => parseTemplate("## A\n<!-- dev-rover: mandatory -->\n", "t"), /unknown directive mandatory/)
+    assert.throws(() => parseTemplate("## A\n<!-- dev-rover: acceptance-criteria -->\n## B\n<!-- dev-rover: acceptance-criteria -->\n", "t"), /only one/)
+  })
+})
+
+describe("templates — conformance", () => {
+  const template = parseTemplate(
+    "## Summary\n## Acceptance criteria\n<!-- dev-rover: acceptance-criteria -->\n## Notes\n<!-- dev-rover: optional -->\n",
+    "t",
+  )
+
+  it("accepts complete content and renders it in template order", () => {
+    const { problems, sections } = conform(template, [
+      { title: "acceptance criteria", content: "- one\n- two" },
+      { title: "Summary", content: "Why." },
+    ])
+
+    assert.deepEqual(problems, [])
+    assert.equal(renderWorkItem(sections), "## Summary\n\nWhy.\n\n## Acceptance criteria\n\n- one\n- two\n")
+  })
+
+  it("lists every problem at once", () => {
+    const { problems } = conform(template, [
+      { title: "Summary", content: "TBD" },
+      { title: "Acceptance criteria", content: "It works." },
+      { title: "Risks", content: "None." },
+    ])
+
+    assert.equal(problems.length, 3)
+    assert.match(problems.join("\n"), /unknown section "Risks"/)
+    assert.match(problems.join("\n"), /"Summary" still has a placeholder/)
+    assert.match(problems.join("\n"), /"Acceptance criteria" must list/)
+  })
+
+  it("reports missing and empty required sections, not optional ones", () => {
+    const { problems } = conform(template, [{ title: "Summary", content: "  " }])
+
+    assert.deepEqual(problems, ['section "Summary" is empty', 'section "Acceptance criteria" is missing'])
+  })
+
+  it("reads the acceptance criteria back from a description", () => {
+    const description = "## Summary\n\nWhy.\n\n## Acceptance criteria\n\n- [ ] one\n1. two\n   detail\n\n## Notes\n\n- not a criterion\n"
+
+    assert.deepEqual(acceptanceCriteria(template, description), ["one", "two"])
+  })
+})

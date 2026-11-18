@@ -1,7 +1,14 @@
 # dev-rover — Getting started
 
-dev-rover porta un task dal tuo tracker fino al merge su main: sviluppo in un worktree, check,
-review indipendente, rework, merge, CI e chiusura del task. Gira come plugin di **OpenCode V2**.
+dev-rover porta il lavoro da un'idea fino al merge su main, in tre fasi separate:
+
+- **explore** (facoltativa): con te, dà forma a un'idea o a un work item troppo grande: lo scarta,
+  ne fa un work item, oppure un contenitore con più work item in bozza e il loro ordine;
+- **plan** (obbligatoria prima dello sviluppo): con te, rifinisce un work item secondo un template
+  e lo lascia pronto per lo sviluppo;
+- **run**: sviluppo in un worktree, check, review indipendente, rework, merge, CI e chiusura.
+
+Gira come plugin di **OpenCode V2**.
 
 Non scrivi config a mano: la genera `/dev-rover init`, la verifica `/dev-rover doctor` e la mette
 alla prova un task vero, prima ancora del primo run.
@@ -148,22 +155,82 @@ git commit -m "chore: configure dev-rover"
 
 `.dev-rover/config.local.jsonc` (i tuoi override personali) è già in `.gitignore`.
 
-### 6. Il primo run
+### 6. Da un'idea: explore (facoltativo)
+
+Se parti da un'idea, o da un work item troppo grande per un solo sviluppo:
 
 ```
-/dev-rover ABC-118
+/dev-rover explore new Export delle fatture per la contabilità
+/dev-rover explore ABC-120
 ```
+
+1. dev-rover ripete l'idea come l'ha capita (o mostra il work item), poi ti intervista una domanda
+   alla volta. Può anche concludere che l'idea non vale la pena: è un esito legittimo.
+2. **Prima di scrivere** concorda con te la forma: un solo work item, oppure un contenitore (es.
+   un'Epic) con più work item e il loro ordine.
+3. Scrive il contenitore (obiettivo, decisioni, rischi, cosa resta fuori) e i work item come
+   **bozze**: cosa consegna ognuno e dove finisce. Ti mostra tutto e chiede l'approvazione.
+4. Dopo il tuo sì crea tutto, collega le dipendenze, porta i work item in bozza e lascia il commento
+   `[dev-rover] Explored` con l'indice.
+
+Ogni work item in bozza va poi pianificato con il suo plan, **ognuno in una nuova sessione**.
+
+Se il work item esiste già ed è della misura giusta, salta questo passo.
+
+### 7. Il plan
+
+Su un work item che esiste già, in una **nuova sessione**:
+
+```
+/dev-rover plan ABC-118
+```
+
+1. dev-rover mostra il work item (titolo, tipo, stato) e cosa gli manca rispetto al template, così
+   se l'ID è sbagliato te ne accorgi subito. Se il work item sta in un contenitore, ne legge le
+   decisioni; se è bloccato da altri work item, te lo dice.
+2. Ti intervista, **una domanda alla volta**, finché non ha chiaro cosa vuoi davvero: obiettivo,
+   confini, casi limite, come si verifica. Guarda il codice coinvolto, ma non lo modifica. Se il
+   work item si rivela troppo grande per un solo sviluppo, ti propone `explore`.
+3. Scrive il work item nelle sezioni del template e te lo mostra. Quando ti va bene, ti chiede
+   l'approvazione con **il testo esatto** che scriverà sul tracker.
+4. Dopo il tuo sì: aggiorna il work item, lo porta nello stato da cui parte lo sviluppo e lascia il
+   commento `[dev-rover] Planned`.
+
+Il plan è **obbligatorio**: il run rifiuta un work item che non ci è passato. Un contenitore non si
+pianifica: si esplora, e si pianificano i suoi work item.
+
+### 8. Il primo run, in una nuova sessione
+
+Apri una **nuova sessione** e scrivi:
+
+```
+/dev-rover run ABC-118
+```
+
+> **Perché una nuova sessione, ogni volta?** Per gestire bene il contesto. Ogni fase parte da ciò
+> che la precedente ha scritto nel tracker e da nient'altro: quello che hai deciso in una
+> conversazione ma non è finito nel work item emerge subito come domanda, invece di restare nascosto
+> nella memoria della conversazione (che i worker non vedono comunque, e che un collega su un'altra
+> macchina non avrebbe). E la conversazione precedente non pesa sui passi successivi. Per questo
+> dev-rover rifiuta explore, plan e run in una sessione già usata da un'altra fase.
 
 1. dev-rover mostra il task (titolo, stato, acceptance criteria) e la **tabella della config
    effettiva**, con la fonte di ogni valore. Aspetta la tua conferma: se l'ID è sbagliato te ne
-   accorgi qui.
+   accorgi qui. Se il work item non è passato dal plan, o è bloccato da altri work item non ancora
+   chiusi, si ferma e te lo dice.
 2. Lavora da solo: worktree, sviluppo, check, review, eventuali turni di rework. Nella sessione vedi
    una status board aggiornata a ogni passaggio, con i link ai commenti sul tracker e alle run CI.
 3. Con i default **si ferma prima del merge** e ti chiede l'approvazione.
 4. Dopo il tuo sì: merge, push, attesa della CI, task in `done`, pulizia di worktree e branch.
 
 Se si ferma per un motivo qualunque, scrive il perché sul task e nella sessione. Per riprendere
-basta scrivere "riprendi" nella stessa sessione, oppure `/dev-rover resume ABC-118` altrove.
+basta scrivere "riprendi" nella stessa sessione, oppure `/dev-rover resume ABC-118` altrove, anche
+su un'altra macchina: il punto da cui ripartire sta nei commenti del work item.
+
+Se si è fermato per una decisione che mancava nel work item, sistemalo con
+`/dev-rover plan ABC-118` in un'altra sessione: il plan diventa un **emendamento** (commento
+`[dev-rover] Plan amendment`). Poi riprendi: il run fa un turno di sviluppo sull'emendamento, che
+non conta tra i turni di rework.
 
 ---
 
@@ -183,10 +250,14 @@ Niente `init`.
 
 | Cosa | Dove | Esempio |
 |---|---|---|
-| Un parametro per un solo run | flag | `/dev-rover ABC-118 --human-review-point=never` |
+| Un parametro per un solo run | flag | `/dev-rover run ABC-118 --human-review-point=never` |
 | I tuoi default sul progetto | `.dev-rover/config.local.jsonc` | `{ "policy": { "drive": "eco" } }` |
 | I modelli dei drive mode | `~/.config/dev-rover/config.jsonc` | vedi [design §5.6](design.md#56-esempi-completi) |
 | I comandi di check di un repo | `<repo>/.dev-rover/repo.jsonc` | `/dev-rover init --repo <path>` |
+| Il template del work item | `.dev-rover/templates/*.md` + `plan.templates` | `{ "plan": { "templates": { "*": "templates/story.md" } } }` |
+| I template di explore | `explore.templates` | `{ "explore": { "templates": { "container": "templates/epic.md" } } }` |
+| I tipi che contengono altri work item | `tracker.hierarchy.container_types` | `["Epic"]` |
+| Gli stati tra le fasi | `explore.target_state`, `plan.entry_states`, `plan.target_state`, `tracker.entry_states` | vedi [design §2](design.md#2-tre-fasi-explore-plan-e-run) |
 
 Per sapere da dove arriva un valore: `/dev-rover config <chiave>`. Il team può vietare alcuni valori
 (es. `never` sul gate umano): un flag fuori limite dà errore.
@@ -262,6 +333,12 @@ copiarla in altri progetti o pubblicarla come pacchetto npm.
 | Sintomo | Causa probabile | Cosa fare |
 |---|---|---|
 | `doctor`: tracker non raggiungibile | MCP non autenticato o CLI senza login | `/mcps` → login, oppure `gh auth login` |
+| Il run si ferma all'avvio con "has not been planned" | il work item non è passato dal plan | `/dev-rover plan <ID>`, poi il run in una nuova sessione |
+| "start the … in a new session" | due fasi nella stessa sessione | apri una nuova sessione: è voluto, vedi il passo 8 |
+| Il plan rifiuta il work item: "holds other work items" | è un contenitore (es. un'Epic) | `/dev-rover explore <ID>`, poi il plan dei suoi work item |
+| Il run si ferma con "blocked by work not done yet" | un work item che lo blocca non è chiuso | sviluppa prima quello |
+| Il run rifiuta di partire: "the tracker shows an active run" | un run è aperto, forse su un'altra macchina | se è caduto, `/dev-rover resume <ID>` |
+| Il plan viene rifiutato con un elenco di problemi | il testo non rispetta il template | il planner lo corregge da solo; se serve una decisione te la chiede |
 | Il task viene letto ma senza acceptance criteria | dev-rover non sa dove stanno | `/dev-rover init` → passo del task di prova |
 | Il run si ferma all'avvio con "stato non ammesso" | il task non è in uno degli `entry_states` | sposta il task, o rivedi `tracker.entry_states` |
 | I check falliscono subito anche senza modifiche | comando sbagliato o main già rosso | `/dev-rover init --repo <path>`, oppure sistema main |

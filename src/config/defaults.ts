@@ -8,6 +8,7 @@ export function defaults(): Record<string, unknown> {
       require_acceptance_criteria: true,
       comments: "summary",
       language: "en",
+      hierarchy: { container_types: ["epic"] },
     },
     forge: { adapter: "none", options: {} },
     ci: { adapter: "none", options: {} },
@@ -18,6 +19,15 @@ export function defaults(): Record<string, unknown> {
       cleanup: ["worktree", "local-branch", "remote-branch"],
     },
     checks: [],
+    explore: {
+      templates: { container: "builtin:initiative", item: "builtin:draft" },
+      target_state: "draft",
+    },
+    plan: {
+      templates: { "*": "builtin:work-item", bug: "builtin:bug" },
+      entry_states: ["draft", "ready", "in_progress", "blocked"],
+      target_state: "ready",
+    },
     policy: {
       drive: "manual",
       human_review_point: "before-merge",

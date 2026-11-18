@@ -1,7 +1,7 @@
 {
   "name": "dev-rover",
   "version": "0.0.0",
-  "description": "OpenCode V2 harness that carries a task from the tracker to a green main: dev, checks, independent review, rework, merge, CI.",
+  "description": "OpenCode V2 harness that carries work from an idea to a green main: explore, plan, then dev, checks, independent review, rework, merge, CI.",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -13,7 +13,9 @@
   },
   "files": [
     "src",
-    "schema"
+    "schema",
+    "templates",
+    "skills"
   ],
   "scripts": {
     "test": "node --test --no-warnings \"test/**/*.test.ts\"",

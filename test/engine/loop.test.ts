@@ -17,7 +17,7 @@ describe("loop — happy path", () => {
     assert.equal(h.git.pushes.length, 1)
     assert.deepEqual(h.ci.calls, h.git.pushes)
     assert.equal(h.git.cleanups.length, 1)
-    assert.deepEqual(h.tracker.markers(), ["Started", "Review report", "Merge ready", "Closed"])
+    assert.deepEqual(h.tracker.written(), ["Started", "Review report", "Merge ready", "Merged", "Closed"])
   })
 
   it("keeps reviewers independent and gives all their reports to the coordinator", async () => {
@@ -61,7 +61,7 @@ describe("loop — review and rework", () => {
     assert.equal(state.devTurn, 3)
     assert.equal(h.worker.callsOf("dev").length, 3)
     assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
-    assert.equal(h.tracker.markers().filter((m) => m === "Change request").length, 2)
+    assert.equal(h.tracker.written().filter((m) => m === "Change request").length, 2)
   })
 
   it("stops when the review still asks for changes after the last allowed turn", async () => {
@@ -74,7 +74,7 @@ describe("loop — review and rework", () => {
     assert.match(state.stopReason!, /3 development turns/)
     assert.deepEqual(h.git.merges, [])
     assert.deepEqual(h.git.cleanups, [])
-    assert.equal(h.tracker.markers().at(-1), "Stopped")
+    assert.equal(h.tracker.written().at(-1), "Stopped")
   })
 
   it("leaves notes as follow-ups with review_gate must-fix", async () => {
@@ -262,7 +262,7 @@ describe("loop — CI on main", () => {
     assert.match(fix.brief.changeRequest[0]!.detail!, /TypeError/)
     assert.equal(h.worker.callsOf("coordinator").length, 2)
     assert.equal(h.git.pushes.length, 2)
-    assert.ok(h.tracker.markers().includes("Post-merge fix"))
+    assert.ok(h.tracker.written().includes("Post-merge fix"))
   })
 
   it("stops loudly when main stays red after the fix budget", async () => {
@@ -351,6 +351,18 @@ describe("loop — entry, lock and resume", () => {
 
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 1)
+  })
+
+  it("resumes with the work item as it is now, so a re-plan reaches the workers", async () => {
+    const h = harness()
+    h.worker.script("dev", { status: "BLOCKED", summary: "ambiguous", blocker: "Which currency format?" })
+    await startRun(h.deps, "ABC-1")
+    await h.tracker.update("ABC-1", { title: "Export invoices as CSV", description: "Amounts in EUR with two decimals." })
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.task.description, "Amounts in EUR with two decimals.")
   })
 
   it("moves the task to the blocked state when one is configured", async () => {

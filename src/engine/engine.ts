@@ -1,10 +1,13 @@
 import { resolveModel, type DevRoverConfig, type Drive, type LogicalState, type ModelRef } from "../config/index.ts"
+import { fromCheckpoint, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { integrityFindings } from "./integrity.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
+import { bindSession, checkSession } from "./sessions.ts"
 import type {
-  Brief, CheckResult, ChecksPort, CiPort, Finding, GatePort, GitPort, Marker, ReviewReport, RunEvent, RunState,
-  StorePort, Task, TrackerPort, WorkReport, WorkerPort, WorkerRole, Workspace,
+  Brief, CheckResult, ChecksPort, CiPort, Finding, GatePort, GitPort, Marker, MarkerComment, ReviewReport, RunEvent,
+  RunState, StorePort, Task, TrackerPort, WorkReport, WorkerPort, WorkerRole, Workspace,
 } from "./types.ts"
+import { isContainer, lastIndexOf, stateName, stateNames } from "./work-items.ts"
 
 export interface EngineDeps {
   config: DevRoverConfig
@@ -14,16 +17,20 @@ export interface EngineDeps {
   worker: WorkerPort
   gate: GatePort
   store: StorePort
+  /** The OpenCode session the command was given in: it must not have hosted another phase. */
+  sessionId: string
   /** Absent when no CI is configured: the loop ends after the push. */
   ci?: CiPort
   observe?: (event: RunEvent) => void
 }
 
 export class RunLockedError extends Error {
-  constructor(taskId: string, status: RunState["status"]) {
-    super(status === "active"
-      ? `a run on ${taskId} is already active`
-      : `a run on ${taskId} is stopped: use /dev-rover resume ${taskId}`)
+  constructor(taskId: string, status: RunState["status"], where: "local" | "tracker" = "local") {
+    super(status === "stopped"
+      ? `a run on ${taskId} is stopped: use /dev-rover resume ${taskId}`
+      : where === "local"
+        ? `a run on ${taskId} is already active`
+        : `the tracker shows an active run on ${taskId}, perhaps on another machine: if it crashed, use /dev-rover resume ${taskId}`)
     this.name = "RunLockedError"
   }
 }
@@ -35,39 +42,91 @@ const MAX_MERGE_ATTEMPTS = 3
 const ESCALATION_LADDER: Drive[] = ["eco", "cruise", "expedition"]
 
 export async function startRun(deps: EngineDeps, taskId: string): Promise<RunState> {
+  await checkSession(deps.store, deps.sessionId, "run")
   const existing = await deps.store.load(taskId)
   if (existing && existing.status !== "done") throw new RunLockedError(taskId, existing.status)
+  const markers = await deps.tracker.markers(taskId)
+  const onTracker = runStatus(markers)
+  if (onTracker === "active" || onTracker === "stopped") throw new RunLockedError(taskId, onTracker, "tracker")
+
   const task = await deps.tracker.fetch(taskId)
   const state: RunState = {
     taskId, task, status: "active", step: "setup", phase: "pre-merge",
-    devTurn: 1, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [],
+    devTurn: 1, fixTurns: 0, mergeAttempts: 0, seq: 0, changeRequest: [], integrity: [],
   }
-  const refusal = entryProblem(task, deps.config)
+  const refusal = entryProblem(task, deps.config, markers) ?? (await blockerProblem(task, deps))
   if (refusal) return { ...state, status: "stopped", stopReason: refusal }
+  await bindSession(deps.store, deps.sessionId, "run")
   await deps.store.save(state)
   return new Run(deps, state).drive()
 }
 
+/**
+ * Resumes from the tracker's latest checkpoint, so it works from any machine. The local copy is used
+ * instead only while it is the same run at the same checkpoint: it then knows the steps done since.
+ */
 export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunState> {
-  const state = await deps.store.load(taskId)
-  if (!state) throw new Error(`no run to resume for ${taskId}`)
+  await checkSession(deps.store, deps.sessionId, "run")
+  const markers = await deps.tracker.markers(taskId)
+  const latest = latestCheckpoint(markers)
+  const local = await deps.store.load(taskId)
+  if (!local && !latest) throw new Error(`no run to resume for ${taskId}`)
+  const config = latest ? { ...deps.config, policy: latest.checkpoint.policy } : deps.config
+  // The work item may have been re-planned while the run was stopped.
+  const task = await deps.tracker.fetch(taskId)
+
+  let state: RunState
+  if (local && (!latest || latest.checkpoint.seq === local.seq)) {
+    state = { ...local, task }
+    deps.observe?.({ type: "resumed", from: "local", step: state.step })
+  } else {
+    state = fromCheckpoint(latest!.checkpoint, task)
+    if (state.workspace && state.status !== "done") state.workspace = await deps.git.restoreWorkspace(state.workspace, config.vcs.main_branch ?? "main")
+    deps.observe?.({ type: "resumed", from: "tracker", step: state.step })
+  }
   if (state.status === "done") return state
+
+  await bindSession(deps.store, deps.sessionId, "run")
   state.status = "active"
   delete state.stopReason
   delete state.mainRed
+  const run = new Run({ ...deps, config }, state)
+  const amendment = amendmentSince(markers, latest?.index ?? -1)
+  if (amendment) await run.amend(amendment)
   await deps.store.save(state)
-  return new Run(deps, state).drive()
+  return run.drive()
 }
 
-function entryProblem(task: Task, config: DevRoverConfig): string | undefined {
-  const allowed = config.tracker.entry_states.map((logical) => config.tracker.states[logical] ?? logical)
+/** A "Plan amendment" newer than the checkpoint the run resumes from: the requirement changed meanwhile. */
+function amendmentSince(markers: MarkerComment[], checkpointIndex: number): MarkerComment | undefined {
+  const index = lastIndexOf(markers, "Plan amendment")
+  return index > checkpointIndex ? markers[index] : undefined
+}
+
+function entryProblem(task: Task, config: DevRoverConfig, markers: MarkerComment[]): string | undefined {
+  if (isContainer(config, task.type)) {
+    return `${task.id} is a ${task.type}: it holds other work items and is never developed. Run one of its work items`
+  }
+  const allowed = stateNames(config, config.tracker.entry_states)
   if (!allowed.includes(task.status)) {
     return `${task.id} is in "${task.status}"; dev-rover starts only from: ${allowed.join(", ")}`
   }
+  // A run starts only on a work item that went through the plan: its "Planned" comment is the evidence.
+  if (lastIndexOf(markers, "Planned") === -1) {
+    return `${task.id} has not been planned: run /dev-rover plan ${task.id} in a separate session first`
+  }
   if (config.tracker.require_acceptance_criteria && task.acceptanceCriteria.length === 0) {
-    return `${task.id} has no acceptance criteria: refine the task before running dev-rover`
+    return `${task.id} has no acceptance criteria: refine it with /dev-rover plan ${task.id}`
   }
   return undefined
+}
+
+async function blockerProblem(task: Task, deps: EngineDeps): Promise<string | undefined> {
+  const done = stateName(deps.config, "done")
+  const blockers = await Promise.all((task.blockedBy ?? []).map((id) => deps.tracker.fetch(id)))
+  const open = blockers.filter((blocker) => blocker.status !== done)
+  if (open.length === 0) return undefined
+  return `${task.id} is blocked by work not done yet: ${open.map((b) => `${b.id} (${b.status})`).join(", ")}`
 }
 
 class Run {
@@ -90,6 +149,27 @@ class Run {
     return this.state
   }
 
+  /**
+   * The plan changed while the run was stopped. Before the merge, the next development turn
+   * addresses the amendment; it does not count as a rework turn, because the requirement changed,
+   * not the quality of the code. After the merge it is new work.
+   */
+  async amend(amendment: MarkerComment) {
+    if (this.state.pushedSha) {
+      return this.stop(`the plan of ${this.state.taskId} changed after the merge: plan the change as a new work item`)
+    }
+    this.state.phase = "pre-merge"
+    this.state.changeRequest = [{
+      severity: "MUST-FIX",
+      title: "the plan changed: address the plan amendment",
+      detail: amendment.body,
+      source: "plan-amendment",
+    }]
+    this.state.step = "dev"
+    delete this.state.mergedSha
+    await this.transition("in_progress")
+  }
+
   private get config() {
     return this.deps.config
   }
@@ -104,16 +184,18 @@ class Run {
   }
 
   // ── steps ────────────────────────────────────────────────────────────────
+  // Every marker carries the run's checkpoint: the state is updated before the marker is written,
+  // so a resume from it never repeats the step that wrote it.
 
   private async setup() {
-    await this.transition("in_progress")
-    await this.comment("Started", `dev-rover started on ${this.state.task.id}: ${this.state.task.title}`)
     this.state.workspace = await this.deps.git.createWorkspace({
       taskId: this.state.taskId,
       branch: branchName(this.config.vcs.branch, this.state.task),
       mainBranch: this.mainBranch,
     })
     this.state.step = "dev"
+    await this.transition("in_progress")
+    await this.comment("Started", `dev-rover started on ${this.state.task.id}: ${this.state.task.title}`)
   }
 
   private async dev() {
@@ -145,12 +227,13 @@ class Run {
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`)
 
     const actionable = [...selectActionable(verdict.findings, this.config.policy.review_gate), ...this.state.integrity]
-    await this.comment("Review report", reviewReport(verdict, this.state.integrity, actionable))
+    const report = reviewReport(verdict, this.state.integrity, actionable)
     if (actionable.length === 0) {
       this.state.step = "merge"
+      await this.comment("Review report", report)
       return
     }
-    await this.requestRework(actionable, "the review still requires changes")
+    await this.requestRework(actionable, "the review still requires changes", () => this.comment("Review report", report))
   }
 
   private async merge() {
@@ -196,8 +279,9 @@ class Run {
     }
     this.state.pushedSha = sha
     this.state.mergeAttempts = 0
-    if (this.state.phase === "post-merge") await this.comment("Post-merge fix", `Fix for the red CI pushed to ${this.mainBranch} as ${sha}`)
     this.state.step = this.deps.ci && this.config.ci.adapter !== "none" ? "ci" : "close"
+    if (this.state.phase === "post-merge") await this.comment("Post-merge fix", `Fix for the red CI pushed to ${this.mainBranch} as ${sha}`)
+    else await this.comment("Merged", `${this.state.task.id} merged into ${this.mainBranch} as ${sha}`)
   }
 
   private async ci() {
@@ -230,6 +314,7 @@ class Run {
   }
 
   private async close() {
+    this.state.status = "done"
     await this.transition("done")
     await this.comment("Closed", `${this.state.task.id} merged into ${this.mainBranch} as ${this.state.pushedSha}`)
     try {
@@ -237,7 +322,6 @@ class Run {
     } catch (error) {
       this.emit({ type: "warning", message: `cleanup failed: ${String(error)}` })
     }
-    this.state.status = "done"
     this.emit({ type: "done" })
   }
 
@@ -263,22 +347,26 @@ class Run {
     }
   }
 
-  private async requestRework(findings: Finding[], reason: string) {
+  /** `before` records what led to the rework (e.g. the review report), once the outcome is known. */
+  private async requestRework(findings: Finding[], reason: string, before?: () => Promise<void>) {
     if (this.state.phase === "pre-merge") {
       if (this.state.devTurn >= this.config.policy.max_dev_turns) {
+        await before?.()
         return this.stop(`${reason} after ${this.state.devTurn} development turns`)
       }
       this.state.devTurn++
     } else {
       if (this.state.fixTurns >= this.config.policy.ci.max_fix_turns) {
+        await before?.()
         return this.stop(`main is red: ${reason} after ${this.state.fixTurns} fix turn(s)`, true)
       }
       this.state.fixTurns++
     }
     this.state.changeRequest = findings
+    this.state.step = "dev"
+    await before?.()
     await this.comment("Change request", findings.map((f, i) => `${i + 1}. ${describeFinding(f)}`).join("\n"))
     await this.transition("in_progress")
-    this.state.step = "dev"
   }
 
   private async ask(action: "merge" | "push"): Promise<boolean> {
@@ -348,9 +436,14 @@ class Run {
     this.emit({ type: "transition", to: logical, state })
   }
 
+  /** Writes a marker with the run's checkpoint, publishing the task branch first so another machine can resume. */
   private async comment(marker: Marker, body: string) {
     if (this.config.tracker.comments === "none") return
-    const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${body}`)
+    this.state.seq++
+    const { workspace, phase, mergedSha } = this.state
+    if (workspace && phase === "pre-merge" && !mergedSha) await this.deps.git.publish(workspace)
+    const data = toCheckpoint(this.state, this.config.policy) as unknown as Record<string, unknown>
+    const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${body}`, data)
     this.emit({ type: "comment", marker, ...(url ? { url } : {}) })
   }
 

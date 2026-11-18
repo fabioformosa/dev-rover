@@ -117,6 +117,29 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
       message: `drive "${drive}" has no models: define drive_modes.${drive} in ${userPath}`,
     })
   }
+  const target = config.plan.target_state
+  if (!config.tracker.entry_states.includes(target)) {
+    issues.push({
+      source: sourceOf(sources, "plan.target_state"),
+      path: "plan.target_state",
+      message: `"${target}" is not one of tracker.entry_states (${config.tracker.entry_states.join(", ")}): run would refuse every planned work item`,
+    })
+  }
+  const explored = config.explore.target_state
+  if (!config.plan.entry_states.includes(explored)) {
+    issues.push({
+      source: sourceOf(sources, "explore.target_state"),
+      path: "explore.target_state",
+      message: `"${explored}" is not one of plan.entry_states (${config.plan.entry_states.join(", ")}): plan would refuse every explored work item`,
+    })
+  }
+  if (!config.plan.templates["*"]) {
+    issues.push({
+      source: sourceOf(sources, "plan.templates"),
+      path: "plan.templates",
+      message: `needs a "*" entry: the template of every work item type without its own`,
+    })
+  }
   for (const [key, rule] of Object.entries(config.limits)) {
     const value = getPath(config, key)
     if (value === undefined) continue
