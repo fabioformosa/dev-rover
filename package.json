@@ -1,0 +1,31 @@
+{
+  "name": "dev-rover",
+  "version": "0.0.0",
+  "description": "OpenCode V2 harness that carries a task from the tracker to a green main: dev, checks, independent review, rework, merge, CI.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./config": "./src/config/index.ts"
+  },
+  "files": [
+    "src",
+    "schema"
+  ],
+  "scripts": {
+    "test": "node --test --no-warnings \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "jsonc-parser": "3.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

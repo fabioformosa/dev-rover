@@ -1,0 +1,409 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
+import { done, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
+
+describe("loop — happy path", () => {
+  it("carries a task from ready to done in one turn", async () => {
+    const h = harness()
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 1)
+    assert.deepEqual(h.tracker.transitions, ["In Progress", "In Review", "Done"])
+    assert.deepEqual(h.worker.roles(), ["dev", "reviewer.code", "reviewer.security", "reviewer.test", "coordinator"])
+    assert.deepEqual(h.gate.calls, ["merge"])
+    assert.equal(h.git.pushes.length, 1)
+    assert.deepEqual(h.ci.calls, h.git.pushes)
+    assert.equal(h.git.cleanups.length, 1)
+    assert.deepEqual(h.tracker.markers(), ["Started", "Review report", "Merge ready", "Closed"])
+  })
+
+  it("keeps reviewers independent and gives all their reports to the coordinator", async () => {
+    const h = harness()
+
+    await startRun(h.deps, "ABC-1")
+
+    for (const role of ["reviewer.code", "reviewer.security", "reviewer.test"] as const) {
+      assert.equal(h.worker.callsOf(role)[0]!.brief.reviews, undefined)
+    }
+    assert.deepEqual(h.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
+  })
+
+  it("runs only the configured reviewers", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.reviewers = ["security"] }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.roles(), ["dev", "reviewer.security", "coordinator"])
+  })
+
+  it("skips the CI step when no CI is configured", async () => {
+    const h = harness({ config: testConfig((c) => { c.ci.adapter = "none" }) })
+    const deps = { ...h.deps, ci: undefined }
+
+    const state = await startRun(deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.ci.calls, [])
+  })
+})
+
+describe("loop — review and rework", () => {
+  it("reworks MUST-FIX findings until the review is clean", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row")), findings(mustFix("Wrong date format")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 3)
+    assert.equal(h.worker.callsOf("dev").length, 3)
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(h.tracker.markers().filter((m) => m === "Change request").length, 2)
+  })
+
+  it("stops when the review still asks for changes after the last allowed turn", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("a")), findings(mustFix("b")), findings(mustFix("c")))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /3 development turns/)
+    assert.deepEqual(h.git.merges, [])
+    assert.deepEqual(h.git.cleanups, [])
+    assert.equal(h.tracker.markers().at(-1), "Stopped")
+  })
+
+  it("leaves notes as follow-ups with review_gate must-fix", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(note("Rename variable")))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 1)
+  })
+
+  it("reworks notes too with review_gate all", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.review_gate = "all" }) })
+    h.worker.script("coordinator", findings(note("Rename variable")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.devTurn, 2)
+    assert.equal(state.status, "done")
+  })
+
+  it("blocks nothing with review_gate none", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.review_gate = "none" }) })
+    h.worker.script("coordinator", findings(mustFix("Real bug")))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.devTurn, 1)
+    assert.equal(state.status, "done")
+  })
+
+  it("reworks integrity violations even with review_gate none", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.review_gate = "none" }) })
+    h.worker.script("dev",
+      () => { h.git.diffText = "diff --git a/test/a.test.ts b/test/a.test.ts\n@@ -1 +1 @@\n+it.skip('exports', () => {})"; return done() },
+      () => { h.git.diffText = ""; return done() })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.devTurn, 2)
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.changeRequest[0]!.source, "integrity-guard")
+    assert.equal(state.status, "done")
+  })
+
+  it("stops with the worker's question when it is blocked", async () => {
+    const h = harness()
+    h.worker.script("dev", { status: "BLOCKED", summary: "ambiguous", blocker: "Which currency format should the CSV use?" })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /Which currency format/)
+  })
+
+  it("stops on a malformed report instead of guessing", async () => {
+    const h = harness()
+    h.worker.script("coordinator", "Looks good to me!")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /malformed report from coordinator/)
+  })
+})
+
+describe("loop — checks", () => {
+  it("lets the check-fixer repair red checks before the review", async () => {
+    const h = harness()
+    h.checks.failing = [["test"]]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("check-fixer").length, 1)
+    assert.equal(h.worker.callsOf("check-fixer")[0]!.brief.failingChecks![0]!.id, "test")
+  })
+
+  it("stops with the evidence when checks stay red, without reviewing", async () => {
+    const h = harness()
+    h.checks.failing = [["test"], ["test"], ["test"]]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /test/)
+    assert.equal(h.worker.callsOf("coordinator").length, 0)
+  })
+
+  it("ignores failing non-blocking checks", async () => {
+    const h = harness({ config: testConfig((c) => { c.checks = [{ id: "test", run: "npm test" }, { id: "sonar", run: "sonar", blocking: false }] }) })
+    h.checks.failing = [["sonar"]]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("check-fixer").length, 0)
+  })
+})
+
+describe("loop — merge and push", () => {
+  it("asks no human with human_review_point never", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.human_review_point = "never" }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.gate.calls, [])
+  })
+
+  it("does not merge when the human says no", async () => {
+    const h = harness()
+    h.gate.answers = [false]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /not approved/)
+    assert.deepEqual(h.git.merges, [])
+  })
+
+  it("merges locally and asks before pushing with before-push", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.human_review_point = "before-push" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    const order = h.journal.filter((entry) => /^(merge|gate|push)/.test(entry))
+    assert.deepEqual(order, ["merge:fast-forward", "gate:push:yes", "push:ok"])
+  })
+
+  it("re-runs the checks on a merge commit when main has moved", async () => {
+    const h = harness()
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 2)
+    assert.deepEqual(h.git.pushes, ["mc1"])
+  })
+
+  it("turns merge conflicts into a development turn", async () => {
+    const h = harness()
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.match(h.worker.callsOf("dev")[1]!.brief.changeRequest[0]!.title, /conflict/)
+  })
+
+  it("merges again when main moves between merge and push", async () => {
+    const h = harness()
+    h.git.pushQueue = [{ ok: false, reason: "main-moved", detail: "non-fast-forward" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.git.merges.length, 2)
+  })
+
+  it("stops when the remote rejects the push", async () => {
+    const h = harness()
+    h.git.pushQueue = [{ ok: false, reason: "rejected", detail: "protected branch" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /protected branch/)
+  })
+})
+
+describe("loop — CI on main", () => {
+  it("fixes a red main forward and reviews the fix", async () => {
+    const h = harness()
+    h.ci.queue = [{ result: "failure", url: "https://ci.test/1", logTail: "TypeError at export.ts:40" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.fixTurns, 1)
+    const fix = h.worker.callsOf("ci-fixer")[0]!
+    assert.equal(fix.brief.phase, "post-merge")
+    assert.match(fix.brief.changeRequest[0]!.detail!, /TypeError/)
+    assert.equal(h.worker.callsOf("coordinator").length, 2)
+    assert.equal(h.git.pushes.length, 2)
+    assert.ok(h.tracker.markers().includes("Post-merge fix"))
+  })
+
+  it("stops loudly when main stays red after the fix budget", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.ci.max_fix_turns = 1 }) })
+    h.ci.queue = [{ result: "failure", url: "https://ci.test/1" }, { result: "failure", url: "https://ci.test/2" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(state.mainRed, true)
+    assert.match(state.stopReason!, /^main is red/)
+    assert.match(state.stopReason!, /https:\/\/ci\.test\/2/)
+  })
+
+  it("does not try to fix a CI that timed out", async () => {
+    const h = harness()
+    h.ci.queue = [{ result: "timeout", url: "https://ci.test/1" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(h.worker.callsOf("ci-fixer").length, 0)
+  })
+
+  it("stops without fixing when on_red_main is stop", async () => {
+    const h = harness({ config: testConfig((c) => { c.policy.ci.on_red_main = "stop" }) })
+    h.ci.queue = [{ result: "failure", url: "https://ci.test/1" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.mainRed, true)
+    assert.equal(h.worker.callsOf("ci-fixer").length, 0)
+  })
+})
+
+describe("loop — entry, lock and resume", () => {
+  it("refuses a task in a state that is not an entry state, without touching anything", async () => {
+    const h = harness({ task: testTask({ status: "Done" }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /Done/)
+    assert.deepEqual(h.tracker.transitions, [])
+    assert.deepEqual(h.tracker.comments, [])
+    assert.equal(h.git.workspaces, 0)
+  })
+
+  it("refuses a task without acceptance criteria", async () => {
+    const h = harness({ task: testTask({ acceptanceCriteria: [] }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /acceptance criteria/)
+    assert.equal(h.git.workspaces, 0)
+  })
+
+  it("refuses a second run on a task with an active run", async () => {
+    const h = harness()
+    h.ci.queue = [new Error("connection lost")]
+    await assert.rejects(startRun(h.deps, "ABC-1"))
+
+    await assert.rejects(startRun(h.deps, "ABC-1"), RunLockedError)
+  })
+
+  it("resumes after a crash without merging or pushing again", async () => {
+    const h = harness()
+    h.ci.queue = [new Error("connection lost")]
+    await assert.rejects(startRun(h.deps, "ABC-1"))
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.git.merges.length, 1)
+    assert.equal(h.git.pushes.length, 1)
+    assert.equal(h.ci.calls.length, 2)
+  })
+
+  it("resumes a stopped run at the step where it stopped", async () => {
+    const h = harness()
+    h.gate.answers = [false, true]
+    await startRun(h.deps, "ABC-1")
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 1)
+  })
+
+  it("moves the task to the blocked state when one is configured", async () => {
+    const h = harness({ config: testConfig((c) => { c.tracker.states.blocked = "Blocked" }) })
+    h.gate.answers = [false]
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.tracker.transitions.at(-1), "Blocked")
+  })
+})
+
+describe("loop — models", () => {
+  it("assigns each role the model of the drive mode", async () => {
+    const h = harness({
+      config: testConfig((c) => {
+        c.policy.drive = "eco"
+        c.drive_modes.eco = { "*": "p/cheap", "reviewer.security": "p/secure#high" }
+      }),
+    })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.callsOf("dev")[0]!.model, { providerID: "p", id: "cheap" })
+    assert.deepEqual(h.worker.callsOf("reviewer.security")[0]!.model, { providerID: "p", id: "secure", variant: "high" })
+  })
+
+  it("escalates the developer to the next drive mode after a failed turn", async () => {
+    const h = harness({
+      config: testConfig((c) => {
+        c.policy.drive = "eco"
+        c.drive_modes.eco = { "*": "p/cheap" }
+        c.drive_modes.cruise = { "*": "p/strong" }
+        c.drive_modes.expedition = { "*": "p/best" }
+      }),
+    })
+    h.worker.script("coordinator", findings(mustFix("a")), findings(mustFix("b")), go())
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.callsOf("dev").map((call) => call.model), [
+      { providerID: "p", id: "cheap" },
+      { providerID: "p", id: "strong" },
+      { providerID: "p", id: "best" },
+    ])
+  })
+
+  it("does not escalate in manual mode", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("a")), go())
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.callsOf("dev").map((call) => call.model), ["inherit", "inherit"])
+  })
+})

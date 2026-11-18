@@ -1,0 +1,72 @@
+import { isPlainObject } from "./jsonc.ts"
+import type { Sources } from "./types.ts"
+
+/** Ports whose adapter-specific settings are dropped when a higher layer switches adapter. */
+const PORTS = new Set(["tracker", "forge", "ci"])
+const ADAPTER_SPECIFIC = ["options", "states"]
+
+/**
+ * Merges `overlay` into `target` in place.
+ * Objects merge by key, arrays and scalars replace, null removes the inherited value.
+ */
+export function mergeLayer(target: Record<string, unknown>, overlay: Record<string, unknown>, source: string, sources: Sources, prefix = ""): void {
+  for (const [key, value] of Object.entries(overlay)) {
+    if (key === "$schema") continue
+    const at = prefix ? `${prefix}.${key}` : key
+    if (value === null) {
+      delete target[key]
+      clearSources(sources, at)
+      continue
+    }
+    if (isPlainObject(value)) {
+      let base = target[key]
+      if (!isPlainObject(base)) {
+        base = {}
+        target[key] = base
+        clearSources(sources, at)
+      }
+      const port = base as Record<string, unknown>
+      if (PORTS.has(at) && value.adapter !== undefined && value.adapter !== port.adapter) {
+        for (const specific of ADAPTER_SPECIFIC) {
+          delete port[specific]
+          clearSources(sources, `${at}.${specific}`)
+        }
+      }
+      mergeLayer(port, value, source, sources, at)
+      continue
+    }
+    target[key] = structuredClone(value)
+    clearSources(sources, at)
+    sources[at] = source
+  }
+}
+
+export function setPath(target: Record<string, unknown>, dotted: string, value: unknown, source: string, sources: Sources): void {
+  const keys = dotted.split(".")
+  let overlay: Record<string, unknown> = {}
+  const root = overlay
+  keys.forEach((key, index) => {
+    if (index === keys.length - 1) overlay[key] = value
+    else {
+      const next: Record<string, unknown> = {}
+      overlay[key] = next
+      overlay = next
+    }
+  })
+  mergeLayer(target, root, source, sources)
+}
+
+export function getPath(target: unknown, dotted: string): unknown {
+  let current = target
+  for (const key of dotted.split(".")) {
+    if (!isPlainObject(current)) return undefined
+    current = current[key]
+  }
+  return current
+}
+
+function clearSources(sources: Sources, at: string): void {
+  for (const key of Object.keys(sources)) {
+    if (key === at || key.startsWith(`${at}.`)) delete sources[key]
+  }
+}

@@ -1,0 +1,65 @@
+import { Ajv, type ErrorObject, type ValidateFunction } from "ajv"
+import configSchema from "../../schema/config.schema.json" with { type: "json" }
+import repoSchema from "../../schema/repo.schema.json" with { type: "json" }
+import type { ConfigIssue } from "./errors.ts"
+
+const ajv = new Ajv({ allErrors: true, allowUnionTypes: true })
+ajv.addSchema(configSchema)
+const validateConfig = ajv.getSchema(configSchema.$id) as ValidateFunction
+const validateRepo = ajv.compile(repoSchema)
+
+export type LayerKind = "config" | "repo"
+
+/** Validates one layer (or the merged result) and returns readable issues. */
+export function validateLayer(kind: LayerKind, value: unknown, source: string | ((path: string) => string)): ConfigIssue[] {
+  const validate = kind === "repo" ? validateRepo : validateConfig
+  if (validate(value)) return []
+  return dedupe((validate.errors ?? []).filter(relevant).map((error) => {
+    const at = dotted(error)
+    return { source: typeof source === "string" ? source : source(at), path: at || undefined, message: describe(error) }
+  }))
+}
+
+function dotted(error: ErrorObject): string {
+  const base = error.instancePath.split("/").filter(Boolean).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))
+  if (error.keyword === "propertyNames" && typeof error.params.propertyName === "string") base.push(error.params.propertyName)
+  return base.join(".")
+}
+
+function describe(error: ErrorObject): string {
+  switch (error.keyword) {
+    case "additionalProperties":
+      return `unknown key "${String(error.params.additionalProperty)}"`
+    case "enum":
+      return `must be one of: ${(error.params.allowedValues as unknown[]).map((v) => JSON.stringify(v)).join(", ")}`
+    case "propertyNames":
+      return "is not an allowed key here"
+    case "pattern":
+      return FORMAT_HINTS.find(([definition]) => error.schemaPath.includes(definition))?.[1]
+        ?? `has an invalid format (expected ${error.params.pattern})`
+    default:
+      return error.message ?? error.keyword
+  }
+}
+
+/** Human hints for the formats defined in config.schema.json, by definition name. */
+const FORMAT_HINTS: Array<[string, string]> = [
+  ["/modelRef/", `expected "provider/model", "provider/model#variant" or "inherit"`],
+  ["/duration/", `expected a duration such as "90s", "10m" or "1h"`],
+  ["/adapterName/", "expected lowercase letters, digits and dashes"],
+]
+
+/** propertyNames reports both the name failure and the wrapper; keep the precise one. */
+function relevant(error: ErrorObject): boolean {
+  return !(error.keyword === "enum" && error.propertyName !== undefined)
+}
+
+function dedupe(issues: ConfigIssue[]): ConfigIssue[] {
+  const seen = new Set<string>()
+  return issues.filter((issue) => {
+    const key = `${issue.source}|${issue.path}|${issue.message}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}

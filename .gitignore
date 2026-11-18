@@ -1,0 +1,4 @@
+node_modules/
+.dev-rover/config.local.jsonc
+/.idea/
+docs/local/

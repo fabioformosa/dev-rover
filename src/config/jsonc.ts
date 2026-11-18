@@ -1,0 +1,63 @@
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import path from "node:path"
+import { parse, printParseErrorCode, type ParseError } from "jsonc-parser"
+import type { ConfigIssue } from "./errors.ts"
+
+export interface ReadContext {
+  env: Record<string, string | undefined>
+  issues: ConfigIssue[]
+  warnings: string[]
+}
+
+/** Reads a JSONC config file. Returns undefined when the file does not exist. */
+export function readLayer(file: string, label: string, context: ReadContext): Record<string, unknown> | undefined {
+  if (!existsSync(file)) return undefined
+  const errors: ParseError[] = []
+  const value: unknown = parse(readFileSync(file, "utf8"), errors, { allowTrailingComma: true, disallowComments: false })
+  if (errors.length > 0) {
+    for (const error of errors) {
+      context.issues.push({ source: label, message: `invalid JSONC (${printParseErrorCode(error.error)} at offset ${error.offset})` })
+    }
+    return undefined
+  }
+  if (!isPlainObject(value)) {
+    context.issues.push({ source: label, message: "the file must contain a JSON object" })
+    return undefined
+  }
+  return substitute(value, path.dirname(file), label, context) as Record<string, unknown>
+}
+
+const VARIABLE = /\{(env|file):([^}]+)\}/g
+
+function substitute(value: unknown, baseDir: string, label: string, context: ReadContext): unknown {
+  if (typeof value === "string") {
+    return value.replace(VARIABLE, (_, kind: string, name: string) => {
+      if (kind === "env") {
+        const resolved = context.env[name]
+        if (resolved === undefined) context.warnings.push(`${label}: environment variable ${name} is not set`)
+        return resolved ?? ""
+      }
+      const file = resolvePath(name, baseDir)
+      if (!existsSync(file)) {
+        context.warnings.push(`${label}: file ${name} does not exist`)
+        return ""
+      }
+      return readFileSync(file, "utf8").trimEnd()
+    })
+  }
+  if (Array.isArray(value)) return value.map((item) => substitute(item, baseDir, label, context))
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, substitute(item, baseDir, label, context)]))
+  }
+  return value
+}
+
+function resolvePath(name: string, baseDir: string): string {
+  if (name.startsWith("~/")) return path.join(homedir(), name.slice(2))
+  return path.resolve(baseDir, name)
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}

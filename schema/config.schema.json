@@ -1,0 +1,194 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dev-rover.dev/config.schema.json",
+  "title": "dev-rover configuration",
+  "description": "User (~/.config/dev-rover/config.jsonc), project (.dev-rover/config.jsonc) and local (.dev-rover/config.local.jsonc) layers share this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "tracker": { "$ref": "#/definitions/tracker" },
+    "forge": { "$ref": "#/definitions/port" },
+    "ci": { "$ref": "#/definitions/port" },
+    "repos": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": { "path": { "type": "string", "minLength": 1 } }
+          }
+        },
+        "resolve": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from"],
+            "properties": {
+              "from": { "enum": ["field", "label", "infer"] },
+              "field": { "type": "string" },
+              "prefix": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "vcs": { "$ref": "#/definitions/vcs" },
+    "checks": { "$ref": "#/definitions/checks" },
+    "policy": { "$ref": "#/definitions/policy" },
+    "limits": {
+      "description": "Project-only. Allowed values for policy keys, by dotted path (e.g. \"policy.human_review_point\").",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z_]+(\\.[a-z_]+)*$" },
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "array", "minItems": 1 },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": { "min": { "type": "number" }, "max": { "type": "number" } }
+          }
+        ]
+      }
+    },
+    "drive_modes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manual": { "$ref": "#/definitions/driveMode" },
+        "eco": { "$ref": "#/definitions/driveMode" },
+        "cruise": { "$ref": "#/definitions/driveMode" },
+        "expedition": { "$ref": "#/definitions/driveMode" }
+      }
+    },
+    "escalation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "after_failed_turns": { "type": "integer", "minimum": 1 },
+        "ceiling": { "$ref": "#/definitions/drive" }
+      }
+    },
+    "adapters": {
+      "description": "Extra adapter or preset locations: relative directories or npm packages.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "definitions": {
+    "adapterName": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "adapter": { "$ref": "#/definitions/adapterName" },
+        "options": { "type": "object" }
+      }
+    },
+    "logicalState": { "enum": ["ready", "in_progress", "in_review", "done", "blocked"] },
+    "tracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "adapter": { "$ref": "#/definitions/adapterName" },
+        "options": { "type": "object" },
+        "states": {
+          "description": "Logical dev-rover state -> state in the tracker. null means: do not transition, comment only.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ready": { "type": ["string", "null"] },
+            "in_progress": { "type": ["string", "null"] },
+            "in_review": { "type": ["string", "null"] },
+            "done": { "type": ["string", "null"] },
+            "blocked": { "type": ["string", "null"] }
+          }
+        },
+        "entry_states": { "type": "array", "items": { "$ref": "#/definitions/logicalState" }, "minItems": 1, "uniqueItems": true },
+        "require_acceptance_criteria": { "type": "boolean" },
+        "comments": { "enum": ["full", "summary", "none"] },
+        "language": { "type": "string", "minLength": 2 }
+      }
+    },
+    "vcs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "main_branch": { "type": "string", "minLength": 1 },
+        "branch": { "type": "string", "minLength": 1 },
+        "commit_message": { "type": "string", "minLength": 1 },
+        "merge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["local-push", "pull-request"] },
+            "strategy": { "enum": ["ff-or-merge", "squash", "rebase"] }
+          }
+        },
+        "cleanup": {
+          "type": "array",
+          "items": { "enum": ["worktree", "local-branch", "remote-branch"] },
+          "uniqueItems": true
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "run"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "run": { "type": "string", "minLength": 1 },
+          "targeted": { "type": "string", "minLength": 1 },
+          "when": { "enum": ["always", "before-merge"] },
+          "blocking": { "type": "boolean" }
+        }
+      }
+    },
+    "duration": { "type": "string", "pattern": "^[0-9]+(s|m|h)$" },
+    "drive": { "enum": ["manual", "eco", "cruise", "expedition"] },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "drive": { "$ref": "#/definitions/drive" },
+        "human_review_point": { "enum": ["never", "before-merge", "before-push"] },
+        "review_gate": { "enum": ["must-fix", "all", "none"] },
+        "reviewers": { "type": "array", "items": { "enum": ["code", "security", "test"] }, "uniqueItems": true },
+        "max_dev_turns": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "ci": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "run_on": { "type": "array", "items": { "enum": ["branch", "main"] }, "uniqueItems": true },
+            "on_red_main": { "enum": ["fix-forward", "revert", "stop"] },
+            "max_fix_turns": { "type": "integer", "minimum": 0, "maximum": 10 },
+            "queue_timeout": { "$ref": "#/definitions/duration" },
+            "run_timeout": { "$ref": "#/definitions/duration" }
+          }
+        }
+      }
+    },
+    "modelRef": {
+      "description": "\"inherit\" (the main session's model) or provider/model with an optional #variant (effort).",
+      "type": "string",
+      "pattern": "^(inherit|[^/\\s#]+/[^#\\s]+(#[^#\\s]+)?)$"
+    },
+    "driveMode": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["*", "dev", "check-fixer", "reviewer", "reviewer.code", "reviewer.security", "reviewer.test", "coordinator", "ci-fixer"]
+      },
+      "additionalProperties": { "$ref": "#/definitions/modelRef" }
+    }
+  }
+}
