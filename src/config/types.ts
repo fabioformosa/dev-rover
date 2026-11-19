@@ -4,10 +4,20 @@ export type ReviewerKind = "code" | "security" | "test"
 export type Role = "dev" | "check-fixer" | `reviewer.${ReviewerKind}` | "coordinator" | "ci-fixer"
 export type HumanReviewPoint = "never" | "before-merge" | "before-push"
 export type ReviewGate = "must-fix" | "all" | "none"
+/** On a route of several legs: a human gate at every leg, or only at the first one. */
+export type LegsPolicy = "halt" | "nonstop"
 
 export interface PortConfig {
   adapter: string
   options: Record<string, unknown>
+}
+
+export interface ReleaseConfig extends PortConfig {
+  /**
+   * Handed to the release adapter as they are: their names and meaning belong to the release logic
+   * of each technology (snapshot or release, version bump…), not to dev-rover.
+   */
+  params: Record<string, unknown>
 }
 
 export interface TrackerConfig extends PortConfig {
@@ -34,6 +44,7 @@ export interface CheckConfig {
 export interface PolicyConfig {
   drive: Drive
   human_review_point: HumanReviewPoint
+  legs: LegsPolicy
   review_gate: ReviewGate
   reviewers: ReviewerKind[]
   max_dev_turns: number
@@ -77,6 +88,7 @@ export interface DevRoverConfig {
   tracker: TrackerConfig
   forge: PortConfig
   ci: PortConfig
+  release: ReleaseConfig
   repos?: {
     catalog?: Record<string, { path: string }>
     resolve?: Array<{ from: "field" | "label" | "infer"; field?: string; prefix?: string }>
@@ -87,6 +99,8 @@ export interface DevRoverConfig {
     commit_message: string
     merge: { mode: "local-push" | "pull-request"; strategy: "ff-or-merge" | "squash" | "rebase" }
     cleanup: Array<"worktree" | "local-branch" | "remote-branch">
+    /** Directory of the task worktrees, relative to the project. */
+    worktrees: string
   }
   checks: CheckConfig[]
   explore: ExploreConfig

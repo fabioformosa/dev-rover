@@ -12,11 +12,13 @@ export function defaults(): Record<string, unknown> {
     },
     forge: { adapter: "none", options: {} },
     ci: { adapter: "none", options: {} },
+    release: { adapter: "none", options: {}, params: {} },
     vcs: {
       branch: "dev-rover/{id}-{slug}",
       commit_message: "{type}({id}): {summary}",
       merge: { mode: "local-push", strategy: "ff-or-merge" },
       cleanup: ["worktree", "local-branch", "remote-branch"],
+      worktrees: "../worktrees",
     },
     checks: [],
     explore: {
@@ -31,6 +33,7 @@ export function defaults(): Record<string, unknown> {
     policy: {
       drive: "manual",
       human_review_point: "before-merge",
+      legs: "halt",
       review_gate: "must-fix",
       reviewers: ["code", "security", "test"],
       max_dev_turns: 3,

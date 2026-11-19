@@ -47,6 +47,7 @@ const FORMAT_HINTS: Array<[string, string]> = [
   ["/modelRef/", `expected "provider/model", "provider/model#variant" or "inherit"`],
   ["/duration/", `expected a duration such as "90s", "10m" or "1h"`],
   ["/adapterName/", "expected lowercase letters, digits and dashes"],
+  ["/paramName/", "expected lowercase letters, digits, dashes and underscores"],
 ]
 
 /** propertyNames reports both the name failure and the wrapper; keep the precise one. */

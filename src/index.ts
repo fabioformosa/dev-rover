@@ -1,0 +1,106 @@
+import { Plugin } from "@opencode/plugin"
+import { DevRover } from "./plugin/runtime.ts"
+import { isWorkerSession } from "./plugin/worker.ts"
+
+const SECTIONS = {
+  type: "object",
+  description: "Section title -> markdown content, in the sections of the template.",
+  additionalProperties: { type: "string" },
+} as const
+
+const PLAN_INPUT = {
+  type: "object",
+  properties: {
+    title: { type: "string", description: "Title of the work item." },
+    sections: SECTIONS,
+    amendment: { type: "string", description: "Only after a stopped run: the gap the plan closes and the decisions taken." },
+  },
+  required: ["title", "sections"],
+  additionalProperties: false,
+} as const
+
+const WORK_ITEM = {
+  type: "object",
+  properties: {
+    key: { type: "string", description: "Short name, unique in the draft; \"source\" reuses the explored work item." },
+    type: { type: "string" },
+    title: { type: "string" },
+    sections: SECTIONS,
+    blocks: { type: "array", items: { type: "string" }, description: "Keys (or ids) of the work items that can start only after this one is done." },
+  },
+  required: ["key", "title", "sections"],
+  additionalProperties: false,
+} as const
+
+const EXPLORE_INPUT = {
+  type: "object",
+  properties: {
+    outcome: { type: "string", enum: ["discard", "single", "split"] },
+    note: { type: "string" },
+    container: {
+      type: "object",
+      properties: { type: { type: "string" }, title: { type: "string" }, sections: SECTIONS },
+      required: ["title", "sections"],
+      additionalProperties: false,
+    },
+    items: { type: "array", items: WORK_ITEM },
+  },
+  required: ["outcome", "items"],
+  additionalProperties: false,
+} as const
+
+/**
+ * dev-rover: from an idea to a green main branch, in three phases, each in a session of its own.
+ * One command, `/dev-rover`, and the two tools explore and plan deliver their result with.
+ */
+export default Plugin.define({
+  id: "dev-rover",
+  async setup(ctx) {
+    const rover = new DevRover(ctx)
+
+    await ctx.command.transform((editor) => {
+      editor.add({
+        name: "dev-rover",
+        description: "explore · plan · run · resume · status · stop · init · doctor · config · help",
+        execute: ({ sessionID, prompt, delivery }) => rover.command(sessionID, prompt.text, delivery),
+      })
+    })
+
+    await ctx.tool.transform((editor) => {
+      editor.add({
+        name: "dev_rover_plan",
+        description: "Submit the refined work item of the dev-rover plan in progress in this session. The engine validates it against the template, asks the human to approve the exact text, then writes it. Use only during /dev-rover plan.",
+        input: PLAN_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.planTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
+        name: "dev_rover_explore",
+        description: "Submit the outcome of the dev-rover exploration in progress in this session: discard, one work item, or a container with its work items. The engine validates it, asks the human to approve, then writes it. Use only during /dev-rover explore.",
+        input: EXPLORE_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+    })
+
+    // OpenCode allows every action unless a rule says otherwise. A dev-rover gate is requested by the
+    // policy of the run, so it always asks; a team can still deny one with an explicit rule.
+    // Nobody watches a worker session: a request that would wait for an answer is denied at once,
+    // with the reason, instead of blocking the run forever.
+    const workers = new Map<string, boolean>()
+    await ctx.permission.hook("evaluate", async (event) => {
+      if (event.action.startsWith("dev-rover.")) {
+        if (event.effect === "allow") event.effect = "ask"
+        return
+      }
+      if (event.effect !== "ask") return
+      if (!workers.has(event.sessionID)) workers.set(event.sessionID, await isWorkerSession(ctx, event.sessionID))
+      if (workers.get(event.sessionID)) {
+        event.effect = "deny"
+        event.message = `dev-rover worker sessions run unattended: nobody can approve "${event.action}" here. If the work needs it, allow it in the OpenCode permissions; otherwise report BLOCKED with what is missing.`
+      }
+    })
+
+    return () => rover.dispose()
+  },
+})

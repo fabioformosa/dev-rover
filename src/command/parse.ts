@@ -21,7 +21,7 @@ export class CommandError extends Error {
 
 export const SUBCOMMANDS = ["explore", "plan", "run", "resume", "status", "stop", "init", "doctor", "config", "help"] as const
 
-const USAGE = `Usage:
+export const USAGE = `Usage:
   /dev-rover explore new [<idea>]    shape an idea into work items (or drop it)
   /dev-rover explore <TASK-ID>       shape a work item too large for one run
   /dev-rover plan <TASK-ID>          refine one work item until a run can develop it
@@ -42,12 +42,20 @@ type FlagKind = "string" | "integer" | "list"
 const RUN_FLAGS: Record<string, { path: string; kind: FlagKind }> = {
   "--drive": { path: "policy.drive", kind: "string" },
   "--human-review-point": { path: "policy.human_review_point", kind: "string" },
+  "--legs": { path: "policy.legs", kind: "string" },
   "--review-gate": { path: "policy.review_gate", kind: "string" },
   "--reviewers": { path: "policy.reviewers", kind: "list" },
   "--max-dev-turns": { path: "policy.max_dev_turns", kind: "integer" },
   "--max-fix-turns": { path: "policy.ci.max_fix_turns", kind: "integer" },
   "--on-red-main": { path: "policy.ci.on_red_main", kind: "string" },
 }
+
+/**
+ * `--release.<name>=<value>`: a parameter for the release logic. dev-rover does not know the names:
+ * the value is handed over as a string, untouched.
+ */
+const RELEASE_FLAG = "--release."
+const PARAM_NAME = /^[a-z0-9][a-z0-9_-]*$/
 
 export function parseCommand(text: string): Command {
   const words = tokenize(text)
@@ -133,16 +141,22 @@ function parseRun(words: string[]): Command {
       yes = true
       continue
     }
-    const flag = RUN_FLAGS[name]
-    if (!flag) throw new CommandError(`unknown flag ${name}; known flags: ${[...Object.keys(RUN_FLAGS), "--yes"].join(", ")}`)
-    let raw = inline
-    if (raw === undefined) {
+    const value = (): string => {
+      if (inline !== undefined) return inline
       const next = words[i + 1]
       if (next === undefined || next.startsWith("--")) throw new CommandError(`${name} needs a value`)
-      raw = next
       i++
+      return next
     }
-    overrides.push({ path: flag.path, value: convert(name, flag.kind, raw), source: `flag ${name}` })
+    if (name.startsWith(RELEASE_FLAG)) {
+      const param = name.slice(RELEASE_FLAG.length)
+      if (!PARAM_NAME.test(param)) throw new CommandError(`${name}: a release parameter name uses lowercase letters, digits, dashes and underscores`)
+      overrides.push({ path: `release.params.${param}`, value: value(), source: `flag ${name}` })
+      continue
+    }
+    const flag = RUN_FLAGS[name]
+    if (!flag) throw new CommandError(`unknown flag ${name}; known flags: ${[...Object.keys(RUN_FLAGS), `${RELEASE_FLAG}<name>`, "--yes"].join(", ")}`)
+    overrides.push({ path: flag.path, value: convert(name, flag.kind, value()), source: `flag ${name}` })
   }
   if (task === undefined) throw new CommandError("run needs a task id")
   return { kind: "run", task, overrides, yes }

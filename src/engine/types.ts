@@ -1,5 +1,8 @@
 import type { CheckConfig, LogicalState, PolicyConfig } from "../config/index.ts"
 import type { ModelRef } from "../config/index.ts"
+import type { Leg } from "../template/index.ts"
+
+export type { Leg }
 
 export interface Task {
   id: string
@@ -27,6 +30,7 @@ export type Marker =
   | "Merge ready"
   | "Merged"
   | "Post-merge fix"
+  | "Leg done"
   | "Stopped"
   | "Closed"
 
@@ -55,7 +59,12 @@ export interface TrackerPort {
   markers(id: string): Promise<MarkerComment[]>
 }
 
+/** The repository of a work item without a route: the one the run resolves (topology A, or `repos.resolve`). */
+export const DEFAULT_REPO = "."
+
 export interface Workspace {
+  /** Catalog key of the repository, or DEFAULT_REPO. */
+  repo: string
   path: string
   branch: string
   /** Commit of the main branch the work started from. */
@@ -69,7 +78,7 @@ export type MergeResult =
 export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected"; detail: string }
 
 export interface GitPort {
-  createWorkspace(input: { taskId: string; branch: string; mainBranch: string }): Promise<Workspace>
+  createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace>
   /** Reuses the local worktree of the branch, or recreates it from the branch on the remote (resume on another machine). */
   restoreWorkspace(workspace: Workspace, mainBranch: string): Promise<Workspace>
   /** Pushes the task branch (never main) so that another machine can restore it. */
@@ -92,6 +101,8 @@ export interface CheckResult {
   /** Last lines of the output; the full log stays in `logPath`. */
   tail?: string
   logPath?: string
+  /** Set by the engine when the work item spans several repositories. */
+  repo?: string
 }
 
 export interface ChecksPort {
@@ -105,8 +116,53 @@ export interface CiResult {
 }
 
 export interface CiPort {
-  /** Finds the run for exactly this commit and waits for it. No model is involved while waiting. */
-  waitFor(input: { sha: string; branch: string }): Promise<CiResult>
+  /** Finds the run for exactly this commit of the repository and waits for it. No model is involved while waiting. */
+  waitFor(input: { repo: string; sha: string; branch: string }): Promise<CiResult>
+}
+
+/** What a release adapter receives. dev-rover knows nothing of the technology behind it. */
+export interface ReleaseInput {
+  taskId: string
+  repo: string
+  /** 1-based position of the leg in the route. */
+  leg: number
+  workspace: Workspace
+  mainBranch: string
+  /** Handed over as they are, frozen when the run started: their names and meaning belong to the release logic. */
+  params: Record<string, unknown>
+}
+
+export interface Artifact {
+  name: string
+  version: string
+  /** Anything else the next legs need to consume it: coordinate, registry, tag… */
+  [key: string]: unknown
+}
+
+export interface Publication {
+  status: "published" | "failed"
+  summary: string
+  /** What the next legs build against: the dev worker of a later leg receives them. */
+  artifacts: Artifact[]
+  url?: string
+  /** Relayed in the closing comment, e.g. dependencies left on a snapshot to be released later. */
+  notes?: string
+}
+
+/**
+ * Publishes the repositories of a leg marked [release], so the legs after it can build against
+ * them. Every technology releases its own way: the logic is outside dev-rover, which only calls it.
+ */
+export interface ReleasePort {
+  /** Before anything starts: why this repository cannot be released with these params, if it cannot. */
+  check?(input: Omit<ReleaseInput, "workspace">): Promise<string | undefined>
+  /** Read-only, at the leg's gate: what the release will be (version, changelog…). Empty when there is nothing to show. */
+  preview?(input: ReleaseInput): Promise<string>
+  /**
+   * Publishes `sha`, already pushed to main and green. Must be idempotent for the same repository
+   * and sha: a publication that already exists is returned, never repeated.
+   */
+  publish(input: ReleaseInput & { sha: string }): Promise<Publication>
 }
 
 export type WorkerRole = "dev" | "check-fixer" | "reviewer.code" | "reviewer.security" | "reviewer.test" | "coordinator" | "ci-fixer"
@@ -130,13 +186,18 @@ export interface Brief {
   failingChecks?: CheckResult[]
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
-  baseSha: string
+  /** The repositories this turn works in, each with the commit its diff starts from. */
+  repos: Array<{ repo: string; path: string; branch: string; baseSha: string }>
+  /** On a route of several legs: the leg of this turn. The other legs are not its work. */
+  leg?: { number: number; of: number; summary: string; release: boolean }
+  /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
+  upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
 }
 
 export interface WorkerInput {
   role: WorkerRole
   model: ModelRef | "inherit"
-  workspace: Workspace
+  workspaces: Workspace[]
   brief: Brief
 }
 
@@ -146,7 +207,7 @@ export interface WorkerPort {
 }
 
 
-export type GateAction = "explore" | "plan" | "merge" | "push"
+export type GateAction = "explore" | "plan" | "run" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */
@@ -186,7 +247,7 @@ export interface StorePort {
   saveSession(record: SessionRecord): Promise<void>
 }
 
-export type Step = "setup" | "dev" | "checks" | "review" | "merge" | "push" | "ci" | "close"
+export type Step = "setup" | "dev" | "checks" | "review" | "merge" | "push" | "ci" | "release" | "arrive" | "close"
 export type Phase = "pre-merge" | "post-merge"
 
 export interface WorkReport {
@@ -200,58 +261,65 @@ export interface ReviewReport extends WorkReport {
   findings: Finding[]
 }
 
+/** Progress of one repository within its leg. */
+export interface RepoProgress {
+  workspace?: Workspace
+  mergedSha?: string
+  pushedSha?: string
+  /** The CI went green on `pushedSha` (or there is no CI). */
+  green?: boolean
+  publication?: Publication
+}
+
+export interface LegProgress {
+  status: "pending" | "active" | "done"
+  repos: Record<string, RepoProgress>
+}
+
 export interface RunState {
   taskId: string
   task: Task
   status: "active" | "done" | "stopped"
   step: Step
   phase: Phase
-  /** Development turns used before the merge (1 = first implementation). */
+  /** Development turns used before the merge of the current leg (1 = first implementation). */
   devTurn: number
-  /** Fix turns used after a red CI on main. */
+  /** Fix turns used after a red CI on main, in the current leg. */
   fixTurns: number
   mergeAttempts: number
   /** Checkpoints written to the tracker. A local copy is current only while it matches the tracker's latest. */
   seq: number
-  workspace?: Workspace
+  /** The legs of the work item, frozen at the start; one leg on DEFAULT_REPO when it has no route. */
+  route: Leg[]
+  /** Index of the current leg in `route`. */
+  leg: number
+  legs: LegProgress[]
+  /** Release parameters per repository, frozen at the start like the policy. */
+  releaseParams: Record<string, Record<string, unknown>>
   changeRequest: Finding[]
   integrity: Finding[]
-  mergedSha?: string
-  pushedSha?: string
   stopReason?: string
   /** True when the run stopped with main red: the one stop that leaves something broken. */
   mainRed?: boolean
 }
 
-/** The part of the run state each run marker carries on the tracker. */
-export interface Checkpoint {
-  v: 1
-  seq: number
-  status: RunState["status"]
-  step: Step
-  phase: Phase
-  devTurn: number
-  fixTurns: number
-  mergeAttempts: number
-  workspace?: Workspace
-  changeRequest: Finding[]
-  integrity: Finding[]
-  mergedSha?: string
-  pushedSha?: string
-  /** The policy frozen when the run started. */
-  policy: PolicyConfig
-}
+/** The part of the run state each run marker carries on the tracker, with the policy frozen at the start. */
+export type Checkpoint = { v: 1; policy: PolicyConfig } & Omit<RunState, "task" | "taskId" | "stopReason" | "mainRed">
 
 export type RunEvent =
-  | { type: "step"; step: Step; turn: number; phase: Phase }
+  | { type: "step"; step: Step; turn: number; phase: Phase; leg: number }
   | { type: "transition"; to: LogicalState; state: string }
   | { type: "comment"; marker: Marker; url?: string }
   | { type: "worker"; role: WorkerRole; model: ModelRef | "inherit"; status: string }
-  | { type: "checks"; results: CheckResult[] }
+  | { type: "checks"; repo: string; results: CheckResult[] }
   | { type: "gate"; action: GateAction; approved: boolean }
-  | { type: "merge"; result: MergeResult }
-  | { type: "push"; sha: string; ok: boolean }
-  | { type: "ci"; result: CiResult }
+  | { type: "merge"; repo: string; result: MergeResult }
+  | { type: "push"; repo: string; sha: string; ok: boolean }
+  | { type: "ci"; repo: string; result: CiResult }
+  | { type: "release"; repo: string; publication: Publication }
+  | { type: "leg"; leg: number; status: "started" | "done" }
+  /** The route summary, for the main session: at every leg, gate, stop, resume and at the end. */
+  | { type: "board"; text: string }
   | { type: "resumed"; from: "local" | "tracker"; step: Step }
   | { type: "warning"; message: string }
   | { type: "stopped"; reason: string; mainRed: boolean }

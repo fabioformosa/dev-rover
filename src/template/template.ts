@@ -5,13 +5,17 @@
  * text under it is guidance for the planner and is never copied into the work item. Text before the
  * first heading is guidance for the whole work item. A section is required unless the first line
  * under its heading is a directive such as `<!-- dev-rover: optional -->`; the directive
- * `acceptance-criteria` marks the section that holds the acceptance criteria as a list.
+ * `acceptance-criteria` marks the section that holds the acceptance criteria as a list, and `route`
+ * the section that holds the legs of a work item spanning several repositories.
  */
+
+import { parseRoute, type Leg } from "./route.ts"
 
 export interface TemplateSection {
   title: string
   required: boolean
   acceptanceCriteria: boolean
+  route: boolean
   guidance: string
 }
 
@@ -35,7 +39,7 @@ export interface SectionContent {
 }
 
 const DIRECTIVE = /^<!--\s*dev-rover:\s*(.*?)\s*-->$/
-const FLAGS = new Set(["optional", "acceptance-criteria"])
+const FLAGS = new Set(["optional", "acceptance-criteria", "route"])
 const HEADING = /^##\s+(.+?)\s*#*\s*$/
 const FENCE = /^\s{0,3}(```|~~~)/
 const LIST_ITEM = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)\s*$/
@@ -60,11 +64,15 @@ export function parseTemplate(text: string, name: string): Template {
       title,
       required: !flags.includes("optional"),
       acceptanceCriteria: flags.includes("acceptance-criteria"),
+      route: flags.includes("route"),
       guidance: (directive ? lines.slice(1) : lines).join("\n").trim(),
     }
   })
   if (parsed.filter((section) => section.acceptanceCriteria).length > 1) {
     throw new TemplateError(name, "only one section can hold the acceptance criteria")
+  }
+  if (parsed.filter((section) => section.route).length > 1) {
+    throw new TemplateError(name, "only one section can hold the route")
   }
   return { name, guidance: preamble, sections: parsed }
 }
@@ -114,6 +122,7 @@ export function conform(template: Template, input: SectionContent[]): { problems
     if (section.acceptanceCriteria && listItems(content).length === 0) {
       problems.push(`section "${section.title}" must list the acceptance criteria, one per item`)
     }
+    if (section.route) problems.push(...parseRoute(content).problems.map((problem) => `section "${section.title}": ${problem}`))
     sections.push({ section, content })
   }
   return { problems, sections }
@@ -130,6 +139,17 @@ export function acceptanceCriteria(template: Template, description: string): str
   if (!section) return []
   const found = splitSections(description).sections.find((s) => normalize(s.title) === normalize(section.title))
   return found ? listItems(found.content) : []
+}
+
+/**
+ * The route of a description written with the template, or undefined when the work item has none:
+ * it is then developed in one leg, on the repository the run resolves.
+ */
+export function routeOf(template: Template, description: string): { legs: Leg[]; problems: string[] } | undefined {
+  const section = template.sections.find((s) => s.route)
+  if (!section) return undefined
+  const found = splitSections(description).sections.find((s) => normalize(s.title) === normalize(section.title))
+  return found?.content ? parseRoute(found.content) : undefined
 }
 
 function listItems(content: string): string[] {

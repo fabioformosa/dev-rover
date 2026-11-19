@@ -1,0 +1,97 @@
+import { spawn, type ChildProcess } from "node:child_process"
+
+export interface ExecResult {
+  code: number
+  stdout: string
+  stderr: string
+  /** The command was killed: it ran past its timeout, or the run was stopped. */
+  killed?: "timeout" | "aborted"
+}
+
+export interface ExecOptions {
+  cwd: string
+  input?: string
+  env?: Record<string, string>
+  /** Milliseconds; the process and its children are killed after it. */
+  timeout?: number
+  signal?: AbortSignal
+}
+
+/** How long to wait for the output to close once the process has exited. */
+const GRACE = 2_000
+
+/** Runs a program without a shell. Never throws on a non-zero exit: the caller decides. */
+export function exec(file: string, args: string[], options: ExecOptions): Promise<ExecResult> {
+  return collect(spawn(file, args, spawnOptions(options, false)), options)
+}
+
+/** Runs a command line through the platform shell, as written in the configuration. */
+export function shell(command: string, options: ExecOptions): Promise<ExecResult> {
+  return collect(spawn(command, [], spawnOptions(options, true)), options)
+}
+
+function spawnOptions(options: ExecOptions, useShell: boolean) {
+  return {
+    cwd: options.cwd,
+    shell: useShell,
+    windowsHide: true,
+    // Its own process group on POSIX, so that a timeout kills the children of the shell too.
+    detached: process.platform !== "win32",
+    env: { ...process.env, ...options.env },
+  }
+}
+
+function collect(child: ChildProcess, options: ExecOptions): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    let stdout = ""
+    let stderr = ""
+    let killed: ExecResult["killed"]
+    let settled = false
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      options.signal?.removeEventListener("abort", abort)
+      resolve({ code: killed === "timeout" ? 124 : killed === "aborted" ? 130 : code ?? (signal ? 128 : 1), stdout, stderr, ...(killed ? { killed } : {}) })
+    }
+    const kill = (why: NonNullable<ExecResult["killed"]>) => {
+      if (settled || killed) return
+      killed = why
+      killTree(child)
+    }
+    const abort = () => kill("aborted")
+    const timer = options.timeout ? setTimeout(() => kill("timeout"), options.timeout) : undefined
+    if (options.signal?.aborted) queueMicrotask(abort)
+    else options.signal?.addEventListener("abort", abort, { once: true })
+
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+    child.on("error", (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(error)
+    })
+    // A grandchild can keep the output open after the command exits: do not wait for it forever.
+    child.on("exit", (code, signal) => setTimeout(() => finish(code, signal), GRACE).unref())
+    child.on("close", finish)
+    // A command that exits without reading its input must not crash the server with EPIPE.
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(options.input)
+  })
+}
+
+function killTree(child: ChildProcess) {
+  if (child.pid === undefined) return
+  try {
+    if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => {})
+    else process.kill(-child.pid, "SIGKILL")
+  } catch {
+    child.kill("SIGKILL")
+  }
+}
+
+/** The last lines of a text, for a report that points to the full log. */
+export function tail(text: string, lines = 40): string {
+  return text.replace(/\s+$/, "").split(/\r?\n/).slice(-lines).join("\n")
+}

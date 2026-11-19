@@ -495,3 +495,57 @@ describe("loadConfig — repository layer", () => {
     assert.deepEqual(config.checks, [{ id: "test", run: "npm test" }])
   })
 })
+
+describe("loadConfig — legs and releases", () => {
+  it("halts at every leg and releases nothing by default", () => {
+    const ws = workspace()
+    ws.project(minimalProject)
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.policy.legs, "halt")
+    assert.deepEqual(config.release, { adapter: "none", options: {}, params: {} })
+  })
+
+  it("lets a repository bring its own release logic, and a flag override its parameters", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "billing-model")
+    ws.project({ ...minimalProject, release: { adapter: "command", options: { run: "./release.sh" }, params: { kind: "snapshot" } } })
+    ws.repo(repoDir, { release: { adapter: "gradle-release", options: { task: "publish" }, params: { bump: "minor" } } })
+
+    const { config, sources } = loadConfig({
+      projectDir: ws.projectDir, repoDir, userConfigPath: ws.userConfigPath,
+      overrides: [{ path: "release.params.kind", value: "release", source: "flag --release.kind" }],
+    })
+
+    assert.equal(config.release.adapter, "gradle-release")
+    assert.deepEqual(config.release.options, { task: "publish" })
+    assert.deepEqual(config.release.params, { kind: "release", bump: "minor" })
+    assert.equal(sources["release.params.kind"], "flag --release.kind")
+  })
+
+  it("lets the team restrict a release parameter it does not otherwise know", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, limits: { "release.params.kind": ["snapshot"] } })
+
+    expectConfigError(
+      () => loadConfig({
+        projectDir: ws.projectDir, userConfigPath: ws.userConfigPath,
+        overrides: [{ path: "release.params.kind", value: "release", source: "flag --release.kind" }],
+      }),
+      "flag --release.kind",
+      "allowed values are snapshot",
+    )
+  })
+
+  it("rejects an unknown legs policy and a badly named release parameter", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, policy: { legs: "pause" }, release: { params: { "Kind!": "x" } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "policy.legs",
+      "release.params.Kind!",
+    )
+  })
+})

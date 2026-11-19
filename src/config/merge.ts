@@ -2,7 +2,7 @@ import { isPlainObject } from "./jsonc.ts"
 import type { Sources } from "./types.ts"
 
 /** Ports whose adapter-specific settings are dropped when a higher layer switches adapter. */
-const PORTS = new Set(["tracker", "forge", "ci"])
+const PORTS = new Set(["tracker", "forge", "ci", "release"])
 const ADAPTER_SPECIFIC = ["options", "states"]
 
 /**

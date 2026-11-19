@@ -96,11 +96,12 @@ function checkMergeModeTightening(merged: Record<string, unknown>, repo: Record<
 
 /** Adapter-specific containers always exist, even after a higher layer switched adapter. */
 function normalize(merged: Record<string, unknown>) {
-  for (const port of ["tracker", "forge", "ci"]) {
+  for (const port of ["tracker", "forge", "ci", "release"]) {
     const value = merged[port] as Record<string, unknown> | undefined
     if (!value) continue
     value.options ??= {}
     if (port === "tracker") value.states ??= {}
+    if (port === "release") value.params ??= {}
   }
 }
 

@@ -1,0 +1,260 @@
+import { existsSync, mkdirSync, realpathSync } from "node:fs"
+import path from "node:path"
+import type { GitPort, MergeResult, PushResult, Workspace } from "../engine/types.ts"
+import { exec, tail } from "./exec.ts"
+
+export interface GitCliOptions {
+  /** Directory of a repository, by catalog key ("." is the project's own repository). */
+  repoDir(repo: string): string
+  /** Where the worktrees of the tasks are created: <root>/<task>/<repository>. */
+  worktreeRoot: string
+  remote?: string
+  /** Per git command, in milliseconds. */
+  timeout?: number
+  /** The run's stop: kills a git command that hangs (network, credentials). */
+  signal?: AbortSignal
+}
+
+export class GitError extends Error {
+  constructor(command: string, detail: string) {
+    super(`git ${command} failed: ${detail}`)
+    this.name = "GitError"
+  }
+}
+
+/** Never prompt: a run is unattended, and a credential window would block it forever. */
+const UNATTENDED = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+
+/**
+ * The git port on the git command line. The task branch lives in a worktree of its own; the main
+ * branch is only ever changed by pushing a verified commit to the remote, never by force.
+ */
+export class GitCli implements GitPort {
+  private options: GitCliOptions
+  private remote: string
+
+  constructor(options: GitCliOptions) {
+    this.options = options
+    this.remote = options.remote ?? "origin"
+  }
+
+  async createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace> {
+    const repoDir = this.options.repoDir(input.repo)
+    await this.checkBranch(repoDir, input.branch)
+    await this.requireRemote(repoDir)
+    await this.git(repoDir, ["fetch", "--quiet", this.remote, input.mainBranch])
+    const base = this.remoteRef(input.mainBranch)
+    const dir = this.worktreePath(input.taskId, input.repo, repoDir)
+    if (!(await this.owns(dir, repoDir, input.branch))) {
+      await this.git(repoDir, ["worktree", "prune"])
+      mkdirSync(path.dirname(dir), { recursive: true })
+      const start = await this.startingPoint(repoDir, input.branch, base)
+      await this.git(repoDir, ["worktree", "add", "--quiet", ...start.flags, dir, start.from])
+    }
+    const baseSha = await this.git(dir, ["merge-base", "HEAD", base])
+    return { repo: input.repo, path: dir, branch: input.branch, baseSha }
+  }
+
+  async restoreWorkspace(workspace: Workspace, _mainBranch: string): Promise<Workspace> {
+    const repoDir = this.options.repoDir(workspace.repo)
+    if (await this.owns(workspace.path, repoDir, workspace.branch)) return workspace
+    // The task folder of the machine that wrote the checkpoint, whatever its path separator.
+    const task = workspace.path.split(/[\\/]/).filter(Boolean).at(-2) ?? "task"
+    const dir = this.worktreePath(task, workspace.repo, repoDir)
+    if (await this.owns(dir, repoDir, workspace.branch)) return { ...workspace, path: dir }
+    await this.checkBranch(repoDir, workspace.branch)
+    await this.git(repoDir, ["worktree", "prune"])
+    const remote = await this.fetchBranch(repoDir, workspace.branch)
+    const local = await this.hasLocalBranch(repoDir, workspace.branch)
+    mkdirSync(path.dirname(dir), { recursive: true })
+    if (local && (!remote || (await this.isAncestor(repoDir, this.remoteRef(workspace.branch), `refs/heads/${workspace.branch}`)))) {
+      // The local branch holds everything published, and perhaps more: keep it.
+      await this.git(repoDir, ["worktree", "add", "--quiet", dir, workspace.branch])
+    } else if (remote) {
+      await this.git(repoDir, ["worktree", "add", "--quiet", "-B", workspace.branch, dir, this.remoteRef(workspace.branch)])
+    } else {
+      throw new GitError("worktree", `branch ${workspace.branch} is neither on this machine nor on ${this.remote}: the run cannot be resumed here`)
+    }
+    return { ...workspace, path: dir }
+  }
+
+  async publish(workspace: Workspace): Promise<void> {
+    await this.commitPending(workspace)
+    await this.git(workspace.path, ["push", "--quiet", "-u", this.remote, `HEAD:refs/heads/${workspace.branch}`])
+  }
+
+  async diff(workspace: Workspace, fromSha: string): Promise<string> {
+    // Untracked files become visible to diff without staging their content.
+    await this.git(workspace.path, ["add", "--intent-to-add", "--all"])
+    // A fixed format, whatever the user's git configuration: the integrity guard parses it.
+    return this.git(workspace.path, ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", fromSha], false)
+  }
+
+  /**
+   * Fast-forward when the branch already contains main; otherwise a merge commit with main as first
+   * parent. The branch is moved to the result, so later fixes build on what is pushed. Idempotent:
+   * when main already contains the branch, main is returned as it is.
+   */
+  async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
+    await this.requireOwned(workspace)
+    await this.commitPending(workspace)
+    await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
+    await this.git(workspace.path, ["fetch", "--quiet", this.remote, mainBranch])
+    const main = await this.git(workspace.path, ["rev-parse", this.remoteRef(mainBranch)])
+    const head = await this.git(workspace.path, ["rev-parse", "HEAD"])
+    if (await this.isAncestor(workspace.path, head, main)) {
+      await this.git(workspace.path, ["reset", "--quiet", "--hard", main])
+      return { kind: "fast-forward", sha: main }
+    }
+    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head }
+
+    await this.git(workspace.path, ["checkout", "--quiet", "--detach", main])
+    const merged = await this.run(workspace.path, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${workspace.branch}`, workspace.branch])
+    if (merged.code !== 0) {
+      const files = (await this.git(workspace.path, ["diff", "--name-only", "--diff-filter=U"])).split("\n").filter(Boolean)
+      await this.run(workspace.path, ["merge", "--abort"])
+      await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
+      if (files.length === 0) throw new GitError("merge", tail(merged.stderr || merged.stdout, 10))
+      return { kind: "conflict", files }
+    }
+    await this.git(workspace.path, ["checkout", "--quiet", "-B", workspace.branch])
+    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]) }
+  }
+
+  async push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
+    await this.requireOwned(workspace)
+    const result = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${mainBranch}`])
+    if (result.code === 0) return { ok: true }
+    const detail = tail(`${result.stderr}\n${result.stdout}`, 10)
+    if (/non-fast-forward|fetch first|stale info|\[rejected\].*behind/i.test(detail)) return { ok: false, reason: "main-moved", detail }
+    return { ok: false, reason: "rejected", detail }
+  }
+
+  async cleanup(workspace: Workspace, what: string[]): Promise<void> {
+    const repoDir = this.options.repoDir(workspace.repo)
+    const problems: string[] = []
+    if (what.includes("worktree") && (await this.owns(workspace.path, repoDir))) {
+      const removed = await this.run(repoDir, ["worktree", "remove", "--force", workspace.path])
+      if (removed.code !== 0) problems.push(`worktree: ${tail(removed.stderr, 3)}`)
+    }
+    if (what.includes("local-branch") && (await this.hasLocalBranch(repoDir, workspace.branch))) {
+      const deleted = await this.run(repoDir, ["branch", "--quiet", "-D", "--", workspace.branch])
+      if (deleted.code !== 0) problems.push(`local branch: ${tail(deleted.stderr, 3)}`)
+    }
+    if (what.includes("remote-branch")) {
+      const deleted = await this.run(repoDir, ["push", "--quiet", this.remote, `:refs/heads/${workspace.branch}`])
+      if (deleted.code !== 0 && !/remote ref does not exist/i.test(deleted.stderr)) problems.push(`remote branch: ${tail(deleted.stderr, 3)}`)
+    }
+    if (problems.length > 0) throw new GitError("cleanup", problems.join("; "))
+  }
+
+  /**
+   * The branch to put in a new worktree: the local branch, or the published one, when they hold work
+   * not merged yet (a run started again); otherwise a fresh branch from main, even if an old branch
+   * with that name was left behind after its merge.
+   */
+  private async startingPoint(repoDir: string, branch: string, base: string): Promise<{ flags: string[]; from: string }> {
+    if (await this.hasLocalBranch(repoDir, branch)) {
+      if (!(await this.isAncestor(repoDir, `refs/heads/${branch}`, base))) return { flags: [], from: branch }
+      return { flags: ["-B", branch], from: base }
+    }
+    if ((await this.fetchBranch(repoDir, branch)) && !(await this.isAncestor(repoDir, this.remoteRef(branch), base))) {
+      return { flags: ["-b", branch], from: this.remoteRef(branch) }
+    }
+    return { flags: ["-b", branch], from: base }
+  }
+
+  private worktreePath(taskId: string, repo: string, repoDir: string): string {
+    const safe = (name: string) => name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "") || "x"
+    return path.join(this.options.worktreeRoot, safe(taskId), safe(repo === "." ? path.basename(path.resolve(repoDir)) : repo))
+  }
+
+  /** The folder is a worktree of this very repository, at its root, and (when given) on the branch. */
+  private async owns(dir: string, repoDir: string, branch?: string): Promise<boolean> {
+    if (!existsSync(dir)) return false
+    const top = await this.run(dir, ["rev-parse", "--show-toplevel"])
+    if (top.code !== 0 || !samePath(top.stdout.trim(), dir)) return false
+    const [mine, theirs] = await Promise.all([this.commonDir(dir), this.commonDir(repoDir)])
+    if (!mine || !theirs || !samePath(mine, theirs)) return false
+    return branch === undefined || (await this.run(dir, ["branch", "--show-current"])).stdout.trim() === branch
+  }
+
+  private async requireOwned(workspace: Workspace) {
+    if (!(await this.owns(workspace.path, this.options.repoDir(workspace.repo)))) {
+      throw new GitError("worktree", `${workspace.path} is not a worktree of ${workspace.repo}: refusing to touch it`)
+    }
+  }
+
+  private async commonDir(dir: string): Promise<string | undefined> {
+    const result = await this.run(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    return result.code === 0 ? result.stdout.trim() : undefined
+  }
+
+  /** A task id can be any text, and a team can configure the branch name: git must accept it as a branch. */
+  private async checkBranch(repoDir: string, branch: string) {
+    if (branch.startsWith("-") || (await this.run(repoDir, ["check-ref-format", "--branch", branch])).code !== 0) {
+      throw new GitError("branch", `"${branch}" is not a valid branch name: change vcs.branch or the work item id`)
+    }
+  }
+
+  private remoteRef(branch: string): string {
+    return `refs/remotes/${this.remote}/${branch}`
+  }
+
+  private async hasLocalBranch(repoDir: string, branch: string): Promise<boolean> {
+    return (await this.run(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0
+  }
+
+  /** Fetches the published branch; false when the remote does not have it. */
+  private async fetchBranch(repoDir: string, branch: string): Promise<boolean> {
+    const fetched = await this.run(repoDir, ["fetch", "--quiet", this.remote, `+refs/heads/${branch}:${this.remoteRef(branch)}`])
+    return fetched.code === 0
+  }
+
+  /** Whatever a worker left uncommitted becomes a commit, so that nothing is lost on merge or resume. */
+  private async commitPending(workspace: Workspace) {
+    const status = await this.git(workspace.path, ["status", "--porcelain"])
+    if (!status) return
+    await this.git(workspace.path, ["add", "--all"])
+    await this.git(workspace.path, ["commit", "--quiet", "--no-verify", "-m", `dev-rover: work in progress on ${workspace.branch}`])
+  }
+
+  private async requireRemote(repoDir: string) {
+    const remote = await this.run(repoDir, ["remote", "get-url", this.remote])
+    if (remote.code !== 0) throw new GitError("remote", `${repoDir} has no remote "${this.remote}": dev-rover merges by pushing to it`)
+  }
+
+  private async isAncestor(cwd: string, ancestor: string, of: string): Promise<boolean> {
+    return (await this.run(cwd, ["merge-base", "--is-ancestor", ancestor, of])).code === 0
+  }
+
+  private run(cwd: string, args: string[]) {
+    return exec("git", args, {
+      cwd,
+      env: UNATTENDED,
+      timeout: this.options.timeout ?? 10 * 60_000,
+      ...(this.options.signal ? { signal: this.options.signal } : {}),
+    })
+  }
+
+  private async git(cwd: string, args: string[], trim = true): Promise<string> {
+    const result = await this.run(cwd, args)
+    if (result.code !== 0) {
+      const why = result.killed === "timeout" ? "timed out" : result.killed === "aborted" ? "stopped" : tail(result.stderr || result.stdout, 10)
+      throw new GitError(args[0]!, why)
+    }
+    return trim ? result.stdout.trim() : result.stdout
+  }
+}
+
+function samePath(a: string, b: string): boolean {
+  const real = (p: string) => {
+    try {
+      return realpathSync.native(p)
+    } catch {
+      return path.resolve(p)
+    }
+  }
+  const [x, y] = [real(a), real(b)]
+  return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y
+}

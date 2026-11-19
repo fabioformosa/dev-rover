@@ -1,6 +1,14 @@
 # dev-rover — design draft
 
-> Stato: bozza 0.5 — target **OpenCode V2**.
+> Stato: bozza 0.6 — target **OpenCode V2**. Il plugin esiste e gira in OpenCode con tracker
+> `local-md`, git reale, check da shell, CI `none` e rilascio `command`; gli adapter `mcp`/preset
+> (Jira, GitHub, Jenkins…), la CI e le pull request sono ancora design.
+>
+> Novità della 0.6: un work item su più repository, sviluppato in **tappe** (*legs*) con la sua
+> **route**, gate umano a ogni tappa o solo alla prima (`policy.legs`: `halt` | `nonstop`),
+> riepilogo delle tappe nella sessione principale e sul tracker (§2.4); rilasci intermedi tramite
+> una logica esterna, la porta `release`, con parametri passati così come sono
+> (`--release.<nome>=<valore>`, §5.10, §6.5).
 >
 > Novità della 0.5: tre fasi, **explore**, **plan** e **run** (§2); gerarchia dei work item con
 > contenitori e dipendenze (§2.1, §5.9); stato logico `draft`; resume dal tracker, con lo stato
@@ -91,6 +99,10 @@ ammette quando il progetto ha già un sistema di spec.
    ▼
 10 CLOSE         tracker → done; commento di chiusura; cleanup di worktree e branch
 ```
+
+Un work item su più repository segue lo stesso loop **una tappa alla volta**: i passi 1–9 per i
+repository della tappa, poi l'eventuale rilascio, poi la tappa successiva; CLOSE solo dopo l'ultima
+(§2.4).
 
 STOP lascia task, codice e branch coerenti, scrive il motivo sul tracker e indica come riprendere.
 `/dev-rover resume <TASK-ID>` riparte, **da qualunque macchina**, dall'ultimo checkpoint scritto
@@ -213,6 +225,116 @@ Come viene applicato: la prima fase avviata in una sessione la **lega** a sé (`
 sessione viene rifiutato con questa spiegazione. Una fase rifiutata all'apertura non lega la
 sessione. `resume` è run; `status`, `init`, `doctor`, `config` e `help` funzionano ovunque.
 
+### 2.4 Tappe: un work item su più repository
+
+Un work item può toccare più repository. A volte si possono mergiare insieme nella stessa unità di
+lavoro (un backend e il suo frontend); a volte no: una libreria va mergiata, e spesso pubblicata,
+prima del repository che la usa, altrimenti il consumer non diventa mai verde. Oppure la stessa
+attività va applicata a un elenco di repository, e conviene rivederli uno alla volta. In tutti
+questi casi il work item **resta uno**: le sotto-unità non sono work item, sono **tappe** del run.
+
+| Termine | Cosa è |
+|---|---|
+| **tappa** (*leg*) | un insieme di repository mergiati insieme: stessa review, stesso gate, merge e CI di tutti prima di andare avanti |
+| **route** | le tappe del work item, in ordine. È una sezione del work item, scritta dal plan |
+| **`[release]`** | la tappa va **pubblicata** (non solo mergiata) prima delle successive: il run chiama la logica di rilascio esterna (§6.5) |
+| **`policy.legs`** | `halt` (default): il gate umano a ogni tappa · `nonstop`: un solo gate, alla prima tappa, e il sì vale per tutta la route |
+| **board delle tappe** | il riepilogo di dove sta ogni tappa, nella sessione principale e sul tracker |
+
+**La route nel work item.** Il template `builtin:work-item` ha una sezione opzionale `Route`,
+marcata `<!-- dev-rover: route -->` (un template del team può chiamarla come vuole). Una voce per
+tappa, in ordine:
+
+```markdown
+## Route
+
+1. billing-model [release]: aggiunge la valuta al modello della fattura
+2. billing-service, web-portal: mostrano ed esportano la valuta
+```
+
+- Formato: `<repo>[, <repo>…] [release]: <cosa consegna la tappa>`. I repository sono chiavi di
+  `repos.catalog`; un repository sta in una tappa sola.
+- Senza route il work item è una tappa sola, sul repository che il run risolve (§5.3): **nessun
+  cambiamento** per chi lavora su un repository alla volta. Una route di una tappa con più
+  repository è il caso backend + frontend: un gate solo, nessuna board.
+- Il plan valida il formato e il catalogo prima del gate; il run li rivaluta all'avvio.
+- Una catena (libreria → consumer) e un rollout (la stessa modifica su N repository) si scrivono
+  allo stesso modo: in una catena qualche tappa è `[release]`, in un rollout nessuna.
+
+**Il run, tappa per tappa.**
+
+```
+ FETCH ── entry check + route: formato, catalogo, adapter di rilascio per le tappe [release],
+   │      release.check (la logica di rilascio dice subito se non può), parametri congelati
+   ▼
+ per ogni tappa n:
+   SETUP          worktree per i repository della tappa; tracker → in_progress; "Started" (tappa n)
+   DEV … CI       come nel loop del §2, sui repository della tappa; review su tutto il loro diff;
+   │              un gate per tappa (vedi sotto); merge, push e attesa CI di ciascun repository
+   │              CI rossa su un repository → fix-forward solo di quel repository
+   RELEASE        solo per le tappe [release]: release.publish per ogni repository, sullo SHA verde
+   │              fallito → STOP, mai ripetuto in automatico
+   ARRIVE         cleanup dei worktree della tappa; "Leg done" con la board; tappa n+1
+   ▼
+ CLOSE            dopo l'ultima tappa: done, "Closed" con la board e le note dei rilasci
+```
+
+- **Contatori per tappa.** `max_dev_turns` e `ci.max_fix_turns` valgono per ogni tappa: ogni tappa
+  è un sotto-flusso completo, con la sua review indipendente e il suo coordinatore.
+- **Brief del worker.** Riceve il work item intero ma anche la **tappa** da fare (numero,
+  repository, cosa consegna: le altre tappe non sono il suo lavoro) e l'**upstream**: per ogni
+  repository delle tappe precedenti lo SHA su main e gli artefatti pubblicati (es.
+  `billing-model 2.1.0-SNAPSHOT`), così aggiorna la dipendenza senza indovinare la versione. In un
+  rollout l'upstream serve da esempio: la stessa modifica, già mergiata altrove.
+- **Il tracker** torna `in_progress` a ogni tappa e arriva a `done` solo dopo l'ultima.
+- **Non atomico.** I repository di una tappa si pushano uno dopo l'altro: se il push del secondo
+  fallisce, il primo è già su main. Il checkpoint lo sa e il resume riparte dal secondo.
+
+**Fermarsi alle tappe: `policy.legs`.** `human_review_point` dice *dove* sta il gate in una tappa
+(prima del merge o del push); `legs` dice *in quali tappe* c'è:
+
+| `legs` \ `human_review_point` | `before-merge` / `before-push` | `never` |
+|---|---|---|
+| **`halt`** (default) | gate in ogni tappa, nel punto scelto | gate in ogni tappa, prima del merge: la sosta è stata chiesta esplicitamente |
+| **`nonstop`** | gate solo nella prima tappa; il messaggio dice che il sì copre la route | nessun gate |
+
+- La review dei worker e il coordinatore ci sono **sempre**, in ogni tappa: `nonstop` toglie solo la
+  sosta umana. Un MUST-FIX fa rework, un BLOCKED ferma, come sempre.
+- Con una tappa sola `legs` non conta: vale `human_review_point` come oggi.
+- Nella tappa `[release]`, se la logica di rilascio offre `preview`, il gate mostra anche cosa
+  verrà pubblicato (versione, changelog): un sì solo per merge e rilascio della tappa.
+- Si sceglie come ogni policy: config del team, `config.local`, flag `--legs=halt|nonstop`, con i
+  `limits` del team (es. `"policy.legs": ["halt"]`). Alla **conferma di avvio** di un work item con
+  più tappe la route e il valore di `legs`, con la sua fonte, sono le prime righe: se il valore
+  viene solo dal default, la conferma chiede esplicitamente di scegliere. Il plan non scrive
+  `legs` nel work item: come fermarsi è una scelta del run, non un requisito.
+
+**La board delle tappe.** Una tabella markdown, uguale nella sessione principale e sul tracker:
+
+```
+**Route of ABC-12**: 1 of 2 legs done · legs: halt
+
+| Leg | Repositories | Delivers | Status |
+|---|---|---|---|
+| 1 | billing-model [release] | aggiunge la valuta… | done: billing-model 4f2a9c1, published billing-model 2.1.0-SNAPSHOT |
+| 2 | billing-service, web-portal | mostrano ed esportano… | **stopped** at merge |
+```
+
+- In sessione (messaggio sintetico, nessuna chiamata al modello) all'avvio di ogni tappa, a ogni
+  gate, a ogni **STOP** e al **resume**, e alla fine: chi arriva su una sessione ferma vede subito
+  a che punto è la route, senza chiederlo. Anche `/dev-rover status <ID>`.
+- Sul tracker nei commenti `Started` (prima tappa), `Merge ready`, `Leg done`, `Stopped` e
+  `Closed`, così il riepilogo c'è anche per chi riprende da un'altra macchina.
+
+**Resume ed emendamenti.** Il checkpoint porta la route congelata, la tappa corrente, lo stato di
+ogni repository (worktree, SHA di merge e push, CI verde, pubblicazione) e i parametri di
+rilascio: il resume non rifà mai una tappa finita né un rilascio riuscito, e ricrea solo i worktree
+della tappa corrente. Un `Plan amendment` può cambiare le tappe non ancora iniziate; se cambia i
+repository di una tappa finita o in corso il run si ferma: è un work item nuovo.
+
+**Fuori, per ora.** Tappe in parallelo; un repository in due tappe; saltare una tappa fallita di un
+rollout e proseguire con le altre (oggi è uno STOP come gli altri); la PR unica su più repository.
+
 ---
 
 ## 3. Architettura
@@ -224,7 +346,7 @@ sessione. `resume` è run; `status`, `init`, `doctor`, `config` e `help` funzion
  │  ┌────────────────────────────────────────────────────────────────────────┐  │
  │  │ config resolver ── layering, schema, sources, freeze per run            │  │
  │  │ engine ─────────── state machine, contatori, gate, resume (codice)      │  │
- │  │ ports ──────────── tracker · forge · ci · checks                        │  │
+ │  │ ports ──────────── tracker · forge · ci · checks · release              │  │
  │  │   └ adapters ───── built-in + locali (.dev-rover/adapters) + npm        │  │
  │  │ session driver ─── crea le sessioni worker, modello/effort per ruolo,   │  │
  │  │                    permessi limitati al worktree, attende il report     │  │
@@ -255,26 +377,27 @@ sessione. `resume` è run; `status`, `init`, `doctor`, `config` e `help` funzion
 
 ## 4. Target OpenCode V2: cosa usa del plugin API
 
-Verificato con lo spike del 2026-11-18 su OpenCode 2.3.2:
+Verificato con lo spike del 2026-11-18 su OpenCode 2.3.2, poi con il plugin vero (`src/index.ts`) ospitato
+in OpenCode 2.3.2 nei test di `test/plugin/` (2026-11-19):
 
 | Pezzo di dev-rover | API V2 | Esito |
 |---|---|---|
-| Comando `/dev-rover` con sottocomandi (vedi sotto) | `ctx.command.transform` | ✅ L'executor viene **atteso**: l'engine parte staccato e il comando ritorna subito |
-| Sessioni worker | `ctx.session.create({ location: worktree, model, permissions, metadata })` → `prompt` → `wait` → `context` | ✅ Sessioni **indipendenti**, non figlie: con `parentID` ogni fine turno sveglia l'LLM della sessione principale |
+| Comando `/dev-rover` con sottocomandi (vedi sotto) | `ctx.command.transform` | ✅ L'executor viene **atteso**: il run parte staccato e il comando ritorna subito |
+| Sessioni worker | `ctx.session.create({ location: worktree, model, permissions, metadata })` → `prompt` → `wait` → `context` | ✅ Sessioni **indipendenti**, non figlie: con `parentID` ogni fine turno sveglia l'LLM della sessione principale. Nel test del run, zero richieste al modello della sessione principale |
 | Modello ed effort per ruolo (drive mode) | `model: { providerID, id, variant }` alla creazione della sessione | ✅ Il variant arriva nella richiesta al provider (es. `reasoning_effort: "high"`) |
-| Contesto iniettato nel worker | `ctx.session.instructions.entry.put` | ✅ Il brief arriva nel prompt di sistema |
-| Tool ridotti per ruolo | regole `deny` nei `permissions` della sessione | ✅ I tool negati spariscono da quelli offerti al modello |
-| Worktree | `ctx.worktree.create({ projectID, name })`, poi `git switch -c <branch>` | ✅ `branch` è il ref di partenza, non il branch da creare; il worktree nasce in detached HEAD |
-| Dove nascono i worktree | `worktree.directory` nella config di OpenCode | ⚠️ Senza, finiscono nella cartella dati globale di OpenCode: `init` deve impostarlo |
-| Gate umani | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata })` | ✅ Richiesta visibile con i metadata, risposta `once` sblocca; una regola `deny` blocca subito |
-| Gate di explore e plan (`dev-rover.explore`, `dev-rover.plan`) con il testo che verrà scritto | `ctx.permission.assert` con il testo nei metadata | non ancora provato con testi lunghi |
-| Tool di consegna di explore e plan, nella sessione principale | tool registrati dal plugin | non ancora provato |
-| Legame sessione → fase (explore, plan o run) | ID della sessione nell'executor del comando e nei tool, + `ctx.storage` | non ancora provato |
-| Status board | `ctx.session.synthetic({ …, resume: false })` | ✅ Nessuna chiamata al modello (senza `resume: false`, una) |
-| Stato del run | `ctx.storage` + commenti con marker sul tracker | ✅ |
-| Adapter `mcp` | `ctx.tool.list()` → tool MCP con `execute` → chiamata diretta | ✅ **Nessun LLM**: il plugin chiama i tool MCP direttamente |
-| Modelli validi | `ctx.model.list()` in `/dev-rover doctor` | ✅ |
-| Skill, agent | `ctx.skill.list()`, `ctx.agent.list()`, `ctx.agent.transform` | non ancora provati |
+| Contesto iniettato nel worker | `ctx.session.instructions.entry.put` | ✅ Playbook del ruolo + brief, in `skills/dev-rover/roles/` |
+| Tool ridotti per ruolo | regole `deny` nei `permissions` della sessione | ✅ Reviewer e coordinatore senza `edit`; tutti i worker senza `question`, `subagent`, `git push`, `git reset --hard`. Le regole sulla shell sono una cortesia, non una garanzia (`git -C . push` passa): la protezione vera è la branch protection del remote |
+| Worker che non restano appesi | hook `permission.evaluate` + timeout del turno | ✅ In una sessione worker (riconosciuta da `metadata.devRover`) una richiesta che chiederebbe all'umano viene negata subito, con il motivo: nessuno la guarda. Un turno oltre i 60 minuti viene interrotto e vale BLOCKED |
+| Agent `dev-rover-*` | `ctx.agent.transform` | ❌ L'editor degli agent può solo modificare o togliere, non aggiungere: i worker usano l'agent di default, con playbook e permessi della sessione |
+| Worktree | `git worktree` dall'adapter git, in `vcs.worktrees` (default `../worktrees`) | Scelto al posto di `ctx.worktree.create`, che crea in detached HEAD e decide da sé la cartella: l'adapter git controlla branch e percorso e si testa con repository veri |
+| Gate umani | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata })` | ✅ Ma la policy di base di OpenCode **permette tutto** (`* * allow`): senza una regola, `assert` passa senza chiedere. Il plugin registra un hook `permission.evaluate` che trasforma `allow` in `ask` per le azioni `dev-rover.*`; un `deny` esplicito resta definitivo |
+| Gate di avvio, explore e plan (`dev-rover.run`, `.explore`, `.plan`) con il testo | `ctx.permission.assert` con il testo nei metadata; per il run anche un messaggio con il testo | ✅ (plan e run nei test del plugin) |
+| Tool di consegna di explore e plan, nella sessione principale | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ Il modello chiama il tool, l'engine valida, chiede il gate e scrive |
+| Legame sessione → fase (explore, plan o run) | ID della sessione nell'executor del comando e nei tool, + `ctx.storage` | ✅ |
+| Status board | `ctx.session.synthetic({ …, resume: false })` | ⚠️ Nessuna chiamata al modello, ma il messaggio **resta nell'inbox** della sessione e passa nella cronologia solo al risveglio successivo. Per questo lo stato corrente va anche nel **titolo** della sessione (`ctx.session.update`), visibile subito. Da verificare nella TUI se mostra l'inbox |
+| Stato del run | `ctx.storage` (per progetto) + commenti con marker sul tracker | ✅ |
+| Adapter `mcp` | `ctx.tool.list()` → tool MCP con `execute` → chiamata diretta | ✅ nello spike; l'adapter non è ancora scritto |
+| Modelli e skill | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor` | ✅ |
 | Location scaricata durante attese lunghe | `experimental.location_idle_timeout` | ⚠️ Non osservato in 12 s con timeout a 3 s; resta un rischio, coperto dal resume dal tracker (§12) |
 
 ### Il comando `/dev-rover`
@@ -301,18 +424,21 @@ Un solo comando slash. Il primo argomento è sempre un sottocomando:
   virgolette; senza idea l'intervista parte chiedendola. `plan` prende sempre un solo work item:
   `plan new` e il testo libero rimandano a `explore new`.
 - I flag del run sono le chiavi di policy in kebab-case (`--drive`, `--human-review-point`,
-  `--review-gate`, `--max-dev-turns`, …) più `--yes`, che salta la conferma di avvio.
+  `--legs`, `--review-gate`, `--max-dev-turns`, …) più `--yes`, che salta la conferma di avvio.
+- `--release.<nome>=<valore>` passa un parametro alla logica di rilascio (§5.10): dev-rover non ne
+  conosce né il nome né il significato, lo consegna com'è.
 - Valgono i `limits` del team (§5.4): un flag fuori limite è un errore, non viene ignorato in silenzio.
 - In linguaggio naturale, nella stessa sessione, "riprendi" o "continua" equivalgono a
-  `/dev-rover resume` sul run attivo.
+  `/dev-rover resume` sul run attivo. *(Non ancora implementato: oggi serve il comando.)*
 
-Nomi coerenti in tutto il resto: agent `dev-rover-*`, azioni di permesso `dev-rover.explore` /
-`dev-rover.plan` / `dev-rover.merge` / `dev-rover.push`, marker `[dev-rover]` sul tracker, branch
-di default `dev-rover/{id}-{slug}`.
+Nomi coerenti in tutto il resto: tool `dev_rover_plan` e `dev_rover_explore`, azioni di permesso
+`dev-rover.explore` / `dev-rover.plan` / `dev-rover.run` / `dev-rover.merge` / `dev-rover.push`,
+marker `[dev-rover]` sul tracker, branch di default `dev-rover/{id}-{slug}`.
 
 Le sessioni worker hanno titolo `dev-rover · <id> · <ruolo> #<turno>` e `metadata.devRover`
 (task, ruolo, turno), così si ritrovano nell'elenco delle sessioni. La status board nella sessione
-principale ne riporta gli ID.
+principale ne riporta gli ID, e il titolo della sessione principale mostra lo stato corrente del
+run (`dev-rover · ABC-12 · review #1`).
 
 ---
 
@@ -341,7 +467,7 @@ dev-rover: stanno nell'autenticazione MCP/integrazioni di OpenCode o in variabil
 | `<progetto>/.dev-rover/config.jsonc` | team | sì | tracker, forge, CI, stati, plan, catalogo repo, policy del team, limiti |
 | `<progetto>/.dev-rover/templates/*.md` | team | sì | template del work item, se il team non usa quelli inclusi (§5.9) |
 | `<progetto>/.dev-rover/config.local.jsonc` | tu | no (gitignored) | tuoi override sul progetto |
-| `<repo>/.dev-rover/repo.jsonc` | owner del repo | sì, nel repo | comandi dei check, main branch, job CI, regole di merge del repo |
+| `<repo>/.dev-rover/repo.jsonc` | owner del repo | sì, nel repo | comandi dei check, main branch, job CI, regole di merge, logica di rilascio del repo |
 | flag del comando | tu, per un run | — | `/dev-rover run ABC-12 --drive=expedition --human-review-point=never` |
 
 `opencode.json` contiene **solo** ciò che è di OpenCode: il caricamento del plugin, i server MCP
@@ -391,6 +517,11 @@ repo ha il suo `repo.jsonc`.
 ```
 
 In GitHub Issues il repo è implicito (è quello dell'issue) e `resolve` non serve.
+
+Un work item con una **route** (§2.4) nomina i suoi repository da sé, e `resolve` non serve. Ogni
+repository della route usa la config effettiva con il **suo** `repo.jsonc`: check, main branch,
+job CI e logica di rilascio sono quelli del repository; la policy (congelata all'avvio) è una sola
+per tutto il run.
 
 ### 5.4 Regole di merge tra livelli
 
@@ -509,7 +640,8 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
     "branch": "dev-rover/{id}-{slug}",
     "commit_message": "[{id}] {type}: {summary}",
     "merge": { "mode": "local-push", "strategy": "ff-or-merge" },
-    "cleanup": ["worktree", "local-branch", "remote-branch"]
+    "cleanup": ["worktree", "local-branch", "remote-branch"],
+    "worktrees": "../worktrees"           // default: <worktrees>/<task>/<repository>
   },
   "policy": {
     "drive": "manual",
@@ -697,7 +829,7 @@ In tutti i casi `/dev-rover doctor` esegue sull'adapter la **suite di contratto*
 
 | Template | Usato da | Sezioni |
 |---|---|---|
-| `builtin:work-item` | plan | Summary · Context · Acceptance criteria · Out of scope (opz.) · Tasks · Testability (Preconditions / Steps / Cleanup, tag _(revert)_ / _(keep: motivo)_) · Open questions (opz.) |
+| `builtin:work-item` | plan | Summary · Context · Acceptance criteria · Out of scope (opz.) · Route (opz., §2.4) · Tasks · Testability (Preconditions / Steps / Cleanup, tag _(revert)_ / _(keep: motivo)_) · Open questions (opz.) |
 | `builtin:bug` | plan, tipo bug | Summary · Context · Steps to reproduce · Expected vs actual · Acceptance criteria |
 | `builtin:initiative` | explore, contenitore | Summary · Objective · Capability map (opz.) · Decisions · Risks (opz.) · Out of scope · Open questions (opz.) |
 | `builtin:draft` | explore, work item in bozza | Summary · Scope · Acceptance criteria (opz., primo abbozzo) |
@@ -724,6 +856,8 @@ Una lista, un criterio per voce.
 - `acceptance-criteria` marca la sezione con gli acceptance criteria: deve contenere una lista, ed è
   da lì che si leggono gli AC quando il tracker non ha un campo dedicato. Con
   `tracker.require_acceptance_criteria: true` ogni template di plan deve averne una, obbligatoria.
+- `route` marca la sezione con le tappe (§2.4), al massimo una per template; di solito è anche
+  `optional`. Il plan ne valida il formato e i repository contro `repos.catalog`.
 - Una consegna viene **rifiutata** (e il planner la corregge) se manca una sezione obbligatoria, se
   una sezione è vuota o contiene `TBD`, se c'è una sezione che il template non prevede, o se gli AC
   non sono una lista.
@@ -740,6 +874,50 @@ explore può solo scartare o creare un work item alla volta.
 **Stati.** Gli stati di explore e plan sono stati logici, tradotti con `tracker.states` come ogni
 altro. Il resolver rifiuta una catena incoerente: `explore.target_state` fuori da
 `plan.entry_states`, o `plan.target_state` fuori da `tracker.entry_states`.
+
+### 5.10 Tappe e rilasci
+
+```jsonc
+// <progetto>/.dev-rover/config.jsonc (team)
+"policy": { "legs": "halt" },                  // default; "nonstop" = un gate solo, alla prima tappa
+"release": {
+  "adapter": "command",                        // mcp | command | script | none (default)
+  "options": { "publish": { "run": "./scripts/release.sh" } },
+  "params":  { "kind": "snapshot" }            // default del team, passati così come sono
+},
+"limits": { "release.params.kind": ["snapshot"] }   // il team può restringere anche un parametro
+```
+
+```jsonc
+// billing-model/.dev-rover/repo.jsonc (owner della libreria)
+"release": {
+  "adapter": "gradle-library-release",         // un preset del team, §5.8
+  "params": { "bump": "minor" }
+}
+```
+
+```
+/dev-rover run ABC-12 --legs=nonstop --release.kind=release --release.bump=patch
+```
+
+**Perché una logica esterna.** Snapshot, release, tag, changelog, registry: ogni tecnologia ha i
+suoi concetti e i suoi passi (Gradle con `-SNAPSHOT` pubblicato dalla pipeline di main, npm con dist
+tag, un job Jenkins sul tag, una skill di release con changelog…). Il flusso non può conoscerli:
+sa solo **quando** serve una pubblicazione (dopo che la tappa `[release]` è su main e verde) e
+**cosa** deve ottenere (gli artefatti che le tappe successive useranno). Il **come** è della porta
+`release` (§6.5), configurata come le altre porte, per progetto o per repository.
+
+**I parametri: dev-rover fa da passacarte.**
+- `release.params` è un oggetto libero: nomi (`[a-z0-9_-]`) e valori li decide la logica di
+  rilascio. Dal flag `--release.<nome>=<valore>` arrivano come stringhe.
+- Seguono il layering di ogni altra chiave (default < utente < team < local < repo < flag), con la
+  fonte nella tabella della conferma di avvio, e i `limits` del team.
+- Si **congelano** all'avvio, per repository, come la policy: `resume` non prende flag, e un'altra
+  macchina usa gli stessi.
+- Arrivano alla logica di rilascio invariati, in `check`, `preview` e `publish`.
+- Un preset di rilascio può dichiarare lo schema dei suoi parametri (`params.schema.json`): allora
+  il resolver li valida e la conferma di avvio chiede quelli obbligatori mancanti. Senza schema
+  passano senza controlli.
 
 ---
 
@@ -799,9 +977,12 @@ Altri preset (`gitlab-issues`, `azure-boards`, `linear`, `youtrack`…) sono sol
   possono creare lo stesso numero: `doctor` segnala i duplicati.
 - **Gerarchia nel frontmatter** (`parent:`, `blocked_by:`), non nelle cartelle: cambiare parent
   non deve spostare file. Il contenitore è un file come gli altri, con il suo template.
-- **Da decidere**: chi committa i file (explore, plan e run li cambiano nel checkout del progetto
-  mentre il run lavora in un worktree), e dove stanno i marker (un blocco del file fuori dalle
-  sezioni del template, o un file affiancato).
+- **I marker stanno nel file**, dopo la riga `<!-- dev-rover:log -->`: ogni voce comincia con un
+  commento `<!-- dev-rover:marker {…} -->` che porta marker, ora e `data`; la descrizione è solo
+  ciò che sta prima. Il file resta leggibile, e un commento HTML non compare nel markdown reso.
+- **Chi committa i file**: per ora nessuno. dev-rover li modifica nel checkout del progetto
+  (`tracker.options.dir`, default `tasks`), e li committa chi lavora sul progetto. Gli stati non
+  mappati in `tracker.states` si scrivono con il nome logico (`ready`, `in_progress`, …).
 
 ### 6.3 Porta `forge`
 
@@ -820,7 +1001,34 @@ della branch protection ed eliminazione del branch remoto. `gitlab`, `bitbucket`
 
 `gitlab-ci`, `azure-pipelines` e altri sono preset.
 
-### 6.5 Porta `checks`
+### 6.5 Porta `release`
+
+Pubblica i repository di una tappa `[release]` perché le tappe successive li usino. È l'unico punto
+in cui entra la tecnologia: il core sa quando chiamarla e cosa ottenere, non come si rilascia.
+
+| Operazione | Quando | Output |
+|---|---|---|
+| `check(repo, leg, main, params)` *(opz.)* | all'avvio, prima di toccare qualcosa | `undefined` se si può, altrimenti il motivo: il run non parte e lo dice (es. "la pipeline di main non pubblica snapshot: rilancia con `--release.kind=release`") |
+| `preview(repo, leg, worktree, main, params)` *(opz.)* | al gate della tappa, in sola lettura | testo mostrato all'umano: versione, changelog, tag, job |
+| `publish(repo, leg, worktree, main, params, sha)` | dopo merge, push e CI verde della tappa | `{ status: published \| failed, summary, artifacts: [{ name, version, … }], url?, notes? }` |
+
+- **Idempotente per (repo, sha)**: se lo SHA è già pubblicato, `publish` restituisce la
+  pubblicazione esistente invece di rifarla. È ciò che rende sicuro il resume dopo un crash a metà.
+- **Mai ripetuto in automatico** dopo un `failed`: tag e versioni di solito sono immutabili, e
+  solo una persona sa cosa è successo. Il run si ferma; un `resume` esplicito richiama `publish`
+  sullo stesso SHA.
+- **Evidenza, non speranza**: `published` vuol dire pubblicato davvero per quello SHA (job finito
+  con successo, stage di pubblicazione eseguito), non "in coda" o "un build verde qualunque". La
+  verifica spetta all'adapter, che conosce il sistema.
+- `artifacts` arriva nel brief dei worker delle tappe successive (`upstream`, §2.4); `notes`
+  finisce nel commento di chiusura (es. "billing-service dipende da uno snapshot: rilascia
+  billing-model e aggiorna la dipendenza con un work item successivo").
+- Adapter come per le altre porte (§6.1): `command` (uno script che riceve l'input come JSON su
+  stdin e risponde JSON), `mcp` (es. il trigger del job sul tag e l'attesa, come per la CI),
+  `script` (TypeScript). Una release che richiede giudizio (changelog scritto da un LLM, una skill
+  di release del team) è un adapter `script` che apre la sua sessione worker: resta fuori dal core.
+
+### 6.6 Porta `checks`
 
 Non ha adapter: è una lista di comandi in `repo.jsonc` (o in `config.jsonc` nel caso A), ognuno con
 `id`, `run`, `targeted?`, `when` (`always` | `before-merge`) e `blocking`. Vedi §7.
@@ -917,6 +1125,8 @@ con l'adapter OpenCode del loro repo; `/dev-rover doctor` verifica che skill e a
 | `human_review_point` | `never` | nessuno stop: l'avvio del run vale come approvazione (registrata sul tracker) |
 | | `before-merge` | stop dopo il GO della review, prima del merge (locale o della PR) |
 | | `before-push` | merge locale fatto, stop prima del push di `<main>`: vedi il risultato reale del merge. In `pull-request` coincide con `before-merge` |
+| `legs` | `halt` | con più tappe: il gate in ogni tappa (prima del merge anche con `human_review_point: never`) |
+| | `nonstop` | con più tappe: il gate solo nella prima, e il sì copre la route. Le review dei worker restano in ogni tappa (§2.4) |
 | `review_gate` | `must-fix` | solo i MUST-FIX generano rework; le NOTE diventano follow-up |
 | | `all` | MUST-FIX + NOTE azionabili generano rework |
 | | `none` | review consultiva: nulla blocca, tranne la guardia di integrità |
@@ -941,15 +1151,17 @@ decisione non presa porta a STOP con la domanda, non a un rework.
 **Il checkpoint sta sul tracker; lo stato locale è una cache.**
 
 - **Marker.** Explore e plan scrivono `Explored`, `Planned`, `Plan amendment`. Il run scrive
-  `Started`, `Review report`, `Change request`, `Merge ready`, `Merged`, `Post-merge fix`,
-  `Stopped`, `Closed`. Lo scrive **solo l'engine**.
+  `Started` (a ogni tappa), `Review report`, `Change request`, `Merge ready`, `Merged`,
+  `Post-merge fix`, `Leg done`, `Stopped`, `Closed`. Lo scrive **solo l'engine**.
 - **Ogni marker del run porta il checkpoint** nel suo `data`: numero progressivo (`seq`), stato,
-  step da cui riprendere, fase, contatori, branch e worktree, change request, SHA di merge e push,
-  e la **policy congelata** all'avvio. L'engine aggiorna lo stato *prima* di scrivere il marker,
-  così riprendere da un marker non ripete mai lo step che l'ha scritto.
-- **Prima di ogni checkpoint il branch del task viene pubblicato** su origin (mai main), così
-  un'altra macchina può ricreare il worktree. Il merge è idempotente: se main contiene già il
-  branch, restituisce main com'è; merge e push non si ripetono mai.
+  step da cui riprendere, fase, contatori, change request, la **route congelata** con la tappa
+  corrente e, per ogni repository, worktree e branch, SHA di merge e push, CI verde e
+  pubblicazione; poi i parametri di rilascio e la **policy congelata** all'avvio. L'engine aggiorna
+  lo stato *prima* di scrivere il marker, così riprendere da un marker non ripete mai lo step che
+  l'ha scritto.
+- **Prima di ogni checkpoint i branch della tappa vengono pubblicati** su origin (mai main), così
+  un'altra macchina può ricreare i worktree. Il merge è idempotente: se main contiene già il
+  branch, restituisce main com'è; merge, push e rilasci riusciti non si ripetono mai.
 - **Cache locale** in `ctx.storage` (`runs/<task-id>`): lo stesso stato, salvato dopo ogni step.
   Al resume vale solo se il suo `seq` coincide con l'ultimo checkpoint sul tracker: allora è lo
   stesso run, e sa anche gli step fatti dopo l'ultimo marker. Se il tracker è più avanti (un'altra
@@ -972,27 +1184,23 @@ decisione non presa porta a STOP con la domanda, non a un rework.
 
 ```
 dev-rover/
-  package.json                # exports "." (server), poi "./tui", "./gui-experimental"
+  package.json                # exports "." → src/index.ts (il plugin), "./config"
   src/
-    index.ts                  # Plugin.define: comando, agent, skill; collega engine e runtime OpenCode
+    index.ts                  # Plugin.define: comando /dev-rover, tool dev_rover_plan/_explore, hook dei gate
+    plugin/                   # runtime (comandi, run staccato), progetto, worker (sessioni), gate, notifiche, store, init, doctor
     config/                   # resolver, layering, limits, sources, schema
     command/                  # parsing di /dev-rover
-    template/                 # template dei work item: parsing, conformità, render, AC
-    engine/                   # explore, plan, run (state machine), checkpoint, sessioni, gate — nessun import di OpenCode
-    worker/                   # porta "worker": interfaccia + driver OpenCode (sessioni) + driver scripted (test)
-    ports/                    # interfacce tracker/forge/ci/checks/git/clock
-    adapters/                 # generici: mcp, command, script loader, local-md, none
-  presets/                    # jira, github-issues, github, github-actions, jenkins, …
+    template/                 # template dei work item: parsing, conformità, render, AC, route
+    engine/                   # explore, plan, run (state machine, tappe), board, checkpoint, sessioni — nessun import di OpenCode
+    adapters/                 # git (CLI), checks (shell), local-md, release (command); poi mcp, command, script loader
+  presets/                    # jira, github-issues, github, github-actions, jenkins, … (da fare)
   templates/                  # template inclusi: work-item.md, bug.md, initiative.md, draft.md
-  skills/dev-rover/           # SKILL.md, phases/*.md (explore.md, plan.md, …), briefs/*.md, report schema
-  schema/config.schema.json, repo.schema.json, preset.schema.json, report.schema.json
+  skills/dev-rover/           # phases/ (explore.md, plan.md), roles/ (dev, check-fixer, reviewer, coordinator, ci-fixer)
+  schema/config.schema.json, repo.schema.json
   test/
-    unit/                     # config, engine, parser dei report, mapping JSONata
-    contract/                 # suite per porta, eseguita su ogni adapter e preset
-    scenarios/                # loop completo con worker scripted, git reale in temp, local-md, CI finta
-    plugin/                   # plugin caricato in OpenCode V2 con provider finto
-    evals/                    # repo fixture + task, LLM reale, on demand
-  examples/                   # A: github single-repo · B: jira+jenkins hub · C: local-md + ci none
+    command/ config/ engine/ template/   # unità e scenari con porte finte (livelli 1 e 3)
+    adapters/                 # adapter su repository git veri (bare origin + clone) e file veri; un run completo
+    plugin/                   # plugin caricato in OpenCode V2 (SDK) con provider finto (livello 4)
   docs/
 ```
 
@@ -1011,7 +1219,7 @@ dev-rover/
 | 7 | Pre-flight | `/dev-rover doctor` eseguito in automatico all'avvio (versione veloce) | — |
 | 8 | Guardrail | worker limitati al worktree; deny force-push, `reset --hard`, push su main fuori dall'engine | permessi OpenCode |
 | 9 | Convenzioni | branch `dev-rover/{id}-{slug}`, commit conventional con id | `vcs.branch`, `vcs.commit_message` |
-| 10 | Multi-repo | v1 un repo per task; dati già a `repos[]` | — |
+| 10 | Multi-repo | un work item su più repository si sviluppa in tappe, con la route scritta dal plan; senza route un repository solo (§2.4) | `policy.legs`, `release.*` |
 | 11 | Selezione del task | solo per ID | v2: query "prossimo pronto", anche dentro un contenitore seguendo i `blocks` |
 | 12 | Conferma di avvio | sempre; si salta solo con `--yes` esplicito | flag |
 | 13 | Escalation del modello | attiva, un livello dopo un turno fallito | `escalation` |
@@ -1022,6 +1230,9 @@ dev-rover/
 | 18 | Spezzare il lavoro in più work item | lo fa explore, con un contenitore e due livelli; plan lavora su un work item solo | `tracker.hierarchy.container_types` |
 | 19 | Explore obbligatorio | no: plan accetta qualunque work item non contenitore | v2: obbligatorio per i figli di certi contenitori |
 | 20 | Chiusura del contenitore | lasciata alle persone | v2: automatica quando l'ultimo work item è `done` |
+| 21 | Tappe o work item separati | tappe quando i pezzi hanno senso solo insieme (libreria + consumer, backend + frontend, la stessa modifica su N repository); work item separati quando ognuno ha valore e AC suoi (explore, §2.1) | — |
+| 22 | Snapshot o release per le tappe intermedie | deciso dalla logica di rilascio, non dal flusso: dev-rover passa i parametri (`--release.kind=…`) | `release.params.*`, `limits` |
+| 23 | Rilascio fallito | STOP, mai ripetuto in automatico; il `resume` esplicito lo richiama sullo stesso SHA | — |
 
 ---
 
@@ -1037,15 +1248,18 @@ L'engine non sa che dall'altra parte c'è un modello. Parla con una porta `worke
 
 ```ts
 interface Worker {
-  run(input: { role: Role; brief: Brief; worktree: string; model: ModelRef }): Promise<Report>
+  run(input: { role: Role; brief: Brief; workspaces: Workspace[]; model: ModelRef }): Promise<Report>
 }
 ```
+
+`workspaces` sono i worktree dei repository su cui lavora il turno: uno, o più in una tappa con
+backend e frontend (§2.4).
 
 - in produzione il driver crea una sessione OpenCode, la pilota e valida il report JSON;
 - nei test un **driver scripted** restituisce report predefiniti e applica modifiche predefinite al
   worktree (es. "al turno 1 scrivi questo file e rispondi DONE").
 
-Allo stesso modo tutto ciò che l'engine tocca passa da una porta: tracker, forge, CI, check, git,
+Allo stesso modo tutto ciò che l'engine tocca passa da una porta: tracker, forge, CI, check, release, git,
 orologio (per i timeout della CI senza aspettare davvero) e gate umani (che nei test rispondono
 sì o no da script). Il dominio `engine/` non importa nulla di OpenCode.
 
@@ -1094,6 +1308,15 @@ commenti sul tracker:
 | resume su un'altra macchina | dall'ultimo checkpoint del tracker, worktree ricreato, policy congelata, gate richiesto di nuovo |
 | cache locale superata | un'altra macchina ha fatto avanzare il run: vince il tracker |
 | re-plan dopo uno STOP | `Plan amendment`; `resume` fa un turno di DEV sull'emendamento senza consumare rework |
+| route libreria → consumer | tappa 1: merge, CI verde, `publish` sullo SHA pushato; tappa 2 parte dopo, con gli artefatti nel brief; `Leg done` tra le due; `done` solo alla fine |
+| `legs: halt` / `nonstop` | un gate per tappa (anche con `human_review_point: never`) / un gate solo alla prima tappa, nessuno con `never` |
+| rilascio fallito | STOP, nessun nuovo tentativo, la tappa successiva non parte; il `resume` richiama `publish` senza rifare merge e push |
+| parametri di rilascio | passati invariati, dal flag o dal `repo.jsonc`; congelati: un'altra macchina usa gli stessi |
+| route non valida, repository fuori catalogo, tappa `[release]` senza adapter, `release.check` che rifiuta | STOP all'avvio, nulla toccato |
+| backend + frontend in una tappa | un gate, merge e CI di entrambi; CI rossa su uno → fix solo di quello |
+| board delle tappe | a ogni tappa, gate, STOP e resume; nel commento `Stopped` |
+| resume della tappa 2 su un'altra macchina | tappa 1 né rifatta né ripubblicata; ricreati solo i worktree della tappa 2 |
+| emendamento che cambia una tappa finita | STOP; uno che cambia solo le tappe future viene seguito |
 
 ### 14.4 Eval (livello 5)
 

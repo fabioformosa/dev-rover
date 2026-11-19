@@ -1,0 +1,46 @@
+import { mkdirSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import type { CheckConfig } from "../config/index.ts"
+import type { CheckResult, ChecksPort, Workspace } from "../engine/types.ts"
+import { shell, tail } from "./exec.ts"
+
+export interface ShellChecksOptions {
+  /** Where the full logs go; the report carries the tail and the path. */
+  logDir?: string
+  /** Per check, in milliseconds. */
+  timeout?: number
+  /** The run's stop: kills the running check. */
+  signal?: AbortSignal
+}
+
+/** The checks are commands from the configuration, run as written in the workspace. Nothing is guessed. */
+export class ShellChecks implements ChecksPort {
+  private logDir: string
+  private timeout: number
+  private signal: AbortSignal | undefined
+
+  constructor(options: ShellChecksOptions = {}) {
+    this.logDir = options.logDir ?? path.join(tmpdir(), "dev-rover", "logs")
+    this.timeout = options.timeout ?? 30 * 60_000
+    this.signal = options.signal
+  }
+
+  async run(workspace: Workspace, checks: CheckConfig[]): Promise<CheckResult[]> {
+    const results: CheckResult[] = []
+    const dir = path.join(this.logDir, workspace.branch.replace(/[^A-Za-z0-9._-]+/g, "-"))
+    mkdirSync(dir, { recursive: true })
+    for (const check of checks) {
+      const started = Date.now()
+      const result = await shell(check.run, { cwd: workspace.path, timeout: this.timeout, ...(this.signal ? { signal: this.signal } : {}) })
+      const ending = result.killed === "timeout" ? `killed after ${Math.round(this.timeout / 1000)} s` : result.killed === "aborted" ? "killed: the run was stopped" : `exit ${result.code}`
+      const output = `$ ${check.run}\n${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}\n(${ending}, ${Date.now() - started} ms)\n`
+      const logPath = path.join(dir, `${check.id}-${started}.log`)
+      writeFileSync(logPath, output)
+      const ok = result.code === 0
+      const why = result.killed === "timeout" ? `\n${check.id} ran past its timeout and was killed` : ""
+      results.push({ id: check.id, ok, blocking: check.blocking ?? true, logPath, ...(ok ? {} : { tail: tail(`${result.stdout}\n${result.stderr}${why}`) }) })
+    }
+    return results
+  }
+}

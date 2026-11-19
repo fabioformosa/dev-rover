@@ -4,8 +4,8 @@ import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
-  PlanEvent, PushResult, RunEvent, RunState, SessionRecord, StorePort, Task, TrackerPort, WorkerInput, WorkerPort,
-  WorkerRole, Workspace,
+  PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RunEvent, RunState, SessionRecord, StorePort, Task,
+  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates } from "../../src/template/index.ts"
 
@@ -123,12 +123,16 @@ export class FakeTracker implements TrackerPort {
 
 export class FakeGit implements GitPort {
   workspaces = 0
+  created: string[] = []
   restored: Workspace[] = []
   published = 0
   diffText = ""
   merges: MergeResult[] = []
   pushes: string[] = []
+  /** Every successful push with its repository, in order. */
+  pushLog: Array<{ repo: string; sha: string }> = []
   cleanups: string[][] = []
+  cleaned: string[] = []
   mergeQueue: MergeResult[] = []
   pushQueue: PushResult[] = []
   private sha = 0
@@ -137,10 +141,12 @@ export class FakeGit implements GitPort {
     this.journal = journal
   }
 
-  async createWorkspace(input: { taskId: string; branch: string; mainBranch: string }): Promise<Workspace> {
+  async createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace> {
     this.workspaces++
+    this.created.push(input.repo)
     this.journal.push("workspace")
-    return { path: `/worktrees/${input.taskId}`, branch: input.branch, baseSha: "base0" }
+    const path = input.repo === "." ? `/worktrees/${input.taskId}` : `/worktrees/${input.taskId}/${input.repo}`
+    return { repo: input.repo, path, branch: input.branch, baseSha: "base0" }
   }
 
   async restoreWorkspace(workspace: Workspace): Promise<Workspace> {
@@ -164,15 +170,19 @@ export class FakeGit implements GitPort {
     return result
   }
 
-  async push(_workspace: Workspace, sha: string): Promise<PushResult> {
+  async push(workspace: Workspace, sha: string): Promise<PushResult> {
     const result = this.pushQueue.shift() ?? { ok: true }
-    if (result.ok) this.pushes.push(sha)
+    if (result.ok) {
+      this.pushes.push(sha)
+      this.pushLog.push({ repo: workspace.repo, sha })
+    }
     this.journal.push(`push:${result.ok ? "ok" : result.reason}`)
     return result
   }
 
-  async cleanup(_workspace: Workspace, what: string[]): Promise<void> {
+  async cleanup(workspace: Workspace, what: string[]): Promise<void> {
     this.cleanups.push(what)
+    this.cleaned.push(workspace.repo)
     this.journal.push("cleanup")
   }
 }
@@ -203,16 +213,51 @@ export class FakeChecks implements ChecksPort {
 export class FakeCi implements CiPort {
   queue: Array<CiResult | Error> = []
   calls: string[] = []
+  repos: string[] = []
   private journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
 
-  async waitFor(input: { sha: string }): Promise<CiResult> {
+  async waitFor(input: { repo: string; sha: string }): Promise<CiResult> {
     this.calls.push(input.sha)
+    this.repos.push(input.repo)
     const next = this.queue.shift() ?? { result: "success", url: `https://ci.test/${input.sha}` }
     if (next instanceof Error) throw next
     this.journal.push(`ci:${next.result}`)
+    return next
+  }
+}
+
+/** Release logic that records what it is asked; it publishes `<repo> 1.0.0-SNAPSHOT` unless told otherwise. */
+export class FakeRelease implements ReleasePort {
+  published: Array<{ repo: string; sha: string; leg: number; params: Record<string, unknown> }> = []
+  queue: Publication[] = []
+  /** Answers of check(), by repository: a reason to refuse. */
+  refuse: Record<string, string> = {}
+  checked: Array<{ repo: string; params: Record<string, unknown> }> = []
+  previews: string[] = []
+  preview?: ReleasePort["preview"]
+  private journal: Journal
+  constructor(journal: Journal, options: { preview?: boolean } = {}) {
+    this.journal = journal
+    if (options.preview) {
+      this.preview = async (input) => {
+        this.previews.push(input.repo)
+        return `${input.repo} 1.4.0 — changelog: currency added`
+      }
+    }
+  }
+
+  async check(input: { repo: string; params: Record<string, unknown> }): Promise<string | undefined> {
+    this.checked.push({ repo: input.repo, params: input.params })
+    return this.refuse[input.repo]
+  }
+
+  async publish(input: ReleaseInput & { sha: string }): Promise<Publication> {
+    this.published.push({ repo: input.repo, sha: input.sha, leg: input.leg, params: input.params })
+    const next = this.queue.shift() ?? { status: "published", summary: "published", artifacts: [{ name: input.repo, version: "1.0.0-SNAPSHOT" }] }
+    this.journal.push(`release:${input.repo}:${next.status}`)
     return next
   }
 }
@@ -323,6 +368,10 @@ interface HarnessOptions {
   tracker?: FakeTracker
   store?: MemoryStore
   sessionId?: string
+  /** Effective configuration per repository of a route. */
+  repoConfig?: (repo: string) => DevRoverConfig
+  /** Offer a release preview at the gate. */
+  releasePreview?: boolean
 }
 
 export function harness(options: HarnessOptions = {}) {
@@ -333,12 +382,18 @@ export function harness(options: HarnessOptions = {}) {
   const checks = new FakeChecks(journal)
   const ci = new FakeCi(journal)
   const gate = new FakeGate(journal)
+  const release = new FakeRelease(journal, { preview: options.releasePreview ?? false })
   const store = options.store ?? new MemoryStore()
   const worker = new ScriptedWorker(journal)
   const config = options.config ?? testConfig()
   const sessionId = options.sessionId ?? "ses_run"
-  const deps = { config, tracker, git, checks, ci, gate, store, worker, sessionId, observe: (event: RunEvent) => events.push(event) }
-  return { deps, journal, events, tracker, git, checks, ci, gate, store, worker, config }
+  const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
+  const deps = {
+    config, tracker, git, checks, ci, gate, store, worker, sessionId, templates, release,
+    ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
+    observe: (event: RunEvent) => events.push(event),
+  }
+  return { deps, journal, events, tracker, git, checks, ci, gate, release, store, worker, config }
 }
 
 /** Plan dependencies over the same kind of fakes, with the built-in templates. */

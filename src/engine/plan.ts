@@ -1,5 +1,5 @@
 import type { DevRoverConfig } from "../config/index.ts"
-import { conform, renderWorkItem, splitSections, templateFor, type SectionContent, type Template, type Templates } from "../template/index.ts"
+import { conform, parseRoute, renderWorkItem, splitSections, templateFor, type Leg, type SectionContent, type Template, type Templates } from "../template/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { bindSession, checkSession } from "./sessions.ts"
 import type { GatePort, Marker, PlanEvent, StorePort, Task, TrackerPort } from "./types.ts"
@@ -38,6 +38,8 @@ export interface PlanBrief {
   targetState: string
   /** Language of the work item content. */
   language: string
+  /** Repositories a route can name: the keys of repos.catalog. Empty in a single-repository project. */
+  repos: string[]
 }
 
 /** What the planner submits when the human is satisfied with the plan. */
@@ -88,6 +90,7 @@ export async function startPlan(deps: PlanDeps, id: string): Promise<PlanBrief> 
     blockedBy: await Promise.all((task.blockedBy ?? []).map((blocker) => summary(tracker, blocker))),
     targetState: stateName(config, config.plan.target_state),
     language: config.tracker.language,
+    repos: Object.keys(config.repos?.catalog ?? {}),
   }
   if (task.parent) {
     const [parent, children] = await Promise.all([tracker.fetch(task.parent), tracker.children(task.parent)])
@@ -117,6 +120,8 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
   const template = templateFor(deps.templates, task.type)
   const conformed = conform(template, Object.entries(draft.sections).map(([title, content]): SectionContent => ({ title, content })))
   const problems = [...conformed.problems]
+  const route = conformed.sections.find(({ section }) => section.route)
+  if (route) problems.push(...catalogProblems(parseRoute(route.content).legs, config))
   if (amending && !draft.amendment) {
     problems.push(`a run already started on ${task.id}: "amendment" must say which gap the plan closes and the decisions taken`)
   }
@@ -164,6 +169,16 @@ export function changedSections(before: string, after: string): string[] {
   const titles = new Map<string, string>()
   for (const [key, section] of [...now, ...old]) if (!titles.has(key)) titles.set(key, section.title)
   return [...titles].filter(([key]) => old.get(key)?.content !== now.get(key)?.content).map(([, title]) => title)
+}
+
+/** A route names repositories of the catalog, so that a run can find them. */
+function catalogProblems(legs: Leg[], config: DevRoverConfig): string[] {
+  const catalog = Object.keys(config.repos?.catalog ?? {})
+  const named = legs.flatMap((leg) => leg.repos)
+  if (named.length === 0) return []
+  if (catalog.length === 0) return ["the route names repositories, but the project has no repos.catalog: a work item on one repository needs no route"]
+  const unknown = named.filter((repo) => !catalog.includes(repo))
+  return unknown.length > 0 ? [`the route names repositories that are not in the catalog: ${unknown.join(", ")}; the catalog has: ${catalog.join(", ")}`] : []
 }
 
 async function summary(tracker: TrackerPort, id: string): Promise<Summary> {

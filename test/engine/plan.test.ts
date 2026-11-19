@@ -144,6 +144,50 @@ describe("plan — what it accepts", () => {
   })
 })
 
+describe("plan — a route over several repositories", () => {
+  const catalog = { "billing-model": { path: "../billing-model" }, "billing-service": { path: "../billing-service" } }
+  const withRoute = (route: string) => ({ ...refined, sections: { ...refined.sections, Route: route } })
+
+  it("gives the planner the repositories a route can name", async () => {
+    const h = planHarness({ config: testConfig((c) => { c.repos = { catalog } }) })
+
+    const brief = await startPlan(h.deps, "ABC-1")
+
+    assert.deepEqual(brief.repos, ["billing-model", "billing-service"])
+  })
+
+  it("writes a route of catalog repositories, in the template's place", async () => {
+    const h = planHarness({ config: testConfig((c) => { c.repos = { catalog } }) })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withRoute("1. billing-model [release]: adds the currency\n2. billing-service: shows it"))
+
+    assert.equal(outcome.status, "written")
+    assert.ok(h.tracker.updates[0]!.description.includes("## Acceptance criteria\n\n- The invoice list has an Export CSV button\n- The file contains one row per invoice\n\n## Route\n\n1. billing-model [release]: adds the currency\n2. billing-service: shows it\n\n## Tasks"))
+  })
+
+  it("rejects a malformed route, or one naming repositories outside the catalog", async () => {
+    const h = planHarness({ config: testConfig((c) => { c.repos = { catalog } }) })
+    await startPlan(h.deps, "ABC-1")
+
+    const malformed = await submitPlan(h.deps, withRoute("1. billing-model"))
+    const unknown = await submitPlan(h.deps, withRoute("1. billing-model: x\n2. ledger: y"))
+
+    assert.ok(malformed.status === "rejected" && /section "Route": leg 1: expected/.test(malformed.problems[0]!))
+    assert.ok(unknown.status === "rejected" && /not in the catalog: ledger; the catalog has: billing-model, billing-service/.test(unknown.problems[0]!))
+    assert.deepEqual(h.tracker.updates, [])
+  })
+
+  it("rejects a route in a project without a catalog", async () => {
+    const h = planHarness()
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withRoute("1. billing-model: x"))
+
+    assert.ok(outcome.status === "rejected" && /no repos\.catalog: a work item on one repository needs no route/.test(outcome.problems[0]!))
+  })
+})
+
 describe("plan — amendment after a stopped run", () => {
   async function stoppedRun() {
     const run = harness()

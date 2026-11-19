@@ -7,8 +7,9 @@ first (`/dev-rover explore`).
 
 **Input** (from `/dev-rover plan <ID>`): the plan brief: the work item (title, type, status,
 description, what it lacks against its template), its parent with the other work items it holds,
-the work items that block it, the state it will be left in, the content language. After a stopped
-run, the brief also says why the run stopped: the plan is then an **amendment**.
+the work items that block it, the state it will be left in, the content language, and the
+repositories of the project's catalog. After a stopped run, the brief also says why the run
+stopped: the plan is then an **amendment**.
 
 **Output:** the work item updated, conforming to its template. A first plan leaves it in a state
 `run` accepts, with a `[dev-rover] Planned` comment; an amendment leaves the state alone and adds a
@@ -49,7 +50,28 @@ If the work item turns out too large for one run (acceptance criteria that do no
 of items, two independent parts of the system), stop and propose `/dev-rover explore <ID>` instead
 of splitting it here.
 
-## 4. Write into the template
+## 4. Route, when it spans repositories
+
+A work item on one repository has no route. When it changes several, find out with the human, and
+from the build files of the repositories (who declares whom as a dependency), how they depend on
+each other, and write the **route** section: the legs in order, one item per leg, as
+`<repo>[, <repo>…] [release]: <what the leg delivers>`, with repositories from the brief's catalog.
+
+- **Same leg**: repositories that can be merged together, because none builds against the other's
+  new code (a backend and its frontend).
+- **Earlier leg**: a repository another one builds against (a library before its consumer). Mark it
+  `[release]` when the later legs need it published, not just merged: the run calls the project's
+  release logic after its CI is green and hands the published artifacts to the next legs.
+- **One leg per repository**: the same change applied to a list of repositories, so that each one
+  is reviewed and merged on its own; nothing is released.
+- The run reviews every leg on its own and starts the next one only when the previous one is on
+  main, green and published. Whether the human stops at every leg is a run option (`--legs`), not
+  part of the plan: do not write it.
+- For every `[release]` leg, check in the autonomy check below that release logic exists for that
+  repository, and which parameters it expects (e.g. snapshot or release): they are passed at launch
+  with `--release.<name>=<value>`. Say so in Context.
+
+## 5. Write into the template
 
 Follow each section's guidance; the guidance itself is never copied. Write in the content language
 of the brief; talk with the human in theirs.
@@ -76,10 +98,10 @@ of the brief; talk with the human in theirs.
     only a person can perform.
   What stays open goes into Open questions, and the human knows the run will stop on it.
 
-## 5. Approve and submit
+## 6. Approve and submit
 
 Show the human the whole result: title and every section. Revise until they agree, then submit it
-with the dev-rover plan tool:
+with the `dev_rover_plan` tool:
 
 ```json
 { "title": "…", "sections": { "Summary": "…", "Acceptance criteria": "- …" } }
@@ -93,7 +115,7 @@ with the dev-rover plan tool:
 - The human then sees exactly what will be written and approves it. **Not approved**: ask what to
   change, revise, submit again.
 
-## 6. Wrap up
+## 7. Wrap up
 
 Give the work item id with its link, the state it is in, and the next step: `/dev-rover run <ID>`
 **in a new session** (after an amendment: `/dev-rover resume <ID>`). Say why in one line: the run
@@ -102,9 +124,10 @@ gap, not as a guess.
 
 ## Guardrails
 
-- Nothing is written to the tracker except through the plan tool, after the human's approval.
+- Nothing is written to the tracker except through `dev_rover_plan`, after the human's approval.
 - No code changes, no branches, no worktrees: that is the run.
 - One work item per plan: a split is an exploration.
+- A route names catalog repositories only; a work item on one repository has none.
 - Never invent requirements to fill a section: ask, or write the open question explicitly.
 - No strong action in Testability without an explicit yes in this conversation.
 - Every Testability item is _(revert)_ or _(keep: reason)_; every _(revert)_ has a concrete cleanup.

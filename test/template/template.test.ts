@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import {
-  acceptanceCriteria, conform, loadTemplate, loadTemplates, parseTemplate, renderWorkItem, templateFor, TemplateError,
+  acceptanceCriteria, conform, loadTemplate, loadTemplates, parseRoute, parseTemplate, renderWorkItem, routeOf, templateFor, TemplateError,
 } from "../../src/template/index.ts"
 
 const defaults = { "*": "builtin:work-item", bug: "builtin:bug" }
@@ -13,8 +13,9 @@ describe("templates — built-in", () => {
   it("loads the default work item and bug templates", () => {
     const templates = loadTemplates(defaults, { projectDir: ".", requireAcceptanceCriteria: true })
 
-    assert.deepEqual(templates["*"]!.sections.map((s) => s.title), ["Summary", "Context", "Acceptance criteria", "Out of scope", "Tasks", "Testability", "Open questions"])
-    assert.deepEqual(templates["*"]!.sections.filter((s) => !s.required).map((s) => s.title), ["Out of scope", "Open questions"])
+    assert.deepEqual(templates["*"]!.sections.map((s) => s.title), ["Summary", "Context", "Acceptance criteria", "Out of scope", "Route", "Tasks", "Testability", "Open questions"])
+    assert.deepEqual(templates["*"]!.sections.filter((s) => !s.required).map((s) => s.title), ["Out of scope", "Route", "Open questions"])
+    assert.equal(templates["*"]!.sections.find((s) => s.route)?.title, "Route")
     assert.deepEqual(templates.bug!.sections.map((s) => s.title), ["Summary", "Context", "Steps to reproduce", "Expected vs actual", "Acceptance criteria"])
     assert.equal(templates["*"]!.sections.find((s) => s.acceptanceCriteria)?.title, "Acceptance criteria")
     assert.match(templates["*"]!.guidance, /refined/)
@@ -78,7 +79,7 @@ describe("templates — parsing", () => {
   it("reads the optional directive and keeps it out of the guidance", () => {
     const template = parseTemplate("## Notes\n<!-- dev-rover: optional -->\nAnything else.", "t")
 
-    assert.deepEqual(template.sections, [{ title: "Notes", required: false, acceptanceCriteria: false, guidance: "Anything else." }])
+    assert.deepEqual(template.sections, [{ title: "Notes", required: false, acceptanceCriteria: false, route: false, guidance: "Anything else." }])
   })
 
   it("ignores headings inside fenced code", () => {
@@ -134,5 +135,48 @@ describe("templates — conformance", () => {
     const description = "## Summary\n\nWhy.\n\n## Acceptance criteria\n\n- [ ] one\n1. two\n   detail\n\n## Notes\n\n- not a criterion\n"
 
     assert.deepEqual(acceptanceCriteria(template, description), ["one", "two"])
+  })
+})
+
+describe("templates — route", () => {
+  const template = parseTemplate("## Summary\n## Route\n<!-- dev-rover: optional, route -->\nThe legs.", "t")
+
+  it("reads the legs in order, with the repositories merged together and the ones to publish", () => {
+    const { legs, problems } = parseRoute("Producer first.\n\n1. `billing-model` [release]: adds the currency\n2. billing-service, web-portal: show the currency")
+
+    assert.deepEqual(problems, [])
+    assert.deepEqual(legs, [
+      { repos: ["billing-model"], release: true, summary: "adds the currency" },
+      { repos: ["billing-service", "web-portal"], release: false, summary: "show the currency" },
+    ])
+  })
+
+  it("accepts the brackets a tracker escaped on the way back", () => {
+    assert.equal(parseRoute("1. billing-model \\[release\\]: adds the currency").legs[0]!.release, true)
+  })
+
+  it("reports every malformed leg", () => {
+    const { problems } = parseRoute("1. billing-model adds the currency\n2. [release]: nothing\n3. a [snapshot]: x\n4. a: again\n5. b:")
+
+    assert.deepEqual(problems, [
+      'leg 1: expected "<repo>[, <repo>…] [release]: <what the leg delivers>"',
+      "leg 2: names no repository",
+      "leg 3: unknown tag [snapshot]; known: [release]",
+      "leg 4: a is already in leg 3; a repository is merged in one leg only",
+      "leg 5: say what the leg delivers after the colon",
+    ])
+    assert.match(parseRoute("Just prose.").problems[0]!, /must list the legs/)
+  })
+
+  it("checks the route section on conformance, and finds it again in a description", () => {
+    assert.deepEqual(conform(template, [{ title: "Summary", content: "Why." }, { title: "Route", content: "1. a" }]).problems, [
+      'section "Route": leg 1: expected "<repo>[, <repo>…] [release]: <what the leg delivers>"',
+    ])
+    assert.deepEqual(routeOf(template, "## Summary\n\nWhy.\n\n## Route\n\n1. a [release]: x\n2. b: y\n")?.legs.map((leg) => leg.repos), [["a"], ["b"]])
+    assert.equal(routeOf(template, "## Summary\n\nWhy.\n"), undefined)
+  })
+
+  it("allows one route section per template", () => {
+    assert.throws(() => parseTemplate("## A\n<!-- dev-rover: route -->\n## B\n<!-- dev-rover: route -->\n", "t"), /only one section can hold the route/)
   })
 })

@@ -1,0 +1,342 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+import type { DevRoverConfig } from "../../src/config/index.ts"
+import { resumeRun, startRun } from "../../src/engine/engine.ts"
+import { harness, testConfig, testTask } from "../support/fakes.ts"
+
+const CATALOG = {
+  "billing-model": { path: "../billing-model" },
+  "billing-service": { path: "../billing-service" },
+  "web-portal": { path: "../web-portal" },
+  reporting: { path: "../reporting" },
+}
+
+/** A library, then the service and the portal that build against it. */
+const CHAIN = "1. billing-model [release]: adds the currency to the invoice model\n2. billing-service, web-portal: show and export the currency"
+/** The same change on three repositories, one at a time. */
+const ROLLOUT = "1. billing-service: bump the logging library\n2. web-portal: bump the logging library\n3. reporting: bump the logging library"
+
+function routeConfig(edit: (config: DevRoverConfig) => void = () => {}): DevRoverConfig {
+  return testConfig((c) => {
+    c.repos = { catalog: structuredClone(CATALOG) }
+    c.release = { adapter: "fake", options: {}, params: { kind: "snapshot" } }
+    edit(c)
+  })
+}
+
+function routed(route: string) {
+  return testTask({ description: `## Summary\n\nShow the currency of every invoice.\n\n## Route\n\n${route}\n` })
+}
+
+function chain(options: Parameters<typeof harness>[0] = {}) {
+  return harness({ config: routeConfig(), task: routed(CHAIN), ...options })
+}
+
+const repos = (workspaces: Array<{ repo: string }>) => workspaces.map((w) => w.repo)
+
+describe("route — a chain of legs", () => {
+  it("merges and publishes the producer before the consumer leg starts", async () => {
+    const h = chain()
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.git.created, ["billing-model", "billing-service", "web-portal"])
+    const model = h.git.pushLog.find((push) => push.repo === "billing-model")!
+    assert.deepEqual(h.release.published, [{ repo: "billing-model", sha: model.sha, leg: 1, params: { kind: "snapshot" } }])
+    assert.ok(h.journal.indexOf("release:billing-model:published") < h.journal.lastIndexOf("workspace"))
+    assert.deepEqual(h.ci.repos, ["billing-model", "billing-service", "web-portal"])
+    assert.deepEqual(h.tracker.transitions, ["In Progress", "In Review", "In Progress", "In Review", "Done"])
+    assert.deepEqual(h.tracker.written(), [
+      "Started", "Review report", "Merge ready", "Merged", "Leg done",
+      "Started", "Review report", "Merge ready", "Merged", "Closed",
+    ])
+    assert.deepEqual(h.git.cleaned, ["billing-model", "billing-service", "web-portal"])
+  })
+
+  it("gives every worker its leg, and the later legs what the earlier ones delivered", async () => {
+    const h = chain()
+
+    await startRun(h.deps, "ABC-1")
+
+    const [first, second] = h.worker.callsOf("dev")
+    assert.deepEqual(repos(first!.workspaces), ["billing-model"])
+    assert.deepEqual(first!.brief.leg, { number: 1, of: 2, summary: "adds the currency to the invoice model", release: true })
+    assert.equal(first!.brief.upstream, undefined)
+    assert.deepEqual(repos(second!.workspaces), ["billing-service", "web-portal"])
+    assert.deepEqual(second!.brief.repos.map((r) => r.repo), ["billing-service", "web-portal"])
+    assert.deepEqual(second!.brief.upstream, [{
+      leg: 1,
+      repo: "billing-model",
+      sha: h.git.pushLog[0]!.sha,
+      artifacts: [{ name: "billing-model", version: "1.0.0-SNAPSHOT" }],
+    }])
+  })
+
+  it("refuses a route naming repositories outside the catalog, touching nothing", async () => {
+    const h = harness({ config: routeConfig(), task: routed("1. billing-model: x\n2. ledger: y") })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.match(state.stopReason!, /not in repos\.catalog: ledger/)
+    assert.deepEqual(h.journal, [])
+  })
+
+  it("refuses a malformed route", async () => {
+    const h = harness({ config: routeConfig(), task: routed("1. billing-model") })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.match(state.stopReason!, /route of ABC-1 is not valid: leg 1: expected/)
+    assert.deepEqual(h.journal, [])
+  })
+
+  it("refuses a leg to publish when no release adapter is configured for it", async () => {
+    const h = chain({ config: routeConfig((c) => { c.release.adapter = "none" }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.match(state.stopReason!, /leg 1 of ABC-1 publishes billing-model, but no release adapter is configured/)
+    assert.equal(h.git.workspaces, 0)
+  })
+
+  it("asks the release logic up front, and does not start when it refuses", async () => {
+    const h = chain()
+    h.release.refuse["billing-model"] = "the main pipeline publishes no snapshot"
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.match(state.stopReason!, /billing-model: the main pipeline publishes no snapshot/)
+    assert.deepEqual(h.release.checked, [{ repo: "billing-model", params: { kind: "snapshot" } }])
+    assert.equal(h.git.workspaces, 0)
+  })
+})
+
+describe("route — human gates at the legs", () => {
+  it("halts for the human at every leg by default", async () => {
+    const h = chain()
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.gate.calls, ["merge", "merge"])
+    assert.match(h.gate.summaries[1]!, /^ABC-1, leg 2 of 2: merge/)
+  })
+
+  it("halts at every leg even when human_review_point is never: the halt was asked for", async () => {
+    const h = chain({ config: routeConfig((c) => { c.policy.human_review_point = "never" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.gate.calls, ["merge", "merge"])
+  })
+
+  it("asks once with nonstop, at the first leg, saying the yes covers the route", async () => {
+    const h = chain({ config: routeConfig((c) => { c.policy.legs = "nonstop" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.gate.calls, ["merge"])
+    assert.match(h.gate.summaries[0]!, /covers the merge of the next legs/)
+  })
+
+  it("runs the whole route without a gate with nonstop and human_review_point never", async () => {
+    const h = chain({ config: routeConfig((c) => { c.policy.legs = "nonstop"; c.policy.human_review_point = "never" }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.gate.calls, [])
+  })
+
+  it("shows the release preview at the producer's gate only", async () => {
+    const h = chain({ releasePreview: true })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.release.previews, ["billing-model"])
+    assert.match(h.gate.summaries[0]!, /Release of billing-model after the merge:\nbilling-model 1\.4\.0/)
+    assert.doesNotMatch(h.gate.summaries[1]!, /Release of/)
+  })
+})
+
+describe("route — releases", () => {
+  it("stops when a release fails, without retrying it or starting the next leg", async () => {
+    const h = chain()
+    h.release.queue = [{ status: "failed", summary: "tag build red", artifacts: [], url: "https://ci.test/tag" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /release of billing-model failed: tag build red \(https:\/\/ci\.test\/tag\)\. It is not retried/)
+    assert.equal(h.release.published.length, 1)
+    assert.deepEqual(h.git.created, ["billing-model"])
+  })
+
+  it("calls the release again on resume, without merging the leg again", async () => {
+    const h = chain()
+    h.release.queue = [{ status: "failed", summary: "registry down", artifacts: [] }]
+    await startRun(h.deps, "ABC-1")
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.release.published.length, 2)
+    assert.deepEqual(h.git.pushLog.map((push) => push.repo), ["billing-model", "billing-service", "web-portal"])
+  })
+
+  it("hands the release parameters over untouched, frozen at the start", async () => {
+    const perRepo = (repo: string) => routeConfig((c) => { if (repo === "billing-model") c.release.params = { kind: "release", bump: "minor" } })
+    const a = chain({ repoConfig: perRepo, sessionId: "ses_a" })
+    a.gate.answers = [false]
+    await startRun(a.deps, "ABC-1")
+    const b = chain({ tracker: a.tracker, sessionId: "ses_b" })
+
+    await resumeRun(b.deps, "ABC-1")
+
+    assert.deepEqual(b.release.published.map((p) => p.params), [{ kind: "release", bump: "minor" }])
+  })
+
+  it("relays the notes of the release logic when the run closes", async () => {
+    const h = chain()
+    h.release.queue = [{
+      status: "published", summary: "snapshot published", notes: "billing-service depends on a snapshot: release billing-model later",
+      artifacts: [{ name: "billing-model", version: "2.1.0-SNAPSHOT" }],
+    }]
+
+    await startRun(h.deps, "ABC-1")
+
+    const closed = h.tracker.comments.at(-1)!
+    assert.equal(closed.marker, "Closed")
+    assert.match(closed.body, /From the releases:\n- billing-model: billing-service depends on a snapshot/)
+    assert.match(closed.body, /published billing-model 2\.1\.0-SNAPSHOT/)
+  })
+})
+
+describe("route — a rollout", () => {
+  it("applies the change one repository at a time, publishing nothing", async () => {
+    const h = harness({ config: routeConfig(), task: routed(ROLLOUT) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.release.published, [])
+    assert.deepEqual(h.gate.calls, ["merge", "merge", "merge"])
+    const last = h.worker.callsOf("dev").at(-1)!
+    assert.deepEqual(last.brief.upstream!.map((u) => [u.repo, u.artifacts.length]), [["billing-service", 0], ["web-portal", 0]])
+  })
+})
+
+describe("route — the board", () => {
+  it("shows the route at every leg and gate, and again when the run stops", async () => {
+    const h = chain()
+    h.gate.answers = [true, false]
+
+    await startRun(h.deps, "ABC-1")
+
+    const boards = h.events.flatMap((e) => (e.type === "board" ? [e.text] : []))
+    assert.equal(boards.length, 5)
+    const last = boards.at(-1)!
+    assert.match(last, /\*\*Route of ABC-1\*\*: 1 of 2 legs done · legs: halt/)
+    assert.match(last, /\| 1 \| billing-model \[release\] \| adds the currency to the invoice model \| done: billing-model merged\d+, published billing-model 1\.0\.0-SNAPSHOT \|/)
+    assert.match(last, /\| 2 \| billing-service, web-portal \| show and export the currency \| \*\*stopped\*\* at merge \|/)
+    const stopped = h.tracker.comments.at(-1)!
+    assert.equal(stopped.marker, "Stopped")
+    assert.ok(stopped.body.includes(last))
+  })
+
+  it("shows the route again on resume", async () => {
+    const h = chain()
+    h.gate.answers = [false]
+    await startRun(h.deps, "ABC-1")
+    h.events.length = 0
+
+    await resumeRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.events.slice(0, 2).map((e) => e.type), ["resumed", "board"])
+  })
+
+  it("resumes the second leg on another machine without redoing the first", async () => {
+    const a = chain({ sessionId: "ses_a" })
+    a.gate.answers = [true, false]
+    await startRun(a.deps, "ABC-1")
+    const b = chain({ tracker: a.tracker, sessionId: "ses_b" })
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(b.worker.calls.length, 0)
+    assert.deepEqual(b.release.published, [])
+    assert.deepEqual(b.git.restored.map((w) => w.repo), ["billing-service", "web-portal"])
+    assert.deepEqual(b.git.pushLog.map((push) => push.repo), ["billing-service", "web-portal"])
+    assert.deepEqual(b.gate.calls, ["merge"])
+  })
+
+  it("shows no board for a work item without a route", async () => {
+    const h = harness()
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.events.filter((e) => e.type === "board").length, 0)
+  })
+})
+
+describe("route — a leg with several repositories", () => {
+  const together = "1. billing-service, web-portal: show the currency"
+
+  it("merges a backend and its frontend together, behind one gate", async () => {
+    const h = harness({ config: routeConfig(), task: routed(together) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.gate.calls, ["merge"])
+    assert.deepEqual(h.git.pushLog.map((push) => push.repo), ["billing-service", "web-portal"])
+    assert.deepEqual(h.ci.repos, ["billing-service", "web-portal"])
+    assert.equal(h.events.filter((e) => e.type === "board").length, 0)
+  })
+
+  it("fixes only the repository whose CI went red", async () => {
+    const h = harness({ config: routeConfig(), task: routed(together) })
+    h.ci.queue = [{ result: "success" }, { result: "failure", url: "https://ci.test/portal" }, { result: "success" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.fixTurns, 1)
+    assert.deepEqual(repos(h.worker.callsOf("ci-fixer")[0]!.workspaces), ["web-portal"])
+    assert.match(h.worker.callsOf("ci-fixer")[0]!.brief.changeRequest[0]!.title, /CI is red on main in web-portal/)
+    assert.deepEqual(h.git.pushLog.map((push) => push.repo), ["billing-service", "web-portal", "web-portal"])
+  })
+})
+
+describe("route — plan amendments", () => {
+  async function amend(h: ReturnType<typeof chain>, route: string) {
+    await h.tracker.update("ABC-1", { title: "Export invoices as CSV", description: routed(route).description })
+    await h.tracker.comment("ABC-1", "Plan amendment", "**[dev-rover] Plan amendment**\n\nThe portal is out of scope.")
+  }
+
+  it("follows the amended route for the legs not started yet", async () => {
+    const h = chain()
+    h.worker.script("dev", { status: "BLOCKED", summary: "unclear", blocker: "Does the portal change too?" })
+    await startRun(h.deps, "ABC-1")
+    await amend(h, "1. billing-model [release]: adds the currency to the invoice model\n2. billing-service: show the currency")
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.git.created, ["billing-model", "billing-service"])
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.changeRequest[0]!.source, "plan-amendment")
+  })
+
+  it("stops when the amendment changes a leg already done", async () => {
+    const h = chain()
+    h.gate.answers = [true, false]
+    await startRun(h.deps, "ABC-1")
+    await amend(h, "1. billing-model, reporting [release]: adds the currency\n2. billing-service, web-portal: show and export the currency")
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /changes the repositories of leg 1, which is done or under way/)
+  })
+})

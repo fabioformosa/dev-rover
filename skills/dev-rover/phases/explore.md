@@ -71,10 +71,16 @@ Apply `planning-and-task-breakdown`:
 When splitting an existing work item that is not a container, the item can stay as one of the
 slices: give it the key `source`.
 
+**Work items or legs.** A change that crosses repositories is not split by repository. When the
+pieces only make sense together (a library and the service that uses it, a backend and its
+frontend), or the same change goes to a list of repositories, it stays **one work item** developed
+in **legs**: the plan writes its route, and the run reviews and merges one leg at a time. Split into
+work items only when each piece has its own value and its own acceptance criteria.
+
 ## 6. Approve and submit
 
 Show the human the whole result (container and every work item, with the order), revise until they
-agree, then submit it with the dev-rover explore tool:
+agree, then submit it with the `dev_rover_explore` tool:
 
 ```json
 {
@@ -102,7 +108,7 @@ not written surfaces as a gap.
 
 ## Guardrails
 
-- Nothing is written to the tracker except through the explore tool, after the human's approval.
+- Nothing is written to the tracker except through `dev_rover_explore`, after the human's approval.
 - No code changes, no branches, no worktrees, no refining work items to the end.
 - Never invent requirements: ask, or write the open question in the container.
 - Every work item is a vertical slice that fits one run.

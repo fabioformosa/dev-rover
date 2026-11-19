@@ -92,6 +92,28 @@ describe("parseCommand — run", () => {
   it("rejects a second task id", () => {
     assert.throws(() => parseCommand("run ABC-12 ABC-13"), /one task/)
   })
+
+  it("turns --legs into the legs policy", () => {
+    const command = parseCommand("run ABC-12 --legs=nonstop")
+
+    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "policy.legs", value: "nonstop", source: "flag --legs" }])
+  })
+
+  it("hands release parameters over as strings, whatever their name", () => {
+    const command = parseCommand("run ABC-12 --release.kind=release --release.bump minor")
+
+    assert.deepEqual(command.kind === "run" && command.overrides, [
+      { path: "release.params.kind", value: "release", source: "flag --release.kind" },
+      { path: "release.params.bump", value: "minor", source: "flag --release.bump" },
+    ])
+  })
+
+  it("rejects a release parameter without a usable name or value", () => {
+    assert.throws(() => parseCommand("run ABC-12 --release.=x"), /release parameter name/)
+    assert.throws(() => parseCommand("run ABC-12 --release.a.b=x"), /release parameter name/)
+    assert.throws(() => parseCommand("run ABC-12 --release.kind"), /--release\.kind needs a value/)
+    assert.throws(() => parseCommand("run ABC-12 --release.kind=a --release.kind=b"), /more than once/)
+  })
 })
 
 describe("parseCommand — explore", () => {

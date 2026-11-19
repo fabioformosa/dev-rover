@@ -15,13 +15,19 @@ alla prova un task vero, prima ancora del primo run.
 
 > Documento di design: [design.md](design.md). Questa guida descrive il comportamento previsto
 > della v1.
+>
+> **Cosa c'è già.** Il plugin funziona con i work item come file markdown (`local-md`), git vero,
+> check da shell, CI `none` e rilascio con comandi shell. Jira, GitHub, Jenkins e gli altri
+> sistemi (passi 2 e "Il tuo tracker non è tra quelli pronti?") e il wizard interattivo di `init`
+> sono ancora da fare: oggi `init` scrive una configurazione di partenza da completare a mano.
 
 ---
 
 ## Prerequisiti
 
 - OpenCode V2.
-- `git` con accesso in push ai repo su cui lavori.
+- `git` con accesso in push ai repo su cui lavori, e un remote `origin`: dev-rover fa il merge
+  pushando su main.
 - Un modo per raggiungere il tuo tracker e la tua CI da OpenCode: un server MCP oppure una CLI
   autenticata (es. `gh`). dev-rover non chiede né salva credenziali.
 
@@ -45,6 +51,9 @@ Oppure solo per questo progetto, nell'`opencode.jsonc`:
   "plugins": ["dev-rover"]
 }
 ```
+
+Finché il pacchetto non è pubblicato, al posto del nome va il percorso della cartella di dev-rover
+(es. `"C:/repos/github/dev-rover"`), dopo un `npm install` lì dentro.
 
 OpenCode ricarica i plugin da solo dopo il salvataggio.
 
@@ -124,6 +133,11 @@ dev-rover  Scrivo .dev-rover/config.jsonc ed eseguo doctor.
 
 Il passo del **task di prova** è quello che conta: vedi subito, su un dato vero, se dev-rover legge
 il task come ti aspetti.
+
+> **Oggi** `init` non fa ancora questa intervista: scrive `.dev-rover/config.jsonc` con tracker
+> `local-md` (i work item in `tasks/`), CI `none`, il main branch del remote e i check trovati nei
+> file di build (`package.json`, Gradle, Maven, Makefile), e aggiunge `config.local.jsonc` al
+> `.gitignore`. Non sovrascrive mai un file che esiste. Il resto lo completi a mano.
 
 ### 4. Verifica
 
@@ -223,14 +237,74 @@ Apri una **nuova sessione** e scrivi:
 3. Con i default **si ferma prima del merge** e ti chiede l'approvazione.
 4. Dopo il tuo sì: merge, push, attesa della CI, task in `done`, pulizia di worktree e branch.
 
-Se si ferma per un motivo qualunque, scrive il perché sul task e nella sessione. Per riprendere
-basta scrivere "riprendi" nella stessa sessione, oppure `/dev-rover resume ABC-118` altrove, anche
-su un'altra macchina: il punto da cui ripartire sta nei commenti del work item.
+Se si ferma per un motivo qualunque, scrive il perché sul task e nella sessione. Per riprendere:
+`/dev-rover resume ABC-118`, nella stessa sessione o altrove, anche su un'altra macchina: il punto
+da cui ripartire sta nei commenti del work item. ("riprendi" in linguaggio naturale arriverà dopo.)
 
 Se si è fermato per una decisione che mancava nel work item, sistemalo con
 `/dev-rover plan ABC-118` in un'altra sessione: il plan diventa un **emendamento** (commento
 `[dev-rover] Plan amendment`). Poi riprendi: il run fa un turno di sviluppo sull'emendamento, che
 non conta tra i turni di rework.
+
+**Mentre un run lavora.** Il run parte staccato dal comando e riferisce nella sessione senza mai
+chiamare il modello:
+
+- il **titolo della sessione** mostra lo stato corrente (`dev-rover · DR-3 · review #1`, `stopped`,
+  `done`);
+- ogni passo lascia un **messaggio** (worker avviati con l'ID della loro sessione, esiti dei check,
+  gate, merge, commenti sul tracker). OpenCode li tiene nella coda della sessione e li mette nella
+  cronologia al messaggio successivo;
+- i **gate** (conferma di avvio, merge) sono richieste di permesso: le approvi come le altre.
+  Arrivano anche se la tua configurazione di OpenCode permette tutto;
+- `/dev-rover status DR-3` dice dove è arrivato, `/dev-rover stop DR-3` lo ferma al passo
+  successivo lasciando tutto com'è.
+
+### 9. Un work item su più repository: le tappe
+
+Se il work item tocca più repository del catalogo, il plan te lo fa notare e scrive con te la
+**route**: le **tappe** in cui verrà sviluppato, in ordine.
+
+```markdown
+## Route
+
+1. billing-model [release]: aggiunge la valuta al modello della fattura
+2. billing-service, web-portal: mostrano ed esportano la valuta
+```
+
+- Repository che si possono mergiare insieme (un backend e il suo frontend) stanno nella stessa
+  tappa.
+- Una libreria che un altro repository usa va in una tappa prima; `[release]` se le tappe dopo
+  hanno bisogno che sia **pubblicata**, non solo mergiata.
+- La stessa modifica su più repository può andare una tappa per repository, per rivederli uno alla
+  volta.
+
+Il run fa ogni tappa per intero (sviluppo, review, merge, CI, rilascio) e solo dopo passa alla
+successiva. Il work item resta uno solo e arriva a `done` dopo l'ultima tappa.
+
+**Fermarsi a ogni tappa o no.** All'avvio la conferma mostra la route e ti chiede come procedere:
+
+```
+/dev-rover run ABC-130 --legs=halt       si ferma prima del merge di ogni tappa per la tua review (default)
+/dev-rover run ABC-130 --legs=nonstop    ti chiede il sì una volta, alla prima tappa, poi va avanti da solo
+```
+
+Le review automatiche ci sono comunque in ogni tappa: `nonstop` toglie solo le tue soste.
+
+**Snapshot o release?** Dipende dalla tecnologia, e dev-rover non lo decide: chiama la logica di
+rilascio del progetto o del repository (`release` nella config, §5.10 del design) e le passa i
+parametri che le dai, senza interpretarli:
+
+```
+/dev-rover run ABC-130 --release.kind=snapshot
+/dev-rover run ABC-130 --release.kind=release --release.bump=minor
+```
+
+Quali parametri esistono lo sa chi ha scritto la logica di rilascio del team. Se un rilascio
+fallisce il run si ferma e non lo ritenta da solo: controlli cosa è stato pubblicato e riprendi.
+
+**Il riepilogo.** In sessione vedi una tabella con lo stato di ogni tappa all'inizio di ogni tappa,
+a ogni richiesta di review, a ogni stop e quando riprendi; la stessa tabella è nei commenti del
+work item.
 
 ---
 
@@ -251,6 +325,9 @@ Niente `init`.
 | Cosa | Dove | Esempio |
 |---|---|---|
 | Un parametro per un solo run | flag | `/dev-rover run ABC-118 --human-review-point=never` |
+| Fermarsi a ogni tappa o no | `policy.legs` o flag | `--legs=nonstop` |
+| Come si rilascia un repository | `release` in `.dev-rover/config.jsonc` o nel `repo.jsonc` | vedi [design §5.10](design.md#510-tappe-e-rilasci) |
+| Un parametro del rilascio | `release.params` o flag | `--release.kind=release` |
 | I tuoi default sul progetto | `.dev-rover/config.local.jsonc` | `{ "policy": { "drive": "eco" } }` |
 | I modelli dei drive mode | `~/.config/dev-rover/config.jsonc` | vedi [design §5.6](design.md#56-esempi-completi) |
 | I comandi di check di un repo | `<repo>/.dev-rover/repo.jsonc` | `/dev-rover init --repo <path>` |
@@ -343,4 +420,8 @@ copiarla in altri progetti o pubblicarla come pacchetto npm.
 | Il run si ferma all'avvio con "stato non ammesso" | il task non è in uno degli `entry_states` | sposta il task, o rivedi `tracker.entry_states` |
 | I check falliscono subito anche senza modifiche | comando sbagliato o main già rosso | `/dev-rover init --repo <path>`, oppure sistema main |
 | Il push su main viene rifiutato | branch protection | `vcs.merge.mode: "pull-request"` in `repo.jsonc` |
+| Il run si ferma all'avvio: "names repositories that are not in repos.catalog" | la route nomina un repository che il progetto non conosce | correggi la route con `/dev-rover plan <ID>`, o aggiungi il repository al catalogo |
+| Il run si ferma all'avvio: "no release adapter is configured" | una tappa `[release]` su un repository senza logica di rilascio | configura `release` nel `repo.jsonc` di quel repository o nel progetto |
+| Il run si ferma all'avvio: "the release logic refuses" | la logica di rilascio non può pubblicare come chiesto (es. niente snapshot su main) | rilancia con altri `--release.*`, come suggerisce il messaggio |
+| Il run si ferma con "the release of … failed" | la pubblicazione non è andata | verifica cosa è stato pubblicato, poi `resume`: richiama il rilascio sullo stesso commit |
 | Un modello non esiste | nome sbagliato nei drive mode | `/dev-rover doctor` elenca quelli disponibili |

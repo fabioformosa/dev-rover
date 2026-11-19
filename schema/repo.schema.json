@@ -24,6 +24,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": { "options": { "type": "object" } }
-    }
+    },
+    "release": { "$ref": "config.schema.json#/definitions/release" }
   }
 }
