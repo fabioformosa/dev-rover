@@ -1,4 +1,5 @@
 import type { LegsPolicy } from "../config/index.ts"
+import { dependsOn } from "../template/index.ts"
 import type { RunState, Step } from "./types.ts"
 
 const DOING: Record<Step, string> = {
@@ -30,7 +31,10 @@ export function routeBoard(state: RunState, legs: LegsPolicy): string {
 
 function legStatus(state: RunState, index: number): string {
   const progress = state.legs[index]!
-  if (progress.status === "pending") return "waiting"
+  if (progress.status === "pending") {
+    const waits = dependsOn(state.route, index).filter((d) => state.legs[d]!.status !== "done")
+    return waits.length > 0 && state.route[index]!.after ? `waiting for leg ${waits.map((d) => d + 1).join(", ")}` : "waiting"
+  }
   if (progress.status === "done") {
     const repos = Object.entries(progress.repos).map(([repo, p]) => {
       const published = p.publication?.status === "published" && p.publication.artifacts.length > 0
@@ -40,10 +44,12 @@ function legStatus(state: RunState, index: number): string {
     })
     return `done: ${repos.join("; ")}`
   }
-  const where = DOING[state.step]
+  // With legs in parallel each leg keeps its own step; one at a time, the run's is the current leg's.
+  const run = progress.run ?? state
+  const where = DOING[run.step]
   if (state.status === "stopped") return `**stopped** at ${where}${state.mainRed ? " (main is red)" : ""}`
-  if (state.step === "dev" || state.step === "checks" || state.step === "review") {
-    return `${where}, ${state.phase === "post-merge" ? `fix turn ${state.fixTurns}` : `turn ${state.devTurn}`}`
+  if (run.step === "dev" || run.step === "checks" || run.step === "review") {
+    return `${where}, ${run.phase === "post-merge" ? `fix turn ${run.fixTurns}` : `turn ${run.devTurn}`}`
   }
   return where
 }

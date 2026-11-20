@@ -1,0 +1,57 @@
+// Jenkins multibranch pipelines through the Jenkins MCP server, as OpenCode connects it.
+// The job is the repository's: set it in its repo.jsonc (or in the project for a single repository):
+//   "ci": { "adapter": "jenkins", "options": { "job": "Platform And Billing/admin-ui" } }
+// The build of the branch is <job>/<branch>; its commit is read from the build log
+// ("Obtained Jenkinsfile from <sha>"), because the build itself does not report it.
+// dev-rover waits for the build of exactly the pushed commit; a newer build of another commit
+// does not count.
+{
+  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "port": "ci",
+  "extends": "mcp",
+  "description": "Jenkins multibranch pipelines via the Jenkins MCP server",
+  "options": {
+    "server": "jenkins",
+    // Folder/repository of the multibranch job: required.
+    "job": null,
+    // Seconds between two looks at the build.
+    "poll": 60,
+    "operations": {
+      "find": {
+        "steps": [
+          {
+            "tool": "get_build",
+            "args": { "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }" },
+            "as": "build"
+          },
+          {
+            "tool": "get_build_console_output",
+            "args": { "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }", "number": "{build.number}", "pattern": "Obtained Jenkinsfile from" },
+            "as": "log"
+          }
+        ],
+        "select": "$",
+        "map": {
+          "id": "$build.number",
+          "sha": "$match($exists($log.result) ? $log.result : $string($log), /Obtained Jenkinsfile from ([0-9a-f]{7,40})/).groups[0]",
+          "status": "$build.building ? 'running' : 'completed'",
+          "result": "$build.result",
+          "url": "$build.url"
+        }
+      },
+      "status": {
+        "tool": "get_build",
+        "args": { "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }", "number": "{run.id}" },
+        "map": { "status": "building ? 'running' : 'completed'", "result": "result", "url": "url" }
+      },
+      "logs": {
+        "tool": "get_build_console_output",
+        "args": {
+          "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }", "number": "{run.id}",
+          "pattern": "(?i)error|fail|exception|BUILD|Finished:", "limit": 200
+        },
+        "select": "$exists(result) ? result : $"
+      }
+    }
+  }
+}

@@ -1,0 +1,190 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { describe, it } from "node:test"
+import { OperationCi, type Clock } from "../../src/adapters/ci-ops.ts"
+import { CommandInvoker, McpInvoker, type ToolCaller } from "../../src/adapters/invokers.ts"
+import { expand, runOperation, type Invoker, type Step } from "../../src/adapters/operations.ts"
+import { OperationTracker, parseMarker, withData } from "../../src/adapters/tracker-ops.ts"
+import { startRun } from "../../src/engine/engine.ts"
+import type { Task } from "../../src/engine/types.ts"
+import { loadTemplates } from "../../src/template/index.ts"
+import { harness, testTask } from "../support/fakes.ts"
+
+const templates = loadTemplates({ "*": "builtin:work-item" }, { projectDir: ".", requireAcceptanceCriteria: true })
+
+/** An invoker that answers each tool from a function and records the calls. */
+function invoker(answer: (tool: string, args: Record<string, unknown>) => unknown) {
+  const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
+  const value: Invoker & { calls: typeof calls } = {
+    calls,
+    invoke: async (step: Step, call: { args: unknown }) => {
+      const args = call.args as Record<string, unknown>
+      calls.push({ tool: step.tool!, args })
+      return answer(step.tool!, args)
+    },
+  }
+  return value
+}
+
+describe("operations", () => {
+  it("fills templates: plain values keep their type, text is interpolated, {= } is JSONata", async () => {
+    const scope = { id: "ABC-1", n: 3, options: { project: "ABC" }, t: { transitions: [{ id: "11", to: { name: "Done" } }, { id: "21", to: { name: "In Progress" } }] }, state: "In Progress" }
+    assert.deepEqual(await expand({
+      key: "{id}", count: "{n}", jql: "project = {options.project} AND key = {id}",
+      transition: { id: "{= t.transitions[to.name = $state].id }" }, missing: "{nothing}",
+    }, scope), { key: "ABC-1", count: 3, jql: "project = ABC AND key = ABC-1", transition: { id: "21" } })
+  })
+
+  it("chains steps through `as`, then selects and maps the last result", async () => {
+    const calls = invoker((tool) => (tool === "search" ? '{"issues":[{"key":"A-1","fields":{"summary":"One"}},{"key":"A-2","fields":{"summary":"Two"}}]}' : { ok: true }))
+    const result = await runOperation("children", {
+      steps: [{ tool: "whoami", as: "me" }, { tool: "search", args: { parent: "{id}", user: "{me.ok}" } }],
+      select: "issues",
+      map: { id: "key", title: "fields.summary" },
+    }, { id: "EPIC-1" }, calls)
+    assert.deepEqual(result, [{ id: "A-1", title: "One" }, { id: "A-2", title: "Two" }])
+    assert.deepEqual(calls.calls[1]!.args, { parent: "EPIC-1", user: true })
+  })
+
+  it("names the operation and the step when a call fails", async () => {
+    const failing = invoker(() => {
+      throw new Error("401 unauthorized")
+    })
+    await assert.rejects(runOperation("fetch", { steps: [{ tool: "a" }, { tool: "b" }] }, {}, failing), /operation "fetch" \(step 1\): 401 unauthorized/)
+  })
+
+  it("calls the tools of the configured MCP server", async () => {
+    const seen: string[] = []
+    const caller: ToolCaller = { call: async (server, tool, args) => (seen.push(`${server}/${tool}:${JSON.stringify(args)}`), "{}"), tools: async () => [] }
+    await new McpInvoker(caller, "atlassian-jira").invoke({ tool: "getJiraIssue" }, { args: { issueIdOrKey: "A-1" } })
+    assert.deepEqual(seen, ['atlassian-jira/getJiraIssue:{"issueIdOrKey":"A-1"}'])
+    await assert.rejects(new McpInvoker(undefined, "x").invoke({ tool: "t" }, { args: {} }), /cannot call MCP tools/)
+  })
+
+  it("runs commands with plain words only on the command line, everything on stdin", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-cmd-"))
+    writeFileSync(path.join(dir, "echo.mjs"), `let raw = ""; for await (const c of process.stdin) raw += c; console.log(JSON.stringify({ argv: process.argv[2], input: JSON.parse(raw) }))`)
+    const command = new CommandInvoker(dir)
+    const answer = await command.invoke({ run: "node echo.mjs {id}" }, { scope: { id: "ABC-1", title: "a; rm -rf /" } })
+    assert.deepEqual(JSON.parse(answer as string), { argv: "ABC-1", input: { id: "ABC-1", title: "a; rm -rf /" } })
+    await assert.rejects(command.invoke({ run: "node echo.mjs {title}" }, { scope: { title: "a; rm -rf /" } }), /cannot go into a command line/)
+  })
+})
+
+/** A tiny issue tracker behind MCP-like tools, to run the generic tracker for real. */
+function fakeTrackerTools(tasks: Task[]) {
+  const issues = new Map(tasks.map((task) => [task.id, { ...task }]))
+  const comments = new Map<string, string[]>()
+  return invoker((tool, args) => {
+    const key = String(args.key)
+    switch (tool) {
+      case "get_issue": {
+        const issue = issues.get(key)!
+        return { key, fields: { summary: issue.title, status: { name: issue.status }, description: issue.description, issuetype: { name: issue.type ?? "Story" } } }
+      }
+      case "set_state":
+        issues.get(key)!.status = String(args.state)
+        return {}
+      case "add_comment":
+        comments.set(key, [...(comments.get(key) ?? []), String(args.text)])
+        return { self: `https://tracker.test/${key}#${comments.get(key)!.length}` }
+      case "list_comments":
+        return { comments: (comments.get(key) ?? []).map((text) => ({ body: text })) }
+      default:
+        throw new Error(`no tool ${tool}`)
+    }
+  })
+}
+
+const OPERATIONS = {
+  fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "fields.summary", status: "fields.status.name", description: "fields.description", type: "fields.issuetype.name" } },
+  transition: { tool: "set_state", args: { key: "{id}", state: "{state}" } },
+  comment: { tool: "add_comment", args: { key: "{id}", text: "{body}" }, map: { url: "self" } },
+  comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
+}
+
+describe("generic tracker", () => {
+  const description = "## Summary\n\nX.\n\n## Context\n\nY.\n\n## Acceptance criteria\n\n- one row per invoice\n\n## Tasks\n\n- [ ] t\n\n## Testability\n\n**Steps**\n1. s"
+
+  it("normalizes a work item, reading the acceptance criteria from the template's section", async () => {
+    const tools = fakeTrackerTools([testTask({ description, acceptanceCriteria: [] })])
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations: OPERATIONS }, invoker: tools, templates })
+    const task = await tracker.fetch("ABC-1")
+    assert.equal(task.title, "Export invoices as CSV")
+    assert.equal(task.type, "Story")
+    assert.deepEqual(task.acceptanceCriteria, ["one row per invoice"])
+  })
+
+  it("keeps the marker data in the comment and reads it back; other comments are ignored", async () => {
+    const tools = fakeTrackerTools([testTask()])
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations: OPERATIONS }, invoker: tools, templates })
+    await tracker.comment("ABC-1", "Planned", "**[dev-rover] Planned**\n\nReady.")
+    tools.calls.length = 0
+    await tracker.comment("ABC-1", "Started", "**[dev-rover] Started**\n\nGo.", { seq: 1, step: "dev" })
+    assert.match(String(tools.calls[0]!.args.text), /```dev-rover-data\n\{"seq":1,"step":"dev"\}\n```$/)
+    const markers = await tracker.markers("ABC-1")
+    assert.deepEqual(markers.map((m) => m.marker), ["Planned", "Started"])
+    assert.deepEqual(markers[1]!.data, { seq: 1, step: "dev" })
+    assert.equal(markers[1]!.body, "**[dev-rover] Started**\n\nGo.")
+    assert.equal(parseMarker("LGTM, ship it"), undefined)
+    assert.equal(withData("x"), "x")
+  })
+
+  it("carries a run from ready to done with the engine, and needs the operations it uses", async () => {
+    const tools = fakeTrackerTools([testTask({ status: "Ready", description })])
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations: OPERATIONS }, invoker: tools, templates })
+    await tracker.comment("ABC-1", "Planned", "**[dev-rover] Planned**")
+    const h = harness()
+
+    const state = await startRun({ ...h.deps, tracker }, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal((await tracker.fetch("ABC-1")).status, "Done")
+    assert.deepEqual((await tracker.markers("ABC-1")).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    await assert.rejects(tracker.children("ABC-1"), /has no "children" operation/)
+    assert.throws(() => new OperationTracker({ adapter: "fake", options: { operations: { fetch: OPERATIONS.fetch } }, invoker: tools, templates }), /operations\.transition is missing/)
+  })
+})
+
+describe("generic CI", () => {
+  function clock(): Clock & { elapsed: number } {
+    const value = { elapsed: 0, now: () => value.elapsed, sleep: async (ms: number) => void (value.elapsed += ms) }
+    return value
+  }
+
+  it("waits for the run of exactly the pushed commit, without a model, and reads the log of a failure", async () => {
+    const answers = [
+      { builds: [{ number: 7, commit: "old", building: false, result: "SUCCESS" }] },
+      { builds: [{ number: 8, commit: "abc", building: true }] },
+      { builds: [{ number: 8, commit: "abc", building: false, result: "FAILURE", url: "https://ci.test/8" }] },
+    ]
+    const tools = invoker((tool) => (tool === "builds" ? answers.shift() ?? answers.at(-1) : "line 1\nexpected 3, got 2"))
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: clock(),
+      options: {
+        poll: 5,
+        operations: {
+          find: { tool: "builds", args: { job: "{options.job}", branch: "{branch}" }, select: "builds", map: { id: "number", sha: "commit", status: "building ? 'running' : 'completed'", result: "result", url: "url" } },
+          logs: { tool: "log", args: { build: "{run.id}" } },
+        },
+        job: "Team/app",
+      },
+    })
+
+    const result = await ci.waitFor({ repo: ".", sha: "abc", branch: "main" })
+
+    assert.deepEqual(result, { result: "failure", url: "https://ci.test/8", logTail: "line 1\nexpected 3, got 2" })
+    assert.deepEqual(tools.calls[0]!.args, { job: "Team/app", branch: "main" })
+  })
+
+  it("gives up when no run of the commit shows up within the queue timeout", async () => {
+    const tools = invoker(() => [])
+    const time = clock()
+    const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "1m", runTimeout: "60m", clock: time, options: { poll: 10, operations: { find: { tool: "builds" } } } })
+
+    assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "timeout" })
+    assert.ok(time.elapsed > 60_000 && time.elapsed <= 70_000)
+  })
+})

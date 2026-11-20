@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { parseModelRef, resolveModel } from "../../src/config/index.ts"
+import { allowedLayers, driveModeProblem, layerModel, parseModelRef } from "../../src/config/index.ts"
 
 describe("parseModelRef", () => {
   it("parses provider, model and variant", () => {
@@ -28,29 +28,24 @@ describe("parseModelRef", () => {
   })
 })
 
-describe("resolveModel", () => {
-  const modes = {
-    cruise: {
-      "*": "p/default#high",
-      reviewer: "p/review",
-      "reviewer.security": "p/secure#xhigh",
-      dev: "p/dev",
-    },
-  }
+describe("drive modes", () => {
+  const modes = { default: "cruise" as const, eco: "p/cheap#low", cruise: "p/strong#medium", expedition: "p/best#high" }
 
-  it("uses the exact role when it is mapped", () => {
-    assert.deepEqual(resolveModel(modes, "cruise", "reviewer.security"), { providerID: "p", id: "secure", variant: "xhigh" })
+  it("gives each layer its model and effort", () => {
+    assert.deepEqual(layerModel(modes, "cruise"), { providerID: "p", id: "strong", variant: "medium" })
+    assert.equal(layerModel({ default: "eco" }, "eco"), undefined)
   })
 
-  it("falls back from a specific reviewer to the generic reviewer", () => {
-    assert.deepEqual(resolveModel(modes, "cruise", "reviewer.code"), { providerID: "p", id: "review" })
+  it("allows a drive mode its own layer and the mapped ones below it, and nothing in manual", () => {
+    assert.deepEqual(allowedLayers(modes), ["eco", "cruise"])
+    assert.deepEqual(allowedLayers(modes, "expedition"), ["eco", "cruise", "expedition"])
+    assert.deepEqual(allowedLayers({ default: "expedition", cruise: "p/strong", expedition: "p/best" }), ["cruise", "expedition"])
+    assert.deepEqual(allowedLayers(modes, "manual"), [])
   })
 
-  it("falls back to the mode default", () => {
-    assert.deepEqual(resolveModel(modes, "cruise", "ci-fixer"), { providerID: "p", id: "default", variant: "high" })
-  })
-
-  it("inherits the main session model when the mode maps nothing", () => {
-    assert.equal(resolveModel({ manual: {} }, "manual", "dev"), "inherit")
+  it("finds a drive mode without its model, never manual", () => {
+    assert.match(driveModeProblem({ default: "cruise", eco: "p/cheap" })!, /drive mode "cruise" has no model/)
+    assert.equal(driveModeProblem({ default: "manual" }), undefined)
+    assert.equal(driveModeProblem(modes), undefined)
   })
 })

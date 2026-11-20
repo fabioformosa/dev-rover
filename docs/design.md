@@ -335,6 +335,79 @@ repository di una tappa finita o in corso il run si ferma: è un work item nuovo
 **Fuori, per ora.** Tappe in parallelo; un repository in due tappe; saltare una tappa fallita di un
 rollout e proseguire con le altre (oggi è uno STOP come gli altri); la PR unica su più repository.
 
+### 2.5 Parallelismo
+
+Tre livelli indipendenti, ognuno con il suo grado; **1 = in sequenza**, il default. Si sceglie come
+ogni policy (config, `config.local`, flag `--parallel-work-items=<n>`, `--parallel-legs=<n>`,
+`--parallel-repos=<n>`) e il team può limitarlo con i `limits` (es.
+`"policy.parallel.work_items": { "max": 3 }`).
+
+```jsonc
+"policy": {
+  "parallel": {
+    "work_items": 1,   // (c) work item di un contenitore sviluppati insieme, seguendo i "blocks"
+    "legs": 1,         // (b) tappe della route che non dipendono l'una dall'altra
+    "repos": 1         // (a) repository della stessa tappa sviluppati da sessioni separate
+  }
+}
+```
+
+```
+ (c) work_items          /dev-rover run EPIC-7 ─▶ figli pianificati, in ordine di "blocks"
+                          ├─ run ABC-1 ─────────────▶ done ─┐
+                          ├─ run ABC-2 ──────▶ done         ├─▶ ABC-4 (bloccato da 1 e 3) parte
+                          └─ run ABC-3 ───────────▶ done ───┘
+ (b) legs                route: 1. lib [release]  2. svc-a (after 1)  3. svc-b (after 1)
+                          leg 1 ─▶ leg 2 ┐
+                                 └▶ leg 3 ┘ insieme, ognuna con review, gate, merge e CI sue
+ (a) repos               tappa "backend, frontend": un dev per repository, poi una review sola
+                          dev(backend) ┐
+                          dev(frontend)┴─▶ checks per repo ─▶ review dell'intera tappa
+```
+
+**(c) Work item di un contenitore.** `/dev-rover run <CONTENITORE>` (e `resume <CONTENITORE>`) è
+un orchestratore sopra i run (`src/engine/container.ts`):
+
+- legge i figli e lascia fuori, dicendo perché, quelli già `done`, non pianificati, contenitori,
+  con un run attivo altrove, o bloccati da work item **fuori** dal contenitore non ancora chiusi;
+- **una conferma** per tutto (elenco, ordine, grado di parallelismo, policy); i gate di merge
+  restano quelli di ogni work item;
+- avvia fino a N run, e un figlio solo quando i suoi `blocks` dentro il contenitore sono `done`;
+- ogni figlio è un run normale: worktree, marker, checkpoint e gate suoi. Un figlio fermato in
+  precedenza viene **ripreso** (`resume`), non ripartito;
+- uno STOP di un figlio non ferma quelli in corso, ma non ne parte nessuno nuovo; alla fine la
+  sessione riceve il riepilogo (fatti, fermati, non partiti e perché) e `/dev-rover resume
+  <CONTENITORE>` prosegue da lì;
+- `/dev-rover stop <CONTENITORE>` ferma tutti; `stop <figlio>` ferma solo quel run;
+- il titolo della sessione mostra `n di m done` e i figli in corso.
+
+**(a) Repository di una tappa.** Con `repos > 1` e una tappa con più repository, il turno di dev si
+divide: una sessione per repository (fino a N insieme), ognuna con il suo worktree, il work item
+intero e `parallel.repos` nel brief, cioè gli altri repository "sviluppati adesso da altri". Check
+per repository come sempre, **una review sola** sull'intera tappa. Nel rework ogni finding va al
+repository che nomina (`<repo>: …` nella location, o `in <repo>` nel titolo); quelli che non ne
+nominano nessuno vanno a tutti; un repository senza nulla da sistemare non lavora. Rischio noto (il
+*drift* BE/FE di `super-dev-loop`): per questo il plan scrive nel Context il **contratto** tra i
+repository della stessa tappa, e il playbook del dev dice di fermarsi con la domanda (BLOCKED) se il
+contratto non decide ciò che serve, invece di inventarlo. Il primo BLOCKED ferma il run.
+
+**(b) Tappe.** Nella route una tappa dice da quali tappe precedenti dipende: `3. svc-b (after 1): …`.
+Senza `(after …)` dipende dalla precedente, quindi le route scritte prima non cambiano e restano una
+catena. Con `legs > 1` ogni tappa le cui tappe precedenti sono chiuse parte con un ciclo suo (fino a
+N insieme): step, turni, contatori, gate e review sono della tappa (`LegProgress.run`, salvato nel
+checkpoint); con una tappa alla volta quel ciclo è lo stato del run stesso, come prima. L'upstream
+nel brief sono le tappe precedenti già chiuse. Lo STOP di una tappa ferma il run: le altre finiscono
+lo step in corso e si fermano; `resume` riprende tutte le tappe in corso e non rifà quelle chiuse
+né i rilasci. Il run si chiude (`Closed`) quando l'ultima tappa è chiusa.
+
+**Git.** Le operazioni che toccano lo stesso repository (fetch, worktree, merge, push, cleanup)
+vanno una alla volta, anche tra run diversi dello stesso processo: i worktree condividono ref e lock,
+e due `fetch` insieme possono fallire.
+
+**Comune ai livelli.** Più push sullo stesso main rendono più frequente "main spostato": il merge lo
+gestisce già (nuovo merge, check sul risultato, fino a 3 tentativi). Gate concorrenti sono richieste
+di permesso distinte, ognuna con il suo work item nel testo.
+
 ---
 
 ## 3. Architettura
@@ -348,7 +421,7 @@ rollout e proseguire con le altre (oggi è uno STOP come gli altri); la PR unica
  │  │ engine ─────────── state machine, contatori, gate, resume (codice)      │  │
  │  │ ports ──────────── tracker · forge · ci · checks · release              │  │
  │  │   └ adapters ───── built-in + locali (.dev-rover/adapters) + npm        │  │
- │  │ session driver ─── crea le sessioni worker, modello/effort per ruolo,   │  │
+ │  │ session driver ─── crea le sessioni worker, modello/effort dal router,  │  │
  │  │                    permessi limitati al worktree, attende il report     │  │
  │  └────────────────────────────────────────────────────────────────────────┘  │
  │        │ crea/attende                     │ registra                         │
@@ -384,8 +457,8 @@ in OpenCode 2.3.2 nei test di `test/plugin/` (2026-11-19):
 |---|---|---|
 | Comando `/dev-rover` con sottocomandi (vedi sotto) | `ctx.command.transform` | ✅ L'executor viene **atteso**: il run parte staccato e il comando ritorna subito |
 | Sessioni worker | `ctx.session.create({ location: worktree, model, permissions, metadata })` → `prompt` → `wait` → `context` | ✅ Sessioni **indipendenti**, non figlie: con `parentID` ogni fine turno sveglia l'LLM della sessione principale. Nel test del run, zero richieste al modello della sessione principale |
-| Modello ed effort per ruolo (drive mode) | `model: { providerID, id, variant }` alla creazione della sessione | ✅ Il variant arriva nella richiesta al provider (es. `reasoning_effort: "high"`) |
-| Contesto iniettato nel worker | `ctx.session.instructions.entry.put` | ✅ Playbook del ruolo + brief, in `skills/dev-rover/roles/` |
+| Modello ed effort per livello (drive mode) | `model: { providerID, id, variant }` alla creazione della sessione | ✅ Il variant arriva nella richiesta al provider (es. `reasoning_effort: "high"`) |
+| Contesto iniettato nel worker | `ctx.session.instructions.entry.put` | ✅ Playbook del ruolo, le skill del ruolo (§10) e il brief, in `skills/dev-rover/roles/` |
 | Tool ridotti per ruolo | regole `deny` nei `permissions` della sessione | ✅ Reviewer e coordinatore senza `edit`; tutti i worker senza `question`, `subagent`, `git push`, `git reset --hard`. Le regole sulla shell sono una cortesia, non una garanzia (`git -C . push` passa): la protezione vera è la branch protection del remote |
 | Worker che non restano appesi | hook `permission.evaluate` + timeout del turno | ✅ In una sessione worker (riconosciuta da `metadata.devRover`) una richiesta che chiederebbe all'umano viene negata subito, con il motivo: nessuno la guarda. Un turno oltre i 60 minuti viene interrotto e vale BLOCKED |
 | Agent `dev-rover-*` | `ctx.agent.transform` | ❌ L'editor degli agent può solo modificare o togliere, non aggiungere: i worker usano l'agent di default, con playbook e permessi della sessione |
@@ -397,7 +470,8 @@ in OpenCode 2.3.2 nei test di `test/plugin/` (2026-11-19):
 | Status board | `ctx.session.synthetic({ …, resume: false })` | ⚠️ Nessuna chiamata al modello, ma il messaggio **resta nell'inbox** della sessione e passa nella cronologia solo al risveglio successivo. Per questo lo stato corrente va anche nel **titolo** della sessione (`ctx.session.update`), visibile subito. Da verificare nella TUI se mostra l'inbox |
 | Stato del run | `ctx.storage` (per progetto) + commenti con marker sul tracker | ✅ |
 | Adapter `mcp` | `ctx.tool.list()` → tool MCP con `execute` → chiamata diretta | ✅ nello spike; l'adapter non è ancora scritto |
-| Modelli e skill | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor` | ✅ |
+| Modelli e skill | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` restituisce anche il **contenuto** di ogni skill | ✅ |
+| Router dei modelli | `ctx.session.create({ model, permissions: [* * deny], metadata })` → `prompt` → `wait` → `context`: una sessione per incarico, senza tool | ✅ La decisione e la sua ragione restano nella sessione del router; provato nel test del plugin |
 | Location scaricata durante attese lunghe | `experimental.location_idle_timeout` | ⚠️ Non osservato in 12 s con timeout a 3 s; resta un rischio, coperto dal resume dal tracker (§12) |
 
 ### Il comando `/dev-rover`
@@ -423,7 +497,7 @@ Un solo comando slash. Il primo argomento è sempre un sottocomando:
 - `explore` e `plan` non hanno flag. Dopo `explore new` tutto il testo è l'idea, con o senza
   virgolette; senza idea l'intervista parte chiedendola. `plan` prende sempre un solo work item:
   `plan new` e il testo libero rimandano a `explore new`.
-- I flag del run sono le chiavi di policy in kebab-case (`--drive`, `--human-review-point`,
+- I flag del run sono le chiavi di config in kebab-case (`--drive-mode`, `--human-review-point`,
   `--legs`, `--review-gate`, `--max-dev-turns`, …) più `--yes`, che salta la conferma di avvio.
 - `--release.<nome>=<valore>` passa un parametro alla logica di rilascio (§5.10): dev-rover non ne
   conosce né il nome né il significato, lo consegna com'è.
@@ -454,7 +528,7 @@ con un proprietario diverso e un ritmo di cambiamento diverso:
 | **Connessione** | sito Jira, owner/repo GitHub, URL Jenkins, credenziali | chi configura l'ambiente | quasi mai |
 | **Mappatura** | stati del tracker, template del work item, job CI, comandi di build/test, nome del branch | team e owner del repo | raramente |
 | **Policy** | human-review-point, review-gate, max-dev-turns, reviewer | team, con override per run | a volte |
-| **Modelli** | drive mode → modello/effort per ruolo | ogni utente (dipende dal suo abbonamento) | spesso |
+| **Modelli** | drive mode → modello/effort massimo | ogni utente (dipende dal suo abbonamento) | spesso |
 
 Ogni tipo vive nel posto del suo proprietario. Le credenziali **non vivono mai** nei file di
 dev-rover: stanno nell'autenticazione MCP/integrazioni di OpenCode o in variabili d'ambiente.
@@ -463,12 +537,12 @@ dev-rover: stanno nell'autenticazione MCP/integrazioni di OpenCode o in variabil
 
 | File | Proprietario | Committato? | Contiene |
 |---|---|---|---|
-| `~/.config/dev-rover/config.jsonc` | tu | no | drive mode → modelli; tue preferenze di default |
+| `~/.config/dev-rover/config.jsonc` | tu | no | drive mode → modelli (proposti da `init`); tue preferenze di default |
 | `<progetto>/.dev-rover/config.jsonc` | team | sì | tracker, forge, CI, stati, plan, catalogo repo, policy del team, limiti |
 | `<progetto>/.dev-rover/templates/*.md` | team | sì | template del work item, se il team non usa quelli inclusi (§5.9) |
 | `<progetto>/.dev-rover/config.local.jsonc` | tu | no (gitignored) | tuoi override sul progetto |
 | `<repo>/.dev-rover/repo.jsonc` | owner del repo | sì, nel repo | comandi dei check, main branch, job CI, regole di merge, logica di rilascio del repo |
-| flag del comando | tu, per un run | — | `/dev-rover run ABC-12 --drive=expedition --human-review-point=never` |
+| flag del comando | tu, per un run | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never` |
 
 `opencode.json` contiene **solo** ciò che è di OpenCode: il caricamento del plugin, i server MCP
 (Jira, Jenkins…) e i permessi. dev-rover non duplica queste cose: un adapter si riferisce al server
@@ -545,7 +619,7 @@ default di dev-rover
 ```jsonc
 "limits": {
   "policy.human_review_point": ["before-merge", "before-push"],   // "never" vietato in questo progetto
-  "policy.drive": ["manual", "eco", "cruise"],                    // niente expedition
+  "drive_mode.default": ["manual", "eco", "cruise"],              // niente expedition
   "policy.max_dev_turns": { "max": 3 }                           // anche limiti numerici
 }
 ```
@@ -644,7 +718,6 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
     "worktrees": "../worktrees"           // default: <worktrees>/<task>/<repository>
   },
   "policy": {
-    "drive": "manual",
     "human_review_point": "before-merge",
     "review_gate": "must-fix",
     "reviewers": ["code", "security", "test"],
@@ -676,29 +749,16 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
 ```
 
 ```jsonc
-// ~/.config/dev-rover/config.jsonc   (tuo)
+// ~/.config/dev-rover/config.jsonc   (tuo, proposto da /dev-rover init)
 {
-  "drive_modes": {
-    "manual": { "*": "inherit" },
-    "eco": {
-      "dev": "github-copilot/gpt-6.1-terra#high",
-      "check-fixer": "github-copilot/claude-haiku-5.5#medium",
-      "reviewer": "github-copilot/gpt-6.1-terra#high",
-      "coordinator": "github-copilot/gpt-6.1-terra#high",
-      "ci-fixer": "github-copilot/gpt-6.1-terra#high"
-    },
-    "cruise": {
-      "*": "github-copilot/gpt-6.1-sol#high",
-      "check-fixer": "github-copilot/claude-haiku-5.5#high",
-      "reviewer.security": "github-copilot/claude-opus-5.5#high"
-    },
-    "expedition": {
-      "*": "github-copilot/claude-opus-5.5#high",
-      "dev": "github-copilot/claude-opus-5.5#xhigh"
-    }
+  "drive_mode": {
+    "default": "cruise",                                     // senza --drive-mode; se manca, eco
+    "eco":        "github-copilot/claude-haiku-5.5#low",     // provider/model ID del provider#effort
+    "cruise":     "github-copilot/gpt-6.1-sol#medium",
+    "expedition": "github-copilot/claude-opus-5.5#high"
   },
-  "escalation": { "enabled": true, "after_failed_turns": 1, "ceiling": "expedition" },
-  "policy": { "drive": "cruise" }      // tua preferenza; i limits del team restano validi
+  "escalation": { "enabled": true, "after_failed_turns": 1 },
+  "router": { "model": "github-copilot/claude-haiku-5.5#medium" }   // default: il modello del livello più basso
 }
 ```
 
@@ -706,16 +766,17 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
 
 | Comando | Cosa fa |
 |---|---|
-| `/dev-rover init` | Wizard guidato. Chiede tracker, forge e CI, propone gli stati leggendoli dal tracker, scopre i check dal repo (§7) e scrive i file. Non tocca `opencode.json` senza chiedere. |
+| `/dev-rover init` | Wizard guidato. Chiede tracker, forge e CI, propone gli stati leggendoli dal tracker, scopre i check dal repo (§7) e scrive i file. Propone i modelli dei drive mode dall'elenco dei modelli di OpenCode (§8). Non tocca `opencode.json` senza chiedere. |
 | `/dev-rover init --repo <path>` | Solo il `repo.jsonc` di un repo: scoperta dei check e del job CI, conferma, scrittura. |
 | `/dev-rover doctor` | Valida lo schema e verifica i requisiti degli adapter (MCP presenti e autenticati, CLI installate, variabili d'ambiente). Prova il tracker leggendo un task, i comandi dei check (eseguibili), la CI (raggiungibile), i modelli (`ctx.model.list`), le skill, gli agent e i template del plan. |
 | `/dev-rover config [chiave]` | Config effettiva con la **fonte** di ogni valore. È la stessa tabella che appare alla conferma di avvio. |
 | `/dev-rover run <id>` | Risolve, valida, mostra la tabella, chiede conferma e congela la config nel run. |
 
-Esempio di output di `/dev-rover config policy`:
+Esempio di output di `/dev-rover config`, durante un run lanciato con `--drive-mode=cruise`:
 
 ```
-policy.drive               cruise         ~/.config/dev-rover/config.jsonc
+drive_mode.default         "cruise"       flag --drive-mode
+drive_mode.eco             "github-copilot/claude-haiku-5.5#low"   ~/.config/dev-rover/config.jsonc
 policy.human_review_point  before-merge   .dev-rover/config.jsonc   [limit: before-merge|before-push]
 policy.review_gate         must-fix       default
 policy.max_dev_turns       3              default
@@ -727,84 +788,134 @@ Il percorso dal punto di vista di chi usa dev-rover è in [getting-started.md](g
 ### 5.8 Adapter, preset e integrazioni nuove
 
 Il principio: **le integrazioni sono configurazione, non codice.** Ogni porta ha pochi adapter
-generici; i sistemi concreti (Jira, GitHub, Jenkins…) sono **preset**, cioè configurazioni già
-pronte di un adapter generico.
+scritti in codice; i sistemi concreti (Jira, Jenkins, YouTrack…) sono **preset**, cioè
+configurazioni già pronte di un adapter generico. Inclusi: **`jira`** (tracker, via il server MCP
+Atlassian) e **`jenkins`** (CI multibranch, via il server MCP Jenkins), in
+[`presets/`](../presets/). *(Da fare: `init` che propone il mapping, `--save-preset`.)*
+
+```jsonc
+// .dev-rover/config.jsonc
+"tracker": {
+  "adapter": "jira",
+  "options": { "cloudId": "acme.atlassian.net", "project": "ABC", "site": "acme.atlassian.net" },
+  "states": { "ready": "Ready for Development", "in_progress": "In Progress", "in_review": "Developer review", "done": "Ready to Test" },
+  "hierarchy": { "container_types": ["Epic"] }
+},
+"ci": { "adapter": "jenkins" }
+// <repo>/.dev-rover/repo.jsonc
+"ci": { "options": { "job": "Platform And Billing/admin-ui" } }
+```
+
+- **jira**: lettura con `getJiraIssue` (markdown), figli con JQL `parent = <id>`, transizione con la
+  transizione che porta allo stato (letta con `listJiraIssueTransitions`), link `Blocks` con
+  `createJiraIssueLink`, commenti in markdown (gli ultimi 100). Una descrizione con pannelli,
+  media o menzioni torna in HTML e non corrisponde al template: la riscrive il plan.
+- **jenkins**: la build del ramo è `<job>/<ramo>`; lo SHA si legge dal log (`Obtained Jenkinsfile
+  from <sha>`), perché la build non lo riporta. Conta solo la build di quello SHA: se nel frattempo
+  ne parte una più recente di un altro commit, l'attesa scade (`queue_timeout`) invece di prendere
+  una build sbagliata. Il log di un fallimento è filtrato sulle righe utili.
+- Verificati contro risposte registrate dai server veri (test `test/adapters/presets.test.ts`), non
+  ancora con un run completo su un progetto reale.
 
 ```
 "adapter": "jira"
-   │ risoluzione del nome: preset inclusi → .dev-rover/adapters/<nome> → pacchetti in "adapters"
+   │ 1. built-in?   tracker: local-md · mcp · command · script
+   │                ci:      none · mcp · command · script
+   │                release: none · command · skill · mcp · script
+   │ 2. preset, nel primo posto in cui c'è <nome>/preset.jsonc:
+   │      <progetto>/.dev-rover/adapters/  →  le voci di "adapters" (cartelle, o pacchetti npm
+   │      con una cartella presets/)  →  presets/ di dev-rover
    ▼
-preset jira  = { extends: "mcp", requires: { mcp: "atlassian" }, operations: {…}, hints: {…} }
-   │ le "options" dell'utente si fondono sopra quelle del preset
+preset jira = { port: "tracker", extends: "mcp", options: { server, operations, … } }
+   │ le "options" della config si fondono sopra quelle del preset (oggetti per chiave)
    ▼
-adapter generico "mcp"  ──▶ tool del server MCP configurato in OpenCode
+adapter generico "mcp" ──▶ tool del server MCP configurato in OpenCode (ctx.tool, nessun modello)
 ```
 
 Per chi usa la config non c'è differenza tra preset e adapter scritto in codice: scrive sempre
-`"adapter": "<nome>"`.
+`"adapter": "<nome>"`. `/dev-rover doctor` dice da dove arriva ogni adapter e, per quelli MCP, se il
+server offre tutti i tool che le operazioni usano.
 
-**Struttura di un preset** (una cartella, condivisibile come pacchetto npm):
-
-```
-.dev-rover/adapters/youtrack/
-  preset.jsonc            # port, extends, requires, operations, hints per init
-  options.schema.json     # schema delle options che l'utente può sovrascrivere
-```
+**Struttura di un preset**: una cartella `<nome>/` con `preset.jsonc` (schema
+[`schema/preset.schema.json`](../schema/preset.schema.json)) ed eventualmente il modulo di uno
+`script`. Si tiene nel progetto, in una cartella condivisa o in un pacchetto npm.
 
 ```jsonc
-// preset.jsonc
+// .dev-rover/adapters/youtrack/preset.jsonc
 {
   "port": "tracker",
-  "id": "youtrack",
-  "extends": "mcp",                                  // mcp | command | script
-  "requires": { "mcp": { "default": "youtrack" } },
-  "operations": {
-    "fetch": {
-      "tool": "get_issue", "args": { "issueId": "{id}" },
-      "map": { "title": "summary", "status": "customFields.State.name",
-               "description": "description" }
-    },
-    "transition": { "tool": "update_issue", "args": { "issueId": "{id}", "State": "{state}" } },
-    "comment":    { "tool": "add_comment",  "args": { "issueId": "{id}", "text": "{body}" } },
-    "create":     { "tool": "create_issue", "args": { "project": "{project}", "type": "{type}",
-                                                       "summary": "{title}", "description": "{description}" },
-                    "map": { "id": "idReadable", "status": "customFields.State.name" } },
-    "update":     { "tool": "update_issue", "args": { "issueId": "{id}", "summary": "{title}",
-                                                       "description": "{description}" } }
-  },
-  "hints": { "states_source": { "tool": "list_states", "args": { "project": "{project}" } } }
+  "extends": "mcp",                                   // mcp | command | script (release: anche skill)
+  "options": {
+    "server": "youtrack",                              // il server MCP come si chiama in OpenCode
+    "operations": {
+      "fetch": {
+        "tool": "get_issue", "args": { "issueId": "{id}" },
+        "map": { "id": "idReadable", "title": "summary", "status": "customFields.State.name", "description": "description" }
+      },
+      "transition": { "tool": "update_issue", "args": { "issueId": "{id}", "State": "{state}" } },
+      "comment":    { "tool": "add_comment",  "args": { "issueId": "{id}", "text": "{body}" } },
+      "comments":   { "tool": "list_comments", "args": { "issueId": "{id}" }, "select": "comments", "map": { "body": "text" } },
+      "create":     { "tool": "create_issue", "args": { "project": "{options.project}", "summary": "{title}", "description": "{description}" },
+                      "map": { "id": "idReadable" } }
+    }
+  }
 }
 ```
 
-**Operazioni a più passi.** Alcuni sistemi richiedono più chiamate per un'operazione logica. Esempio
-Jira: per cambiare stato bisogna leggere le transizioni disponibili, scegliere quella che porta allo
-stato voluto ed eseguirla. Il mapping lo supporta con `steps`, e ogni passo può usare il risultato
-dei precedenti:
+```jsonc
+// .dev-rover/config.jsonc: il progetto aggiunge solo ciò che è suo
+"tracker": { "adapter": "youtrack", "options": { "project": "ABC" } }
+```
+
+**Operazioni.** Ogni operazione è un passo o una lista di `steps`; ogni passo chiama un `tool`
+(mcp) o un comando `run` (command). Il risultato si legge con `select` (cosa tenere) e `map` (campo
+→ espressione, applicato a ogni elemento di una lista). Espressioni: **JSONata**.
+
+- `{id}`, `{options.project}`: un valore dello scope; da solo nella stringa mantiene il suo tipo.
+- `{= espressione }`: JSONata sullo scope, dove ogni voce è anche una variabile `$nome`.
+- `as`: il risultato di un passo entra nello scope dei passi successivi.
 
 ```jsonc
 "transition": { "steps": [
   { "tool": "getTransitionsForJiraIssue", "args": { "issueIdOrKey": "{id}" }, "as": "t" },
   { "tool": "transitionJiraIssue",
-    "args": { "issueIdOrKey": "{id}",
-              "transition": { "id": "{= t.transitions[to.name = $state].id }" } } }
+    "args": { "issueIdOrKey": "{id}", "transition": { "id": "{= t.transitions[to.name = $state].id }" } } }
 ]}
 ```
 
-Proposta per le espressioni `map` e `{= … }`: usare **JSONata**, uno standard esistente, invece di
-inventare un linguaggio. Quando il mapping non basta (logica vera, attese con timeout, paginazioni
-complesse), si passa a `extends: "script"`.
+**Cosa chiede ogni porta.**
+
+| Porta | Operazioni (scope) | Risposta attesa dopo select/map |
+|---|---|---|
+| tracker | `fetch` (id), `children` (id), `create` (type, title, description, parent), `update` (id, title, description, parent), `link` (from, to, kind), `transition` (id, state), `comment` (id, marker, body), `comments` (id) | `fetch`: `{ id?, title, type?, status, url?, description, acceptance_criteria?, parent?, blocked_by? }`; `children`: lista; `create`: `{ id, status?, url? }`; `comments`: lista di `{ body }` |
+| ci | `find` (repo, sha, branch), `status` (run) opz., `logs` (run) opz. | `[{ id, sha?, status, result?, url? }]`; `logs`: testo |
+| release | `check`, `preview`, `publish` (taskId, repo, leg, mainBranch, params, worktree, sha) | `{ ok, reason? }`, testo, la pubblicazione |
+
+- **Tracker**: obbligatorie `fetch`, `transition`, `comment`, `comments`; le altre servono a explore
+  e ai contenitori. Le descrizioni sono markdown in entrambe le direzioni. Senza
+  `acceptance_criteria` gli AC si leggono dalla sezione marcata del template. I dati del
+  checkpoint viaggiano **dentro il commento**, in un blocco ` ```dev-rover-data `, così qualunque
+  tracker li conserva; i commenti senza marker `**[dev-rover] …**` si ignorano.
+- **CI**: l'attesa la fa dev-rover, senza modello: interroga `find` ogni `poll` secondi (default
+  30) fino alla run di **quello** SHA (una run senza `sha` vale solo se è l'unica), con
+  `queue_timeout` e `run_timeout` della policy; su un fallimento legge `logs`. Le options della CI si
+  fondono con quelle del `repo.jsonc` di ogni repository (es. il job).
+- **command**: nella riga di comando entrano solo parole semplici (`{id}`); tutto lo scope arriva
+  come JSON su stdin (o il testo di `stdin`) e la risposta si legge da stdout. Un valore con spazi o
+  caratteri della shell viene rifiutato invece di essere interpolato.
+- **script**: `options.module` (relativo al preset o al progetto) esporta di default
+  `(options, context) => porta`; `context` ha `projectDir`, `templates`, `callTool(server, tool,
+  args)`, `shell`, `signal`. Si carica al primo uso. Serve quando il mapping non basta.
 
 **Come nasce un'integrazione nuova**, in ordine di costo:
 
-1. **MCP disponibile**: `/dev-rover init` elenca i tool del server e propone il mapping. Un LLM aiuta
-   solo qui, una volta. Il mapping viene provato su un task reale e salvato come config
-   deterministica.
-2. **CLI disponibile**: stesso percorso con `extends: "command"`.
-3. **Niente dei due**: `/dev-rover init adapter --port <porta> --name <nome>` crea lo scheletro di un
-   modulo TypeScript con il contratto tipizzato.
+1. **MCP disponibile**: un preset `extends: "mcp"`. *(Da fare: `/dev-rover init` che elenca i tool
+   del server, propone il mapping con l'aiuto di un LLM, lo prova su un task reale e lo salva.)*
+2. **CLI disponibile**: un preset `extends: "command"`.
+3. **Niente dei due**: un preset `extends: "script"` con il suo modulo.
 
-In tutti i casi `/dev-rover doctor` esegue sull'adapter la **suite di contratto** della sua porta
-(§14) e `--save-preset <nome>` lo rende riusabile.
+`/dev-rover doctor` verifica la risoluzione e, per MCP, i tool. *(Da fare: la suite di contratto
+della porta eseguita sull'adapter, §14.)*
 
 ### 5.9 Explore e plan: template, gerarchia, stati
 
@@ -1024,9 +1135,25 @@ in cui entra la tecnologia: il core sa quando chiamarla e cosa ottenere, non com
   finisce nel commento di chiusura (es. "billing-service dipende da uno snapshot: rilascia
   billing-model e aggiorna la dipendenza con un work item successivo").
 - Adapter come per le altre porte (§6.1): `command` (uno script che riceve l'input come JSON su
-  stdin e risponde JSON), `mcp` (es. il trigger del job sul tag e l'attesa, come per la CI),
-  `script` (TypeScript). Una release che richiede giudizio (changelog scritto da un LLM, una skill
-  di release del team) è un adapter `script` che apre la sua sessione worker: resta fuori dal core.
+  stdin e risponde JSON), `skill`, `mcp` (es. il trigger del job sul tag e l'attesa, come per la
+  CI), `script` (TypeScript).
+- **`skill`**: una release che richiede giudizio (changelog scritto da un LLM, scelta della
+  versione) la fa una **skill del team**, es. `pnb-library-release`. Per ogni operazione dev-rover
+  apre una sessione senza umano con il playbook `roles/releaser.md`, la skill nel contesto e
+  l'operazione nel brief, e legge la risposta JSON. `check` e `preview` sono in sola lettura
+  (`edit` negato, niente push); `publish` può pushare tag e commit di rilascio, mai in force.
+  Opzioni: `skill` (obbligatoria), `model` (default: il modello della sessione principale),
+  `timeout` in minuti (60), `check` e `preview` (`false` per saltarli). `/dev-rover doctor`
+  verifica che la skill esista.
+
+```jsonc
+// s-common/.dev-rover/repo.jsonc
+"release": {
+  "adapter": "skill",
+  "options": { "skill": "pnb-library-release", "model": "github-copilot/gpt-6.1-sol#high" },
+  "params": { "kind": "release" }
+}
+```
 
 ### 6.6 Porta `checks`
 
@@ -1054,19 +1181,47 @@ abbassate. Se ne trova uno, è un finding MUST-FIX automatico, qualunque sia il 
 
 ---
 
-## 8. Drive mode
+## 8. Drive mode e router dei modelli
 
 Il drive mode è un **profilo modelli/effort**, indipendente dall'autonomia (che governa
-`human_review_point`). Al posto di un router LLM c'è una matrice statica ruolo × modalità
-(esempio in §5.6): deterministica, gratuita, leggibile.
+`human_review_point`). Una sola chiave, `drive_mode` (esempio in §5.6):
 
-- Ruoli: `dev`, `check-fixer`, `reviewer[.code|.security|.test]`, `coordinator`, `ci-fixer`.
-  `"*"` è il default della modalità.
-- `manual` = tutto eredita il modello della sessione principale.
-- `escalation`: quando un turno fallisce, il ruolo sale al drive mode successivo fino a `ceiling`.
+- I valori sono `manual`, `eco`, `cruise`, `expedition`. In configurazione ogni livello (`eco`,
+  `cruise`, `expedition`) mappa **un** modello con il suo effort, come
+  `"<provider>/<model ID del provider>#<effort>"`: è il massimo che quel drive mode può usare.
+  `/dev-rover init` propone la mappatura dall'elenco dei modelli di OpenCode (`ctx.model.list`):
+  dal provider della sessione, per prezzo quando il provider lo dice (il più economico per `eco`, il
+  più caro per `expedition`), altrimenti il modello della sessione con effort crescente. La scrive
+  in `~/.config/dev-rover/config.jsonc` se il file non esiste, altrimenti la mostra.
+- **Il drive mode si sceglie a ogni run** con `--drive-mode=<valore>`; senza flag vale
+  `drive_mode.default`, che si può configurare e se manca è `eco`. Un run in un drive mode senza
+  modello non parte, e lo dice. Il drive mode è congelato nel checkpoint: `resume` riprende con
+  quello dell'avvio.
+- `manual` = nessun router: ogni ruolo usa il modello della sessione principale.
+- **Ogni drive mode può usare al più il suo modello/effort e quelli dei drive mode inferiori.**
+  Per ogni incarico (un turno di un ruolo) un **router** sceglie il livello più basso adeguato alla
+  complessità, tra quelli mappati da `eco` fino al drive mode: con `cruise` sceglie tra `eco` e
+  `cruise`. Un livello inferiore senza modello si salta.
+- **Il router** è un classificatore senza strumenti, in una **sessione sua** (`dev-rover · <id> ·
+  router · <ruolo> #<turno>`, nessun tool): riceve il playbook `skills/dev-rover/router.md` e i fatti
+  dell'incarico (ruolo, turno, work item, repository, righe del diff, change request, check falliti)
+  con i livelli offerti per **nome del modello ed effort**, e decide da quelli. Risponde
+  `{ layer, reason }`: la ragione resta nella sua sessione. Modello: `router.model`, default il
+  modello del livello mappato più basso.
+- **Regole in codice, non nel prompt:** il router non va mai sopra il drive mode; una review (e il
+  coordinatore) non va mai sotto il livello dello sviluppo che rivede; se il router fallisce o
+  sceglie un livello non ammesso vale il modello del drive mode, con un avviso (mai un declassamento
+  silenzioso); con un solo livello ammesso il router non viene chiamato.
+- `escalation`: dopo un turno fallito il ruolo sale di un livello **da quello scelto dal router**,
+  mai sopra il drive mode del run.
+- **Ogni scelta compare nella sessione principale**, prima dell'attività: `model for dev:
+  github-copilot/claude-haiku-5.5#low (eco) — <motivo> · router session <id>`. Anche quando il router
+  non serve (un solo livello ammesso) o l'escalation cambia la sua scelta, con la regola che ha
+  deciso.
 - Le attività meccaniche (merge, push, transizioni, attesa CI, cleanup) non hanno modello: le fa
   l'engine.
-- `/dev-rover doctor` verifica che ogni modello referenziato esista (`ctx.model.list`).
+- `/dev-rover doctor` verifica che il drive mode di default abbia un modello, che ogni modello
+  mappato e quello del router esistano (`ctx.model.list`).
 
 ---
 
@@ -1107,14 +1262,33 @@ Il drive mode è un **profilo modelli/effort**, indipendente dall'autonomia (che
 | DEV | test-driven-development, incremental-implementation, context-engineering | source-driven-development, doubt-driven-development, frontend-ui-engineering, api-and-interface-design, debugging-and-error-recovery |
 | CHECKS | constraint-driven-development (guardia di integrità), debugging-and-error-recovery | performance-optimization |
 | Self-review (fine DEV) | code-review-and-quality, code-simplification | security-and-hardening |
-| REVIEW | agent `code-reviewer`, `security-auditor`, `test-engineer`; coordinatore: shipping-and-launch | deprecation-and-migration, performance-optimization |
+| REVIEW | code-review-and-quality, security-and-hardening, test-driven-development (uno per reviewer); coordinatore: shipping-and-launch | deprecation-and-migration, performance-optimization |
 | MERGE / PUSH | git-workflow-and-versioning | — |
 | CI fix | ci-cd-and-automation, debugging-and-error-recovery | — |
 
 Regola di Osmani (`references/orchestration-patterns.md`): *personas don't invoke personas*. Tutte
 le sessioni worker le crea l'engine, nessuna delega annidata. `references/definition-of-done.md` è
-la barra standard del coordinatore. Si installano con `npx skills add addyosmani/agent-skills` o
-con l'adapter OpenCode del loro repo; `/dev-rover doctor` verifica che skill e agent ci siano.
+la barra standard del coordinatore. Si installano con `npx skills add addyosmani/agent-skills`.
+
+**Le skill "core" le carica dev-rover, non il modello.** Per ogni ruolo (`src/plugin/skills.ts`)
+il contenuto delle skill core entra nel contesto della sessione insieme al playbook, letto con
+`ctx.skill.list` dalla cartella del worktree (quindi anche le skill del repository e quelle
+configurate in OpenCode). Le situazionali restano al modello, con il tool `skill`. Una skill
+mancante viene nominata nel contesto e segnalata da `doctor`.
+
+| Ruolo | Skill core nel contesto |
+|---|---|
+| explore / plan | idea-refine (explore), interview-me, spec-driven-development |
+| dev | test-driven-development, incremental-implementation |
+| check-fixer | debugging-and-error-recovery |
+| reviewer.code / .security / .test | code-review-and-quality / security-and-hardening / test-driven-development |
+| coordinator | shipping-and-launch |
+| ci-fixer | ci-cd-and-automation, debugging-and-error-recovery |
+
+**Gli agent di Osmani non servono.** `code-reviewer`, `security-auditor` e `test-engineer` sono
+profili da subagent; i reviewer di dev-rover sono sessioni indipendenti create dall'engine, con il
+playbook `roles/reviewer.md` e la skill del loro angolo. Nessuna sessione worker può lanciare
+subagent.
 
 ---
 
@@ -1133,7 +1307,8 @@ con l'adapter OpenCode del loro repo; `/dev-rover doctor` verifica che skill e a
 | `reviewers` | sottoinsieme di `code`, `security`, `test` | `[]` = nessun reviewer indipendente, solo coordinatore |
 | `max_dev_turns` | int (3) | turno 1 = sviluppo; 2..N = rework da review |
 | `ci.max_fix_turns` | int (3) | budget separato per il rosso in CI (circuit breaker) |
-| `drive` | `manual\|eco\|cruise\|expedition` | profilo modelli (§8) |
+
+Il drive mode (`drive_mode.default`, `--drive-mode`) non è policy: è il profilo modelli (§8).
 
 I gate umani passano da `ctx.permission.assert` con azioni `dev-rover.merge` / `dev-rover.push`. In questo
 modo `human_review_point` si può anche esprimere come regole di permesso di OpenCode, e le
@@ -1222,7 +1397,7 @@ dev-rover/
 | 10 | Multi-repo | un work item su più repository si sviluppa in tappe, con la route scritta dal plan; senza route un repository solo (§2.4) | `policy.legs`, `release.*` |
 | 11 | Selezione del task | solo per ID | v2: query "prossimo pronto", anche dentro un contenitore seguendo i `blocks` |
 | 12 | Conferma di avvio | sempre; si salta solo con `--yes` esplicito | flag |
-| 13 | Escalation del modello | attiva, un livello dopo un turno fallito | `escalation` |
+| 13 | Escalation del modello | attiva, un livello dopo un turno fallito, mai sopra il drive mode del run | `escalation` |
 | 14 | Notifica al gate umano | commento sul tracker + status board | v2: webhook / notifica desktop |
 | 15 | Test della harness | piramide a cinque livelli, vedi §14 | — |
 | 16 | QA / deploy | fuori scope: il loop termina con `done` sul tracker | — |

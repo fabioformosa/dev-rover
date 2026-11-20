@@ -1,24 +1,30 @@
 import path from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import type { SkillRunner } from "../adapters/release.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
-import { ConfigError, type ConfigOverride } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type ModelRef } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
+import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
 import { resumeRun, startRun, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { checkSession } from "../engine/sessions.ts"
-import type { RunState } from "../engine/types.ts"
+import type { RunEvent, RunState } from "../engine/types.ts"
+import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { doctor } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
-import { initProject, initRepo } from "./init.ts"
+import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { Notifier } from "./notify.ts"
 import { findProjectDir, openProject, type Project } from "./project.ts"
 import { phaseContext } from "./prompts.ts"
+import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { PluginStore } from "./store.ts"
+import { OpenCodeTools } from "./tools.ts"
+import { ModelRouter, routerModel } from "./router.ts"
 import { SessionWorker } from "./worker.ts"
 
-export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill">
+export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
 /** What a phase hands back to the human when it cannot go on: a message, never a crash. */
 class Refusal extends Error {}
@@ -58,7 +64,7 @@ export class DevRover {
         return notifier.say(`\`\`\`text\n${USAGE}\n\`\`\``)
       case "init": {
         const dir = await this.sessionDir(sessionID)
-        const notes = command.repo ? await initRepo(path.resolve(dir, command.repo)) : await initProject(dir)
+        const notes = command.repo ? await initRepo(path.resolve(dir, command.repo)) : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
         return notifier.say(`**dev-rover init**\n\n${notes.map((n) => `- ${n}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`)
       }
       case "config":
@@ -68,7 +74,8 @@ export class DevRover {
         const location = { directory: project.dir }
         const models = (await this.ctx.model.list({ location })).data.map((m) => `${m.providerID}/${m.id}`)
         const skills = (await this.ctx.skill.list({ location })).data.map((s) => String(s.id))
-        return notifier.say(`**dev-rover doctor**\n\n\`\`\`text\n${(await doctor({ project, models, skills })).join("\n")}\n\`\`\``)
+        const tools = new OpenCodeTools(this.ctx, sessionID)
+        return notifier.say(`**dev-rover doctor**\n\n\`\`\`text\n${(await doctor({ project, models, skills, tools: (server) => tools.tools(server) })).join("\n")}\n\`\`\``)
       }
       case "status":
         return notifier.say(await this.status(await this.project(sessionID), command.task))
@@ -84,11 +91,13 @@ export class DevRover {
       case "explore":
         return this.startExplore(sessionID, command.source, delivery)
       case "run":
+        if (await this.isContainerTask(sessionID, command.task)) return this.launchContainer(sessionID, command.task, notifier, command.overrides, command.yes)
         return this.launch(sessionID, command.task, notifier, async (deps, project) => {
           await this.confirm(deps, project, command.task, command.overrides, command.yes)
           return startRun(deps, command.task)
         }, command.overrides)
       case "resume":
+        if (await this.isContainerTask(sessionID, command.task)) return this.launchContainer(sessionID, command.task, notifier, [], false)
         return this.launch(sessionID, command.task, notifier, (deps) => resumeRun(deps, command.task))
     }
   }
@@ -98,7 +107,7 @@ export class DevRover {
   private async startPlan(sessionID: string, id: string, delivery?: "steer" | "queue") {
     const project = await this.project(sessionID)
     const brief = await startPlan(this.planDeps(project, sessionID), id)
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief, await this.phaseSkills("plan", project.dir)) })
     await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover plan ${id}: start the plan of this work item. Follow the dev-rover plan playbook in the dev-rover context, from the echo; deliver with the dev_rover_plan tool.`,
@@ -109,13 +118,19 @@ export class DevRover {
   private async startExplore(sessionID: string, source: Extract<Command, { kind: "explore" }>["source"], delivery?: "steer" | "queue") {
     const project = await this.project(sessionID)
     const brief = await startExplore(this.exploreDeps(project, sessionID), source)
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir)) })
     const what = source.kind === "work-item" ? source.id : source.idea ? `the idea "${source.idea}"` : "a new idea (ask the human for it)"
     await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover explore: explore ${what}. Follow the dev-rover explore playbook in the dev-rover context, from the echo; deliver with the dev_rover_explore tool.`,
       ...(delivery ? { delivery } : {}),
     })
+  }
+
+  /** The skills of a phase, put in the main session's context with its playbook. */
+  private async phaseSkills(phase: "explore" | "plan", directory: string): Promise<string> {
+    const available = (await this.ctx.skill.list({ location: { directory } })).data.map((s) => ({ id: String(s.id), path: String(s.path), content: s.content }))
+    return skillsSection(PHASE_SKILLS[phase], available)
   }
 
   /** The dev_rover_plan tool: validation, the human gate, the write. */
@@ -162,7 +177,12 @@ export class DevRover {
     overrides: ConfigOverride[] = [],
   ) {
     const controller = new AbortController()
-    const project = await this.project(sessionID, overrides, controller.signal)
+    const worker = new SessionWorker(this.ctx, {
+      mainSessionID: sessionID,
+      signal: controller.signal,
+      started: (role, turn, id) => void notifier.say(`  ${role} #${turn} working in session ${id}`),
+    })
+    const project = await this.project(sessionID, overrides, controller.signal, worker)
     if (project.config.vcs.merge.mode === "pull-request") {
       throw new Refusal(`vcs.merge.mode "pull-request" is not available in this version of dev-rover: only "local-push"`)
     }
@@ -179,30 +199,7 @@ export class DevRover {
     }
 
     let stopped = false
-    const observe = notifier.observer(taskId)
-    const deps: EngineDeps = {
-      config: project.config,
-      tracker: project.tracker,
-      git: project.git,
-      checks: project.checks,
-      ...(project.ci ? { ci: project.ci } : {}),
-      ...(project.release ? { release: project.release } : {}),
-      templates: project.templates,
-      repoConfig: project.repoConfig,
-      store,
-      sessionId: sessionID,
-      signal: controller.signal,
-      gate: new PermissionGate(this.ctx, { sessionID, signal: controller.signal, announce: (text) => notifier.say(text) }),
-      worker: new SessionWorker(this.ctx, {
-        mainSessionID: sessionID,
-        signal: controller.signal,
-        started: (role, turn, id) => void notifier.say(`  ${role} #${turn} working in session ${id}`),
-      }),
-      observe: (event) => {
-        if (event.type === "stopped") stopped = true
-        observe(event)
-      },
-    }
+    const deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true))
     // The command returns now; the run goes on, reporting to this session without waking its model.
     const run = (async () => {
       try {
@@ -220,8 +217,165 @@ export class DevRover {
     void run.finally(() => this.running.delete(run))
   }
 
+  private async engineDeps(
+    project: Project, sessionID: string, store: PluginStore, signal: AbortSignal, worker: SessionWorker, notifier: Notifier,
+    observe: (event: RunEvent) => void, onStopped: () => void,
+  ): Promise<EngineDeps> {
+    return {
+      config: project.config,
+      tracker: project.tracker,
+      git: project.git,
+      checks: project.checks,
+      ...(project.ci ? { ci: project.ci } : {}),
+      ...(project.release ? { release: project.release } : {}),
+      templates: project.templates,
+      repoConfig: project.repoConfig,
+      store,
+      sessionId: sessionID,
+      signal,
+      gate: new PermissionGate(this.ctx, { sessionID, signal, announce: (text) => notifier.say(text) }),
+      worker,
+      router: new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { directory: project.dir, signal }),
+      observe: (event) => {
+        if (event.type === "stopped") onStopped()
+        observe(event)
+      },
+    }
+  }
+
+  /**
+   * A run of a container: its planned work items, up to `policy.parallel.work_items` at a time, each
+   * a run of its own. One confirmation for all of them; the merge gates stay per work item.
+   */
+  private async launchContainer(sessionID: string, id: string, notifier: Notifier, overrides: ConfigOverride[], yes: boolean) {
+    const controller = new AbortController()
+    const project = await this.project(sessionID, overrides, controller.signal, new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal }))
+    if (project.config.vcs.merge.mode === "pull-request") throw new Refusal(`vcs.merge.mode "pull-request" is not available in this version of dev-rover: only "local-push"`)
+    const key = `${project.key}/${id}`
+    if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
+    this.active.set(key, controller)
+    const store = this.store(project)
+    let plan: ContainerPlan
+    try {
+      await checkSession(store, sessionID, "run")
+      plan = await planContainer({ config: project.config, tracker: project.tracker, store }, id)
+      await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, overrides, yes)
+    } catch (error) {
+      this.active.delete(key)
+      throw error
+    }
+
+    const total = plan.runnable.length + plan.done.length
+    let finished = plan.done.length
+    const children = new Map<string, AbortController>()
+    controller.signal.addEventListener("abort", () => children.forEach((child) => child.abort()), { once: true })
+    const router = new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { directory: project.dir, signal: controller.signal })
+    const depsFor = (taskId: string): EngineDeps => {
+      const child = new AbortController()
+      if (controller.signal.aborted) child.abort()
+      children.set(taskId, child)
+      this.active.set(`${project.key}/${taskId}`, child)
+      const worker = new SessionWorker(this.ctx, {
+        mainSessionID: sessionID, signal: child.signal,
+        started: (role, turn, session) => void notifier.say(`  ${taskId} ${role} #${turn} working in session ${session}`),
+      })
+      return {
+        config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
+        ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
+        templates: project.templates, repoConfig: project.repoConfig, store, sessionId: sessionID, signal: child.signal, worker, router,
+        gate: new PermissionGate(this.ctx, { sessionID, signal: child.signal, announce: (text) => notifier.say(text) }),
+        observe: notifier.observer(taskId, { title: false }),
+      }
+    }
+    const title = () => notifier.title(`dev-rover · ${id} · ${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
+
+    const run = (async () => {
+      try {
+        const outcome = await runContainer({
+          config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal,
+          observe: (event) => {
+            if (event.type === "started") void notifier.say(`▸ ${id}: ${event.resumed ? "resuming" : "starting"} ${event.id}`)
+            if (event.type === "finished") {
+              children.delete(event.id)
+              this.active.delete(`${project.key}/${event.id}`)
+              if (event.status === "done") finished++
+              void notifier.say(`${event.status === "done" ? "✓" : "■"} ${id}: ${event.id} ${event.status}${event.reason ? `: ${event.reason}` : ""}`)
+            }
+            void title()
+          },
+        }, plan)
+        const lines = [`**${id}**: ${outcome.done.length + plan.done.length} of ${total} work items done.`]
+        if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
+        if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
+        if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
+        await notifier.say(lines.join("\n"))
+        await notifier.title(`dev-rover · ${id} · ${outcome.stopped.length > 0 ? "stopped" : outcome.left.length > 0 ? "partly done" : "done"}`)
+      } catch (error) {
+        await notifier.say(`■ ${id}: ${describeError(error)}`)
+      } finally {
+        this.active.delete(key)
+        for (const taskId of children.keys()) this.active.delete(`${project.key}/${taskId}`)
+      }
+    })()
+    this.running.add(run)
+    void run.finally(() => this.running.delete(run))
+  }
+
+  private async confirmContainer(project: Project, plan: ContainerPlan, sessionID: string, signal: AbortSignal, notifier: Notifier, overrides: ConfigOverride[], yes: boolean) {
+    const { container } = plan
+    const problem = driveModeProblem(project.config.drive_mode)
+    if (problem) throw new Refusal(`${container.id} not started: ${problem}`)
+    if (plan.runnable.length === 0) {
+      const why = plan.skipped.length > 0 ? `\n\n${plan.skipped.map((s) => `- ${s.id}: ${s.reason}`).join("\n")}` : ""
+      throw new Refusal(`${container.id} has no work item to develop${plan.done.length > 0 ? ` (${plan.done.length} already done)` : ""}.${why}`)
+    }
+    const lines = [`**${container.id}** · ${container.title} — ${plan.runnable.length} work items, up to ${project.config.policy.parallel.work_items} at a time`, ""]
+    lines.push(...plan.runnable.map(({ task, resume }) => `- ${task.id} · ${task.title}${resume ? " (resumed)" : ""}${task.blockedBy?.length ? ` — after ${task.blockedBy.join(", ")}` : ""}`))
+    if (plan.done.length > 0) lines.push("", `Already done: ${plan.done.join(", ")}`)
+    if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
+    lines.push("", "Every work item stops at its own merge gate, as the policy says.", "", driveModeLine(project), "", configTable(project, "policy", false))
+    if (overrides.length > 0) lines.push(`Flags: ${overrides.map((o) => o.source.replace(/^flag /, "")).join(" ")}`)
+    if (yes) return
+    const gate = new PermissionGate(this.ctx, { sessionID, signal, announce: (text) => notifier.say(text) })
+    if (!(await gate.approve({ action: "run", taskId: container.id, summary: lines.join("\n") }))) throw new Refusal(`${container.id} not started: the launch was not confirmed`)
+  }
+
+  /** Whether a run command names a container, whose work items are then run together. */
+  private async isContainerTask(sessionID: string, id: string): Promise<boolean> {
+    try {
+      const project = await this.project(sessionID)
+      return isContainer(project.config, (await project.tracker.fetch(id)).type)
+    } catch {
+      return false
+    }
+  }
+
+  /** "inherit" is the model of the main session. */
+  private async resolveInherit(model: ModelRef | "inherit", sessionID: string): Promise<ModelRef | undefined> {
+    if (model !== "inherit") return model
+    const main = await this.ctx.session.get({ sessionID })
+    return main.model ? { providerID: main.model.providerID, id: main.model.id, ...(main.model.variant ? { variant: main.model.variant } : {}) } : undefined
+  }
+
+  /** The models of the drive modes, proposed from what OpenCode offers, starting from the session's provider. */
+  private async initDriveModes(sessionID: string, directory: string): Promise<string[]> {
+    const offered = (await this.ctx.model.list({ location: { directory } })).data.map((m) => {
+      const cost = m.cost?.[0]
+      return {
+        providerID: String(m.providerID), id: String(m.id),
+        variants: (m.variants ?? []).map((v) => String(v.id)),
+        ...(cost ? { cost: Number(cost.input) + Number(cost.output) } : {}),
+      }
+    })
+    const main = await this.ctx.session.get({ sessionID })
+    const session = main.model ? { providerID: String(main.model.providerID), id: String(main.model.id) } : undefined
+    return initDriveModes(defaultUserConfigPath(), proposeDriveModes(offered, session))
+  }
+
   /** The launch confirmation: the work item as read, the route, the effective policy and its sources. */
   private async confirm(deps: EngineDeps, project: Project, taskId: string, overrides: ConfigOverride[], yes: boolean) {
+    const problem = driveModeProblem(project.config.drive_mode)
+    if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
     const task = await project.tracker.fetch(taskId)
     const route = routeOf(templateFor(project.templates, task.type), task.description)
     const lines = [`**${task.id}** · ${task.title}`, `${task.status}${task.url ? ` · ${task.url}` : ""}`]
@@ -232,7 +386,7 @@ export class DevRover {
         lines.push("", `legs: ${project.config.policy.legs} (default): a human gate at every leg. To merge the legs without stopping, answer no and relaunch with --legs=nonstop.`)
       }
     }
-    lines.push("", configTable(project, "policy", false))
+    lines.push("", driveModeLine(project), "", configTable(project, "policy", false))
     if (Object.keys(project.config.release.params).length > 0) lines.push(configTable(project, "release.params", false))
     if (overrides.length > 0) lines.push(`Flags: ${overrides.map((o) => o.source.replace(/^flag /, "")).join(" ")}`)
     if (yes) return
@@ -259,9 +413,9 @@ export class DevRover {
     return session.location?.directory ?? this.ctx.location.directory
   }
 
-  private async project(sessionID: string, overrides: ConfigOverride[] = [], signal?: AbortSignal): Promise<Project> {
+  private async project(sessionID: string, overrides: ConfigOverride[] = [], signal?: AbortSignal, skillRunner?: SkillRunner): Promise<Project> {
     const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
-    return openProject(dir, { overrides, ...(signal ? { signal } : {}) })
+    return openProject(dir, { overrides, tools: new OpenCodeTools(this.ctx, sessionID), ...(signal ? { signal } : {}), ...(skillRunner ? { skillRunner } : {}) })
   }
 
   private store(project: Project): PluginStore {
@@ -273,6 +427,17 @@ function describeState(state: RunState, live: boolean): string {
   const leg = state.route.length > 1 ? ` · leg ${state.leg + 1} of ${state.route.length}` : ""
   const where = state.status === "done" ? "done" : `${state.status} at ${state.step}${leg} · turn ${state.devTurn}${state.fixTurns ? ` · fix ${state.fixTurns}` : ""}`
   return `**${state.taskId}** ${state.task.title} — ${where}${state.status === "active" && !live ? " (not running here: resume it)" : ""}`
+}
+
+/** The drive mode of the run and the models it may use, for the launch confirmation. */
+function driveModeLine(project: Project): string {
+  const modes = project.config.drive_mode
+  const source = project.sources["drive_mode.default"] ?? "default"
+  if (modes.default === "manual") return `Drive mode: **manual** (${source}) — every role uses the model of this session, no router.`
+  const layers = allowedLayers(modes).map((layer) => `${layer} ${modes[layer]}`)
+  return layers.length > 1
+    ? `Drive mode: **${modes.default}** (${source}) — for each assignment the router picks among ${layers.join(", ")}.`
+    : `Drive mode: **${modes.default}** (${source}) — every role uses ${layers[0]}.`
 }
 
 /** The effective configuration with the source of every value, optionally under a key. */

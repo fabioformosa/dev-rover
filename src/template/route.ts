@@ -13,12 +13,25 @@ export interface Leg {
   release: boolean
   /** What this leg delivers, for the worker and the status board. */
   summary: string
+  /**
+   * The legs (1-based) that must be done before this one starts: `(after 1, 2)`. Without it a leg
+   * waits for the one before it, so a route reads as a chain unless it says otherwise.
+   */
+  after?: number[]
 }
 
-export const ROUTE_FORMAT = "<repo>[, <repo>…] [release]: <what the leg delivers>"
+export const ROUTE_FORMAT = "<repo>[, <repo>…] [release] [(after <n>[, <n>…])]: <what the leg delivers>"
+
+/** The legs (0-based) a leg waits for. */
+export function dependsOn(legs: Leg[], index: number): number[] {
+  const leg = legs[index]!
+  if (leg.after) return leg.after.map((n) => n - 1)
+  return index > 0 ? [index - 1] : []
+}
 
 const ITEM = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(.*\S)\s*$/
 const TAG = /\[([^\]]*)\]/g
+const AFTER = /\(\s*after\s+([^)]*)\)/i
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/
 const TAGS = new Set(["release"])
 
@@ -35,14 +48,23 @@ export function parseRoute(content: string): { legs: Leg[]; problems: string[] }
   items.forEach((raw, index) => {
     const n = index + 1
     // Trackers that round-trip markdown often escape the brackets.
-    const text = raw.replace(/\\([[\]])/g, "$1")
+    const text = raw.replace(/\\([[\]()])/g, "$1")
     const colon = text.indexOf(":")
     if (colon === -1) {
       problems.push(`leg ${n}: expected "${ROUTE_FORMAT}"`)
       return
     }
-    const head = text.slice(0, colon)
+    const fullHead = text.slice(0, colon)
     const summary = text.slice(colon + 1).trim()
+    const afterMatch = AFTER.exec(fullHead)
+    let after: number[] | undefined
+    if (afterMatch) {
+      const words = afterMatch[1]!.split(",").map((word) => word.trim()).filter(Boolean)
+      after = words.map(Number)
+      if (words.length === 0 || after.some((m) => !Number.isInteger(m))) problems.push(`leg ${n}: "(after …)" lists the numbers of earlier legs, e.g. (after 1, 2)`)
+      else if (after.some((m) => m < 1 || m >= n)) problems.push(`leg ${n}: it can only come after earlier legs (1 to ${n - 1})`)
+    }
+    const head = fullHead.replace(AFTER, "")
     const tags = [...head.matchAll(TAG)].map((match) => match[1]!.trim().toLowerCase())
     const unknown = tags.filter((tag) => !TAGS.has(tag))
     if (unknown.length > 0) problems.push(`leg ${n}: unknown tag ${unknown.map((t) => `[${t}]`).join(", ")}; known: [release]`)
@@ -55,7 +77,7 @@ export function parseRoute(content: string): { legs: Leg[]; problems: string[] }
       else owner.set(repo, n)
     }
     if (!summary) problems.push(`leg ${n}: say what the leg delivers after the colon`)
-    legs.push({ repos, release: tags.includes("release"), summary })
+    legs.push({ repos, release: tags.includes("release"), summary, ...(after && after.every((m) => Number.isInteger(m)) ? { after } : {}) })
   })
   return { legs, problems }
 }

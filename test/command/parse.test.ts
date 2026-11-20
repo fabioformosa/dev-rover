@@ -25,15 +25,15 @@ describe("parseCommand — run", () => {
     assert.deepEqual(parseCommand("run status"), { kind: "run", task: "status", overrides: [], yes: false })
   })
 
-  it("turns policy flags into config overrides labelled with the flag", () => {
-    const command = parseCommand("run ABC-12 --drive=eco --human-review-point never --review-gate=all")
+  it("turns flags into config overrides labelled with the flag", () => {
+    const command = parseCommand("run ABC-12 --drive-mode=eco --human-review-point never --review-gate=all")
 
     assert.deepEqual(command, {
       kind: "run",
       task: "ABC-12",
       yes: false,
       overrides: [
-        { path: "policy.drive", value: "eco", source: "flag --drive" },
+        { path: "drive_mode.default", value: "eco", source: "flag --drive-mode" },
         { path: "policy.human_review_point", value: "never", source: "flag --human-review-point" },
         { path: "policy.review_gate", value: "all", source: "flag --review-gate" },
       ],
@@ -72,13 +72,17 @@ describe("parseCommand — run", () => {
     assert.throws(() => parseCommand("run ABC-12 --turbo"), (error: unknown) => {
       assert.ok(error instanceof CommandError)
       assert.match(error.message, /--turbo/)
-      assert.match(error.message, /--drive/)
+      assert.match(error.message, /--drive-mode/)
       return true
     })
   })
 
   it("rejects a flag without value", () => {
-    assert.throws(() => parseCommand("run ABC-12 --drive"), /--drive needs a value/)
+    assert.throws(() => parseCommand("run ABC-12 --drive-mode"), /--drive-mode needs a value/)
+  })
+
+  it("knows the drive mode by --drive-mode only", () => {
+    assert.throws(() => parseCommand("run ABC-12 --drive=eco"), /unknown flag --drive;/)
   })
 
   it("rejects a non-integer turn count", () => {
@@ -86,7 +90,7 @@ describe("parseCommand — run", () => {
   })
 
   it("rejects the same flag twice", () => {
-    assert.throws(() => parseCommand("run ABC-12 --drive=eco --drive=cruise"), /--drive.*more than once/)
+    assert.throws(() => parseCommand("run ABC-12 --drive-mode=eco --drive-mode=cruise"), /--drive-mode.*more than once/)
   })
 
   it("rejects a second task id", () => {
@@ -155,7 +159,7 @@ describe("parseCommand — plan", () => {
   })
 
   it("takes no flags", () => {
-    assert.throws(() => parseCommand("plan ABC-12 --drive=eco"), /plan takes no flags/)
+    assert.throws(() => parseCommand("plan ABC-12 --drive-mode=eco"), /plan takes no flags/)
   })
 })
 
@@ -175,7 +179,7 @@ describe("parseCommand — subcommands", () => {
   })
 
   it("does not accept policy flags on resume, because the run policy is frozen", () => {
-    assert.throws(() => parseCommand("resume ABC-12 --drive=eco"), /frozen/)
+    assert.throws(() => parseCommand("resume ABC-12 --drive-mode=eco"), /frozen/)
   })
 
   it("parses status with or without a task", () => {
@@ -194,7 +198,7 @@ describe("parseCommand — subcommands", () => {
 
   it("parses doctor, config and help", () => {
     assert.deepEqual(parseCommand("doctor"), { kind: "doctor" })
-    assert.deepEqual(parseCommand("config policy.drive"), { kind: "config", key: "policy.drive" })
+    assert.deepEqual(parseCommand("config drive_mode"), { kind: "config", key: "drive_mode" })
     assert.deepEqual(parseCommand("help resume"), { kind: "help", topic: "resume" })
   })
 

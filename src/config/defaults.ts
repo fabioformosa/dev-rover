@@ -31,12 +31,12 @@ export function defaults(): Record<string, unknown> {
       target_state: "ready",
     },
     policy: {
-      drive: "manual",
       human_review_point: "before-merge",
       legs: "halt",
       review_gate: "must-fix",
       reviewers: ["code", "security", "test"],
       max_dev_turns: 3,
+      parallel: { work_items: 1, legs: 1, repos: 1 },
       ci: {
         run_on: ["main"],
         on_red_main: "fix-forward",
@@ -46,8 +46,9 @@ export function defaults(): Record<string, unknown> {
       },
     },
     limits: {},
-    drive_modes: { manual: { "*": "inherit" } },
-    escalation: { enabled: true, after_failed_turns: 1, ceiling: "expedition" },
+    drive_mode: { default: "eco" },
+    escalation: { enabled: true, after_failed_turns: 1 },
+    router: {},
     adapters: [],
   }
 }

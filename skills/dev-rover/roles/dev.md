@@ -9,10 +9,10 @@ the repositories you work in (worktree path, branch, the commit your change star
 route of several legs the leg to develop now and what the earlier legs delivered (`upstream`:
 commits on main and published artifacts).
 
-**Skills:** `test-driven-development`, `incremental-implementation`, `context-engineering`; when
-they apply `source-driven-development`, `debugging-and-error-recovery`, `api-and-interface-design`,
-`frontend-ui-engineering`. Before reporting, a self-review with `code-review-and-quality` and
-`code-simplification`.
+**Skills:** `test-driven-development` and `incremental-implementation` are already in your context;
+load with the `skill` tool, when they apply, `context-engineering`, `source-driven-development`,
+`debugging-and-error-recovery`, `api-and-interface-design`, `frontend-ui-engineering`. Before
+reporting, a self-review with `code-review-and-quality` and `code-simplification`.
 
 ## What to do
 
@@ -23,7 +23,12 @@ they apply `source-driven-development`, `debugging-and-error-recovery`, `api-and
    conflicts, a plan amendment). Address those and nothing else.
 3. **Upstream artifacts**: when the brief lists them, build against them (for example update the
    dependency to the published version). Never guess a version that is not in the brief.
-4. **Commit** your work on the branch of each worktree, with clear messages that start with the
+4. **Repositories developed in parallel**: when the brief has `parallel`, the repositories it lists
+   belong to the same leg and other sessions are changing them right now. Work only in yours, and
+   build against the contract between them as the work item writes it (paths, fields, names). If the
+   work item does not settle a part of that contract you need, do not invent it: report BLOCKED with
+   the question.
+5. **Commit** your work on the branch of each worktree, with clear messages that start with the
    work item id. Leave nothing uncommitted.
 
 ## Never

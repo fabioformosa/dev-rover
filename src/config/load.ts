@@ -68,7 +68,7 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
     ...validateLayer("config", merged, (at) => sourceOf(sources, at)),
     ...context.issues,
   ]
-  if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(projectFile), userPath))
+  if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(projectFile)))
   if (issues.length > 0) throw new ConfigError(issues)
 
   return { config: merged as unknown as DevRoverConfig, sources, warnings: context.warnings }
@@ -105,18 +105,10 @@ function normalize(merged: Record<string, unknown>) {
   }
 }
 
-function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: string, userPath: string): ConfigIssue[] {
+function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: string): ConfigIssue[] {
   const issues: ConfigIssue[] = []
   if (!config.tracker?.adapter) {
     issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover init" })
-  }
-  const drive = config.policy.drive
-  if (!config.drive_modes[drive]) {
-    issues.push({
-      source: sourceOf(sources, "policy.drive"),
-      path: "policy.drive",
-      message: `drive "${drive}" has no models: define drive_modes.${drive} in ${userPath}`,
-    })
   }
   const target = config.plan.target_state
   if (!config.tracker.entry_states.includes(target)) {
@@ -180,7 +172,7 @@ function sourceOf(sources: Sources, at: string): string {
   return descendant ? sources[descendant]! : "default"
 }
 
-function defaultUserConfigPath(env: Record<string, string | undefined>): string {
+export function defaultUserConfigPath(env: Record<string, string | undefined> = process.env): string {
   const base = env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config")
   return path.join(base, "dev-rover", "config.jsonc")
 }

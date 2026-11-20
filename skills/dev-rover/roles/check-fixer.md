@@ -6,7 +6,8 @@ else. You are a fresh session with the brief below; no human is watching it.
 **Input:** the brief, with `failingChecks`: id, repository, the last lines of the output and the
 path of the full log.
 
-**Skills:** `debugging-and-error-recovery`, `constraint-driven-development`.
+**Skills:** `debugging-and-error-recovery`, already in your context; `constraint-driven-development`
+with the `skill` tool when a fix would lower the bar.
 
 1. Read the log, find the cause, fix it in the smallest way that keeps the intended behaviour of
    the work item. Re-run the failing command to verify.

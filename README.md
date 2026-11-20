@@ -16,10 +16,12 @@ each in a session of its own:
 Built on [Addy Osmani's agent skills](https://github.com/addyosmani/agent-skills).
 
 > Status: early development. The OpenCode plugin works end to end with work items as markdown files
-> (`local-md`), real git (worktrees, merge, push to the remote main), checks run from the shell, no
-> CI and release logic as shell commands. The integrations with Jira, GitHub, Jenkins and the other
-> trackers and CIs (`mcp` and `command` adapters, presets), pull requests and the interactive
-> `init` are still design.
+> (`local-md`), real git (worktrees, merge, push to the remote main), checks run from the shell,
+> release logic as shell commands or as a skill of the team, a model router when the drive mode is
+> not manual, adapters as configuration (generic `mcp`, `command` and `script` adapters and presets,
+> for trackers, CIs and releases, with Jira and Jenkins presets), and parallel runs of a
+> container's work items, of independent legs and of the repositories of a leg. Still design: pull
+> requests and the interactive `init`.
 
 - [Getting started](docs/getting-started.md) — how a developer sets it up
 - [Design](docs/design.md) — architecture, configuration, loop, testing strategy

@@ -309,6 +309,127 @@ describe("route — a leg with several repositories", () => {
   })
 })
 
+describe("route — repositories of a leg in parallel", () => {
+  const together = "1. billing-service, web-portal: show the currency"
+  const parallel = (repos: number) => harness({ config: routeConfig((c) => { c.policy.parallel.repos = repos }), task: routed(together) })
+
+  it("gives each repository its own dev session, at the same time, then one review of the whole leg", async () => {
+    const h = parallel(2)
+    let inFlight = 0
+    let most = 0
+    const dev = async () => {
+      most = Math.max(most, ++inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      inFlight--
+      return { status: "DONE", summary: "done" }
+    }
+    h.worker.script("dev", dev, dev)
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const devs = h.worker.callsOf("dev")
+    assert.deepEqual(devs.map((call) => repos(call.workspaces)), [["billing-service"], ["web-portal"]])
+    assert.deepEqual(devs.map((call) => call.brief.repos.map((r) => r.repo)), [["billing-service"], ["web-portal"]])
+    assert.deepEqual(devs[0]!.brief.parallel, { repos: ["web-portal"] })
+    assert.equal(most, 2)
+    assert.deepEqual(repos(h.worker.callsOf("coordinator")[0]!.workspaces), ["billing-service", "web-portal"])
+  })
+
+  it("reworks only the repositories the findings name; a finding that names none goes to all", async () => {
+    const h = parallel(2)
+    h.worker.script("coordinator",
+      { status: "DONE", summary: "x", verdict: "NO-GO", findings: [{ severity: "MUST-FIX", title: "wrong rounding", location: "web-portal: src/total.ts:4" }] },
+      { status: "DONE", summary: "x", verdict: "NO-GO", findings: [{ severity: "MUST-FIX", title: "currency missing from the contract", location: "docs" }] },
+      { status: "DONE", summary: "ok", verdict: "GO", findings: [] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const devs = h.worker.callsOf("dev").map((call) => [call.brief.turn, repos(call.workspaces)[0], call.brief.changeRequest.length])
+    assert.deepEqual(devs, [[1, "billing-service", 0], [1, "web-portal", 0], [2, "web-portal", 1], [3, "billing-service", 1], [3, "web-portal", 1]])
+  })
+
+  it("stops on the first blocked repository, and keeps one session for all with parallel 1", async () => {
+    const h = parallel(2)
+    h.worker.script("dev", { status: "DONE", summary: "ok" }, { status: "BLOCKED", summary: "no", blocker: "the contract does not say the field name" })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /dev in web-portal is blocked: the contract does not say the field name/)
+    const one = harness({ config: routeConfig(), task: routed(together) })
+    await startRun(one.deps, "ABC-1")
+    assert.deepEqual(one.worker.callsOf("dev").map((call) => repos(call.workspaces)), [["billing-service", "web-portal"]])
+  })
+})
+
+describe("route — legs in parallel", () => {
+  /** A library, then two consumers that only need the library. */
+  const FAN = "1. billing-model [release]: adds the currency\n2. billing-service (after 1): shows it\n3. web-portal (after 1): exports it"
+  const fan = (legs = 2) => harness({ config: routeConfig((c) => { c.policy.parallel.legs = legs }), task: routed(FAN) })
+
+  /** Dev sessions that take a while, to see which legs overlap. */
+  function timed(h: ReturnType<typeof fan>) {
+    let inFlight = 0
+    const overlapping: string[] = []
+    h.worker.run = async (input) => {
+      h.worker.calls.push(structuredClone(input))
+      if (input.role !== "dev") return input.role === "coordinator" || input.role.startsWith("reviewer") ? { status: "DONE", summary: "ok", verdict: "GO", findings: [] } : { status: "DONE", summary: "ok" }
+      if (++inFlight > 1) overlapping.push(input.workspaces.map((w) => w.repo).join(","))
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      inFlight--
+      return { status: "DONE", summary: "done" }
+    }
+    return overlapping
+  }
+
+  it("develops the legs that wait only for the library together, each with its own gate", async () => {
+    const h = fan()
+    const overlapping = timed(h)
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(overlapping, ["web-portal"], "the portal starts while the service is developed")
+    assert.deepEqual(h.gate.calls, ["merge", "merge", "merge"])
+    assert.deepEqual(h.release.published.map((p) => p.repo), ["billing-model"])
+    const service = h.worker.callsOf("dev").find((call) => call.brief.leg?.number === 2)!
+    assert.deepEqual(service.brief.upstream!.map((u) => [u.repo, u.artifacts[0]?.version]), [["billing-model", "1.0.0-SNAPSHOT"]])
+    assert.equal(h.tracker.written().filter((m) => m === "Leg done").length, 3)
+    assert.equal(h.tracker.written().at(-1), "Closed")
+    assert.equal(h.tracker.written().filter((m) => m === "Closed").length, 1)
+  })
+
+  it("keeps the chain when the route says nothing, and goes one at a time with parallel 1", async () => {
+    for (const h of [harness({ config: routeConfig((c) => { c.policy.parallel.legs = 2 }), task: routed(CHAIN) }), fan(1)]) {
+      const overlapping = timed(h)
+      const state = await startRun(h.deps, "ABC-1")
+      assert.equal(state.status, "done")
+      assert.deepEqual(overlapping, [])
+    }
+  })
+
+  it("stops the run when one leg stops, and the others end their loop; resume goes on with both", async () => {
+    const h = fan()
+    timed(h)
+    h.gate.answers = [true, true, false]
+
+    const stopped = await startRun(h.deps, "ABC-1")
+
+    assert.equal(stopped.status, "stopped")
+    assert.match(stopped.stopReason!, /merge not approved/)
+    assert.equal(h.tracker.written().filter((m) => m === "Stopped").length, 1)
+    assert.ok(!h.tracker.written().includes("Closed"))
+
+    const resumed = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(resumed.status, "done")
+    assert.ok(resumed.legs.every((leg) => leg.status === "done"))
+    assert.deepEqual(h.release.published.map((p) => p.repo), ["billing-model"], "the library is not published again")
+  })
+})
+
 describe("route — plan amendments", () => {
   async function amend(h: ReturnType<typeof chain>, route: string) {
     await h.tracker.update("ABC-1", { title: "Export invoices as CSV", description: routed(route).description })

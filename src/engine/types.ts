@@ -1,4 +1,4 @@
-import type { CheckConfig, LogicalState, PolicyConfig } from "../config/index.ts"
+import type { CheckConfig, Drive, DriveLayer, LogicalState, PolicyConfig } from "../config/index.ts"
 import type { ModelRef } from "../config/index.ts"
 import type { Leg } from "../template/index.ts"
 
@@ -33,6 +33,11 @@ export type Marker =
   | "Leg done"
   | "Stopped"
   | "Closed"
+
+export const MARKERS: readonly Marker[] = [
+  "Explored", "Planned", "Plan amendment", "Started", "Change request", "Review report", "Merge ready", "Merged",
+  "Post-merge fix", "Leg done", "Stopped", "Closed",
+]
 
 export interface MarkerComment {
   marker: Marker
@@ -192,6 +197,8 @@ export interface Brief {
   leg?: { number: number; of: number; summary: string; release: boolean }
   /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
   upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
+  /** The other repositories of the leg, developed at the same time by other sessions. */
+  parallel?: { repos: string[] }
 }
 
 export interface WorkerInput {
@@ -204,6 +211,37 @@ export interface WorkerInput {
 export interface WorkerPort {
   /** Returns the raw report; the engine validates it. */
   run(input: WorkerInput): Promise<unknown>
+}
+
+/** A layer of the drive mode a router may pick, with its model. */
+export interface RouteLayer {
+  layer: DriveLayer
+  model: ModelRef
+}
+
+/** One assignment to classify: which layer's model is the lowest adequate for it. */
+export interface RouteRequest {
+  role: WorkerRole
+  /** From the lowest to the highest; the router picks one of them. */
+  layers: RouteLayer[]
+  brief: Brief
+  /** Lines added or removed so far in the repositories of the turn. */
+  diffLines: number
+}
+
+export interface RouteDecision {
+  layer: Drive
+  reason: string
+  /** The router's session, where the decision and its reason stay. */
+  session?: string
+}
+
+/**
+ * Picks the model of each assignment by how complex it is, within the drive mode: the drive mode is
+ * the ceiling, the router chooses up to it.
+ */
+export interface RouterPort {
+  route(request: RouteRequest): Promise<RouteDecision>
 }
 
 
@@ -274,6 +312,19 @@ export interface RepoProgress {
 export interface LegProgress {
   status: "pending" | "active" | "done"
   repos: Record<string, RepoProgress>
+  /** With legs in parallel: the leg's own step and counters. One leg at a time keeps them in the run state. */
+  run?: LegRun
+}
+
+/** Where the loop of one leg is: the run state itself when legs go one at a time. */
+export interface LegRun {
+  step: Step
+  phase: Phase
+  devTurn: number
+  fixTurns: number
+  mergeAttempts: number
+  changeRequest: Finding[]
+  integrity: Finding[]
 }
 
 export interface RunState {
@@ -303,14 +354,16 @@ export interface RunState {
   mainRed?: boolean
 }
 
-/** The part of the run state each run marker carries on the tracker, with the policy frozen at the start. */
-export type Checkpoint = { v: 1; policy: PolicyConfig } & Omit<RunState, "task" | "taskId" | "stopReason" | "mainRed">
+/** The part of the run state each run marker carries on the tracker, with the policy and the drive mode frozen at the start. */
+export type Checkpoint = { v: 1; policy: PolicyConfig; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "mainRed">
 
 export type RunEvent =
   | { type: "step"; step: Step; turn: number; phase: Phase; leg: number }
   | { type: "transition"; to: LogicalState; state: string }
   | { type: "comment"; marker: Marker; url?: string }
   | { type: "worker"; role: WorkerRole; model: ModelRef | "inherit"; status: string }
+  /** The model of an assignment when the drive mode is not manual, and why: the router's reason, or the rule that decided. */
+  | { type: "routed"; role: WorkerRole; layer: DriveLayer; model: ModelRef; reason: string; session?: string }
   | { type: "checks"; repo: string; results: CheckResult[] }
   | { type: "gate"; action: GateAction; approved: boolean }
   | { type: "merge"; repo: string; result: MergeResult }

@@ -16,7 +16,8 @@
     "src",
     "schema",
     "templates",
-    "skills"
+    "skills",
+    "presets"
   ],
   "scripts": {
     "test": "node --test --no-warnings \"test/**/*.test.ts\"",
@@ -27,6 +28,7 @@
   "dependencies": {
     "@opencode/plugin": "2.3.2",
     "ajv": "8.20.0",
+    "jsonata": "2.2.2",
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {

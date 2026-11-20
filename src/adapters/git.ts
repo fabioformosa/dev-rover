@@ -26,6 +26,19 @@ export class GitError extends Error {
 const UNATTENDED = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
 
 /**
+ * Worktrees of one repository share its refs and locks: two runs fetching or adding a worktree at
+ * the same time can fail on "cannot lock ref". Operations on the same repository go one at a time,
+ * across every run of this process.
+ */
+const queues = new Map<string, Promise<unknown>>()
+
+function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const next = (queues.get(key) ?? Promise.resolve()).then(work, work)
+  queues.set(key, next.catch(() => undefined))
+  return next
+}
+
+/**
  * The git port on the git command line. The task branch lives in a worktree of its own; the main
  * branch is only ever changed by pushing a verified commit to the remote, never by force.
  */
@@ -39,6 +52,37 @@ export class GitCli implements GitPort {
   }
 
   async createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace> {
+    return this.locked(input.repo, () => this.create(input))
+  }
+
+  async restoreWorkspace(workspace: Workspace, mainBranch: string): Promise<Workspace> {
+    return this.locked(workspace.repo, () => this.restore(workspace, mainBranch))
+  }
+
+  async publish(workspace: Workspace): Promise<void> {
+    return this.locked(workspace.repo, async () => {
+      await this.commitPending(workspace)
+      await this.git(workspace.path, ["push", "--quiet", "-u", this.remote, `HEAD:refs/heads/${workspace.branch}`])
+    })
+  }
+
+  async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
+    return this.locked(workspace.repo, () => this.mergeInto(workspace, mainBranch))
+  }
+
+  async push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
+    return this.locked(workspace.repo, () => this.pushTo(workspace, sha, mainBranch))
+  }
+
+  async cleanup(workspace: Workspace, what: string[]): Promise<void> {
+    return this.locked(workspace.repo, () => this.clean(workspace, what))
+  }
+
+  private locked<T>(repo: string, work: () => Promise<T>): Promise<T> {
+    return oneAtATime(path.resolve(this.options.repoDir(repo)).toLowerCase(), work)
+  }
+
+  private async create(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace> {
     const repoDir = this.options.repoDir(input.repo)
     await this.checkBranch(repoDir, input.branch)
     await this.requireRemote(repoDir)
@@ -55,7 +99,7 @@ export class GitCli implements GitPort {
     return { repo: input.repo, path: dir, branch: input.branch, baseSha }
   }
 
-  async restoreWorkspace(workspace: Workspace, _mainBranch: string): Promise<Workspace> {
+  private async restore(workspace: Workspace, _mainBranch: string): Promise<Workspace> {
     const repoDir = this.options.repoDir(workspace.repo)
     if (await this.owns(workspace.path, repoDir, workspace.branch)) return workspace
     // The task folder of the machine that wrote the checkpoint, whatever its path separator.
@@ -78,11 +122,6 @@ export class GitCli implements GitPort {
     return { ...workspace, path: dir }
   }
 
-  async publish(workspace: Workspace): Promise<void> {
-    await this.commitPending(workspace)
-    await this.git(workspace.path, ["push", "--quiet", "-u", this.remote, `HEAD:refs/heads/${workspace.branch}`])
-  }
-
   async diff(workspace: Workspace, fromSha: string): Promise<string> {
     // Untracked files become visible to diff without staging their content.
     await this.git(workspace.path, ["add", "--intent-to-add", "--all"])
@@ -95,7 +134,7 @@ export class GitCli implements GitPort {
    * parent. The branch is moved to the result, so later fixes build on what is pushed. Idempotent:
    * when main already contains the branch, main is returned as it is.
    */
-  async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
+  private async mergeInto(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
     await this.requireOwned(workspace)
     await this.commitPending(workspace)
     await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
@@ -121,7 +160,7 @@ export class GitCli implements GitPort {
     return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]) }
   }
 
-  async push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
+  private async pushTo(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
     await this.requireOwned(workspace)
     const result = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${mainBranch}`])
     if (result.code === 0) return { ok: true }
@@ -130,7 +169,7 @@ export class GitCli implements GitPort {
     return { ok: false, reason: "rejected", detail }
   }
 
-  async cleanup(workspace: Workspace, what: string[]): Promise<void> {
+  private async clean(workspace: Workspace, what: string[]): Promise<void> {
     const repoDir = this.options.repoDir(workspace.repo)
     const problems: string[] = []
     if (what.includes("worktree") && (await this.owns(workspace.path, repoDir))) {

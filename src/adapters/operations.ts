@@ -1,0 +1,141 @@
+import jsonata from "jsonata"
+
+/**
+ * One call of an operation: an MCP tool or a command, with its arguments written as templates.
+ *
+ * Templates, in any string of `args`, `run` and `stdin`:
+ * - `{name}` or `{a.b}`: a value of the scope; alone in the string it keeps its type;
+ * - `{= expression }`: a JSONata expression over the scope (also bound as `$name`), alone in the string.
+ */
+export interface Step {
+  /** mcp: the tool of the server. */
+  tool?: string
+  /** command: the command line. Values interpolated into it must be plain words: anything else goes through stdin. */
+  run?: string
+  args?: Record<string, unknown>
+  /** command: text written on stdin; by default the scope as JSON. */
+  stdin?: string
+  /** Seconds; command only. */
+  timeout?: number
+  /** Name under which the result joins the scope of the next steps. */
+  as?: string
+  /** JSONata on the result: the part to keep. An array is mapped item by item. */
+  select?: string
+  /** JSONata per field, on the selected value (or on each item). */
+  map?: Record<string, string>
+}
+
+export type Operation = Step | { steps: Step[]; select?: string; map?: Record<string, string> }
+
+/** Runs one step for an adapter: calls the tool or the command and returns its result, JSON already parsed. */
+export interface Invoker {
+  invoke(step: Step, call: { args: unknown; stdin?: string; cwd?: string; scope: Record<string, unknown> }): Promise<unknown>
+}
+
+export class OperationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "OperationError"
+  }
+}
+
+/** Runs an operation's steps in order and returns the shaped result of the last one. */
+export async function runOperation(name: string, operation: Operation, scope: Record<string, unknown>, invoker: Invoker, cwd?: string): Promise<unknown> {
+  const steps = "steps" in operation ? operation.steps : [operation]
+  const local = { ...scope }
+  let result: unknown
+  for (const [index, step] of steps.entries()) {
+    try {
+      const args = await expand(step.args ?? {}, local)
+      const stdin = step.stdin !== undefined ? String(await expand(step.stdin, local)) : undefined
+      const raw = parseJson(await invoker.invoke(step, { args, ...(stdin !== undefined ? { stdin } : {}), ...(cwd ? { cwd } : {}), scope: local }))
+      result = await shape(raw, step, local)
+      if (step.as) local[step.as] = raw
+    } catch (error) {
+      const where = steps.length > 1 ? ` (step ${index + 1})` : ""
+      throw new OperationError(`operation "${name}"${where}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return "steps" in operation ? shape(result, operation, local) : result
+}
+
+async function shape(value: unknown, spec: { select?: string; map?: Record<string, string> }, scope: Record<string, unknown>): Promise<unknown> {
+  const selected = spec.select ? await evaluate(spec.select, value, scope) : value
+  if (!spec.map) return selected
+  const map = spec.map
+  const one = async (item: unknown) => {
+    const out: Record<string, unknown> = {}
+    for (const [field, expression] of Object.entries(map)) {
+      const fieldValue = await evaluate(expression, item, scope)
+      if (fieldValue !== undefined) out[field] = fieldValue
+    }
+    return out
+  }
+  return Array.isArray(selected) ? Promise.all(selected.map(one)) : one(selected)
+}
+
+const EXPRESSION = /^\{=([\s\S]*)\}$/
+const WHOLE = /^\{([A-Za-z_$][\w$]*(?:\.[\w$]+)*)\}$/
+const PART = /\{([A-Za-z_$][\w$]*(?:\.[\w$]+)*)\}/g
+
+/** Fills the templates of a value with the scope. */
+export async function expand(value: unknown, scope: Record<string, unknown>): Promise<unknown> {
+  if (typeof value === "string") {
+    const expression = EXPRESSION.exec(value)
+    if (expression) return evaluate(expression[1]!, scope, scope)
+    const whole = WHOLE.exec(value)
+    if (whole) return lookup(scope, whole[1]!)
+    return value.replace(PART, (_, path: string) => {
+      const found = lookup(scope, path)
+      return found === undefined || found === null ? "" : typeof found === "object" ? JSON.stringify(found) : String(found)
+    })
+  }
+  if (Array.isArray(value)) return Promise.all(value.map((item) => expand(item, scope)))
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      const expanded = await expand(item, scope)
+      if (expanded !== undefined) out[key] = expanded
+    }
+    return out
+  }
+  return value
+}
+
+export function lookup(scope: unknown, path: string): unknown {
+  let current: unknown = scope
+  for (const part of path.split(".")) {
+    if (current === null || typeof current !== "object") return undefined
+    current = (current as Record<string, unknown>)[part]
+  }
+  return current
+}
+
+const compiled = new Map<string, ReturnType<typeof jsonata>>()
+
+/** A JSONata expression on `input`; every scope entry is also bound as `$name`. */
+export async function evaluate(expression: string, input: unknown, scope: Record<string, unknown>): Promise<unknown> {
+  let compiledExpression = compiled.get(expression)
+  if (!compiledExpression) {
+    try {
+      compiledExpression = jsonata(expression)
+    } catch (error) {
+      throw new OperationError(`invalid expression ${JSON.stringify(expression)}: ${(error as { message?: string }).message ?? String(error)}`)
+    }
+    compiled.set(expression, compiledExpression)
+  }
+  const result = await compiledExpression.evaluate(input, scope)
+  // JSONata marks its sequences; a plain copy is what the rest of dev-rover expects.
+  return result === undefined ? undefined : JSON.parse(JSON.stringify(result))
+}
+
+function parseJson(value: unknown): unknown {
+  if (typeof value !== "string") return value
+  const text = value.trim()
+  if (!text.startsWith("{") && !text.startsWith("[")) return value
+  try {
+    return JSON.parse(text)
+  } catch {
+    return value
+  }
+}

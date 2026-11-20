@@ -41,6 +41,7 @@ async function project(config: Record<string, unknown> = {}) {
     checks: [{ id: "node", run: "node --version" }],
     vcs: { main_branch: "main", worktrees: "../worktrees" },
     policy: { human_review_point: "before-merge", reviewers: ["code"] },
+    drive_mode: { default: "manual" },
     ...config,
   }))
   const opened = openProject(fx.project, { userConfigPath: path.join(fx.root, "no-user-config.jsonc") })

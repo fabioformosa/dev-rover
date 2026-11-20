@@ -1,6 +1,6 @@
-import type { ReleaseConfig } from "../config/index.ts"
 import type { Publication, ReleaseInput, ReleasePort } from "../engine/types.ts"
 import { shell, tail } from "./exec.ts"
+import { runOperation, type Invoker, type Operation as OperationSpec } from "./operations.ts"
 
 interface Operation {
   run: string
@@ -67,6 +67,164 @@ export class CommandRelease implements ReleasePort {
   }
 }
 
+/** One operation of a release skill, run by an LLM session that nobody watches. */
+export interface SkillRun {
+  skill: string
+  operation: "check" | "preview" | "publish"
+  /** Where the session works: the repository for `check`, the leg's worktree for the others. */
+  directory: string
+  /** What the skill is asked to release, with the commit for `publish`. */
+  input: Omit<ReleaseInput, "workspace"> & { sha?: string }
+  /** "provider/model#variant"; the model of the main session when absent. */
+  model?: string
+  /** Milliseconds. */
+  timeout: number
+  title: string
+}
+
+/** Runs a skill in a fresh session and returns its answer (parsed JSON when it is JSON). Throws when the session does not answer. */
+export interface SkillRunner {
+  runSkill(run: SkillRun): Promise<unknown>
+}
+
+/**
+ * Release logic that needs judgment (a changelog to write, a version to choose), delegated to a skill
+ * of the team, e.g. `pnb-library-release`. dev-rover opens a session with the skill, hands it the
+ * operation and the input, and reads back a JSON answer:
+ *
+ * - `check` (default on): `{ "ok": true }` or `{ "ok": false, "reason": "…" }`; nothing is written;
+ * - `preview` (default on): `{ "preview": "version, changelog…" }`, shown at the leg's gate; nothing is written;
+ * - `publish`: the publication (`{ "status": "published", "summary": "…", "artifacts": [{ "name": "…", "version": "…" }] }`).
+ */
+export class SkillRelease implements ReleasePort {
+  private skill: string
+  private model: string | undefined
+  private timeout: number
+  private withCheck: boolean
+  private withPreview: boolean
+  private runner: SkillRunner | undefined
+  private repoDir: (repo: string) => string
+
+  constructor(options: Record<string, unknown>, runner: SkillRunner | undefined, repoDir: (repo: string) => string) {
+    if (typeof options.skill !== "string" || !options.skill) throw new Error(`release adapter "skill": options.skill must name the skill, e.g. "pnb-library-release"`)
+    if (options.model !== undefined && typeof options.model !== "string") throw new Error(`release adapter "skill": options.model must be "provider/model#variant"`)
+    if (options.timeout !== undefined && (typeof options.timeout !== "number" || options.timeout <= 0)) throw new Error(`release adapter "skill": options.timeout is in minutes`)
+    this.skill = options.skill
+    this.model = options.model
+    this.timeout = ((options.timeout as number | undefined) ?? 60) * 60_000
+    this.withCheck = options.check !== false
+    this.withPreview = options.preview !== false
+    this.runner = runner
+    this.repoDir = repoDir
+  }
+
+  async check(input: Omit<ReleaseInput, "workspace">): Promise<string | undefined> {
+    if (!this.withCheck) return undefined
+    try {
+      const answer = await this.ask("check", this.repoDir(input.repo), input) as { ok?: unknown; reason?: unknown }
+      if (answer?.ok === true) return undefined
+      if (answer?.ok === false) return String(answer.reason ?? "the release skill refuses, without a reason")
+      return `the release skill ${this.skill} did not answer the check as { "ok": … }`
+    } catch (error) {
+      return `the release skill ${this.skill} could not check: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
+  async preview(input: ReleaseInput): Promise<string> {
+    if (!this.withPreview) return ""
+    try {
+      const answer = await this.ask("preview", input.workspace.path, withoutWorkspace(input)) as { preview?: unknown }
+      return typeof answer?.preview === "string" ? answer.preview : `the release skill ${this.skill} did not answer the preview as { "preview": "…" }`
+    } catch (error) {
+      return `the preview failed: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
+  async publish(input: ReleaseInput & { sha: string }): Promise<Publication> {
+    try {
+      const value = await this.ask("publish", input.workspace.path, withoutWorkspace(input)) as Partial<Publication>
+      if (value?.status !== "published" && value?.status !== "failed") {
+        return { status: "failed", summary: `the release skill ${this.skill} did not answer a publication: ${JSON.stringify(value).slice(0, 300)}`, artifacts: [] }
+      }
+      return { ...value, status: value.status, summary: String(value.summary ?? ""), artifacts: Array.isArray(value.artifacts) ? value.artifacts : [] }
+    } catch (error) {
+      return { status: "failed", summary: `the release skill ${this.skill} did not finish: ${error instanceof Error ? error.message : String(error)}`, artifacts: [] }
+    }
+  }
+
+  private ask(operation: SkillRun["operation"], directory: string, input: SkillRun["input"]): Promise<unknown> {
+    if (!this.runner) throw new Error("this OpenCode cannot open the session the release skill needs")
+    return this.runner.runSkill({
+      skill: this.skill, operation, directory, input, timeout: this.timeout,
+      title: `dev-rover · ${input.taskId} · release ${operation} ${input.repo}`,
+      ...(this.model ? { model: this.model } : {}),
+    })
+  }
+}
+
+function withoutWorkspace<T extends ReleaseInput>(input: T): Omit<T, "workspace"> {
+  const { workspace: _, ...rest } = input
+  return rest
+}
+
+/**
+ * Release logic described as configuration (an "mcp" adapter or a preset of one). Scope: taskId,
+ * repo, leg, mainBranch, params, worktree (path), sha (publish only), options.
+ * - `check` (optional): `{ ok, reason? }`; `preview` (optional): text, or `{ preview }`;
+ * - `publish`: the publication, `{ status, summary, artifacts, url?, notes? }`.
+ */
+export class OperationRelease implements ReleasePort {
+  private operations: Record<string, OperationSpec>
+  private options: Record<string, unknown>
+  private invoker: Invoker
+  private adapter: string
+  private repoDir: (repo: string) => string
+
+  constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; repoDir: (repo: string) => string }) {
+    const operations = input.options.operations as Record<string, OperationSpec> | undefined
+    if (!operations?.publish) throw new Error(`release adapter "${input.adapter}": options.operations.publish is missing`)
+    this.operations = operations
+    this.options = input.options
+    this.invoker = input.invoker
+    this.adapter = input.adapter
+    this.repoDir = input.repoDir
+  }
+
+  async check(input: Omit<ReleaseInput, "workspace">): Promise<string | undefined> {
+    if (!this.operations.check) return undefined
+    try {
+      const answer = (await this.run("check", input, this.repoDir(input.repo))) as { ok?: unknown; reason?: unknown } | undefined
+      return answer?.ok === true ? undefined : String(answer?.reason ?? `the release logic of ${this.adapter} refuses, without a reason`)
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  async preview(input: ReleaseInput): Promise<string> {
+    if (!this.operations.preview) return ""
+    try {
+      const answer = await this.run("preview", { ...withoutWorkspace(input), worktree: input.workspace.path }, input.workspace.path)
+      return typeof answer === "string" ? answer : typeof (answer as { preview?: unknown })?.preview === "string" ? (answer as { preview: string }).preview : JSON.stringify(answer)
+    } catch (error) {
+      return `the preview failed: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
+  async publish(input: ReleaseInput & { sha: string }): Promise<Publication> {
+    try {
+      const value = (await this.run("publish", { ...withoutWorkspace(input), worktree: input.workspace.path }, input.workspace.path)) as Partial<Publication> | undefined
+      if (value?.status !== "published" && value?.status !== "failed") return { status: "failed", summary: `release adapter "${this.adapter}" did not answer a publication: ${JSON.stringify(value).slice(0, 300)}`, artifacts: [] }
+      return { ...value, status: value.status, summary: String(value.summary ?? ""), artifacts: Array.isArray(value.artifacts) ? value.artifacts : [] }
+    } catch (error) {
+      return { status: "failed", summary: error instanceof Error ? error.message : String(error), artifacts: [] }
+    }
+  }
+
+  private run(name: string, input: object, cwd: string): Promise<unknown> {
+    return runOperation(name, this.operations[name]!, { ...input, options: this.options }, this.invoker, cwd)
+  }
+}
+
 /** Each repository can bring its own release logic: the port picks the adapter of the repository. */
 export class ReleaseByRepo implements ReleasePort {
   private adapterOf: (repo: string) => ReleasePort | undefined
@@ -87,16 +245,5 @@ export class ReleaseByRepo implements ReleasePort {
     const adapter = this.adapterOf(input.repo)
     if (!adapter) return { status: "failed", summary: `no release adapter is configured for ${input.repo}`, artifacts: [] }
     return adapter.publish(input)
-  }
-}
-
-export function releaseAdapter(config: ReleaseConfig, repoDir: (repo: string) => string, signal?: AbortSignal): ReleasePort | undefined {
-  switch (config.adapter) {
-    case "none":
-      return undefined
-    case "command":
-      return new CommandRelease(config.options, repoDir, signal)
-    default:
-      throw new Error(`release adapter "${config.adapter}" is not available in this version: use "command" or "none"`)
   }
 }

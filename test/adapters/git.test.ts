@@ -13,6 +13,19 @@ function setup() {
 }
 
 describe("git adapter — workspaces", { concurrency: true }, () => {
+  it("creates the worktrees of runs going at the same time on one repository", async () => {
+    const { fx, cli } = setup()
+
+    const created = await Promise.all([1, 2, 3, 4].map((n) => cli.createWorkspace({ taskId: `DR-${n}`, repo: ".", branch: `dev-rover/DR-${n}-x`, mainBranch: "main" })))
+    await Promise.all(created.map((ws, n) => {
+      writeFileSync(path.join(ws.path, `f${n}.txt`), "x\n")
+      return cli.publish(ws)
+    }))
+
+    assert.deepEqual(created.map((ws) => git(ws.path, "branch", "--show-current")), ["dev-rover/DR-1-x", "dev-rover/DR-2-x", "dev-rover/DR-3-x", "dev-rover/DR-4-x"])
+    assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*").split("\n").length, 4)
+  })
+
   it("creates a worktree on a new branch from the remote main", async () => {
     const { fx, workspace } = setup()
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import {
-  acceptanceCriteria, conform, loadTemplate, loadTemplates, parseRoute, parseTemplate, renderWorkItem, routeOf, templateFor, TemplateError,
+  acceptanceCriteria, conform, dependsOn, loadTemplate, loadTemplates, parseRoute, parseTemplate, renderWorkItem, routeOf, templateFor, TemplateError,
 } from "../../src/template/index.ts"
 
 const defaults = { "*": "builtin:work-item", bug: "builtin:bug" }
@@ -155,11 +155,24 @@ describe("templates — route", () => {
     assert.equal(parseRoute("1. billing-model \\[release\\]: adds the currency").legs[0]!.release, true)
   })
 
+  it("reads which earlier legs a leg waits for; without it, the one before", () => {
+    const { legs, problems } = parseRoute("1. lib [release]: model\n2. svc (after 1): service\n3. portal \\(after 1, 2\\): portal\n4. docs: docs")
+
+    assert.deepEqual(problems, [])
+    assert.deepEqual(legs.map((leg) => leg.after), [undefined, [1], [1, 2], undefined])
+    assert.deepEqual(legs.map((_, index) => dependsOn(legs, index)), [[], [0], [0, 1], [2]])
+    assert.deepEqual(legs[1]!.repos, ["svc"])
+    assert.deepEqual(parseRoute("1. a: x\n2. b (after 2): y\n3. c (after one): z").problems, [
+      "leg 2: it can only come after earlier legs (1 to 1)",
+      'leg 3: "(after …)" lists the numbers of earlier legs, e.g. (after 1, 2)',
+    ])
+  })
+
   it("reports every malformed leg", () => {
     const { problems } = parseRoute("1. billing-model adds the currency\n2. [release]: nothing\n3. a [snapshot]: x\n4. a: again\n5. b:")
 
     assert.deepEqual(problems, [
-      'leg 1: expected "<repo>[, <repo>…] [release]: <what the leg delivers>"',
+      'leg 1: expected "<repo>[, <repo>…] [release] [(after <n>[, <n>…])]: <what the leg delivers>"',
       "leg 2: names no repository",
       "leg 3: unknown tag [snapshot]; known: [release]",
       "leg 4: a is already in leg 3; a repository is merged in one leg only",
@@ -170,7 +183,7 @@ describe("templates — route", () => {
 
   it("checks the route section on conformance, and finds it again in a description", () => {
     assert.deepEqual(conform(template, [{ title: "Summary", content: "Why." }, { title: "Route", content: "1. a" }]).problems, [
-      'section "Route": leg 1: expected "<repo>[, <repo>…] [release]: <what the leg delivers>"',
+      'section "Route": leg 1: expected "<repo>[, <repo>…] [release] [(after <n>[, <n>…])]: <what the leg delivers>"',
     ])
     assert.deepEqual(routeOf(template, "## Summary\n\nWhy.\n\n## Route\n\n1. a [release]: x\n2. b: y\n")?.legs.map((leg) => leg.repos), [["a"], ["b"]])
     assert.equal(routeOf(template, "## Summary\n\nWhy.\n"), undefined)

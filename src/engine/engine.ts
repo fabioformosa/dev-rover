@@ -1,14 +1,14 @@
-import { resolveModel, type DevRoverConfig, type Drive, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
-import { routeOf, templateFor, type Templates } from "../template/index.ts"
+import { allowedLayers, driveModeProblem, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
-import { fromCheckpoint, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
+import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { integrityFindings } from "./integrity.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type GatePort, type GitPort, type Leg,
-  type LegProgress, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type ReviewReport,
+  type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type ReviewReport, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -32,6 +32,8 @@ export interface EngineDeps {
   repoConfig?: (repo: string) => DevRoverConfig
   /** Publishes the legs marked [release]. Required only when a route has one. */
   release?: ReleasePort
+  /** Picks each assignment's model up to the drive mode. Without it every assignment gets the drive mode's own model. */
+  router?: RouterPort
   /** Aborted by `/dev-rover stop`: the run stops cleanly at the next step, leaving everything in place. */
   signal?: AbortSignal
   observe?: (event: RunEvent) => void
@@ -52,7 +54,6 @@ export class RunLockedError extends Error {
 const MAX_CHECK_FIXES = 2
 /** Merge attempts when main keeps moving between merge and push. */
 const MAX_MERGE_ATTEMPTS = 3
-const ESCALATION_LADDER: Drive[] = ["eco", "cruise", "expedition"]
 const STOPPED_BY_HUMAN = "stopped with /dev-rover stop"
 
 export async function startRun(deps: EngineDeps, taskId: string): Promise<RunState> {
@@ -72,7 +73,8 @@ export async function startRun(deps: EngineDeps, taskId: string): Promise<RunSta
     releaseParams: releaseParams(deps, route.legs),
     changeRequest: [], integrity: [],
   }
-  const refusal = entryProblem(task, deps.config, markers)
+  const refusal = driveModeProblem(deps.config.drive_mode)
+    ?? entryProblem(task, deps.config, markers)
     ?? route.problem
     ?? routeProblem(task, route.legs, deps)
     ?? (await blockerProblem(task, deps))
@@ -80,7 +82,7 @@ export async function startRun(deps: EngineDeps, taskId: string): Promise<RunSta
   if (refusal) return { ...state, status: "stopped", stopReason: refusal }
   await bindSession(deps.store, deps.sessionId, "run")
   await deps.store.save(state)
-  return new Run(deps, state).drive()
+  return driveRoute(deps, state)
 }
 
 /**
@@ -93,7 +95,11 @@ export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunSt
   const latest = latestCheckpoint(markers)
   const local = await deps.store.load(taskId)
   if (!local && !latest) throw new Error(`no run to resume for ${taskId}`)
-  const config = latest ? { ...deps.config, policy: latest.checkpoint.policy } : deps.config
+  const config = latest ? frozenConfig(deps.config, latest.checkpoint) : deps.config
+  if (driveModeProblem(config.drive_mode)) {
+    const drive = config.drive_mode.default
+    throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
+  }
   // The work item may have been re-planned while the run was stopped.
   const task = await deps.tracker.fetch(taskId)
 
@@ -117,7 +123,7 @@ export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunSt
   const amendment = amendmentSince(markers, latest?.index ?? -1)
   if (amendment) await run.amend(amendment)
   await deps.store.save(state)
-  return run.drive()
+  return driveRoute({ ...deps, config }, state)
 }
 
 /** A "Plan amendment" newer than the checkpoint the run resumes from: the requirement changed meanwhile. */
@@ -207,8 +213,10 @@ async function releaseCheckProblem(state: RunState, deps: EngineDeps): Promise<s
 }
 
 async function restoreWorkspaces(deps: EngineDeps, state: RunState) {
-  for (const [repo, progress] of Object.entries(state.legs[state.leg]?.repos ?? {})) {
-    if (progress.workspace) progress.workspace = await deps.git.restoreWorkspace(progress.workspace, mainBranchOf(deps, repo))
+  for (const leg of state.legs.filter((leg) => leg.status === "active")) {
+    for (const [repo, progress] of Object.entries(leg.repos)) {
+      if (progress.workspace) progress.workspace = await deps.git.restoreWorkspace(progress.workspace, mainBranchOf(deps, repo))
+    }
   }
 }
 
@@ -224,18 +232,80 @@ function newLeg(status: LegProgress["status"]): LegProgress {
   return { status, repos: {} }
 }
 
+function freshLegRun(): LegRun {
+  return { step: "setup", phase: "pre-merge", devTurn: 1, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [] }
+}
+
+/** Legs go in parallel when the policy allows more than one at a time and the route has several. */
+function parallelLegs(config: DevRoverConfig, state: RunState): boolean {
+  return (config.policy.parallel?.legs ?? 1) > 1 && state.route.length > 1
+}
+
+/**
+ * The run's loop. One leg at a time, the run state is the loop of the current leg. With legs in
+ * parallel, every leg whose legs before it (`after`) are done gets a loop of its own, up to
+ * `policy.parallel.legs` at a time; the run closes when every leg is done. A stop in one leg stops
+ * the run: the other legs end their loop after the step they are in.
+ */
+async function driveRoute(deps: EngineDeps, state: RunState): Promise<RunState> {
+  if (!parallelLegs(deps.config, state)) return new Run(deps, state).drive()
+  const width = deps.config.policy.parallel.legs
+  const running = new Map<number, Promise<void>>()
+  const start = (index: number) => {
+    const progress = state.legs[index]!
+    progress.status = "active"
+    const loop = new Run(deps, state, index).driveLeg().finally(() => running.delete(index))
+    running.set(index, loop)
+  }
+  for (;;) {
+    if (state.status === "active" && !deps.signal?.aborted) {
+      // Legs under way first (a resume), then the legs whose predecessors are done.
+      for (const [index, leg] of state.legs.entries()) {
+        if (running.size >= width) break
+        if (leg.status === "active" && !running.has(index)) start(index)
+      }
+      for (const [index, leg] of state.legs.entries()) {
+        if (running.size >= width) break
+        if (leg.status === "pending" && dependsOn(state.route, index).every((d) => state.legs[d]!.status === "done")) start(index)
+      }
+    }
+    if (running.size === 0) break
+    await Promise.race(running.values())
+  }
+  if (deps.signal?.aborted && state.status === "active") await new Run(deps, state, 0).stopForHuman()
+  if (state.status === "active" && state.legs.every((leg) => leg.status === "done")) await new Run(deps, state, state.route.length - 1).closeRoute()
+  await deps.store.save(state)
+  return state
+}
+
 function sameRepos(a: Leg, b: Leg | undefined): boolean {
   return b !== undefined && a.repos.length === b.repos.length && a.repos.every((repo) => b.repos.includes(repo))
 }
 
 class Run {
   private mergeApproved = false
+  /** The layer of the last development turn: the reviews of that change never go below it. */
+  private devLayer: DriveLayer | undefined
   private deps: EngineDeps
   private state: RunState
+  /** Where this loop keeps its step and counters: the run state, or its leg's own with legs in parallel. */
+  private s: LegRun
+  /** The leg of this loop with legs in parallel; otherwise the run's current leg. */
+  private fixedLeg: number | undefined
 
-  constructor(deps: EngineDeps, state: RunState) {
+  constructor(deps: EngineDeps, state: RunState, leg?: number) {
     this.deps = deps
     this.state = state
+    this.fixedLeg = leg
+    this.s = leg === undefined ? state : (state.legs[leg]!.run ??= freshLegRun())
+  }
+
+  private get at(): number {
+    return this.fixedLeg ?? this.state.leg
+  }
+
+  private set at(value: number) {
+    this.state.leg = value
   }
 
   async drive(): Promise<RunState> {
@@ -244,45 +314,66 @@ class Run {
         await this.stop(STOPPED_BY_HUMAN)
         break
       }
-      const turn = this.state.phase === "post-merge" ? this.state.fixTurns : this.state.devTurn
-      this.emit({ type: "step", step: this.state.step, turn, phase: this.state.phase, leg: this.state.leg + 1 })
-      await this[this.state.step]()
-      await this.deps.store.save(this.state)
+      await this.step()
     }
     return this.state
   }
 
+  /** With legs in parallel: this leg's loop, until it is on main (and published) or the run stops. */
+  async driveLeg(): Promise<void> {
+    this.showBoard()
+    while (this.state.status === "active" && this.progress.status !== "done") {
+      if (this.deps.signal?.aborted) {
+        await this.stop(STOPPED_BY_HUMAN)
+        break
+      }
+      await this.step()
+    }
+  }
+
+  private async step() {
+    const turn = this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn
+    this.emit({ type: "step", step: this.s.step, turn, phase: this.s.phase, leg: this.at + 1 })
+    await this[this.s.step]()
+    await this.deps.store.save(this.state)
+  }
+
   /**
-   * The plan changed while the run was stopped. Before the merge of the current leg, the next
+   * The plan changed while the run was stopped. Before the merge of the legs under way, their next
    * development turn addresses the amendment; it does not count as a rework turn, because the
-   * requirement changed, not the quality of the code. After the merge it is new work. The legs not
+   * requirement changed, not the quality of the code. After a merge it is new work. The legs not
    * started yet follow the amended route; the legs done or under way keep their repositories.
    */
   async amend(amendment: MarkerComment) {
-    if (Object.values(this.progress.repos).some((repo) => repo.pushedSha)) {
+    const live = this.state.legs.flatMap((leg, index) => (leg.status === "active" ? [index] : []))
+    if (live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.pushedSha))) {
       return this.stop(`the plan of ${this.state.taskId} changed after the merge: plan the change as a new work item`)
     }
     const fresh = readRoute(this.deps, this.state.task)
     if (fresh.problem) return this.stop(fresh.problem)
-    const changed = this.state.route.slice(0, this.state.leg + 1).findIndex((leg, index) => !sameRepos(leg, fresh.legs[index]))
-    if (changed !== -1) {
+    const started = this.state.legs.flatMap((leg, index) => (leg.status !== "pending" ? [index] : []))
+    const changed = started.find((index) => !sameRepos(this.state.route[index]!, fresh.legs[index]))
+    if (changed !== undefined) {
       return this.stop(`the plan amendment changes the repositories of leg ${changed + 1}, which is done or under way: plan the change as a new work item`)
     }
     const problem = routeProblem(this.state.task, fresh.legs, this.deps)
     if (problem) return this.stop(problem)
     this.state.route = fresh.legs
-    this.state.legs = fresh.legs.map((_, index) => (index <= this.state.leg ? this.state.legs[index]! : newLeg("pending")))
+    this.state.legs = fresh.legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
     this.state.releaseParams = { ...releaseParams(this.deps, fresh.legs), ...this.state.releaseParams }
 
-    this.state.phase = "pre-merge"
-    this.state.changeRequest = [{
-      severity: "MUST-FIX",
-      title: "the plan changed: address the plan amendment",
-      detail: amendment.body,
-      source: "plan-amendment",
-    }]
-    this.state.step = "dev"
-    for (const repo of Object.values(this.progress.repos)) delete repo.mergedSha
+    for (const index of live) {
+      const run = parallelLegs(this.config, this.state) ? (this.state.legs[index]!.run ??= freshLegRun()) : this.state
+      run.phase = "pre-merge"
+      run.changeRequest = [{
+        severity: "MUST-FIX",
+        title: "the plan changed: address the plan amendment",
+        detail: amendment.body,
+        source: "plan-amendment",
+      }]
+      run.step = "dev"
+      for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
+    }
     await this.transition("in_progress")
   }
 
@@ -295,11 +386,11 @@ class Run {
   }
 
   private get leg(): Leg {
-    return this.state.route[this.state.leg]!
+    return this.state.route[this.at]!
   }
 
   private get progress(): LegProgress {
-    return this.state.legs[this.state.leg]!
+    return this.state.legs[this.at]!
   }
 
   private get multiLeg(): boolean {
@@ -307,7 +398,7 @@ class Run {
   }
 
   private get lastLeg(): boolean {
-    return this.state.leg === this.state.route.length - 1
+    return this.at === this.state.route.length - 1
   }
 
   private repo(repo: string): RepoProgress {
@@ -353,27 +444,59 @@ class Run {
       })
     }
     this.progress.status = "active"
-    this.state.step = "dev"
+    this.s.step = "dev"
     await this.transition("in_progress")
-    this.emit({ type: "leg", leg: this.state.leg + 1, status: "started" })
+    this.emit({ type: "leg", leg: this.at + 1, status: "started" })
     const { id, title } = this.state.task
     if (!this.multiLeg) {
       await this.comment("Started", `dev-rover started on ${id}: ${title}`)
     } else {
-      const route = this.state.leg === 0 ? `\n\n${this.board()}` : ""
-      await this.comment("Started", `dev-rover started leg ${this.state.leg + 1} of ${this.state.route.length} of ${id}: ${this.leg.summary}${route}`)
+      const route = this.at === 0 ? `\n\n${this.board()}` : ""
+      await this.comment("Started", `dev-rover started leg ${this.at + 1} of ${this.state.route.length} of ${id}: ${this.leg.summary}${route}`)
     }
     this.showBoard()
   }
 
   private async dev() {
-    const role: WorkerRole = this.state.phase === "post-merge" ? "ci-fixer" : "dev"
+    const role: WorkerRole = this.s.phase === "post-merge" ? "ci-fixer" : "dev"
+    const repos = this.activeRepos()
+    const width = Math.max(1, this.config.policy.parallel?.repos ?? 1)
+    if (role === "dev" && width > 1 && repos.length > 1) return this.devInParallel(repos, width)
     const report = await this.work(role, this.brief(role))
     if (!report) return
     if (report.status === "BLOCKED") return this.stop(`${role} is blocked: ${report.blocker ?? report.summary}`)
-    this.state.changeRequest = []
+    this.s.changeRequest = []
     this.mergeApproved = false
-    this.state.step = "checks"
+    this.s.step = "checks"
+  }
+
+  /**
+   * One dev session per repository of the leg, up to `width` at a time; the review that follows sees
+   * the whole leg. On a rework, a repository gets the findings that name it, plus those that name
+   * none; a repository with nothing to address waits.
+   */
+  private async devInParallel(repos: string[], width: number) {
+    const findings = new Map(repos.map((repo) => [repo, this.s.changeRequest.filter((finding) => {
+      const named = repos.filter((r) => namesRepo(finding, r))
+      return named.length === 0 || named.includes(repo)
+    })]))
+    const turn = this.s.changeRequest.length === 0 ? repos : repos.filter((repo) => findings.get(repo)!.length > 0)
+    const queue = [...turn]
+    const blocked: string[] = []
+    const one = async (repo: string) => {
+      const brief: Brief = { ...this.brief("dev"), changeRequest: findings.get(repo)!, parallel: { repos: repos.filter((r) => r !== repo) } }
+      brief.repos = brief.repos.filter((r) => r.repo === repo)
+      const report = await this.work("dev", brief, "work", [repo])
+      if (report?.status === "BLOCKED") blocked.push(`dev in ${repo} is blocked: ${report.blocker ?? report.summary}`)
+    }
+    await Promise.all(Array.from({ length: Math.min(width, queue.length) }, async () => {
+      for (let repo = queue.shift(); repo !== undefined && this.state.status === "active"; repo = queue.shift()) await one(repo)
+    }))
+    if (this.state.status !== "active") return
+    if (blocked.length > 0) return this.stop(blocked.join("; "))
+    this.s.changeRequest = []
+    this.mergeApproved = false
+    this.s.step = "checks"
   }
 
   private async checks() {
@@ -386,8 +509,8 @@ class Run {
       const found = integrityFindings(await this.deps.git.diff(this.workspace(repo), this.diffBase(repo)))
       integrity.push(...found.map((f) => (repo === DEFAULT_REPO ? f : { ...f, location: `${repo}: ${f.location}` })))
     }
-    this.state.integrity = integrity
-    this.state.step = "review"
+    this.s.integrity = integrity
+    this.s.step = "review"
   }
 
   private async review() {
@@ -401,10 +524,10 @@ class Run {
     const blocked = [...reviews.map((r) => r.report), verdict].find((report) => report.status === "BLOCKED")
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`)
 
-    const actionable = [...selectActionable(verdict.findings, this.config.policy.review_gate), ...this.state.integrity]
-    const report = reviewReport(verdict, this.state.integrity, actionable)
+    const actionable = [...selectActionable(verdict.findings, this.config.policy.review_gate), ...this.s.integrity]
+    const report = reviewReport(verdict, this.s.integrity, actionable)
     if (actionable.length === 0) {
-      this.state.step = "merge"
+      this.s.step = "merge"
       await this.comment("Review report", report)
       return
     }
@@ -441,7 +564,7 @@ class Run {
       }
       this.repo(repo).mergedSha = result.sha
     }
-    this.state.step = "push"
+    this.s.step = "push"
   }
 
   private async push() {
@@ -458,23 +581,23 @@ class Run {
       this.emit({ type: "push", repo, sha, ok: result.ok })
       if (!result.ok) {
         if (result.reason === "rejected") return this.stop(`push to ${main}${this.where(repo)} rejected: ${result.detail}`)
-        this.state.mergeAttempts++
-        if (this.state.mergeAttempts >= MAX_MERGE_ATTEMPTS) {
+        this.s.mergeAttempts++
+        if (this.s.mergeAttempts >= MAX_MERGE_ATTEMPTS) {
           return this.stop(`${main}${this.where(repo)} kept moving: ${MAX_MERGE_ATTEMPTS} merge attempts failed to push`)
         }
         delete progress.mergedSha
-        this.state.step = "merge"
+        this.s.step = "merge"
         return
       }
       progress.pushedSha = sha
     }
-    this.state.mergeAttempts = 0
+    this.s.mergeAttempts = 0
     const ci = this.deps.ci !== undefined && this.config.ci.adapter !== "none"
     if (!ci) for (const repo of repos) this.repo(repo).green = true
-    this.state.step = ci ? "ci" : this.afterGreen()
+    this.s.step = ci ? "ci" : this.afterGreen()
     const pushed = repos.map((repo) => `${repo === DEFAULT_REPO ? "" : `${repo} `}into ${this.mainBranch(repo)} as ${this.repo(repo).pushedSha}`).join("; ")
-    if (this.state.phase === "post-merge") await this.comment("Post-merge fix", `Fix for the red CI pushed: ${pushed}`)
-    else await this.comment("Merged", `${this.state.task.id}${this.multiLeg ? `, leg ${this.state.leg + 1},` : ""} merged ${pushed}`)
+    if (this.s.phase === "post-merge") await this.comment("Post-merge fix", `Fix for the red CI pushed: ${pushed}`)
+    else await this.comment("Merged", `${this.state.task.id}${this.multiLeg ? `, leg ${this.at + 1},` : ""} merged ${pushed}`)
   }
 
   private async ci() {
@@ -492,13 +615,13 @@ class Run {
       if (result.result !== "failure") return this.stop(`CI gave no result for ${sha}${this.where(repo)}: ${result.result}${where}`)
 
       const policy = this.config.policy.ci
-      if (policy.on_red_main !== "fix-forward" || this.state.fixTurns >= policy.max_fix_turns) {
-        const why = policy.on_red_main === "fix-forward" ? `${this.state.fixTurns} fix turn(s) used` : `on_red_main is ${policy.on_red_main}`
+      if (policy.on_red_main !== "fix-forward" || this.s.fixTurns >= policy.max_fix_turns) {
+        const why = policy.on_red_main === "fix-forward" ? `${this.s.fixTurns} fix turn(s) used` : `on_red_main is ${policy.on_red_main}`
         return this.stop(`main is red: CI failed on ${sha}${this.where(repo)}${where}; ${why}`, true)
       }
-      this.state.fixTurns++
-      this.state.phase = "post-merge"
-      this.state.changeRequest = [{
+      this.s.fixTurns++
+      this.s.phase = "post-merge"
+      this.s.changeRequest = [{
         severity: "MUST-FIX",
         title: `CI is red on ${main}${this.where(repo)}`,
         source: "ci",
@@ -507,10 +630,10 @@ class Run {
       }]
       delete progress.mergedSha
       await this.transition("in_progress")
-      this.state.step = "dev"
+      this.s.step = "dev"
       return
     }
-    this.state.step = this.afterGreen()
+    this.s.step = this.afterGreen()
   }
 
   /**
@@ -520,14 +643,14 @@ class Run {
    */
   private async release() {
     const port = this.deps.release
-    if (!port) return this.stop(`leg ${this.state.leg + 1} must be published, but no release adapter is available`)
+    if (!port) return this.stop(`leg ${this.at + 1} must be published, but no release adapter is available`)
     for (const repo of this.leg.repos) {
       const progress = this.repo(repo)
       if (progress.publication?.status === "published") continue
       const published = await port.publish({
         taskId: this.state.taskId,
         repo,
-        leg: this.state.leg + 1,
+        leg: this.at + 1,
         workspace: this.workspace(repo),
         mainBranch: this.mainBranch(repo),
         params: this.state.releaseParams[repo] ?? {},
@@ -541,25 +664,41 @@ class Run {
         return this.stop(`the release of ${repo} failed: ${publication.summary}${where}. It is not retried automatically: check what was published; resuming calls the release again for the same commit`)
       }
     }
-    this.state.step = this.lastLeg ? "close" : "arrive"
+    this.s.step = this.afterLeg()
   }
 
-  /** The leg is on main, green and published: on to the next one. */
+  /** The leg is on main, green and published: on to the next one (or, with legs in parallel, just done). */
   private async arrive() {
-    const finished = this.state.leg
+    const finished = this.at
     this.progress.status = "done"
     await this.cleanupLeg()
     this.emit({ type: "leg", leg: finished + 1, status: "done" })
-    this.state.leg++
+    if (this.fixedLeg !== undefined) {
+      await this.comment("Leg done", `Leg ${finished + 1} of ${this.state.route.length} of ${this.state.task.id} is on main.\n\n${this.board()}`)
+      return
+    }
+    this.at++
     this.progress.status = "active"
-    this.state.phase = "pre-merge"
-    this.state.devTurn = 1
-    this.state.fixTurns = 0
-    this.state.mergeAttempts = 0
-    this.state.changeRequest = []
-    this.state.integrity = []
-    this.state.step = "setup"
+    this.s.phase = "pre-merge"
+    this.s.devTurn = 1
+    this.s.fixTurns = 0
+    this.s.mergeAttempts = 0
+    this.s.changeRequest = []
+    this.s.integrity = []
+    this.s.step = "setup"
     await this.comment("Leg done", `Leg ${finished + 1} of ${this.state.route.length} of ${this.state.task.id} is on main.\n\n${this.board()}`)
+  }
+
+  /** With legs in parallel, when `/dev-rover stop` came between two legs. */
+  async stopForHuman() {
+    await this.stop(STOPPED_BY_HUMAN)
+  }
+
+  /** With legs in parallel, once every leg is done. */
+  async closeRoute() {
+    this.state.step = "close"
+    await this.close()
+    await this.deps.store.save(this.state)
   }
 
   private async close() {
@@ -573,7 +712,7 @@ class Run {
     } else {
       await this.comment("Closed", `Every leg of ${id} is on main.\n\n${this.board()}${this.releaseNotes()}`)
     }
-    await this.cleanupLeg()
+    if (this.fixedLeg === undefined) await this.cleanupLeg()
     this.showBoard()
     this.emit({ type: "done" })
   }
@@ -583,6 +722,12 @@ class Run {
   /** After the CI: publish, move on to the next leg, or close. */
   private afterGreen(): RunState["step"] {
     if (this.leg.release) return "release"
+    return this.afterLeg()
+  }
+
+  /** What follows a leg on main: the next leg, the close, or, with legs in parallel, the leg's end. */
+  private afterLeg(): RunState["step"] {
+    if (this.fixedLeg !== undefined) return "arrive"
     return this.lastLeg ? "close" : "arrive"
   }
 
@@ -594,7 +739,7 @@ class Run {
   private gatePoint(): HumanReviewPoint {
     const point = this.config.policy.human_review_point
     if (!this.multiLeg) return point
-    if (this.config.policy.legs === "nonstop") return this.state.leg === 0 ? point : "never"
+    if (this.config.policy.legs === "nonstop") return this.at === 0 ? point : "never"
     return point === "never" ? "before-merge" : point
   }
 
@@ -620,26 +765,26 @@ class Run {
 
   /** `before` records what led to the rework (e.g. the review report), once the outcome is known. */
   private async requestRework(findings: Finding[], reason: string, before?: () => Promise<void>) {
-    if (this.state.phase === "pre-merge") {
-      if (this.state.devTurn >= this.config.policy.max_dev_turns) {
+    if (this.s.phase === "pre-merge") {
+      if (this.s.devTurn >= this.config.policy.max_dev_turns) {
         await before?.()
-        return this.stop(`${reason} after ${this.state.devTurn} development turns`)
+        return this.stop(`${reason} after ${this.s.devTurn} development turns`)
       }
-      this.state.devTurn++
+      this.s.devTurn++
     } else {
-      if (this.state.fixTurns >= this.config.policy.ci.max_fix_turns) {
+      if (this.s.fixTurns >= this.config.policy.ci.max_fix_turns) {
         await before?.()
-        return this.stop(`main is red: ${reason} after ${this.state.fixTurns} fix turn(s)`, true)
+        return this.stop(`main is red: ${reason} after ${this.s.fixTurns} fix turn(s)`, true)
       }
-      this.state.fixTurns++
+      this.s.fixTurns++
     }
     // A merge done locally but not pushed is redone after the rework.
     for (const repo of this.activeRepos()) {
       const progress = this.repo(repo)
       if (progress.mergedSha !== undefined && progress.mergedSha !== progress.pushedSha) delete progress.mergedSha
     }
-    this.state.changeRequest = findings
-    this.state.step = "dev"
+    this.s.changeRequest = findings
+    this.s.step = "dev"
     await before?.()
     await this.comment("Change request", findings.map((f, i) => `${i + 1}. ${describeFinding(f)}`).join("\n"))
     await this.transition("in_progress")
@@ -648,13 +793,13 @@ class Run {
   private async ask(action: "merge" | "push"): Promise<boolean> {
     const { id } = this.state.task
     const what = this.activeRepos().map((repo) => `${this.workspace(repo).branch} into ${this.mainBranch(repo)}${this.where(repo)}`).join("; ")
-    const lines = [this.multiLeg ? `${id}, leg ${this.state.leg + 1} of ${this.state.route.length}: ${action} ${what}` : `${id}: ${action} ${what}`]
+    const lines = [this.multiLeg ? `${id}, leg ${this.at + 1} of ${this.state.route.length}: ${action} ${what}` : `${id}: ${action} ${what}`]
     if (this.multiLeg && this.config.policy.legs === "nonstop") lines.push("", "legs: nonstop — this yes also covers the merge of the next legs, which will not stop for a review.")
     const preview = this.deps.release?.preview?.bind(this.deps.release)
-    if (this.leg.release && preview && this.state.phase === "pre-merge") {
+    if (this.leg.release && preview && this.s.phase === "pre-merge") {
       for (const repo of this.leg.repos) {
         const text = await preview({
-          taskId: this.state.taskId, repo, leg: this.state.leg + 1, workspace: this.workspace(repo),
+          taskId: this.state.taskId, repo, leg: this.at + 1, workspace: this.workspace(repo),
           mainBranch: this.mainBranch(repo), params: this.state.releaseParams[repo] ?? {},
         })
         if (text.trim()) lines.push("", `Release of ${repo} after the merge:`, text)
@@ -671,9 +816,9 @@ class Run {
     return approved
   }
 
-  private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work"): Promise<WorkReport | undefined> {
-    const model = this.modelFor(role)
-    const workspaces = this.activeRepos().map((repo) => this.workspace(repo))
+  private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.activeRepos()): Promise<WorkReport | undefined> {
+    const model = await this.modelFor(role, brief)
+    const workspaces = repos.map((repo) => this.workspace(repo))
     const raw = await this.deps.worker.run({ role, model, workspaces, brief })
     if (this.deps.signal?.aborted) {
       await this.stop(STOPPED_BY_HUMAN)
@@ -696,20 +841,20 @@ class Run {
     const brief: Brief = {
       role,
       task: { id, title, description, acceptanceCriteria },
-      turn: this.state.phase === "post-merge" ? this.state.fixTurns : this.state.devTurn,
-      phase: this.state.phase,
-      changeRequest: this.state.changeRequest,
+      turn: this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn,
+      phase: this.s.phase,
+      changeRequest: this.s.changeRequest,
       repos: this.activeRepos().map((repo) => {
         const { path, branch } = this.workspace(repo)
         return { repo, path, branch, baseSha: this.diffBase(repo) }
       }),
     }
     if (this.multiLeg) {
-      brief.leg = { number: this.state.leg + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
-      const upstream = this.state.route.slice(0, this.state.leg).flatMap((leg, index) => leg.repos.map((repo) => {
+      brief.leg = { number: this.at + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
+      const upstream = this.state.route.slice(0, this.at).flatMap((leg, index) => (this.state.legs[index]!.status !== "done" ? [] : leg.repos.map((repo) => {
         const progress = this.state.legs[index]!.repos[repo] ?? {}
         return { leg: index + 1, repo, ...(progress.pushedSha ? { sha: progress.pushedSha } : {}), artifacts: progress.publication?.artifacts ?? [] }
-      }))
+      })))
       if (upstream.length > 0) brief.upstream = upstream
     }
     return brief
@@ -718,30 +863,81 @@ class Run {
   /** Before the merge the change is the whole branch; after it, only the fix on top of what was pushed. */
   private diffBase(repo: string): string {
     const pushed = this.progress.repos[repo]?.pushedSha
-    return this.state.phase === "post-merge" && pushed ? pushed : this.workspace(repo).baseSha
+    return this.s.phase === "post-merge" && pushed ? pushed : this.workspace(repo).baseSha
   }
 
-  private modelFor(role: WorkerRole): ModelRef | "inherit" {
-    const { drive_modes, escalation, policy } = this.config
-    let drive: Drive = policy.drive
-    const failedTurns = role === "dev" ? this.state.devTurn - 1 : role === "ci-fixer" ? this.state.fixTurns - 1 : 0
-    const from = ESCALATION_LADDER.indexOf(drive)
-    const ceiling = ESCALATION_LADDER.indexOf(escalation.ceiling)
-    if (escalation.enabled && from !== -1 && ceiling !== -1 && failedTurns > 0) {
-      const target = Math.min(from + Math.floor(failedTurns / escalation.after_failed_turns), ceiling)
-      for (let level = target; level > from; level--) {
-        if (drive_modes[ESCALATION_LADDER[level]!]) {
-          drive = ESCALATION_LADDER[level]!
-          break
-        }
-      }
+  /**
+   * The model of an assignment. In manual mode, the model of the session, without a router.
+   * Otherwise the drive mode is the ceiling: the router picks the lowest adequate layer up to it,
+   * and a review never goes below the layer of the development it reviews. Then, after failed
+   * turns, the layer escalates from there, still up to the drive mode. Every choice is told.
+   */
+  private async modelFor(role: WorkerRole, brief: Brief): Promise<ModelRef | "inherit"> {
+    const modes = this.config.drive_mode
+    const ladder = allowedLayers(modes)
+    if (ladder.length === 0) return "inherit"
+    const reviewing = role.startsWith("reviewer.") || role === "coordinator"
+    const floor = reviewing && this.devLayer ? ladder.indexOf(this.devLayer) : 0
+    const allowed = ladder.slice(Math.max(floor, 0))
+    let layer = allowed.at(-1)!
+    let reason = floor > 0 && allowed.length === 1
+      ? "a review never goes below the model of the development it reviews"
+      : `the only model drive mode "${modes.default}" allows`
+    let session: string | undefined
+    if (allowed.length > 1) {
+      const decision = this.deps.router ? await this.route(role, brief, allowed) : undefined
+      if (decision) ({ layer, reason, session } = decision)
+      else reason = this.deps.router ? `the router did not decide: the model of drive mode "${modes.default}"` : `the model of drive mode "${modes.default}"`
     }
-    return resolveModel(drive_modes, drive, role)
+    const escalated = this.escalate(role, layer, ladder)
+    if (escalated !== layer) reason = `${reason} — escalated from ${layer} after failed turns`
+    if (role === "dev") this.devLayer = escalated
+    const model = layerModel(modes, escalated)!
+    this.emit({ type: "routed", role, layer: escalated, model, reason, ...(session ? { session } : {}) })
+    return model
+  }
+
+  /** The router's pick among `allowed`; undefined when it fails or picks outside them. */
+  private async route(role: WorkerRole, brief: Brief, allowed: DriveLayer[]): Promise<{ layer: DriveLayer; reason: string; session?: string } | undefined> {
+    const layers = allowed.map((layer) => ({ layer, model: layerModel(this.config.drive_mode, layer)! }))
+    try {
+      const decision = await this.deps.router!.route({ role, layers, brief, diffLines: await this.diffLines() })
+      const picked = allowed.find((layer) => layer === decision.layer)
+      if (!picked) {
+        this.emit({ type: "warning", message: `the router picked "${decision.layer}" for ${role}, outside ${allowed.join(", ")}: ${allowed.at(-1)} is used` })
+        return undefined
+      }
+      return { layer: picked, reason: decision.reason, ...(decision.session ? { session: decision.session } : {}) }
+    } catch (error) {
+      this.emit({ type: "warning", message: `the router could not classify ${role} (${error instanceof Error ? error.message : String(error)}): ${allowed.at(-1)} is used` })
+      return undefined
+    }
+  }
+
+  /** One layer of `ladder` up for every `after_failed_turns` failed turns of the role, never above the drive mode. */
+  private escalate(role: WorkerRole, layer: DriveLayer, ladder: DriveLayer[]): DriveLayer {
+    const { escalation } = this.config
+    const failedTurns = role === "dev" ? this.s.devTurn - 1 : role === "ci-fixer" ? this.s.fixTurns - 1 : 0
+    if (!escalation.enabled || failedTurns <= 0) return layer
+    const target = ladder.indexOf(layer) + Math.floor(failedTurns / escalation.after_failed_turns)
+    return ladder[Math.min(target, ladder.length - 1)]!
+  }
+
+  /** Lines added or removed so far, in the repositories of the turn: a fact for the router. */
+  private async diffLines(): Promise<number> {
+    let lines = 0
+    for (const repo of this.activeRepos()) {
+      const diff = await this.deps.git.diff(this.workspace(repo), this.diffBase(repo))
+      lines += diff.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line)).length
+    }
+    return lines
   }
 
   private async transition(logical: LogicalState) {
     const state = this.config.tracker.states[logical]
     if (!state) return
+    // With legs in parallel another leg may have stopped the run meanwhile: its state stays.
+    if (this.state.status === "stopped" && logical !== "blocked") return
     await this.deps.tracker.transition(this.state.taskId, state)
     this.emit({ type: "transition", to: logical, state })
   }
@@ -750,17 +946,19 @@ class Run {
   private async comment(marker: Marker, body: string) {
     if (this.config.tracker.comments === "none") return
     this.state.seq++
-    if (this.state.phase === "pre-merge") {
+    if (this.s.phase === "pre-merge") {
       for (const progress of Object.values(this.progress.repos)) {
         if (progress.workspace && !progress.mergedSha) await this.deps.git.publish(progress.workspace)
       }
     }
-    const data = toCheckpoint(this.state, this.config.policy) as unknown as Record<string, unknown>
+    const data = toCheckpoint(this.state, this.config) as unknown as Record<string, unknown>
     const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${body}`, data)
     this.emit({ type: "comment", marker, ...(url ? { url } : {}) })
   }
 
   private async stop(reason: string, mainRed = false) {
+    // With legs in parallel the first stop is the run's; the others only end their leg's loop.
+    if (this.state.status === "stopped") return
     this.state.status = "stopped"
     this.state.stopReason = reason
     if (mainRed) this.state.mainRed = true
@@ -799,6 +997,12 @@ class Run {
   private emit(event: RunEvent) {
     this.deps.observe?.(event)
   }
+}
+
+/** Whether a finding points at a repository: "<repo>: …" in its location, or " in <repo>" in its title. */
+function namesRepo(finding: Finding, repo: string): boolean {
+  return [finding.location ?? "", finding.title].some((text) => text.startsWith(`${repo}:`) || text.startsWith(`${repo}/`))
+    || new RegExp(`\\bin ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(finding.title)
 }
 
 function selectActionable(findings: Finding[], gate: DevRoverConfig["policy"]["review_gate"]): Finding[] {

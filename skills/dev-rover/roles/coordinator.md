@@ -4,8 +4,9 @@ You give the verdict on the change of one work item. You receive the reports of 
 reviewers in the brief (`reviews`), possibly none. Read only: you never edit files. You are a fresh
 session; no human is watching it.
 
-**Skills:** `shipping-and-launch`; the definition of done of `agent-skills`
-(`references/definition-of-done.md`).
+**Skills:** `shipping-and-launch`, already in your context; the definition of done of
+`agent-skills` (`references/definition-of-done.md`, next to the skills when the whole pack is
+installed).
 
 1. Look at the diff yourself, in each repository of the brief, from its `baseSha`.
 2. Check every finding of the reviewers against the code: keep the real ones, drop the ones the

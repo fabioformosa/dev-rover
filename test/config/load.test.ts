@@ -55,13 +55,14 @@ describe("loadConfig — layers", () => {
 
   it("lets the project override the user layer", () => {
     const ws = workspace()
-    ws.user({ policy: { drive: "eco" }, drive_modes: { eco: { "*": "fake/fast" } } })
-    ws.project({ ...minimalProject, policy: { drive: "manual" } })
+    ws.user({ drive_mode: { default: "cruise", eco: "fake/fast#low", cruise: "fake/strong#medium" } })
+    ws.project({ ...minimalProject, drive_mode: { default: "manual" } })
 
     const { config, sources } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.drive, "manual")
-    assert.equal(sources["policy.drive"], ".dev-rover/config.jsonc")
+    assert.equal(config.drive_mode.default, "manual")
+    assert.equal(config.drive_mode.eco, "fake/fast#low")
+    assert.equal(sources["drive_mode.default"], ".dev-rover/config.jsonc")
   })
 
   it("lets the local file override the project", () => {
@@ -257,25 +258,51 @@ describe("loadConfig — validation", () => {
     )
   })
 
-  it("requires the selected drive mode to define its models", () => {
+  it("runs in eco by default, and loads without the models: a run asks for them", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { drive: "eco" } })
+    ws.project(minimalProject)
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.drive_mode, { default: "eco" })
+  })
+
+  it("rejects the old policy.drive and drive_modes keys", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, policy: { drive: "eco" }, drive_modes: {} })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "drive_modes.eco",
+      `unknown key "drive"`,
+      `unknown key "drive_modes"`,
     )
   })
 
-  it("rejects malformed model references", () => {
+  it("rejects a layer model without provider, or one that inherits", () => {
+    for (const model of ["gpt-without-provider", "inherit"]) {
+      const ws = workspace()
+      ws.user({ drive_mode: { eco: model } })
+      ws.project(minimalProject)
+
+      expectConfigError(
+        () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+        "drive_mode.eco",
+        `"provider/model#effort"`,
+      )
+    }
+  })
+
+  it("lets the team limit the drive modes, flags included", () => {
     const ws = workspace()
-    ws.user({ drive_modes: { eco: { dev: "gpt-without-provider" } } })
-    ws.project(minimalProject)
+    ws.project({ ...minimalProject, limits: { "drive_mode.default": ["manual", "eco", "cruise"] } })
 
     expectConfigError(
-      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "drive_modes.eco.dev",
-      `"provider/model#variant"`,
+      () => loadConfig({
+        projectDir: ws.projectDir, userConfigPath: ws.userConfigPath,
+        overrides: [{ path: "drive_mode.default", value: "expedition", source: "flag --drive-mode" }],
+      }),
+      "drive_mode.default",
+      "flag --drive-mode",
     )
   })
 

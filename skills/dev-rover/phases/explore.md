@@ -20,8 +20,8 @@ new container, the state the work items will be left in and the content language
 The engine writes everything when you submit; you never call the tracker yourself.
 
 **Skills:** `idea-refine`, `interview-me`, `spec-driven-development` (Phase 0, scope check and
-capability map, and Specify at the level of the whole), `planning-and-task-breakdown` (dependency
-graph, vertical slices, sizing); `api-and-interface-design` for the contracts between pieces,
+capability map, and Specify at the level of the whole), already in your context; with the `skill`
+tool, `planning-and-task-breakdown` (dependency graph, vertical slices, sizing), `api-and-interface-design` for the contracts between pieces,
 `documentation-and-adrs` for architectural decisions. The specification lives in the tracker, in
 the container and its work items: no spec or plan files in the repository.
 

@@ -69,6 +69,22 @@ Le credenziali restano nel posto in cui OpenCode e le CLI le tengono già. Alcun
 | Jenkins | server MCP Jenkins, oppure token in una variabile d'ambiente |
 | Nessun tracker | niente: usa i task in markdown locale (`local-md`) |
 
+**Jira e Jenkins sono già pronti** (preset `jira` e `jenkins`): con i due server MCP collegati basta
+dire a dev-rover sito, progetto, stati e job.
+
+```jsonc
+// .dev-rover/config.jsonc
+{
+  "tracker": {
+    "adapter": "jira",
+    "options": { "cloudId": "acme.atlassian.net", "project": "ABC", "site": "acme.atlassian.net" },
+    "states": { "ready": "Ready for Development", "in_progress": "In Progress", "in_review": "Developer review", "done": "Ready to Test" },
+    "hierarchy": { "container_types": ["Epic"] }
+  },
+  "ci": { "adapter": "jenkins", "options": { "job": "Team/billing-service" } }   // o nel repo.jsonc di ogni repository
+}
+```
+
 ### 3. Lancia la configurazione guidata
 
 Apri OpenCode nella root del progetto e scrivi:
@@ -121,7 +137,14 @@ dev-rover  Trovati 4 acceptance criteria. ✓
              human-review-point  before-merge
              review-gate         must-fix
              max-dev-turns       3
-             drive               manual (ogni ruolo usa il modello di questa sessione)
+             drive mode          eco di default, si sceglie a ogni run con --drive-mode
+
+           Modelli dei drive mode (da ~/.config/dev-rover/config.jsonc, li propongo
+           dai modelli di OpenCode):
+             eco          github-copilot/claude-haiku-5.5#low
+             cruise       github-copilot/gpt-6.1-sol#medium
+             expedition   github-copilot/claude-opus-5.5#high
+           Va bene?
 
            I worktree dei task li creo in ../worktrees: aggiungo
            "worktree": { "directory": "../worktrees" } al tuo opencode.jsonc?   [sì / altra cartella]
@@ -137,7 +160,9 @@ il task come ti aspetti.
 > **Oggi** `init` non fa ancora questa intervista: scrive `.dev-rover/config.jsonc` con tracker
 > `local-md` (i work item in `tasks/`), CI `none`, il main branch del remote e i check trovati nei
 > file di build (`package.json`, Gradle, Maven, Makefile), e aggiunge `config.local.jsonc` al
-> `.gitignore`. Non sovrascrive mai un file che esiste. Il resto lo completi a mano.
+> `.gitignore`. Propone i modelli dei drive mode dall'elenco di OpenCode e li scrive in
+> `~/.config/dev-rover/config.jsonc` se il file non c'è ancora; altrimenti te li mostra da
+> aggiungere. Non sovrascrive mai un file che esiste. Il resto lo completi a mano.
 
 ### 4. Verifica
 
@@ -153,12 +178,15 @@ il task come ti aspetti.
 ✓ forge         github · push consentito su master
 ✓ ci            github-actions · ultima run su master trovata
 ✓ checks        build, test, lint eseguibili
-✓ skills        agent-skills (Addy Osmani) installate · reviewer: code, security, test
-✓ models        drive "manual": eredita il modello della sessione
+✓ skills        idea-refine, interview-me, spec-driven-development, test-driven-development, …
+✓ models        default drive mode "eco": at most eco github-copilot/claude-haiku-5.5#low
+✓ router        not needed: drive mode "eco" allows one model
 ```
 
 Se manca qualcosa, `doctor` dice cosa fare (es. *"MCP `atlassian` non autenticato: apri `/mcps` e
-fai login"*). Se mancano le skill di Addy Osmani, propone di installarle.
+fai login"*). Elenca le skill di Addy Osmani che le fasi e i ruoli del run useranno e, se ne manca
+qualcuna, il comando per installarle (`npx skills add addyosmani/agent-skills`). Gli agent di Osmani
+(`code-reviewer`, …) non servono: dev-rover dà ai reviewer le stesse skill.
 
 ### 5. Committa la configurazione
 
@@ -277,6 +305,9 @@ Se il work item tocca più repository del catalogo, il plan te lo fa notare e sc
   hanno bisogno che sia **pubblicata**, non solo mergiata.
 - La stessa modifica su più repository può andare una tappa per repository, per rivederli uno alla
   volta.
+- Una tappa che ha bisogno solo di alcune tappe precedenti lo dice con `(after …)`:
+  `3. web-portal (after 1): …`. Con `--parallel-legs=2` le tappe 2 e 3 vanno insieme, appena la 1
+  è chiusa.
 
 Il run fa ogni tappa per intero (sviluppo, review, merge, CI, rilascio) e solo dopo passa alla
 successiva. Il work item resta uno solo e arriva a `done` dopo l'ultima tappa.
@@ -326,10 +357,16 @@ Niente `init`.
 |---|---|---|
 | Un parametro per un solo run | flag | `/dev-rover run ABC-118 --human-review-point=never` |
 | Fermarsi a ogni tappa o no | `policy.legs` o flag | `--legs=nonstop` |
-| Come si rilascia un repository | `release` in `.dev-rover/config.jsonc` o nel `repo.jsonc` | vedi [design §5.10](design.md#510-tappe-e-rilasci) |
+| Come si rilascia un repository | `release` in `.dev-rover/config.jsonc` o nel `repo.jsonc`: un comando (`command`) o una skill del team (`skill`) | vedi [design §5.10](design.md#510-tappe-e-rilasci) |
 | Un parametro del rilascio | `release.params` o flag | `--release.kind=release` |
-| I tuoi default sul progetto | `.dev-rover/config.local.jsonc` | `{ "policy": { "drive": "eco" } }` |
-| I modelli dei drive mode | `~/.config/dev-rover/config.jsonc` | vedi [design §5.6](design.md#56-esempi-completi) |
+| Il drive mode di un solo run | flag | `/dev-rover run ABC-118 --drive-mode=cruise` (`manual`: il modello di questa sessione, nessun router) |
+| I tuoi default sul progetto | `.dev-rover/config.local.jsonc` | `{ "drive_mode": { "default": "cruise" } }` |
+| I modelli dei drive mode | `drive_mode` in `~/.config/dev-rover/config.jsonc`, proposto da `init` | `{ "drive_mode": { "eco": "github-copilot/claude-haiku-5.5#low", "cruise": "…#medium", "expedition": "…#high" } }`, vedi [design §8](design.md#8-drive-mode-e-router-dei-modelli) |
+| Il modello del router (drive mode diverso da `manual`) | `router.model` | `{ "router": { "model": "github-copilot/claude-haiku-5.5#medium" } }`; default: il modello del livello mappato più basso |
+| Sviluppare insieme i work item di un contenitore | `policy.parallel.work_items` o flag | `/dev-rover run EPIC-7 --parallel-work-items=3` |
+| Sviluppare insieme le tappe indipendenti | `policy.parallel.legs` o flag | `--parallel-legs=2` (la route dice `(after …)`) |
+| Una sessione di dev per repository della stessa tappa | `policy.parallel.repos` o flag | `--parallel-repos=2` (il plan scrive il contratto tra i repository) |
+| Un tracker o una CI che non sono built-in | un preset in `.dev-rover/adapters/<nome>/preset.jsonc` | vedi sotto e [design §5.8](design.md#58-adapter-preset-e-integrazioni-nuove) |
 | I comandi di check di un repo | `<repo>/.dev-rover/repo.jsonc` | `/dev-rover init --repo <path>` |
 | Il template del work item | `.dev-rover/templates/*.md` + `plan.templates` | `{ "plan": { "templates": { "*": "templates/story.md" } } }` |
 | I template di explore | `explore.templates` | `{ "explore": { "templates": { "container": "templates/epic.md" } } }` |
@@ -348,10 +385,10 @@ volta, dal più semplice al più impegnativo.
 
 ### a. Ha un server MCP
 
-Configura il server in OpenCode e lancia `/dev-rover init`. La procedura elenca i tool del server e
-propone quale usare per ogni operazione (leggere il task, cambiare stato, commentare). Il
-collegamento viene provato sul task di prova e salvato come configurazione: l'LLM aiuta solo
-durante `init`, i run successivi non ne hanno bisogno.
+Configura il server in OpenCode e scrivi per ogni operazione quale tool chiamare e come leggerne la
+risposta (espressioni JSONata). I run chiamano i tool direttamente, senza modello: zero token.
+*(In arrivo: `/dev-rover init` che elenca i tool del server e propone il mapping, provandolo su un
+task reale.)*
 
 ```jsonc
 "tracker": {
@@ -362,46 +399,63 @@ durante `init`, i run successivi non ne hanno bisogno.
       "fetch":      { "tool": "get_issue", "args": { "issueId": "{id}" },
                       "map": { "title": "summary", "status": "customFields.State.name" } },
       "transition": { "tool": "update_issue", "args": { "issueId": "{id}", "State": "{state}" } },
-      "comment":    { "tool": "add_comment", "args": { "issueId": "{id}", "text": "{body}" } }
+      "comment":    { "tool": "add_comment", "args": { "issueId": "{id}", "text": "{body}" } },
+      "comments":   { "tool": "list_comments", "args": { "issueId": "{id}" }, "select": "comments", "map": { "body": "text" } }
     }
   }
 }
 ```
 
+Lo stesso blocco, con `"port": "tracker"` e `"extends": "mcp"`, salvato in
+`.dev-rover/adapters/youtrack/preset.jsonc` diventa un **preset**: da lì basta
+`"adapter": "youtrack"`, con nelle `options` solo ciò che è del progetto.
+
 ### b. Ha una CLI
 
-Stesso percorso con l'adapter `command`: per ogni operazione un comando che restituisce JSON.
+Stesso percorso con l'adapter `command`: per ogni operazione un comando che risponde JSON su
+stdout. Nella riga di comando entrano solo parole semplici come `{id}`: il resto (titoli, testi,
+stati con spazi) arriva come JSON su stdin, o come testo con `stdin`.
 
 ```jsonc
 "tracker": {
   "adapter": "command",
   "options": {
-    "fetch":      { "run": "yt issue get {id} --json", "map": { "title": "summary" } },
-    "transition": { "run": "yt issue set {id} State \"{state}\"" },
-    "comment":    { "run": "yt issue comment {id} --stdin", "stdin": "{body}" }
+    "operations": {
+      "fetch":      { "run": "yt issue get {id} --json", "map": { "id": "idReadable", "title": "summary", "status": "state", "description": "description" } },
+      "transition": { "run": "node .dev-rover/yt-set-state.mjs" },
+      "comment":    { "run": "yt issue comment {id} --stdin", "stdin": "{body}" },
+      "comments":   { "run": "yt issue comments {id} --json", "map": { "body": "text" } }
+    }
   }
 }
 ```
 
 ### c. Non ha né MCP né CLI
 
-```
-/dev-rover init adapter --port tracker --name youtrack
+Un preset `script`: un modulo che esporta la porta.
+
+```jsonc
+// .dev-rover/adapters/youtrack/preset.jsonc
+{ "port": "tracker", "extends": "script", "options": { "module": "./tracker.ts", "url": "https://yt.acme.com" } }
 ```
 
-Crea `.dev-rover/adapters/youtrack/` con un modulo TypeScript e il contratto della porta già
-tipizzato. `/dev-rover doctor` esegue la suite di test del contratto sul tuo adapter.
+```ts
+// .dev-rover/adapters/youtrack/tracker.ts
+export default (options, context) => ({
+  async fetch(id) { /* … */ },
+  async transition(id, state) { /* … */ },
+  // children, create, update, link, comment, markers: il contratto della porta tracker (design §6.2)
+})
+```
+
+`context` offre `callTool(server, tool, args)` per i tool MCP di OpenCode e `shell` per i comandi.
 
 ### Condividerlo
 
-Una configurazione dei casi a o b si salva come **preset con un nome**:
-
-```
-/dev-rover init adapter --save-preset youtrack
-```
-
-Da lì in poi basta `"adapter": "youtrack"`. Un preset è una cartella: puoi tenerla nel repo,
-copiarla in altri progetti o pubblicarla come pacchetto npm.
+Un preset è una cartella: puoi tenerla nel repo, in una cartella condivisa elencata in `adapters`
+(`"adapters": ["../team-presets"]`), o in un pacchetto npm con una cartella `presets/`
+(`"adapters": ["@acme/dev-rover-presets"]`). *(Da fare: `/dev-rover init` che propone il mapping
+leggendo i tool del server MCP.)*
 
 ---
 
@@ -424,4 +478,4 @@ copiarla in altri progetti o pubblicarla come pacchetto npm.
 | Il run si ferma all'avvio: "no release adapter is configured" | una tappa `[release]` su un repository senza logica di rilascio | configura `release` nel `repo.jsonc` di quel repository o nel progetto |
 | Il run si ferma all'avvio: "the release logic refuses" | la logica di rilascio non può pubblicare come chiesto (es. niente snapshot su main) | rilancia con altri `--release.*`, come suggerisce il messaggio |
 | Il run si ferma con "the release of … failed" | la pubblicazione non è andata | verifica cosa è stato pubblicato, poi `resume`: richiama il rilascio sullo stesso commit |
-| Un modello non esiste | nome sbagliato nei drive mode | `/dev-rover doctor` elenca quelli disponibili |
+| Un modello non esiste | nome sbagliato in `drive_mode` | `/dev-rover doctor` dice quale; `ctx.model.list` di OpenCode elenca quelli disponibili |

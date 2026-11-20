@@ -1,5 +1,7 @@
 export type LogicalState = "draft" | "ready" | "in_progress" | "in_review" | "done" | "blocked"
 export type Drive = "manual" | "eco" | "cruise" | "expedition"
+/** The drive modes that map a model: each is a ceiling, and a run may use it and the ones below. */
+export type DriveLayer = Exclude<Drive, "manual">
 export type ReviewerKind = "code" | "security" | "test"
 export type Role = "dev" | "check-fixer" | `reviewer.${ReviewerKind}` | "coordinator" | "ci-fixer"
 export type HumanReviewPoint = "never" | "before-merge" | "before-push"
@@ -42,12 +44,20 @@ export interface CheckConfig {
 }
 
 export interface PolicyConfig {
-  drive: Drive
   human_review_point: HumanReviewPoint
   legs: LegsPolicy
   review_gate: ReviewGate
   reviewers: ReviewerKind[]
   max_dev_turns: number
+  /** How much runs at the same time; 1 everywhere is one thing after the other. */
+  parallel: {
+    /** Work items of a container developed together, following their "blocks". */
+    work_items: number
+    /** Legs of a route developed together, when they do not depend on each other: "3. svc (after 1): …". */
+    legs: number
+    /** Repositories of one leg developed by separate dev sessions. */
+    repos: number
+  }
   ci: {
     run_on: Array<"branch" | "main">
     on_red_main: "fix-forward" | "revert" | "stop"
@@ -82,7 +92,14 @@ export interface ExploreConfig {
 
 export type LimitRule = unknown[] | { min?: number; max?: number }
 
-export type DriveModes = Partial<Record<Drive, Record<string, string>>>
+/**
+ * The drive mode of a run, and the model each layer is worth: "provider/model#effort", with the
+ * model ID of the provider. manual maps nothing: every role gets the model of the session.
+ */
+export type DriveModeConfig = {
+  /** The drive mode of a run that does not choose one with --drive-mode. */
+  default: Drive
+} & Partial<Record<DriveLayer, string>>
 
 export interface DevRoverConfig {
   tracker: TrackerConfig
@@ -107,8 +124,14 @@ export interface DevRoverConfig {
   plan: PlanConfig
   policy: PolicyConfig
   limits: Record<string, LimitRule>
-  drive_modes: DriveModes
-  escalation: { enabled: boolean; after_failed_turns: number; ceiling: Drive }
+  drive_mode: DriveModeConfig
+  /** After failed turns a role climbs the layers, never above the drive mode of the run. */
+  escalation: { enabled: boolean; after_failed_turns: number }
+  /**
+   * The classifier that picks the model of each assignment when the drive mode is not manual.
+   * `model`: "provider/model#effort"; without it, the model of the lowest layer mapped.
+   */
+  router: { model?: string }
   adapters: string[]
 }
 

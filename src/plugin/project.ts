@@ -1,28 +1,16 @@
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import path from "node:path"
+import { CiByRepo } from "../adapters/ci-ops.ts"
 import { GitCli } from "../adapters/git.ts"
 import { ShellChecks } from "../adapters/checks.ts"
-import { LocalMdTracker } from "../adapters/local-md.ts"
-import { ReleaseByRepo, releaseAdapter } from "../adapters/release.ts"
+import type { ToolCaller } from "../adapters/invokers.ts"
+import { createCi, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
+import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
 import { loadConfig, type ConfigOverride, type DevRoverConfig, type Sources } from "../config/index.ts"
 import type { ChecksPort, CiPort, GitPort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import { loadTemplate, loadTemplates, type Template, type Templates } from "../template/index.ts"
-
-/** Adapters this version provides. The others are design, not code yet. */
-export const SUPPORTED = {
-  tracker: ["local-md"],
-  ci: ["none"],
-  release: ["none", "command"],
-} as const
-
-export class UnsupportedError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "UnsupportedError"
-  }
-}
 
 /** Everything a phase needs about the project: configuration, templates and the adapters. */
 export interface Project {
@@ -54,7 +42,17 @@ export function findProjectDir(start: string, fallback: string): string {
   }
 }
 
-export function openProject(dir: string, options: { overrides?: ConfigOverride[]; userConfigPath?: string; env?: Record<string, string | undefined>; signal?: AbortSignal } = {}): Project {
+export interface OpenOptions {
+  overrides?: ConfigOverride[]
+  userConfigPath?: string
+  env?: Record<string, string | undefined>
+  signal?: AbortSignal
+  skillRunner?: SkillRunner
+  /** The MCP tools of OpenCode, for the "mcp" adapters. */
+  tools?: ToolCaller
+}
+
+export function openProject(dir: string, options: OpenOptions = {}): Project {
   const base = { projectDir: dir, ...(options.overrides ? { overrides: options.overrides } : {}), ...(options.userConfigPath ? { userConfigPath: options.userConfigPath } : {}), ...(options.env ? { env: options.env } : {}) }
   const resolved = loadConfig({ ...base, repoDir: dir })
   const config = withTrackerDefaults(resolved.config)
@@ -78,10 +76,21 @@ export function openProject(dir: string, options: { overrides?: ConfigOverride[]
 
   const templates = loadTemplates(config.plan.templates, { projectDir: dir, requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const exploreTemplates = { container: loadTemplate(config.explore.templates.container, dir), item: loadTemplate(config.explore.templates.item, dir) }
+  const context: AdapterContext = {
+    projectDir: dir, repoDir, templates, config,
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.tools ? { tools: options.tools } : {}),
+    ...(options.skillRunner ? { skillRunner: options.skillRunner } : {}),
+  }
   const releases = new Map<string, ReleasePort | undefined>()
   const releaseOf = (repo: string) => {
-    if (!releases.has(repo)) releases.set(repo, releaseAdapter(repoConfig(repo).release, repoDir, options.signal))
+    if (!releases.has(repo)) releases.set(repo, createRelease(context, repoConfig(repo)))
     return releases.get(repo)
+  }
+  const cis = new Map<string, CiPort | undefined>()
+  const ciOf = (repo: string) => {
+    if (!cis.has(repo)) cis.set(repo, createCi(context, repoConfig(repo), repoDir(repo)))
+    return cis.get(repo)
   }
 
   return {
@@ -94,32 +103,12 @@ export function openProject(dir: string, options: { overrides?: ConfigOverride[]
     exploreTemplates,
     repoDir,
     repoConfig,
-    tracker: trackerFor(config, dir, templates),
+    tracker: createTracker(context),
     git: new GitCli({ repoDir, worktreeRoot: path.resolve(dir, config.vcs.worktrees), ...(options.signal ? { signal: options.signal } : {}) }),
     checks: new ShellChecks(options.signal ? { signal: options.signal } : {}),
-    ...ciFor(config),
+    ...(config.ci.adapter !== "none" ? { ci: new CiByRepo(ciOf) } : {}),
     release: new ReleaseByRepo(releaseOf),
   }
-}
-
-function trackerFor(config: DevRoverConfig, dir: string, templates: Templates): TrackerPort {
-  const options = config.tracker.options
-  switch (config.tracker.adapter) {
-    case "local-md":
-      return new LocalMdTracker({
-        dir: path.resolve(dir, typeof options.dir === "string" ? options.dir : "tasks"),
-        prefix: typeof options.prefix === "string" ? options.prefix : "DR",
-        templates,
-        ...(typeof options.initial_status === "string" ? { initialStatus: options.initial_status } : {}),
-      })
-    default:
-      throw new UnsupportedError(`tracker adapter "${config.tracker.adapter}" is not available in this version of dev-rover: use "local-md"`)
-  }
-}
-
-function ciFor(config: DevRoverConfig): { ci?: CiPort } {
-  if (config.ci.adapter === "none") return {}
-  throw new UnsupportedError(`ci adapter "${config.ci.adapter}" is not available in this version of dev-rover: use "none"`)
 }
 
 const LOGICAL_STATES = ["draft", "ready", "in_progress", "in_review", "done", "blocked"] as const

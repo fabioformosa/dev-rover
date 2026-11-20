@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import { formatModelRef } from "../config/index.ts"
 import type { RunEvent, Step } from "../engine/types.ts"
 
 type Context = Pick<Plugin.Context, "session">
@@ -31,10 +32,11 @@ export class Notifier {
   }
 
   /** The run's events, one milestone line each, and the live status in the session title. Fire-and-forget: the run never waits. */
-  observer(taskId: string): (event: RunEvent) => void {
+  observer(taskId: string, options: { title?: boolean } = {}): (event: RunEvent) => void {
     return (event) => {
       const text = describeEvent(taskId, event)
       if (text) void this.say(text)
+      if (options.title === false) return
       const status = statusOf(event)
       if (status) void this.title(`dev-rover · ${taskId} · ${status}`)
     }
@@ -82,6 +84,8 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
     }
     case "worker":
       return `  ${event.role} → ${event.status}${event.model === "inherit" ? "" : ` (${event.model.providerID}/${event.model.id}${event.model.variant ? `#${event.model.variant}` : ""})`}`
+    case "routed":
+      return `  model for ${event.role}: ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${event.session ? ` · router session ${event.session}` : ""}`
     case "checks": {
       const where = event.repo === "." ? "" : ` in ${event.repo}`
       return `  checks${where}: ${event.results.map((r) => `${r.id} ${r.ok ? "✓" : r.blocking ? "✗" : "✗ (not blocking)"}`).join(" · ") || "none configured"}`

@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dev-rover.dev/preset.schema.json",
+  "title": "dev-rover adapter preset",
+  "description": "<name>/preset.jsonc: a ready configuration of a generic adapter. A configuration uses it as \"adapter\": \"<name>\"; its \"options\" go over the preset's.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["port", "extends"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "port": { "enum": ["tracker", "ci", "release"] },
+    "extends": {
+      "description": "The generic adapter that runs the preset: mcp (tools of an MCP server), command (shell commands), script (a module), or for release also skill.",
+      "enum": ["mcp", "command", "script", "skill"]
+    },
+    "description": { "type": "string" },
+    "options": {
+      "type": "object",
+      "properties": {
+        "server": { "description": "mcp: the MCP server as configured in OpenCode.", "type": "string" },
+        "module": { "description": "script: the module, relative to the preset.", "type": "string" },
+        "poll": { "description": "ci: seconds between two looks at the CI.", "type": "number", "minimum": 1 },
+        "operations": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/definitions/operation" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tool": { "type": "string" },
+        "run": { "type": "string" },
+        "args": { "type": "object" },
+        "stdin": { "type": "string" },
+        "timeout": { "type": "number" },
+        "as": { "type": "string" },
+        "select": { "description": "JSONata on the result.", "type": "string" },
+        "map": { "description": "Field -> JSONata on the selected value (or each item).", "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "operation": {
+      "anyOf": [
+        { "$ref": "#/definitions/step" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["steps"],
+          "properties": {
+            "steps": { "type": "array", "items": { "$ref": "#/definitions/step" }, "minItems": 1 },
+            "select": { "type": "string" },
+            "map": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        }
+      ]
+    }
+  }
+}

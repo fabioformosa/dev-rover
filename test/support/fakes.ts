@@ -4,7 +4,7 @@ import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
-  PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RunEvent, RunState, SessionRecord, StorePort, Task,
+  PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates } from "../../src/template/index.ts"
@@ -21,6 +21,8 @@ export function testConfig(edit: (config: DevRoverConfig) => void = () => {}): D
   config.ci.adapter = "fake"
   config.vcs.main_branch = "main"
   config.checks = [{ id: "test", run: "npm test" }]
+  // The model of the session for every role: the tests of the drive modes map their own.
+  config.drive_mode.default = "manual"
   edit(config)
   return config
 }
@@ -315,6 +317,23 @@ export const findings = (...list: Finding[]): unknown => ({
 })
 export const mustFix = (title: string): Finding => ({ severity: "MUST-FIX", title, location: "src/export.ts:12" })
 export const note = (title: string): Finding => ({ severity: "NOTE-SMALL", title, location: "src/export.ts:20" })
+
+/** A router that records each request; by default it picks the lowest layer it is offered. */
+export class FakeRouter implements RouterPort {
+  calls: RouteRequest[] = []
+  private answer: (request: RouteRequest) => RouteDecision | Error
+
+  constructor(answer?: (request: RouteRequest) => RouteDecision | Error) {
+    this.answer = answer ?? ((request) => ({ layer: request.layers[0]!.layer, reason: "the lowest layer" }))
+  }
+
+  async route(request: RouteRequest): Promise<RouteDecision> {
+    this.calls.push(structuredClone(request))
+    const answer = this.answer(request)
+    if (answer instanceof Error) throw answer
+    return answer
+  }
+}
 
 /** Worker that answers from per-role scripts; without a script it reports success. */
 export class ScriptedWorker implements WorkerPort {

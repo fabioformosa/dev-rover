@@ -45,6 +45,7 @@ function describe(error: ErrorObject): string {
 /** Human hints for the formats defined in config.schema.json, by definition name. */
 const FORMAT_HINTS: Array<[string, string]> = [
   ["/modelRef/", `expected "provider/model", "provider/model#variant" or "inherit"`],
+  ["/layerModel/", `expected "provider/model#effort" with the model ID of the provider, e.g. "github-copilot/claude-haiku-4.5#low"`],
   ["/duration/", `expected a duration such as "90s", "10m" or "1h"`],
   ["/adapterName/", "expected lowercase letters, digits and dashes"],
   ["/paramName/", "expected lowercase letters, digits, dashes and underscores"],

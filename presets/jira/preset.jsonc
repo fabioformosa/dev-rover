@@ -1,0 +1,108 @@
+// Jira Cloud through the Atlassian MCP server (Rovo MCP), as OpenCode connects it.
+// A project sets what is its own:
+//   "tracker": { "adapter": "jira", "options": { "cloudId": "acme.atlassian.net", "project": "ABC" },
+//                "states": { "ready": "Ready for Development", "in_progress": "In Progress", … },
+//                "hierarchy": { "container_types": ["Epic"] } }
+// Descriptions and comments travel as markdown. A description holding what markdown cannot carry
+// (panels, media, mentions) comes back as HTML and does not match a template: plan rewrites it.
+// Comments are read newest first, the last 100: enough for the markers of a work item.
+{
+  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "port": "tracker",
+  "extends": "mcp",
+  "description": "Jira Cloud via the Atlassian MCP server",
+  "options": {
+    // The MCP server as it is named in OpenCode.
+    "server": "atlassian-jira",
+    // Site UUID, hostname (acme.atlassian.net) or URL: required.
+    "cloudId": null,
+    // Project key where explore creates work items.
+    "project": null,
+    // Type of a work item created without one.
+    "issue_type": "Story",
+    "operations": {
+      "fetch": {
+        "tool": "getJiraIssue",
+        "args": { "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}", "view": "evidence", "responseContentFormat": "markdown" },
+        "select": "$exists(data) ? data : $",
+        "map": {
+          "id": "key",
+          "title": "fields.summary",
+          "type": "fields.issuetype.name",
+          "status": "fields.status.name",
+          "description": "fields.description",
+          "parent": "fields.parent.key",
+          "blocked_by": "[fields.issuelinks[type.name = 'Blocks' and $exists(inwardIssue)].inwardIssue.key]",
+          "url": "$exists($options.site) ? 'https://' & $options.site & '/browse/' & key"
+        }
+      },
+      "children": {
+        "tool": "searchJiraIssuesUsingJql",
+        "args": {
+          "cloudId": "{options.cloudId}", "jql": "parent = {id} ORDER BY Rank ASC", "maxResults": 100, "view": "full",
+          "fields": ["summary", "status", "issuetype", "issuelinks", "parent"]
+        },
+        "select": "($exists(data) ? data : $).issues",
+        "map": {
+          "id": "key",
+          "title": "fields.summary",
+          "type": "fields.issuetype.name",
+          "status": "fields.status.name",
+          "parent": "fields.parent.key",
+          "blocked_by": "[fields.issuelinks[type.name = 'Blocks' and $exists(inwardIssue)].inwardIssue.key]"
+        }
+      },
+      "create": {
+        "tool": "createJiraIssue",
+        "args": {
+          "cloudId": "{options.cloudId}", "projectKey": "{options.project}", "summary": "{title}",
+          "issueType": "{= type ? type : options.issue_type }", "description": "{description}", "parent": "{parent}"
+        },
+        "select": "$exists(data) ? data : $",
+        "map": { "id": "key", "status": "fields.status.name" }
+      },
+      "update": {
+        "tool": "editJiraIssue",
+        "args": {
+          "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}",
+          "fields": "{= parent ? { 'summary': title, 'description': description, 'parent': { 'key': parent } } : { 'summary': title, 'description': description } }"
+        }
+      },
+      "link": {
+        "tool": "executeWrite",
+        "args": {
+          "name": "createJiraIssueLink", "cloudId": "{options.cloudId}",
+          // With "Blocks", the inward issue blocks the outward one.
+          "inputs": { "linkType": "Blocks", "inwardIssue": "{from}", "outwardIssue": "{to}" }
+        }
+      },
+      "transition": {
+        "steps": [
+          {
+            "tool": "executeRead",
+            "args": { "name": "listJiraIssueTransitions", "cloudId": "{options.cloudId}", "inputs": { "issueIdOrKey": "{id}" } },
+            "as": "available"
+          },
+          {
+            // The transition that leads to the state, whatever the transition itself is called.
+            "tool": "transitionJiraIssue",
+            "args": {
+              "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}",
+              "transitionId": "{= ((($exists(available.data) ? available.data : available).transitions)[to.name = $state].id)[0] }"
+            }
+          }
+        ]
+      },
+      "comment": {
+        "tool": "addOrEditJiraIssueComment",
+        "args": { "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}", "commentBody": "{body}" }
+      },
+      "comments": {
+        "tool": "listJiraIssueComments",
+        "args": { "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}", "maxResults": 100, "orderBy": "-created", "responseContentFormat": "markdown" },
+        "select": "$reverse(($exists(data) ? data : $).comments)",
+        "map": { "body": "body" }
+      }
+    }
+  }
+}

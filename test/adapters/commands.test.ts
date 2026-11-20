@@ -5,7 +5,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { ShellChecks } from "../../src/adapters/checks.ts"
 import { shell } from "../../src/adapters/exec.ts"
-import { CommandRelease, ReleaseByRepo, releaseAdapter } from "../../src/adapters/release.ts"
+import { CommandRelease, ReleaseByRepo, SkillRelease, type SkillRun } from "../../src/adapters/release.ts"
 import type { Workspace } from "../../src/engine/types.ts"
 
 function scratch() {
@@ -121,9 +121,73 @@ describe("command release", () => {
     assert.match((await byRepo.publish({ ...input, repo: "app", workspace, sha: "s" })).summary, /no release adapter is configured for app/)
   })
 
-  it("knows the adapters it has", () => {
-    assert.equal(releaseAdapter({ adapter: "none", options: {}, params: {} }, () => "."), undefined)
-    assert.throws(() => releaseAdapter({ adapter: "maven-release", options: {}, params: {} }, () => "."), /not available in this version/)
-    assert.throws(() => releaseAdapter({ adapter: "command", options: {}, params: {} }, () => "."), /options\.publish must be a command/)
+  it("refuses options it cannot use", () => {
+    assert.throws(() => new CommandRelease({}, () => "."), /options\.publish must be a command/)
+    assert.throws(() => new SkillRelease({}, undefined, () => "."), /options\.skill must name the skill/)
+  })
+})
+
+describe("skill release", () => {
+  const input = { taskId: "DR-1", repo: "lib", leg: 1, mainBranch: "main", params: { kind: "release" } }
+  const workspace: Workspace = { repo: "lib", path: "/worktrees/DR-1/lib", branch: "dev-rover/DR-1", baseSha: "base" }
+
+  /** The session side: records each run and answers from a script. */
+  function runner(answer: (run: SkillRun) => unknown) {
+    const runs: SkillRun[] = []
+    return {
+      runs,
+      runSkill: async (run: SkillRun) => {
+        runs.push(run)
+        const value = answer(run)
+        if (value instanceof Error) throw value
+        return value
+      },
+    }
+  }
+
+  it("asks the skill to publish the commit in the leg's worktree, and reads the publication", async () => {
+    const sessions = runner(() => ({ status: "published", summary: "lib 2.0.0", artifacts: [{ name: "lib", version: "2.0.0" }], notes: "3 consumers to update" }))
+    const release = new SkillRelease({ skill: "pnb-library-release", model: "github-copilot/gpt-6.1-terra#high", timeout: 30 }, sessions, () => "/repos/lib")
+
+    const publication = await release.publish({ ...input, workspace, sha: "abc123" })
+
+    assert.deepEqual(publication, { status: "published", summary: "lib 2.0.0", artifacts: [{ name: "lib", version: "2.0.0" }], notes: "3 consumers to update" })
+    const run = sessions.runs[0]!
+    assert.equal(run.skill, "pnb-library-release")
+    assert.equal(run.operation, "publish")
+    assert.equal(run.directory, workspace.path)
+    assert.deepEqual(run.input, { ...input, sha: "abc123" })
+    assert.equal(run.model, "github-copilot/gpt-6.1-terra#high")
+    assert.equal(run.timeout, 30 * 60_000)
+  })
+
+  it("checks in the repository before the run, and previews in the worktree at the gate", async () => {
+    const sessions = runner((run) => (run.operation === "check" ? { ok: false, reason: "main publishes no snapshot: use --release.kind=release" } : { preview: "lib 2.0.0: changelog…" }))
+    const release = new SkillRelease({ skill: "pnb-library-release" }, sessions, () => "/repos/lib")
+
+    assert.equal(await release.check(input), "main publishes no snapshot: use --release.kind=release")
+    assert.equal(await release.preview({ ...input, workspace }), "lib 2.0.0: changelog…")
+    assert.deepEqual(sessions.runs.map((run) => [run.operation, run.directory]), [["check", "/repos/lib"], ["preview", workspace.path]])
+  })
+
+  it("skips the check and the preview when they are turned off", async () => {
+    const sessions = runner(() => ({ ok: true }))
+    const release = new SkillRelease({ skill: "s", check: false, preview: false }, sessions, () => ".")
+
+    assert.equal(await release.check(input), undefined)
+    assert.equal(await release.preview({ ...input, workspace }), "")
+    assert.equal(sessions.runs.length, 0)
+  })
+
+  it("never takes an unclear answer or a session that did not finish for a success", async () => {
+    const prose = new SkillRelease({ skill: "s" }, runner(() => "I released it!"), () => ".")
+    const broken = new SkillRelease({ skill: "s" }, runner(() => new Error("did not finish within 60 minutes")), () => ".")
+    const none = new SkillRelease({ skill: "s" }, undefined, () => ".")
+
+    assert.equal((await prose.publish({ ...input, workspace, sha: "s" })).status, "failed")
+    assert.match((await broken.publish({ ...input, workspace, sha: "s" })).summary, /did not finish within 60 minutes/)
+    assert.match(String(await prose.check(input)), /did not answer the check/)
+    assert.match(String(await broken.check(input)), /could not check/)
+    assert.match((await none.publish({ ...input, workspace, sha: "s" })).summary, /cannot open the session/)
   })
 })

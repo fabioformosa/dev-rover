@@ -16,8 +16,8 @@ stopped: the plan is then an **amendment**.
 `[dev-rover] Plan amendment` comment. The engine does all the writing when you submit; you never
 call the tracker yourself.
 
-**Skills:** `interview-me`, `spec-driven-development` (Specify, for this one work item);
-`idea-refine` when a choice inside the work item is still open; `api-and-interface-design` when it
+**Skills:** `interview-me`, `spec-driven-development` (Specify, for this one work item), already in
+your context; with the `skill` tool, `idea-refine` when a choice inside the work item is still open, `api-and-interface-design` when it
 touches a contract, `documentation-and-adrs` when it takes an architectural decision. The
 specification lives in the work item: no spec file in the repository.
 
@@ -58,12 +58,18 @@ each other, and write the **route** section: the legs in order, one item per leg
 `<repo>[, <repo>…] [release]: <what the leg delivers>`, with repositories from the brief's catalog.
 
 - **Same leg**: repositories that can be merged together, because none builds against the other's
-  new code (a backend and its frontend).
+  new code (a backend and its frontend). Write the **contract** between them in Context (paths,
+  fields and their names, formats): with `policy.parallel.repos` above 1 each repository is
+  developed by a separate session that sees only the work item.
 - **Earlier leg**: a repository another one builds against (a library before its consumer). Mark it
   `[release]` when the later legs need it published, not just merged: the run calls the project's
   release logic after its CI is green and hands the published artifacts to the next legs.
 - **One leg per repository**: the same change applied to a list of repositories, so that each one
   is reviewed and merged on its own; nothing is released.
+- **Legs that do not need each other**: by default a leg waits for the one before it. When a leg
+  needs only some earlier legs, say which with `(after <n>[, <n>…])`, e.g.
+  `3. web-portal (after 1): …` next to `2. billing-service (after 1): …`: both wait only for leg 1,
+  and with `policy.parallel.legs` above 1 they are developed at the same time.
 - The run reviews every leg on its own and starts the next one only when the previous one is on
   main, green and published. Whether the human stops at every leg is a run option (`--legs`), not
   part of the plan: do not write it.

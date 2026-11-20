@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
-import { done, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
+import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
   it("carries a task from ready to done in one turn", async () => {
@@ -376,46 +376,142 @@ describe("loop — entry, lock and resume", () => {
 })
 
 describe("loop — models", () => {
-  it("assigns each role the model of the drive mode", async () => {
-    const h = harness({
-      config: testConfig((c) => {
-        c.policy.drive = "eco"
-        c.drive_modes.eco = { "*": "p/cheap", "reviewer.security": "p/secure#high" }
-      }),
-    })
+  it("gives every role the model of a drive mode that allows one, and says so", async () => {
+    const h = harness({ config: testConfig((c) => (c.drive_mode = { default: "eco", eco: "p/cheap#low" })) })
 
     await startRun(h.deps, "ABC-1")
 
-    assert.deepEqual(h.worker.callsOf("dev")[0]!.model, { providerID: "p", id: "cheap" })
-    assert.deepEqual(h.worker.callsOf("reviewer.security")[0]!.model, { providerID: "p", id: "secure", variant: "high" })
+    assert.deepEqual(h.worker.callsOf("dev")[0]!.model, { providerID: "p", id: "cheap", variant: "low" })
+    assert.deepEqual(h.worker.callsOf("reviewer.security")[0]!.model, { providerID: "p", id: "cheap", variant: "low" })
+    const routed = h.events.filter((e) => e.type === "routed")
+    assert.equal(routed.length, h.worker.calls.length, "one line for every assignment")
+    assert.ok(routed.every((e) => e.type === "routed" && e.layer === "eco" && /only model/.test(e.reason)))
   })
 
-  it("escalates the developer to the next drive mode after a failed turn", async () => {
-    const h = harness({
-      config: testConfig((c) => {
-        c.policy.drive = "eco"
-        c.drive_modes.eco = { "*": "p/cheap" }
-        c.drive_modes.cruise = { "*": "p/strong" }
-        c.drive_modes.expedition = { "*": "p/best" }
-      }),
-    })
+  it("escalates the developer after a failed turn, never above the drive mode", async () => {
+    const h = harness({ config: testConfig((c) => (c.drive_mode = { default: "cruise", eco: "p/cheap", cruise: "p/strong", expedition: "p/best" })) })
+    const router = new FakeRouter(() => ({ layer: "eco", reason: "simple" }))
     h.worker.script("coordinator", findings(mustFix("a")), findings(mustFix("b")), go())
 
-    await startRun(h.deps, "ABC-1")
+    await startRun({ ...h.deps, router }, "ABC-1")
 
     assert.deepEqual(h.worker.callsOf("dev").map((call) => call.model), [
       { providerID: "p", id: "cheap" },
       { providerID: "p", id: "strong" },
-      { providerID: "p", id: "best" },
+      { providerID: "p", id: "strong" },
     ])
+    assert.ok(h.events.some((e) => e.type === "routed" && e.role === "dev" && e.layer === "cruise" && /escalated from eco/.test(e.reason)))
   })
 
-  it("does not escalate in manual mode", async () => {
+  it("does not escalate in manual mode, nor tell a model: it is the session's", async () => {
     const h = harness()
     h.worker.script("coordinator", findings(mustFix("a")), go())
 
     await startRun(h.deps, "ABC-1")
 
     assert.deepEqual(h.worker.callsOf("dev").map((call) => call.model), ["inherit", "inherit"])
+    assert.ok(!h.events.some((e) => e.type === "routed"))
+  })
+
+  it("refuses to start in a drive mode that maps no model", async () => {
+    const h = harness({ config: testConfig((c) => (c.drive_mode = { default: "cruise", eco: "p/cheap" })) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /drive mode "cruise" has no model/)
+    assert.equal(h.worker.calls.length, 0)
+  })
+})
+
+describe("loop — model router", () => {
+  const layered = (drive: "eco" | "cruise" | "expedition") => testConfig((c) => {
+    c.drive_mode = { default: drive, eco: "p/cheap", cruise: "p/strong", expedition: "p/best" }
+  })
+  const cheap = { providerID: "p", id: "cheap" }
+  const strong = { providerID: "p", id: "strong" }
+
+  it("gives each assignment the layer the router picks, never above the drive mode", async () => {
+    const h = harness({ config: layered("cruise") })
+    const router = new FakeRouter((request) => ({ layer: request.role === "dev" ? "eco" : "cruise", reason: `${request.role}: judged`, session: "ses_router" }))
+
+    const state = await startRun({ ...h.deps, router }, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.worker.callsOf("dev")[0]!.model, cheap)
+    assert.deepEqual(h.worker.callsOf("coordinator")[0]!.model, strong)
+    assert.deepEqual(router.calls[0]!.layers, [{ layer: "eco", model: cheap }, { layer: "cruise", model: strong }])
+    assert.equal(router.calls[0]!.brief.task.id, "ABC-1")
+    assert.ok(h.events.some((e) => e.type === "routed" && e.role === "dev" && e.layer === "eco" && e.reason === "dev: judged" && e.session === "ses_router"))
+  })
+
+  it("offers the router only the layers that map a model", async () => {
+    const h = harness({ config: testConfig((c) => (c.drive_mode = { default: "expedition", eco: "p/cheap", expedition: "p/best" })) })
+    const router = new FakeRouter()
+
+    await startRun({ ...h.deps, router }, "ABC-1")
+
+    assert.deepEqual(router.calls[0]!.layers.map((l) => l.layer), ["eco", "expedition"])
+  })
+
+  it("asks no router in manual mode, nor when the drive mode leaves one layer", async () => {
+    for (const config of [testConfig(), layered("eco")]) {
+      const h = harness({ config })
+      const router = new FakeRouter()
+
+      await startRun({ ...h.deps, router }, "ABC-1")
+
+      assert.equal(router.calls.length, 0)
+    }
+  })
+
+  it("never reviews below the developer's layer", async () => {
+    const h = harness({ config: layered("expedition") })
+    const router = new FakeRouter((request) => ({ layer: request.role === "dev" ? "cruise" : "eco", reason: "r" }))
+
+    await startRun({ ...h.deps, router }, "ABC-1")
+
+    for (const role of ["reviewer.code", "reviewer.security", "reviewer.test", "coordinator"] as const) {
+      assert.notDeepEqual(h.worker.callsOf(role)[0]!.model, cheap, role)
+    }
+    const review = router.calls.find((call) => call.role === "reviewer.code")!
+    assert.deepEqual(review.layers.map((l) => l.layer), ["cruise", "expedition"])
+  })
+
+  it("takes the drive mode's own layer when the router fails or picks a layer it may not", async () => {
+    for (const answer of [new Error("router down"), { layer: "expedition" as const, reason: "overkill" }]) {
+      const h = harness({ config: layered("cruise") })
+      const router = new FakeRouter(() => answer)
+
+      const state = await startRun({ ...h.deps, router }, "ABC-1")
+
+      assert.equal(state.status, "done")
+      assert.deepEqual(h.worker.callsOf("dev")[0]!.model, strong)
+      const warnings = h.events.filter((e) => e.type === "warning").map((e) => (e as { message: string }).message)
+      assert.ok(warnings.some((w) => (answer instanceof Error ? /router down/ : /picked "expedition"/).test(w)), warnings.join("\n"))
+    }
+  })
+
+  it("escalates from the router's choice after a failed turn", async () => {
+    const h = harness({ config: layered("cruise") })
+    const router = new FakeRouter(() => ({ layer: "eco", reason: "simple" }))
+    h.worker.script("coordinator", findings(mustFix("a")), go())
+
+    await startRun({ ...h.deps, router }, "ABC-1")
+
+    assert.deepEqual(h.worker.callsOf("dev").map((call) => call.model), [cheap, strong])
+  })
+
+  it("hands the router the facts of the assignment: the change so far and what to fix", async () => {
+    const h = harness({ config: layered("cruise") })
+    h.git.diffText = "+a\n+b\n-c\n"
+    const router = new FakeRouter()
+    h.worker.script("coordinator", findings(mustFix("Missing header row")), go())
+
+    await startRun({ ...h.deps, router }, "ABC-1")
+
+    const rework = router.calls.filter((call) => call.role === "dev")[1]!
+    assert.equal(rework.diffLines, 3)
+    assert.deepEqual(rework.brief.changeRequest.map((f) => f.title), ["Missing header row"])
   })
 })

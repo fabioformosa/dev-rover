@@ -6,7 +6,7 @@ smallest change. You are a fresh session with the brief below; no human is watch
 **Input:** the brief: the change request with the failing build (its link and the last lines of
 its log), and the repositories, whose diff base is the commit that was pushed.
 
-**Skills:** `ci-cd-and-automation`, `debugging-and-error-recovery`.
+**Skills:** `ci-cd-and-automation`, `debugging-and-error-recovery`, already in your context.
 
 1. Find the cause in the log. Reproduce it locally when you can.
 2. Fix it on the branch of the worktree, which already holds what was pushed. Commit with a message

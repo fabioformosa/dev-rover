@@ -60,23 +60,32 @@
         ]
       }
     },
-    "drive_modes": {
+    "drive_mode": {
+      "description": "The drive mode of a run and the model each layer is worth. A run in eco, cruise or expedition uses at most the model of its layer: a router picks, for each assignment, among it and the layers below that map a model. manual maps nothing: no router, every role gets the model of the session. Flag: --drive-mode=<mode>.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "manual": { "$ref": "#/definitions/driveMode" },
-        "eco": { "$ref": "#/definitions/driveMode" },
-        "cruise": { "$ref": "#/definitions/driveMode" },
-        "expedition": { "$ref": "#/definitions/driveMode" }
+        "default": { "description": "The drive mode of a run that does not choose one with --drive-mode. Default: eco.", "$ref": "#/definitions/drive" },
+        "eco": { "$ref": "#/definitions/layerModel" },
+        "cruise": { "$ref": "#/definitions/layerModel" },
+        "expedition": { "$ref": "#/definitions/layerModel" }
       }
     },
     "escalation": {
+      "description": "After failed turns a role climbs one layer at a time, never above the drive mode of the run.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "after_failed_turns": { "type": "integer", "minimum": 1 },
-        "ceiling": { "$ref": "#/definitions/drive" }
+        "after_failed_turns": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "router": {
+      "description": "When the drive mode is not manual, a classifier picks the model of each assignment: the lowest layer adequate to its complexity, never above the drive mode. It works in a session of its own, where its reason stays.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": { "description": "The classifier's model. Default: the model of the lowest layer mapped.", "$ref": "#/definitions/modelRef" }
       }
     },
     "adapters": {
@@ -239,7 +248,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "drive": { "$ref": "#/definitions/drive" },
         "human_review_point": { "enum": ["never", "before-merge", "before-push"] },
         "legs": {
           "description": "On a work item with several legs: halt = the human gate at every leg (at before-merge when human_review_point is never); nonstop = the gate at the first leg only, and its yes covers the route.",
@@ -248,6 +256,16 @@
         "review_gate": { "enum": ["must-fix", "all", "none"] },
         "reviewers": { "type": "array", "items": { "enum": ["code", "security", "test"] }, "uniqueItems": true },
         "max_dev_turns": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "parallel": {
+          "description": "How much runs at the same time; 1 is one after the other.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "work_items": { "description": "Work items of a container (/dev-rover run <container>) developed together, following their blocks.", "type": "integer", "minimum": 1, "maximum": 10 },
+            "legs": { "description": "Legs of a route developed together when they do not depend on each other: \"3. svc (after 1): …\".", "type": "integer", "minimum": 1, "maximum": 10 },
+            "repos": { "description": "Repositories of one leg developed by separate dev sessions, then reviewed together.", "type": "integer", "minimum": 1, "maximum": 10 }
+          }
+        },
         "ci": {
           "type": "object",
           "additionalProperties": false,
@@ -266,12 +284,10 @@
       "type": "string",
       "pattern": "^(inherit|[^/\\s#]+/[^#\\s]+(#[^#\\s]+)?)$"
     },
-    "driveMode": {
-      "type": "object",
-      "propertyNames": {
-        "enum": ["*", "dev", "check-fixer", "reviewer", "reviewer.code", "reviewer.security", "reviewer.test", "coordinator", "ci-fixer"]
-      },
-      "additionalProperties": { "$ref": "#/definitions/modelRef" }
+    "layerModel": {
+      "description": "The model of a layer: the provider ID, the provider's model ID and, after #, the effort (e.g. \"github-copilot/claude-haiku-4.5#low\").",
+      "type": "string",
+      "pattern": "^[^/\\s#]+/[^#\\s]+(#[^#\\s]+)?$"
     }
   }
 }
