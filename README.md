@@ -1,4 +1,4 @@
-# dev-rover
+# dev-rover - An AI Coding Agent Harness for OpenCode
 
 OpenCode V2 harness that carries work from an idea to a green main branch, in three separate phases,
 each in a session of its own:
