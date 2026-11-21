@@ -34,8 +34,8 @@ flowchart LR
 
 | Connect | Built in / preset | Via a custom adapter |
 |---|---|---|
-| **Work items** | Markdown, Jira | GitHub Issues |
-| **CI** | Jenkins | GitHub Actions |
+| **Work items** | Markdown, Jira, GitHub Issues | Other trackers |
+| **CI** | Jenkins, GitHub Actions (one workflow) | Other CI systems |
 
 **`explore` → `plan` → `run`.** Shape or split an idea (optional), agree on the spec (required), then launch. Like a rover mission, you plan before launch and check progress on the status board. Use a fresh session for each phase; the work item holds the decisions and the run checkpoint.
 
@@ -116,7 +116,6 @@ Set defaults per user, project, or repo; override them locally or per run within
 ## Roadmap
 
 - **npm registry release** so you can install without a local checkout.
-- **GitHub adapter** for GitHub Issues and GitHub Actions without custom adapter configuration.
 
 ## Support the project
 

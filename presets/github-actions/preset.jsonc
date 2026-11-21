@@ -1,0 +1,49 @@
+// Monitor one explicitly selected workflow through the official GitHub MCP server.
+// Enable its actions toolset. This does not monitor other workflows in the repository.
+{
+  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "port": "ci",
+  "extends": "mcp",
+  "description": "One GitHub Actions workflow via the official GitHub MCP server",
+  "options": {
+    "server": "github",
+    "owner": null,
+    "repo": null,
+    "workflow": null,
+    "poll": 30,
+    "operations": {
+      "find": {
+        "tool": "actions_list",
+        "args": {
+          "method": "list_workflow_runs",
+          "owner": "{options.owner}",
+          "repo": "{options.repo}",
+          "resource_id": "{options.workflow}",
+          "workflow_runs_filter": { "branch": "{branch}", "event": "push" },
+          "perPage": 100
+        },
+        "select": "$type(workflow_runs) = 'object' ? workflow_runs.workflow_runs : workflow_runs",
+        "map": { "id": "id", "sha": "head_sha", "status": "status", "result": "conclusion", "url": "html_url" }
+      },
+      "status": {
+        "tool": "actions_get",
+        "args": {
+          "method": "get_workflow_run",
+          "owner": "{options.owner}",
+          "repo": "{options.repo}",
+          "resource_id": "{= $string(run.id) }"
+        },
+        "select": "$exists(workflow_run) ? workflow_run : $",
+        "map": { "status": "status", "result": "conclusion", "url": "html_url" }
+      },
+      "logs": {
+        "tool": "get_job_logs",
+        "args": {
+          "owner": "{options.owner}", "repo": "{options.repo}", "run_id": "{run.id}",
+          "failed_only": true, "return_content": true, "tail_lines": 40
+        },
+        "select": "$join(logs.(logs_content ? logs_content : content.logs_content), '\n')"
+      }
+    }
+  }
+}

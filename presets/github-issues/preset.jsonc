@@ -1,0 +1,20 @@
+// The official GitHub MCP server's issues toolset, with issue_dependencies enabled.
+{
+  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "port": "tracker",
+  "extends": "script",
+  "description": "GitHub Issues via the official GitHub MCP server",
+  "options": {
+    "module": "../../src/adapters/github-issues.ts",
+    "server": "github",
+    "owner": null,
+    "repo": null,
+    "state_labels": {
+      "draft": "status:draft",
+      "ready": "status:ready",
+      "in_progress": "status:in-progress",
+      "in_review": "status:in-review",
+      "blocked": "status:blocked"
+    }
+  }
+}

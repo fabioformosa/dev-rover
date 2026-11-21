@@ -1,0 +1,146 @@
+import type { Marker, Task, TrackerPort } from "../engine/types.ts"
+import { acceptanceCriteria, templateFor } from "../template/index.ts"
+import type { ScriptContext } from "./registry.ts"
+import { parseMarker, withData } from "./tracker-ops.ts"
+
+type Issue = {
+  number: number
+  title?: string
+  body?: string | null
+  state?: string
+  html_url?: string
+  type?: string | { name?: string } | null
+  labels?: Array<string | { name?: string }>
+  parent?: { number?: number; repository?: string }
+  repository?: string
+  url?: string
+}
+
+/** A script preset because paginated dependencies must also be read for every child. */
+export default function githubIssues(options: Record<string, unknown>, context: ScriptContext): TrackerPort {
+  const { owner, repo, server = "github", state_labels: configured } = options
+  if (typeof owner !== "string" || !owner || typeof repo !== "string" || !repo || typeof server !== "string" || !server) {
+    throw new Error("github-issues requires options.owner, options.repo and options.server")
+  }
+  if (!configured || typeof configured !== "object" || Array.isArray(configured)) throw new Error("github-issues requires options.state_labels")
+  const labels = configured as Record<string, string>
+  if (Object.entries(labels).some(([key, value]) => !key || key === "done" || typeof value !== "string" || !value)
+    || new Set(Object.values(labels)).size !== Object.values(labels).length) {
+    throw new Error("github-issues: state_labels must contain distinct nonempty labels, excluding done")
+  }
+  if (!context.callTool) throw new Error("github-issues requires the GitHub MCP server")
+  const callTool = context.callTool
+  const coordinate = { owner, repo }
+  const number = (id: string) => {
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) throw new Error(`github-issues: invalid issue number "${id}"`)
+    return Number(id)
+  }
+  async function call(tool: string, args: Record<string, unknown>): Promise<any> {
+    const value = await callTool(server as string, tool, { ...coordinate, ...args })
+    if (typeof value !== "string") return value
+    try { return JSON.parse(value) } catch { throw new Error(`github-issues: ${tool} did not return JSON: ${value}`) }
+  }
+  async function pages(tool: string, args: Record<string, unknown>, field?: string): Promise<any[]> {
+    const all: any[] = []
+    for (let page = 1; ; page++) {
+      const result = await call(tool, { ...args, page, perPage: 100 })
+      const items = field ? result?.[field] : result
+      if (!Array.isArray(items)) throw new Error(`github-issues: ${tool} did not return a list`)
+      all.push(...items)
+      if (field ? !result.pageInfo?.hasNextPage : items.length < 100) return all
+    }
+  }
+  async function read(id: string): Promise<Issue> {
+    const issue = await call("issue_read", { method: "get", issue_number: number(id) }) as Issue
+    if (!issue || typeof issue.number !== "number") throw new Error(`github-issues: could not read issue #${id}`)
+    const parent = await call("issue_read", { method: "get_parent", issue_number: number(id) })
+    return { ...issue, parent: parent?.parent ?? undefined }
+  }
+  function labelNames(issue: Issue): string[] {
+    return (issue.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").filter(Boolean)
+  }
+  function status(issue: Issue): string {
+    if (issue.state?.toLowerCase() === "closed") return "done"
+    const matched = Object.entries(labels).filter(([, label]) => labelNames(issue).includes(label))
+    if (matched.length > 1) throw new Error(`github-issues: issue #${issue.number} has multiple state labels`)
+    return matched[0]?.[0] ?? "draft"
+  }
+  async function task(issue: Issue): Promise<Task> {
+    const blockers = await pages("issue_dependency_read", { method: "get_blocked_by", issue_number: issue.number }, "issues") as Issue[]
+    for (const blocker of blockers) {
+      if (blocker.repository && blocker.repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+        throw new Error(`github-issues: cross-repository dependency ${blocker.repository}#${blocker.number} is not supported`)
+      }
+    }
+    if (issue.parent?.repository && issue.parent.repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+      throw new Error(`github-issues: cross-repository parent ${issue.parent.repository} is not supported`)
+    }
+    const type = typeof issue.type === "string" ? issue.type : issue.type?.name
+    const description = issue.body ?? ""
+    return {
+      id: String(issue.number), title: issue.title ?? "", status: status(issue), description,
+      acceptanceCriteria: acceptanceCriteria(templateFor(context.templates, type), description),
+      ...(issue.html_url ? { url: issue.html_url } : {}),
+      ...(type ? { type } : {}),
+      ...(issue.parent?.number ? { parent: String(issue.parent.number) } : {}),
+      ...(blockers.length ? { blockedBy: blockers.map((item) => String(item.number)) } : {}),
+    }
+  }
+  return {
+    async fetch(id) { return task(await read(id)) },
+    async children(id) {
+      const children = await pages("issue_read", { method: "get_sub_issues", issue_number: number(id) }) as Issue[]
+      for (const child of children) {
+        if (child.html_url) {
+          const parts = new URL(child.html_url).pathname.split("/").filter(Boolean)
+          if (`${parts[0]}/${parts[1]}`.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+            throw new Error(`github-issues: cross-repository sub-issue ${child.html_url} is not supported`)
+          }
+        }
+      }
+      return Promise.all(children.map(async (child) => task(await read(String(child.number)))))
+    },
+    async create(input) {
+      const result = await call("issue_write", {
+        method: "create", title: input.title, body: input.description,
+        ...(input.type ? { type: input.type } : {}),
+        ...(input.parent ? { parent_issue_number: number(input.parent) } : {}),
+      }) as Issue
+      // issue_write returns a global database ID, not the repository-local issue number.
+      const url = result.url ?? result.html_url
+      const match = typeof url === "string" ? /\/issues\/([1-9]\d*)\/?$/.exec(new URL(url).pathname) : null
+      const id = result.number ? String(result.number) : match?.[1]
+      if (!id) throw new Error(`github-issues: created issue number missing from response; issue may have been created at ${url ?? "an unknown URL"}`)
+      return { id, status: "draft", ...(url ? { url } : {}) }
+    },
+    async update(id, input) {
+      if (input.parent && String((await read(id)).parent?.number ?? "") !== input.parent) {
+        throw new Error("github-issues: changing a parent through update is not supported")
+      }
+      await call("issue_write", { method: "update", issue_number: number(id), title: input.title, body: input.description })
+    },
+    async link(from, to) {
+      await call("issue_dependency_write", { method: "add", type: "blocking", issue_number: number(from), related_issue_number: number(to) })
+    },
+    async transition(id, state) {
+      const issue = await read(id)
+      if (state !== "done" && !labels[state]) throw new Error(`github-issues: no label configured for state "${state}"`)
+      const kept = labelNames(issue).filter((label) => !Object.values(labels).includes(label))
+      await call("issue_write", {
+        method: "update", issue_number: number(id), labels: state === "done" ? kept : [...kept, labels[state]],
+        state: state === "done" ? "closed" : "open", ...(state === "done" ? { state_reason: "completed" } : {}),
+      })
+    },
+    async comment(id, _marker: Marker, body, data) {
+      const result = await call("add_issue_comment", { issue_number: number(id), body: withData(body, data) })
+      return typeof result?.html_url === "string" ? { url: result.html_url } : {}
+    },
+    async markers(id) {
+      const comments = await pages("issue_read", { method: "get_comments", issue_number: number(id) })
+      return comments.flatMap((comment) => {
+        const marker = parseMarker(typeof comment.body === "string" ? comment.body : "")
+        return marker ? [marker] : []
+      })
+    },
+  }
+}

@@ -213,3 +213,110 @@ describe("preset jenkins", () => {
     assert.throws(() => resolveAdapter("ci", { adapter: "jenkins", options: {} }, { projectDir: ".", packages: [] }), /needs options\.job/)
   })
 })
+
+describe("preset github-actions", () => {
+  const sha = "27c95cf84a3991eea16c940287c72d70b985ecd0"
+  const clock: Clock = { now: () => 0, sleep: async () => {} }
+
+  it("follows the selected workflow's push run for the exact commit", async () => {
+    const { caller, calls } = recorder({
+      actions_list: { workflow_runs: [
+        { id: 4, head_sha: "other", status: "completed", conclusion: "success" },
+        { id: 5, head_sha: sha, status: "in_progress", html_url: "https://github.com/acme/app/actions/runs/5" },
+      ] },
+      actions_get: { id: 5, status: "completed", conclusion: "success", html_url: "https://github.com/acme/app/actions/runs/5" },
+    })
+    const ctx = context((c) => {
+      c.ci.adapter = "github-actions"
+      c.ci.options = { owner: "acme", repo: "app", workflow: "ci.yml" }
+    }, caller)
+    const result = await createCi(ctx, ctx.config, ctx.projectDir, clock)!.waitFor({ repo: ".", sha, branch: "main" })
+    assert.deepEqual(result, { result: "success", url: "https://github.com/acme/app/actions/runs/5" })
+    assert.deepEqual(calls[0]!.args, {
+      method: "list_workflow_runs", owner: "acme", repo: "app", resource_id: "ci.yml",
+      workflow_runs_filter: { branch: "main", event: "push" }, perPage: 100,
+    })
+    assert.equal(calls[1]!.args.resource_id, "5")
+  })
+
+  it("reports the log of a failed workflow", async () => {
+    const { caller } = recorder({
+      actions_list: { workflow_runs: [{ id: 5, head_sha: sha, status: "completed", conclusion: "failure" }] },
+      get_job_logs: { logs: [{ logs_content: "tests failed" }] },
+    })
+    const ctx = context((c) => {
+      c.ci.adapter = "github-actions"
+      c.ci.options = { owner: "acme", repo: "app", workflow: "ci.yml" }
+    }, caller)
+    assert.deepEqual(await createCi(ctx, ctx.config, ctx.projectDir, clock)!.waitFor({ repo: ".", sha, branch: "main" }), {
+      result: "failure", logTail: "tests failed",
+    })
+  })
+
+  it("requires an explicit workflow", () => {
+    assert.throws(() => resolveAdapter("ci", { adapter: "github-actions", options: { owner: "acme", repo: "app" } }, { projectDir: ".", packages: [] }), /options\.workflow/)
+  })
+})
+
+describe("preset github-issues", () => {
+  function tracker(answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>, options: Record<string, unknown> = {}) {
+    const read = answers.issue_read
+    const recorded = recorder({ ...answers, ...(read ? { issue_read: (args: Record<string, unknown>) =>
+      args.method === "get_parent" ? { parent: null } : typeof read === "function" ? read(args) : read } : {}) })
+    const ctx = context((c) => {
+      c.tracker.adapter = "github-issues"
+      c.tracker.options = { owner: "acme", repo: "app", ...options }
+    }, recorded.caller)
+    return { port: createTracker(ctx), calls: recorded.calls }
+  }
+  const issue = { number: 12, title: "Export", body: "## Acceptance criteria\n\n- exports", state: "open", labels: ["bug", "status:ready"], html_url: "https://github.com/acme/app/issues/12" }
+  const dependencies = { issues: [], pageInfo: { hasNextPage: false } }
+
+  it("reads the issue and its blockers", async () => {
+    const { port, calls } = tracker({
+      issue_read: issue,
+      issue_dependency_read: { issues: [{ number: 7, repository: "acme/app" }], pageInfo: { hasNextPage: false } },
+    })
+    const result = await port.fetch("12")
+    assert.equal(result.status, "ready")
+    assert.equal(result.title, "Export")
+    assert.deepEqual(result.blockedBy, ["7"])
+    assert.deepEqual(result.acceptanceCriteria, ["exports"])
+    assert.equal(calls[2]!.args.issue_number, 12)
+  })
+
+  it("keeps unrelated labels and supports custom state labels and closing", async () => {
+    const { port, calls } = tracker({ issue_read: issue, issue_write: {} }, { state_labels: { in_progress: "working" } })
+    await port.transition("12", "in_progress")
+    assert.deepEqual(calls[2]!.args.labels, ["bug", "working"])
+    await port.transition("12", "done")
+    assert.deepEqual(calls[5]!.args.labels, ["bug"])
+    assert.equal(calls[5]!.args.state_reason, "completed")
+  })
+
+  it("reads each child's dependencies and paginated comments", async () => {
+    const { port } = tracker({
+      issue_read: (args: Record<string, unknown>) => args.method === "get_sub_issues" ? [{ number: 12 }] : args.method === "get_comments"
+        ? (args.page === 1 ? Array.from({ length: 100 }, () => ({ body: "ordinary" })) : [{ body: "**[dev-rover] Planned**\n\nReady." }])
+        : issue,
+      issue_dependency_read: dependencies,
+    })
+    assert.equal((await port.children("1"))[0]!.status, "ready")
+    assert.deepEqual((await port.markers("12")).map((m) => m.marker), ["Planned"])
+  })
+
+  it("creates, comments and links issues using numeric IDs", async () => {
+    const { port, calls } = tracker({ issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" }, add_issue_comment: {}, issue_dependency_write: {} })
+    assert.deepEqual(await port.create({ title: "A", description: "B", parent: "12" }), { id: "20", status: "draft", url: "https://github.com/acme/app/issues/20" })
+    await port.comment("20", "Planned", "**[dev-rover] Planned**", { seq: 1 })
+    await port.link("12", "20", "blocks")
+    assert.equal(calls[0]!.args.parent_issue_number, 12)
+    assert.match(String(calls[1]!.args.body), /dev-rover-data/)
+    assert.deepEqual(calls[2]!.args, { owner: "acme", repo: "app", method: "add", type: "blocking", issue_number: 12, related_issue_number: 20 })
+  })
+
+  it("refuses cross-repository dependencies instead of using the wrong issue number", async () => {
+    const { port } = tracker({ issue_read: issue, issue_dependency_read: { issues: [{ number: 7, repository: "other/app" }], pageInfo: { hasNextPage: false } } })
+    await assert.rejects(port.fetch("12"), /cross-repository dependency/)
+  })
+})
