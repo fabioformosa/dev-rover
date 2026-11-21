@@ -23,7 +23,7 @@ flowchart LR
    spec["Spec Defining +<br/>Scope + acceptance criteria"] --> plan["Plan<br/>& track in work items"]
    plan --> dev["Dev Phase<br/>(w/ git worktree)"]
    dev --> qa["Test & QA<br/>(build, tests, lint)"]
-   qa --> review["Adversial review via agents"]
+   qa --> review["Adversarial review via agents"]
    review --> ci["CI<br/>If configured"]
    ci --> human["Human approval & merge to main branch"]
    human --> done["Done"]
