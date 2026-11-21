@@ -13,23 +13,23 @@ Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani�
 
 
 ## Outline ##
-[Workflow](#workflow) · [Benefits](#benefits) · [Get started](#get-started) · [Customize](#adapt-it-to-your-team) · [Roadmap](#roadmap) · [Support](#support-the-project)
+[Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Get started](#get-started) · [Customize](#adapt-it-to-your-team) · [Roadmap](#roadmap) · [Support](#support-the-project)
 
 
 ## Workflow
 
 ```mermaid
 flowchart LR
-    spec["Spec<br/>Scope + acceptance criteria"] --> plan["Plan<br/>Tracked work item"]
-    plan --> dev["Dev<br/>Git worktree"]
-    dev --> qa["Test & QA<br/>Build, tests, lint"]
-    qa --> review["Independent review"]
-    review --> merge["Merge & push<br/>Human approval by default"]
-    merge --> ci["CI<br/>If configured"]
-    ci --> done["Done"]
-    qa -.->|Failing checks| dev
-    review -.->|Changes requested| dev
-    ci -.->|Fix-forward| dev
+   spec["Spec Defining +<br/>Scope + acceptance criteria"] --> plan["Plan<br/>& track in work items"]
+   plan --> dev["Dev Phase<br/>(w/ git worktree)"]
+   dev --> qa["Test & QA<br/>(build, tests, lint)"]
+   qa --> review["Adversial review via agents"]
+   review --> ci["CI<br/>If configured"]
+   ci --> human["Human approval & merge to main branch"]
+   human --> done["Done"]
+   qa -.->|Failing checks| dev
+   review -.->|Changes requested| dev
+   ci -.->|Fix-forward| dev
 ```
 
 | Connect | Built in / preset | Via a custom adapter |
@@ -39,13 +39,14 @@ flowchart LR
 
 **`explore` → `plan` → `run`.** Shape or split an idea (optional), agree on the spec (required), then launch. Like a rover mission, you plan before launch and check progress on the status board. Use a fresh session for each phase; the work item holds the decisions and the run checkpoint.
 
-## Benefits
+## What you get with dev-rover
 
-- **Engineering best practices.** Spec-driven development, test-first implementation, and small, verifiable increments.
-- **Fewer tokens.** Settle decisions up front to reduce clarification and rework. The router aims for the lightest adequate model tier within your ceiling; workers get a brief, not the whole chat.
-- **Code quality.** Independent, adversarial review challenges the implementation on five axes: correctness, readability, architecture, security, and performance.
-- **Faster turnaround.** Reviewers run in parallel. Independent work items and multi-repo stages can run in parallel too.
-- **Extensibility.** [Adapt templates, checks, policies, and integrations](#adapt-it-to-your-team) without rebuilding the workflow.
+- **You spend less attention on the chat.** Settle scope and open questions up front, then switch to other work. You don’t have to keep the whole thread in your head or steer every turn, and you still get the final call by default.
+- **You spend fewer tokens on routine work.** The model router judges each assignment and picks the lightest model and reasoning effort it considers adequate. It uses cheaper models for routine work and can choose a frontier model when the task warrants it, within the ceiling you set. Workers get a short brief rather than the whole chat.
+- **You work with sound engineering practices.** Define what success looks like before coding, write tests first, and implement in small, verifiable increments.
+- **You get a more thoroughly reviewed change.** Independent, adversarial review challenges the implementation on five axes: correctness, readability, architecture, security, and performance.
+- **You get results sooner when work can run in parallel.** Reviewers run concurrently, and independent work items and multi-repo stages can do the same.
+- **You make the workflow fit your team.** [Adapt templates, checks, policies, and integrations](#adapt-it-to-your-team) without rebuilding the workflow.
 
 ## Get started
 
@@ -116,10 +117,6 @@ Set defaults per user, project, or repo; override them locally or per run within
 
 - **npm registry release** so you can install without a local checkout.
 - **GitHub adapter** for GitHub Issues and GitHub Actions without custom adapter configuration.
-- **Pull request workflows** for protected branches and teams that review and merge in their forge.
-- **Guided setup** that detects integrations and validates them against a real work item.
-- **Desktop or webhook notifications** when a run needs a decision.
-- **Next-ready work item selection** based on dependencies, rather than requiring an explicit ID.
 
 ## Support the project
 
