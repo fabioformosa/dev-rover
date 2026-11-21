@@ -187,6 +187,8 @@ your setup. See the [configuration schema](schema/config.schema.json) for all pr
 ## Support the project ❤️
 
 - If dev-rover is useful to you, [star it on GitHub](https://github.com/fabioformosa/dev-rover). ⭐
+- Have feedback or an idea?
+  [Share it in GitHub Discussions](https://github.com/fabioformosa/dev-rover/discussions).
 - If you try it,
-  [tell us what worked or where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
+  [tell us where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
 - Want to help build it? See [how to contribute](CONTRIBUTING.md).
