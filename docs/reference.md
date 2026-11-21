@@ -1,0 +1,323 @@
+# dev-rover reference
+
+## Commands
+
+All commands start with `/dev-rover`. See the [workflow overview](../README.md#workflow) for how
+`explore`, `plan`, and `run` fit together. Start each of those phases in a fresh session.
+
+| Command | What it does |
+|---|---|
+| [`/dev-rover explore new [<idea>]` or `/dev-rover explore <ID>`](#explore) | Turns a new idea or a large work item, such as an epic, into draft work items. |
+| [`/dev-rover plan <ID>`](#plan) | Defines the spec for one work item and saves it in the work item’s description after you approve it. |
+| [`/dev-rover run <ID> [flags]`](#run) | Implements, checks, and reviews a planned work item, or runs eligible work items in a container. |
+| [`/dev-rover resume <ID>`](#resume) | Continues a stopped run from its last checkpoint. |
+| [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
+| [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. |
+| `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
+| `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
+| `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
+| `/dev-rover help [<topic>]` | Shows command help. |
+
+See also: [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
+
+### Work item IDs
+
+`<ID>` is the identifier from your work item tracker, not an OpenCode session ID. Pass the value
+without the angle brackets:
+
+| Tracker | What to pass | Example |
+|---|---|---|
+| [Jira Cloud](#jira-cloud-jira) | The issue key. | `/dev-rover plan APP-42` |
+| [GitHub Issues](#github-issues-github-issues) | The issue number in the configured repository, without `#`. | `/dev-rover plan 42` |
+| [Local Markdown](#local-markdown-local-md) | The `id` in the Markdown file’s front matter, not the filename. The rover generates IDs like `DR-1` when it creates work items. | `/dev-rover plan DR-1` |
+
+## Command flags
+
+Flags change how a command runs. Only `run` and `init` accept flags; the tables for the other
+commands show which arguments they accept instead.
+
+### `explore`
+
+Use `explore` to decide how to break down the work before writing a detailed spec. Start from a
+new idea or give it the [ID of a large work item](#work-item-ids), such as an epic you want to
+split into smaller items. The resulting work items are drafts. `explore` takes no flags.
+
+| Argument | Effect |
+|---|---|
+| `new [<idea>]` | Starts from an idea. Leave the idea out if you want the rover to ask for it. |
+| `<ID>` | Starts from a large, existing work item, such as an epic. |
+
+### `plan`
+
+`explore` asks **how should we split this work?** `plan` asks **what exactly should this one
+work item deliver, and how will we verify it?** In a fresh `plan` session, you and the rover
+define the spec, including scope and acceptance criteria. Once you approve it, the rover saves
+the spec in the work item’s **description**: the issue description in Jira or GitHub, or the
+description in the work item’s Markdown file with `local-md`. `run` reads that spec from the
+work item, not from the chat. `plan` takes no flags.
+
+| Argument | Effect |
+|---|---|
+| `<ID>` | The [ID](#work-item-ids) of one implementable work item, not the epic that contains it. You can plan an existing issue without running `explore` first. |
+
+### `run`
+
+Use `run` to implement, check, and review a planned work item or to run eligible work items from
+a container. Pass the work item or container ID, followed by any overrides for this run.
+
+For a new change, the rover starts a task branch from the latest `origin/main` (or the configured
+target branch) and checks it out in a separate [Git worktree](../README.md#workflow). It prepares
+the merge against the latest target branch in that worktree without switching or updating `main`
+in your own checkout, then pushes the result to the target branch on `origin` (`origin/main`
+when the target is `main`).
+
+Use `--flag=value` or `--flag value` for flags that take a value. Pass comma-separated lists as
+one argument. The defaults below apply when no configuration file sets a different value.
+The project’s `limits` still apply.
+
+| Flag | Values | Effect |
+|---|---|---|
+| `--drive-mode` | `manual`, `eco` (default), `cruise`, `expedition` | Sets the highest drive mode the router may use. `manual` uses the session’s model instead of the router. |
+| `--human-review-point` | `before-merge` (default), `before-push`, `never` | Asks for approval before merging into `main`, after preparing the merge but before pushing to `origin/main`, or not at all. On a multi-stage route, `--legs` also controls when approval is requested. |
+| `--legs` | `halt` (default), `nonstop` | On multi-stage routes, `halt` asks at every stage (before merge if the review point is `never`). `nonstop` asks only at the first stage, and that approval covers the route; with `never`, it does not ask. |
+| `--review-gate` | `must-fix` (default), `all`, `none` | Makes only must-fix findings, all findings, or no reviewer findings trigger rework. Does not turn off independent checks or human approval. |
+| `--reviewers` | Comma-separated `code`, `security`, `test` (default: all three), or `none` | Selects which reviewer roles run. |
+| `--max-dev-turns` | Integer `1`–`10` (default: `3`) | Caps development turns, including the initial turn, before review can no longer send the change back for rework. |
+| `--max-fix-turns` | Integer `0`–`10` (default: `3`) | Caps fix-forward attempts after CI fails on the target branch. |
+| `--on-red-main` | `fix-forward` (default), `stop`, `revert` | Attempts a fix or stops on failed target-branch CI. `revert` is accepted but currently stops without reverting. |
+| `--parallel-work-items` | Integer `1`–`10` (default: `1`) | Limits how many eligible work items from a container run at once. Dependencies still apply. |
+| `--parallel-legs` | Integer `1`–`10` (default: `1`) | Limits how many independent stages of a multi-repo route run at once. |
+| `--parallel-repos` | Integer `1`–`10` (default: `1`) | Limits how many repositories in a stage have separate development sessions running at once. |
+| `--release.<name>` | A value string, e.g. `--release.kind=snapshot` | Passes a parameter to the configured release logic for stages marked `[release]`. Names start with a lowercase letter or digit and may also contain dashes and underscores. The adapter defines their meaning. |
+| `--yes` | No value | Skips the launch confirmation only, not later approvals. |
+
+### `resume`
+
+Use `resume` to pick up a stopped run from its last checkpoint without starting over. It takes
+one argument and no flags: the policy is saved when the run starts.
+
+| Argument | Effect |
+|---|---|
+| `<ID>` | The work item or container whose run should continue. |
+
+### `doctor`
+
+Use `doctor` after setup or a configuration change to check settings, integrations, and
+prerequisites before starting a run.
+
+| Arguments | Flags |
+|---|---|
+| None | None |
+
+### `init`
+
+Use `init` to generate `.dev-rover/config.jsonc` for a project. In a multi-repo project, use
+`--repo` to generate `.dev-rover/repo.jsonc` for a particular repository instead.
+
+| Flag | Value | Effect |
+|---|---|---|
+| `--repo` | Repository path | Configures that repository instead of the project. Use `--repo <path>` or `--repo=<path>`. |
+
+## Integration presets
+
+Integrations let the same workflow use your team’s issue tracker and monitor its CI runs. A preset
+is a ready-made integration: you select it by name and supply details such as your Jira project
+or Jenkins job. See [Adapt it to your needs](../README.md#adapt-it-to-your-needs) for how these
+settings fit into the project.
+
+Set `tracker.adapter` or `ci.adapter` in `.dev-rover/config.jsonc` and supply its `options`. Your
+options override the preset defaults. For MCP-backed presets, set up the server and authentication
+in OpenCode; `options.server` is the name you gave it there. Keep credentials out of shared
+dev-rover config files and run `/dev-rover doctor` after making changes.
+
+Set `ci.adapter` to `"none"` to skip CI monitoring. The default `release.adapter` is `"none"`;
+use `command` or `skill` to connect an existing release process.
+
+### Local Markdown (`local-md`)
+
+Use `local-md` when you don’t have an external issue tracker. It stores each work item as a
+Markdown file with YAML front matter for fields such as `id` and `status`. `/dev-rover init`
+sets it up for you. In the project’s `.dev-rover/config.jsonc`, `tracker.options.dir` defaults
+to `tasks` relative to the project, `prefix` defaults to `DR`, and `initial_status` defaults
+to `new` for newly created items.
+
+### Jira Cloud (`jira`)
+
+To use Jira Cloud for work items, add this to your project’s `.dev-rover/config.jsonc`:
+
+```jsonc
+{
+  "tracker": {
+    "adapter": "jira",
+    "options": { "cloudId": "acme.atlassian.net", "project": "APP", "site": "acme.atlassian.net" },
+    "states": { "ready": "Ready for Development", "in_progress": "In Progress", "done": "Done" },
+    "hierarchy": { "container_types": ["Epic"] }
+  }
+}
+```
+
+- Required: `cloudId` (site UUID, hostname, or URL) and `project` (the key for issues created by `explore`).
+- Optional: `server` defaults to `atlassian-jira`; `issue_type` defaults to `Story` for new issues
+  with no explicit type; `site` is the hostname used to build issue links.
+- Map the rover’s states to your Jira status names with `tracker.states`. Jira transitions are
+  selected by destination status, not transition name. Set `tracker.hierarchy.container_types`
+  for the issue types that hold child work items.
+- The preset uses the Atlassian MCP server and reads descriptions and comments as Markdown.
+  Descriptions containing elements such as panels or mentions can come back as HTML and may not
+  match the plan template.
+
+### GitHub Issues (`github-issues`)
+
+To use GitHub Issues and map the rover’s `ready` state to your own label, add this to your project’s
+`.dev-rover/config.jsonc`:
+
+```jsonc
+{
+  "tracker": {
+    "adapter": "github-issues",
+    "options": { "owner": "acme", "repo": "app", "state_labels": { "ready": "team:ready" } }
+  }
+}
+```
+
+- Required: `owner` and `repo`. `server` defaults to `github`. Enable the `issues` toolset and the
+  `issue_dependencies` feature on the GitHub MCP server. The adapter requires dependency reads
+  and support for issue writes and comments.
+- `state_labels` overrides individual label names. Defaults are `status:draft`, `status:ready`,
+  `status:in-progress`, `status:in-review`, and `status:blocked`; create the labels in the
+  repository. An open issue without a state label is treated as `draft`; a closed issue is `done`.
+  Transitions to `done` close the issue.
+- Use `tracker.states` with matching `state_labels` keys for custom state names; `done` must
+  remain `done`. Issues, parents, children, and dependencies must be in the configured
+  repository. Moving a child to another parent is not supported.
+
+### Jenkins (`jenkins`)
+
+To monitor a Jenkins multibranch job, add this to your project’s `.dev-rover/config.jsonc`:
+
+```jsonc
+{
+  "ci": {
+    "adapter": "jenkins",
+    "options": { "job": "Platform/App", "poll": 60 }
+  }
+}
+```
+
+- Required: `job`, the multibranch job path. In a multi-repo project, keep `ci.adapter` in the
+  project config and put each job path under `ci.options.job` in that repository’s
+  `.dev-rover/repo.jsonc`.
+- Optional: `server` defaults to `jenkins`; `poll` defaults to 60 seconds. Set
+  `policy.ci.queue_timeout` and `policy.ci.run_timeout` to control how long to wait.
+- The preset reads the `Obtained Jenkinsfile from <sha>` line in the build log to match the pushed
+  commit. A newer build for a different commit does not count.
+
+### GitHub Actions (`github-actions`)
+
+To monitor a workflow in GitHub Actions, add this to your project’s `.dev-rover/config.jsonc`:
+
+```jsonc
+{
+  "ci": {
+    "adapter": "github-actions",
+    "options": { "owner": "acme", "repo": "app", "workflow": "ci.yml" }
+  }
+}
+```
+
+- Required: `owner`, `repo`, and `workflow`. `server` defaults to `github`; `poll` defaults to 30
+  seconds. Enable the `actions` toolset on the GitHub MCP server and use `policy.ci.queue_timeout`
+  and `policy.ci.run_timeout` to adjust the wait.
+- In a multi-repo project, keep `ci.adapter` in the project config and put repository-specific
+  `ci.options` in each repository’s `.dev-rover/repo.jsonc`.
+- The preset looks for a `push` run of **one** workflow on the pushed branch for the exact commit,
+  within the latest 100 runs returned for that workflow and branch. If multiple workflows must
+  pass, monitor an aggregate workflow or write another adapter. The selected workflow must run
+  on pushes to that branch.
+
+## Writing an extension
+
+An extension connects a tool or release process that the bundled presets don’t cover. As described
+in [Adapt it to your needs](../README.md#adapt-it-to-your-needs), you can do this without changing
+dev-rover’s source or adding workflow phases. The supported adapter contracts are **issue tracker**,
+**CI**, and **release**.
+
+### Map an existing MCP tool or CLI
+
+Suppose your company runs builds on an internal CI service. After pushing a commit, you want the
+rover to wait for **that commit’s build** before closing the issue, rather than assume the latest
+green build is yours. Your team already has an `internal-ci` CLI that can look up a build by
+commit, so you only need a mapping.
+
+Save this preset in the project at `.dev-rover/adapters/internal-ci/preset.jsonc`. It tells the
+rover which command to call and how to translate the CLI’s JSON fields into the fields it expects.
+In this example, the CLI returns an array (empty if the build hasn’t appeared yet) with `state`
+values `queued`, `running`, or `completed`, and an `outcome` such as `success` or `failure`.
+
+```jsonc
+{
+  "port": "ci",
+  "extends": "command",
+  "options": {
+    "poll": 15,
+    "operations": {
+      "find": {
+        "run": "internal-ci runs --commit {sha} --json",
+        "map": { "id": "buildId", "sha": "commit", "status": "state", "result": "outcome" }
+      }
+    }
+  }
+}
+```
+
+Select it in the project’s `.dev-rover/config.jsonc`:
+
+```jsonc
+{
+  "ci": { "adapter": "internal-ci" }
+}
+```
+
+If the service has an MCP server instead of a CLI, use `"extends": "mcp"`, set `options.server`,
+and replace `run` with a `tool` and its `args`. Use `select` and `map` (JSONata expressions) to
+reshape responses, or `steps` when an operation requires more than one call. CLI operations receive
+their input as JSON on stdin by default and can return JSON on stdout.
+
+- **Tracker:** map `fetch`, `transition`, `comment`, and `comments`. Add `create`, `update`,
+  `children`, and `link` for planning and organizing work items as needed. See the
+  [tracker operation contract](../src/adapters/tracker-ops.ts).
+- **CI:** map `find` to look up the pushed commit. Return its `sha` when available so the rover can
+  verify it. Optionally map `status` to poll a specific run and `logs` to retrieve failure details.
+  See the [CI operation contract](../src/adapters/ci-ops.ts).
+- **Release:** for an MCP mapping, provide `publish` and optionally `check` and `preview`. A
+  release `command` takes `options.publish` and optional `options.check` and `options.preview` as
+  shell commands. A release `skill` takes `options.skill`, the name of an installed skill. See the
+  [release adapter contracts](../src/adapters/release.ts) for inputs, outputs, and options.
+
+### Write a script adapter
+
+Say that same project needs both a build and a test pipeline to pass, but the CI service reports
+them separately. Use a TypeScript or JavaScript adapter to wait for both results for the same
+commit and report one outcome to the rover. To use this approach instead of the CLI mapping
+above, put the following in `.dev-rover/adapters/internal-ci/preset.jsonc`:
+
+```jsonc
+{
+  "port": "ci",
+  "extends": "script",
+  "options": { "module": "./ci.ts" }
+}
+```
+
+Put `ci.ts` next to `preset.jsonc`. Export a default factory function,
+`(options, context) => ({ ... })`, that returns the methods of the corresponding
+[adapter contract](../src/engine/types.ts): `TrackerPort`, `CiPort` (`waitFor`), or `ReleasePort`
+(`publish` plus optional `check` and `preview`). In the CI example, `waitFor` receives the
+repository, branch, and commit SHA. Return success only once both pipelines pass for that SHA.
+The factory can use `context.shell` or `context.callTool(server, tool, args)` in the plugin.
+Release implementations should be idempotent for the same repository and commit.
+
+Keep a preset under `.dev-rover/adapters/<name>/preset.jsonc`, or share it via `adapters` in the
+project configuration. dev-rover searches the project’s adapters first, then the configured
+`adapters` directories or installed npm packages with a `presets/` directory, then its bundled
+presets. See the [preset schema](../schema/preset.schema.json).

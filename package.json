@@ -2,7 +2,7 @@
   "name": "dev-rover",
   "version": "0.0.0",
   "description": "OpenCode V2 harness that carries work from an idea to a green main: explore, plan, then dev, checks, independent review, rework, merge, CI.",
-  "license": "MIT",
+  "license": "MPL-2.0",
   "private": true,
   "type": "module",
   "engines": {

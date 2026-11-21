@@ -7,37 +7,54 @@ Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani�
 ## Why should we use an agentic workflow?
 **Prompting with a coding agent, you may end up in a chat that keeps you on call, forever!** Questions arrive mid-implementation, decisions get buried in the thread, and you have to keep prompting for fixes, tests, and review.
 
-**dev-rover turns that chat into a well-designed workflow where you take decisions and stay in control while the coding agent speeds up.** Agree on scope and acceptance criteria up front. Then step away while dev-rover implements, tests, and gets the change independently reviewed. By default, you approve the merge.
+**dev-rover turns that chat into a well-designed workflow where you take decisions and stay in control while the coding agent speeds up.** Agree on scope and acceptance criteria up front. Then step away while dev-rover implements, tests, and gets the change independently reviewed. By default, you approve the merge into `main`.
 
 <img src="docs/human-agent-workflow.png" width="680" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result.">
 
 
 ## Outline ##
-[Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Get started](#get-started) · [Customize](#adapt-it-to-your-team) · [Roadmap](#roadmap) · [Support](#support-the-project)
+[Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Get started](#get-started) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
 
 
 ## Workflow
 
 ```mermaid
 flowchart LR
-   spec["Spec Defining +<br/>Scope + acceptance criteria"] --> plan["Plan<br/>& track in work items"]
-   plan --> dev["Dev Phase<br/>(w/ git worktree)"]
+   explore["Explore (optional)<br/>Draft and split work items"] --> plan["Plan<br/>Write the spec in the work item"]
+   plan --> dev["Run: work on a task branch<br/>in a Git worktree"]
    dev --> qa["Test & QA<br/>(build, tests, lint)"]
    qa --> review["Adversarial review via agents"]
-   review --> ci["CI<br/>If configured"]
-   ci --> human["Human approval & merge to main branch"]
-   human --> done["Done"]
+   review --> human["Human approval<br/>Before merging into main by default"]
+   human --> push["Merge into main<br/>and push to origin/main"]
+   push --> ci["CI<br/>If configured"]
+   ci --> done["Done"]
    qa -.->|Failing checks| dev
    review -.->|Changes requested| dev
    ci -.->|Fix-forward| dev
 ```
 
-| Connect | Built in / preset | Via a custom adapter |
+| Connection | Why it matters | Built-in options |
 |---|---|---|
-| **Work items** | Markdown, Jira, GitHub Issues | Other trackers |
-| **CI** | Jenkins, GitHub Actions (one workflow) | Other CI systems |
+| **Issue tracker** | The work item carries the approved spec, progress, and run checkpoints between sessions. The rover doesn’t have to rely on the previous chat. | [Local Markdown](docs/reference.md#local-markdown-local-md), [Jira Cloud](docs/reference.md#jira-cloud-jira), [GitHub Issues](docs/reference.md#github-issues-github-issues) |
+| **CI system (optional)** | The rover monitors CI for the commit it pushed, so it can respond to a failed build before closing the work item. | [Jenkins](docs/reference.md#jenkins-jenkins), [GitHub Actions](docs/reference.md#github-actions-github-actions) (one workflow) |
 
-**`explore` → `plan` → `run`.** Shape or split an idea (optional), agree on the spec (required), then launch. Like a rover mission, you plan before launch and check progress on the status board. Use a fresh session for each phase; the work item holds the decisions and the run checkpoint.
+No external issue tracker? Use `local-md`, the built-in tracker that stores each work item as a
+Markdown file in the project’s `tasks/` directory by default. For other tools, you can
+[add an integration](docs/reference.md#writing-an-extension).
+
+Use a fresh session for each phase:
+
+- [**`explore`**](docs/reference.md#explore) (optional) turns an idea into a draft work item or
+  breaks a large item, such as an epic, into smaller ones.
+- [**`plan`**](docs/reference.md#plan) (required) defines the spec for one work item: what to build
+  and how to verify it. Once approved, the spec is saved in the work item’s description.
+- [**`run`**](docs/reference.md#run) implements, tests, and reviews the change using that spec.
+  Check progress with [`/dev-rover status`](docs/reference.md#commands).
+
+During `run`, the rover works on a dedicated task branch in a **Git worktree**: a separate checkout
+of the same repository in its own directory. You can keep working in your checkout while the rover
+edits files and runs tests in its own. When the change is ready, the rover merges it into `main`
+and pushes the result to `origin/main` (or to the configured target branch).
 
 ## What you get with dev-rover
 
@@ -46,7 +63,7 @@ flowchart LR
 - **You work with sound engineering practices.** Define what success looks like before coding, write tests first, and implement in small, verifiable increments.
 - **You get a more thoroughly reviewed change.** Independent, adversarial review challenges the implementation on five axes: correctness, readability, architecture, security, and performance.
 - **You get results sooner when work can run in parallel.** Reviewers run concurrently, and independent work items and multi-repo stages can do the same.
-- **You make the workflow fit your team.** [Adapt templates, checks, policies, and integrations](#adapt-it-to-your-team) without rebuilding the workflow.
+- **You make the workflow fit your project.** [Adapt checks and policies, or add an integration](#adapt-it-to-your-needs) without changing the workflow itself.
 
 ## Get started
 
@@ -82,9 +99,12 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    /dev-rover doctor
    ```
 
-   `init` sets up Markdown work items and detects checks. Review the target branch and check commands before running.
+    [`init`](docs/reference.md#init) sets up Markdown work items and detects checks.
+    [`doctor`](docs/reference.md#doctor) verifies the setup. Review the target branch and check
+    commands before running.
 
-3. **Try a small change.** Start a **new session for each command** and pass the ID from `explore` to `plan` and `run`:
+3. **Try a small change.** Start a **new session for each command** and pass the
+   [work item ID](docs/reference.md#work-item-ids) from `explore` to `plan` and `run`:
 
    ```text
    /dev-rover explore new Add one usage example to the README
@@ -92,35 +112,81 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    /dev-rover run <ID>
    ```
 
-   Approve the draft and spec, then confirm the run. To preview the result without pushing, decline the merge.
+   Approve the draft and spec, then confirm the run. To preview the result without pushing to
+   `origin/main`, decline approval to merge into `main`.
 
 See the [setup guide](docs/getting-started.md) for troubleshooting and integration examples.
 
-## Adapt it to your team
+## Adapt it to your needs
 
-Start with the defaults. Swap the parts you need without rebuilding the workflow.
+Already use an in-house issue tracker (for example, an internal ticket portal with its own API)?
+You can [connect it](docs/reference.md#writing-an-extension) without changing the workflow.
 
-| Customize | What you can change |
-|---|---|
-| **Specs and task flow** | Explore templates for initiatives and drafts, plan templates by work item type, tracker states, acceptance criteria requirements, and which types group multiple work items. |
-| **Models and effort** | Map models and reasoning effort to `eco`, `cruise`, and `expedition`; set the router model and escalation rules, or use `manual`. |
-| **Checks and approval** | Set check commands and when they run, choose reviewers and which findings block progress, cap rework, and decide where human approval is required, including whether to pause at every stage of multi-repo work. |
-| **Git and CI** | Set the target branch, branch and commit naming, worktree location, merge strategy, cleanup, and what to do when CI fails. |
-| **Trackers, CI, and releases** | Keep Markdown or use presets such as Jira and Jenkins. Add integrations through MCP tools, CLI commands, or script adapters. Use your own release command or skill. |
-| **Multi-repo work and parallelism** | Define a repository catalog and an ordered route, release a dependency before its consumers, and set concurrency for work items, independent stages, or repositories in a stage. |
+Want the final say on a change? Choose when the rover asks for
+[human approval](docs/reference.md#run): before merging into `main`, after the local merge but
+before pushing to `origin/main`, or not at all if your team allows it.
 
-Set defaults per user, project, or repo; override them locally or per run within team limits. `/dev-rover config <key>` shows where a value came from.
+- **Command parameters.** Change a single run without editing a file: choose a drive mode, work on
+  several independent issues at once, or change when the rover pauses for your approval.
+- **Workflow configuration.** Choose which build, test, and lint commands run and which failures
+  block a merge. Give bugs and features different spec templates. Run independent stages in parallel
+  while keeping dependent stages in order, so a library can be published before its consumers are
+  updated.
+- **Interoperability.** Connect an issue tracker such as Jira or GitHub Issues and a CI system such
+  as Jenkins or GitHub Actions. With the [included presets](docs/reference.md#integration-presets),
+  you can map states to your Jira workflow or GitHub labels, and choose the Jenkins job or GitHub
+  Actions workflow to monitor. You can also keep work items in local Markdown and run without CI.
+- **Extensibility.** Connect an unsupported issue tracker or CI system by mapping the rover’s
+  operations to MCP tools or CLI commands. When a mapping isn’t enough, write a TypeScript or
+  JavaScript adapter for the issue tracker, CI, or release. You can also plug in your team’s release
+  command or skill. See [Writing an extension](docs/reference.md#writing-an-extension).
 
-[Customization examples](docs/getting-started.md#personalizzare-opzionale) · [Config schema](schema/config.schema.json) · [Adapter presets](presets/README.md) · [Design and architecture](docs/design.md)
+### Where do I make changes?
+
+- **One run:** `/dev-rover run EPIC-7 --parallel-work-items=3` lets up to three eligible work items
+  run at once. See the [command flag reference](docs/reference.md#command-flags).
+- **Shared project settings:** [`/dev-rover init`](docs/reference.md#init) generates
+  `.dev-rover/config.jsonc`. Commit it to share the settings that apply across the whole project:
+  its issue tracker, templates, approval policy, and limits.
+- **Repository settings:** `<repo>/.dev-rover/repo.jsonc` holds settings that vary by repository.
+  For example, a backend and a frontend can share one issue tracker and approval policy, but use
+  different test commands, target branches, and CI jobs. If the project is a single repository,
+  `.dev-rover/config.jsonc` is usually enough.
+- **Your preferences:** use `~/.config/dev-rover/config.jsonc` for defaults across projects, such as
+  your model choices, and `.dev-rover/config.local.jsonc` as your personal local project config.
+
+### How do team settings and personal settings interact?
+
+Suppose the team defaults to approval before merging into `main`. If it also allows approval
+before pushing to `origin/main`, you can choose that in your personal local project config or use
+`--human-review-point=before-push` for one run. If the team requires approval, neither a file nor
+a flag can skip it.
+
+When the same setting appears in more than one place, a later layer takes precedence:
+
+1. Built-in defaults
+2. Your user config (across projects)
+3. The team’s shared project config
+4. Your personal local project config (one project)
+5. Repository config (only for repository-specific settings, such as test commands)
+6. [Run flags](docs/reference.md#run) (one run)
+
+Team limits apply to the final value. Use [`/dev-rover config <key>`](docs/reference.md#commands) to
+see that value and where it came from, or [`/dev-rover doctor`](docs/reference.md#doctor) to check
+your setup. See the [configuration schema](schema/config.schema.json) for all project settings.
 
 ## Roadmap
 
 - **npm registry release** so you can install without a local checkout.
+- **Support for more skill collections**, including Superpowers and Matt Pocock’s skills.
+- **Support for more coding agents**, including Claude Code, Pi, and Codex.
+- **More integrations:** Linear for issue tracking and CircleCI for CI.
 
-## Support the project
+<a name="support-the-project"></a>
 
-If dev-rover is useful to you, a [star on GitHub](https://github.com/fabioformosa/dev-rover) is a small way to support its continued development. ⭐
+## Support the project ❤️
 
-If you try it, [tell us what worked or where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
-
-[How to contribute](CONTRIBUTING.md)
+- If dev-rover is useful to you, [star it on GitHub](https://github.com/fabioformosa/dev-rover). ⭐
+- If you try it,
+  [tell us what worked or where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
+- Want to help build it? See [how to contribute](CONTRIBUTING.md).
