@@ -94,16 +94,25 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    npx skills add addyosmani/agent-skills
    ```
 
-2. **Generate and verify the config** in OpenCode:
+2. **Configure the project** in OpenCode:
 
    ```text
-   /dev-rover init
-   /dev-rover doctor
+   /dev-rover setup
    ```
 
-    [`init`](docs/reference.md#init) sets up Markdown work items and detects checks.
-    [`doctor`](docs/reference.md#doctor) verifies the setup. Review the target branch and check
-    commands before running.
+   Look for **dev-rover setup started** in the chat, then answer the form in the same session.
+   Choose the first option, **Full setup: all options (Recommended)**, to go through every
+   section. To skip the questions and accept the detected defaults, choose **Review and save**,
+   then **Save and run doctor**.
+   [`setup`](docs/reference.md#setup) proposes local checks from the build files—for example,
+   `./gradlew check` (`gradlew.bat check` on Windows). You only need to enter a command if
+   none is detected or your team uses something different. After you confirm, the
+   [`doctor`](docs/reference.md#doctor) report ends with what to fix and how. Run setup again
+   to change one section or work through warnings.
+
+   **No form in Desktop?** Run `/dev-rover setup chat` in the same session and follow the
+   numbered prompts. To skip the wizard entirely, run `/dev-rover init` and then
+   `/dev-rover doctor`.
 
 3. **Try a small change.** Start a **new session for each command** and pass the
    [work item ID](docs/reference.md#work-item-ids) from `explore` to `plan` and `run`:
@@ -151,7 +160,7 @@ Here, a **project** is a grouping of one or more repositories that share setting
 
 - **One run:** `/dev-rover run EPIC-7 --parallel-work-items=3` lets up to three eligible work items
   run at once. See the [command flag reference](docs/reference.md#command-flags).
-- **Shared project settings:** [`/dev-rover init`](docs/reference.md#init) generates
+- **Shared project settings:** [`/dev-rover setup`](docs/reference.md#setup) creates or updates
   `.dev-rover/config.jsonc`. Commit it to share the settings that apply across the whole project:
   its issue tracker, work item templates, approval policy, and limits.
 - **Repository settings:** `<repo>/.dev-rover/repo.jsonc` holds settings that vary by repository.

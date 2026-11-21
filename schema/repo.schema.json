@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://dev-rover.dev/repo.schema.json",
+  "$id": "https://dev-rover.ai/repo.schema.json",
   "title": "dev-rover repository configuration",
   "description": "<repo>/.dev-rover/repo.jsonc, owned by the repository. It may only set repository facts and tighten merge rules.",
   "type": "object",

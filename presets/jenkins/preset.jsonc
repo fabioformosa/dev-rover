@@ -6,7 +6,7 @@
 // dev-rover waits for the build of exactly the pushed commit; a newer build of another commit
 // does not count.
 {
-  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "$schema": "https://dev-rover.ai/preset.schema.json",
   "port": "ci",
   "extends": "mcp",
   "description": "Jenkins multibranch pipelines via the Jenkins MCP server",

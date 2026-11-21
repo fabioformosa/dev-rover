@@ -10,16 +10,8 @@ dev-rover porta il lavoro da un'idea fino al merge su main, in tre fasi separate
 
 Gira come plugin di **OpenCode V2**.
 
-Non scrivi config a mano: la genera `/dev-rover init`, la verifica `/dev-rover doctor` e la mette
-alla prova un task vero, prima ancora del primo run.
-
-> Documento di design: [design.md](design.md). Questa guida descrive il comportamento previsto
-> della v1.
->
-> **Cosa c'è già.** Il plugin funziona con i work item come file markdown (`local-md`), git vero,
-> check da shell, CI `none` e rilascio con comandi shell. Jira, GitHub, Jenkins e gli altri
-> sistemi (passi 2 e "Il tuo tracker non è tra quelli pronti?") e il wizard interattivo di `init`
-> sono ancora da fare: oggi `init` scrive una configurazione di partenza da completare a mano.
+`/dev-rover setup` crea o aggiorna la configurazione, ti fa provare la lettura di un task vero
+e lancia `doctor`, prima ancora del primo run. Vedi anche il [documento di design](design.md).
 
 ---
 
@@ -66,7 +58,7 @@ Le credenziali restano nel posto in cui OpenCode e le CLI le tengono già. Alcun
 | Sistema | Come collegarlo |
 |---|---|
 | Jira Cloud | `opencode mcp add atlassian --global --url <url MCP Atlassian>`, poi `/mcps` → login |
-| GitHub Issues / Actions | `gh auth login` |
+| GitHub Issues / Actions | Server MCP GitHub: abilita i toolset `issues` o `actions` e, per Issues, la feature `issue_dependencies` |
 | GitLab | `glab auth login` |
 | Jenkins | server MCP Jenkins, oppure token in una variabile d'ambiente |
 | Nessun tracker | niente: usa i task in markdown locale (`local-md`) |
@@ -92,105 +84,54 @@ dire a dev-rover sito, progetto, stati e job.
 Apri OpenCode nella root del progetto e scrivi:
 
 ```
-/dev-rover init
+/dev-rover setup
 ```
 
-La procedura guarda cosa hai già (server MCP, CLI installate, remote git, file della CI) e propone
-una configurazione. Tu confermi o correggi. Un esempio con Jira e GitHub Actions:
+Non serve eseguire `init` prima. Se manca `.dev-rover/config.jsonc`, il wizard parte da work item
+Markdown in `tasks/`, CI disattivata, branch di destinazione e check rilevati nel repo.
+In chat compare **dev-rover setup started**, poi il modulo nella stessa sessione. Se Desktop non
+mostra il modulo, usa `/dev-rover setup chat` e rispondi con `/dev-rover setup answer #1` (o con
+il numero o il valore richiesto). Per annullare usa `/dev-rover setup cancel`.
+La prima opzione, **Full setup: all options (Recommended)** (`#1` in chat), ti guida attraverso
+tutte le sezioni. Puoi anche sceglierne una sola o passare direttamente al riepilogo.
+In **Repository → Task branch name** puoi cambiare il formato del branch di sviluppo
+(`dev-rover/{id}-{slug}` di default), senza cambiare il branch su cui viene fatto il merge.
 
-```
-dev-rover  Ho trovato: MCP "atlassian" (autenticato), CLI gh, remote github.com/acme/billing,
-           .github/workflows/ci.yml.
+Le domande dipendono dalle risposte: se scegli `local-md`, ti chiede la directory dei Markdown e il
+prefisso degli ID; se scegli Jira, ti chiede sito, progetto e mappatura degli stati. **Keep current**
+mostra il valore che stai mantenendo; quando devi scrivere un valore, trovi un esempio.
+Puoi inserire l'ID di un **task di prova** per vedere stato e numero di criteri di accettazione
+letti, senza modificare il task.
 
-           Tracker      jira  (via MCP "atlassian")          [ok / cambia]
-           Progetto     ABC — Billing                        [scegli tra 4 progetti]
-           Forge        github                               [ok / cambia]
-           CI           github-actions, workflow ci.yml      [ok / cambia]
+Per i check locali non devi inventarti il comando: dev-rover propone quelli riconoscibili dai file
+di build, per esempio `./gradlew check` (`gradlew.bat check` su Windows). Inserisci un comando
+solo se non ne viene rilevato uno o se il team usa task, moduli o flag diversi.
 
-dev-rover  Ho letto il workflow del progetto ABC. Propongo:
-             ready        ← "Ready for Development"
-             in_progress  ← "In Progress"
-             in_review    ← "Code Review"
-             done         ← "Done"
-             blocked      ← (nessuna transizione, solo commento)
-           Va bene?
-
-tu         in_review è "Peer Review"
-
-dev-rover  Dammi l'ID di un task reale per provare l'integrazione.
-
-tu         ABC-118
-
-dev-rover  ABC-118 · "Export fatture in CSV" · Story · Ready for Development
-           Acceptance criteria: non trovati nella descrizione.
-           Dove li scrivete?  [sezione della descrizione / campo custom / checklist]
-
-tu         sezione "Criteri di accettazione"
-
-dev-rover  Trovati 4 acceptance criteria. ✓
-
-           Check del repo (letti da ci.yml):
-             build   npm run build
-             test    npm test
-             lint    npm run lint
-           Va bene?
-
-           Policy (default):
-             human-review-point  before-merge
-             review-gate         must-fix
-             max-dev-turns       3
-             drive mode          eco di default, si sceglie a ogni run con --drive-mode
-
-           Modelli dei drive mode (da ~/.config/dev-rover/config.jsonc, li propongo
-           dai modelli di OpenCode):
-             eco          github-copilot/claude-haiku-5.5#low
-             cruise       github-copilot/gpt-6.1-sol#medium
-             expedition   github-copilot/claude-opus-5.5#high
-           Va bene?
-
-           I worktree dei task li creo in ../worktrees: aggiungo
-           "worktree": { "directory": "../worktrees" } al tuo opencode.jsonc?   [sì / altra cartella]
-
-tu         sì
-
-dev-rover  Scrivo .dev-rover/config.jsonc ed eseguo doctor.
-```
-
-Il passo del **task di prova** è quello che conta: vedi subito, su un dato vero, se dev-rover legge
-il task come ti aspetti.
-
-> **Oggi** `init` non fa ancora questa intervista: scrive `.dev-rover/config.jsonc` con tracker
-> `local-md` (i work item in `tasks/`), CI `none`, il main branch del remote e i check trovati nei
-> file di build (`package.json`, Gradle, Maven, Makefile), e aggiunge `config.local.jsonc` al
-> `.gitignore`. Propone i modelli dei drive mode dall'elenco di OpenCode e li scrive in
-> `~/.config/dev-rover/config.jsonc` se il file non c'è ancora; altrimenti te li mostra da
-> aggiungere. Non sovrascrive mai un file che esiste. Il resto lo completi a mano.
-
-Il plugin scrive i file, poi il modello della sessione spiega l'esito con una normale risposta in
-chat. Il modello riceve il resoconto, senza strumenti: non modifica la configurazione e non
-esegue i check rilevati.
+Il wizard mostra cosa cambierà e scrive i file solo dopo **Save and run doctor**. Rilancia
+`setup` quando vuoi per rivedere tutto, cambiare una sola sezione o partire dai warning di `doctor`.
+Gli override locali e per repository restano intatti. Per uno scheletro senza domande, usa
+`/dev-rover init`.
 
 ### 4. Verifica
 
-Dopo `init`, esegui `doctor` per verificare il setup:
+`setup` lancia `doctor` automaticamente. Per ripetere la verifica senza cambiare nulla:
 
 ```
 /dev-rover doctor
 ```
 
 ```
-✓ config        .dev-rover/config.jsonc valido
-✓ tracker       jira via MCP "atlassian" · fetch ABC-118 ok · 5 stati mappati
-✓ forge         github · push consentito su master
-✓ ci            github-actions · ultima run su master trovata
-✓ checks        build, test, lint eseguibili
-✓ skills        idea-refine, interview-me, spec-driven-development, test-driven-development, …
-✓ models        default drive mode "eco": at most eco github-copilot/claude-haiku-5.5#low
-✓ router        not needed: drive mode "eco" allows one model
+✓ config        /project/.dev-rover/config.jsonc
+✓ tracker       local-md in tasks
+✓ repository    /project · main main · checks: build, lint, test
+✓ ci            none
+✓ models        default drive mode "manual": every role uses the model of the session
+✓ router        off: drive mode "manual" gives every role the model of the session
 ```
 
-Se manca qualcosa, `doctor` dice cosa fare (es. *"MCP `atlassian` non autenticato: apri `/mcps` e
-fai login"*). Elenca le skill di Addy Osmani che le fasi e i ruoli del run useranno e, se ne manca
+Se manca qualcosa, sotto al report `doctor` mostra **What to fix**: una lista breve dei problemi
+prioritari e di come risolverli (es. *"MCP `atlassian` non disponibile: apri `/mcps` e fai login"*).
+Elenca le skill di Addy Osmani che le fasi e i ruoli del run useranno e, se ne manca
 qualcuna, il comando per installarle (`npx skills add addyosmani/agent-skills`). Gli agent di Osmani
 (`code-reviewer`, …) non servono: dev-rover dà ai reviewer le stesse skill.
 
@@ -476,7 +417,7 @@ leggendo i tool del server MCP.)*
 | Il run si ferma con "blocked by work not done yet" | un work item che lo blocca non è chiuso | sviluppa prima quello |
 | Il run rifiuta di partire: "the tracker shows an active run" | un run è aperto, forse su un'altra macchina | se è caduto, `/dev-rover resume <ID>` |
 | Il plan viene rifiutato con un elenco di problemi | il testo non rispetta il template | il planner lo corregge da solo; se serve una decisione te la chiede |
-| Il task viene letto ma senza acceptance criteria | dev-rover non sa dove stanno | `/dev-rover init` → passo del task di prova |
+| Il task viene letto ma senza acceptance criteria | La descrizione non corrisponde al template | `/dev-rover setup` → Tracker per la prova, Templates per configurare il template |
 | Il run si ferma all'avvio con "stato non ammesso" | il task non è in uno degli `entry_states` | sposta il task, o rivedi `tracker.entry_states` |
 | I check falliscono subito anche senza modifiche | comando sbagliato o main già rosso | `/dev-rover init --repo <path>`, oppure sistema main |
 | Il push su main viene rifiutato | branch protection | `vcs.merge.mode: "pull-request"` in `repo.jsonc` |

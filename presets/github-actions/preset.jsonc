@@ -1,7 +1,7 @@
 // Monitor one explicitly selected workflow through the official GitHub MCP server.
 // Enable its actions toolset. This does not monitor other workflows in the repository.
 {
-  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "$schema": "https://dev-rover.ai/preset.schema.json",
   "port": "ci",
   "extends": "mcp",
   "description": "One GitHub Actions workflow via the official GitHub MCP server",

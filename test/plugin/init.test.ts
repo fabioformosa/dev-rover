@@ -4,9 +4,34 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { loadConfig } from "../../src/config/index.ts"
-import { initDriveModes, proposeDriveModes, type OfferedModel } from "../../src/plugin/init.ts"
+import { detectChecks, initDriveModes, initRepo, proposeDriveModes, type OfferedModel } from "../../src/plugin/init.ts"
 
 const efforts = ["low", "medium", "high", "xhigh"]
+
+describe("init: check detection", () => {
+  it("suggests Gradle's conventional verification task without assuming Java compilation tasks", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-gradle-"))
+    writeFileSync(path.join(dir, "build.gradle.kts"), "")
+    assert.deepEqual(detectChecks(dir), [{ id: "gradle-check", run: "gradle check" }])
+
+    const wrapper = process.platform === "win32" ? "gradlew.bat" : "./gradlew"
+    writeFileSync(path.join(dir, wrapper), "")
+    writeFileSync(path.join(dir, "package.json"), '{"scripts":{"test":"my-custom-test"}}')
+    assert.deepEqual(detectChecks(dir), [{ id: "test", run: "npm test" }, { id: "gradle-check", run: `${wrapper} check` }])
+
+    await initRepo(dir)
+    assert.match(readFileSync(path.join(dir, ".dev-rover", "repo.jsonc"), "utf8"), /https:\/\/dev-rover\.ai\/repo\.schema\.json/)
+  })
+
+  it("does not propose make test for a Makefile without a test target", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-make-"))
+    const file = path.join(dir, "Makefile")
+    writeFileSync(file, "test := value\nbuild:\n\t@echo building")
+    assert.deepEqual(detectChecks(dir), [])
+    writeFileSync(file, "test: build\n\t@echo testing")
+    assert.deepEqual(detectChecks(dir), [{ id: "test", run: "make test" }])
+  })
+})
 
 describe("init: drive modes", () => {
   it("proposes, by price, the cheapest model of the session's provider for eco and the dearest for expedition", () => {

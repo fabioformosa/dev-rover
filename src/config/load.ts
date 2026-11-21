@@ -19,6 +19,8 @@ export interface LoadOptions {
   env?: Record<string, string | undefined>
   /** Lets a caller redact resolved environment and file values from model-facing reports. */
   onSubstitution?: (value: string) => void
+  /** Unsaved JSONC by absolute file path, for validation before an interactive save. */
+  fileContents?: ReadonlyMap<string, string>
 }
 
 export interface ResolvedConfig {
@@ -35,16 +37,16 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
   const userPath = options.userConfigPath ?? defaultUserConfigPath(env)
   const projectFile = path.join(options.projectDir, ".dev-rover", "config.jsonc")
   const localFile = path.join(options.projectDir, ".dev-rover", "config.local.jsonc")
-  const label = (file: string) => labelFor(file, options.projectDir)
+  const label = (file: string) => configSourceLabel(file, options.projectDir)
 
-  const user = readValidated(userPath, label(userPath), "config", context)
-  const project = readValidated(projectFile, label(projectFile), "config", context)
+  const user = readValidated(userPath, label(userPath), "config", context, options.fileContents?.get(userPath))
+  const project = readValidated(projectFile, label(projectFile), "config", context, options.fileContents?.get(projectFile))
   const local = readValidated(localFile, label(localFile), "config", context)
   const repoFile = options.repoDir ? path.join(options.repoDir, ".dev-rover", "repo.jsonc") : undefined
   const repo = repoFile ? readValidated(repoFile, label(repoFile), "repo", context) : undefined
 
   if (!project && !context.issues.some((issue) => issue.source === label(projectFile))) {
-    context.issues.push({ source: label(projectFile), message: "dev-rover is not configured for this project: run /dev-rover init" })
+    context.issues.push({ source: label(projectFile), message: "dev-rover is not configured for this project: run /dev-rover setup" })
   }
   for (const [layer, file] of [[user, userPath], [local, localFile]] as const) {
     if (layer?.limits !== undefined) {
@@ -76,8 +78,8 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
   return { config: merged as unknown as DevRoverConfig, sources, warnings: context.warnings }
 }
 
-function readValidated(file: string, source: string, kind: "config" | "repo", context: ReadContext) {
-  const layer = readLayer(file, source, context)
+function readValidated(file: string, source: string, kind: "config" | "repo", context: ReadContext, contents?: string) {
+  const layer = readLayer(file, source, context, contents)
   if (!layer) return undefined
   const issues = validateLayer(kind, layer, source)
   context.issues.push(...issues)
@@ -110,7 +112,7 @@ function normalize(merged: Record<string, unknown>) {
 function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: string): ConfigIssue[] {
   const issues: ConfigIssue[] = []
   if (!config.tracker?.adapter) {
-    issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover init" })
+    issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover setup" })
   }
   const target = config.plan.target_state
   if (!config.tracker.entry_states.includes(target)) {
@@ -180,7 +182,7 @@ export function defaultUserConfigPath(env: Record<string, string | undefined> = 
 }
 
 /** Project files are shown relative to the project; everything else as an absolute path. */
-function labelFor(file: string, projectDir: string): string {
+export function configSourceLabel(file: string, projectDir: string): string {
   const relative = path.relative(projectDir, file)
   if (!relative.startsWith("..") && !path.isAbsolute(relative)) return relative.split(path.sep).join("/")
   return file

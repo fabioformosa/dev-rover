@@ -1,5 +1,7 @@
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
+import { resolveAdapter } from "../adapters/registry.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type ModelRef } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
@@ -8,15 +10,18 @@ import { resumeRun, startRun, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { checkSession } from "../engine/sessions.ts"
-import type { RunEvent, RunState } from "../engine/types.ts"
+import { DEFAULT_REPO, type RunEvent, type RunState } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
-import { doctor } from "./doctor.ts"
+import { doctor, doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { Notifier } from "./notify.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { phaseContext } from "./prompts.ts"
+import { SetupChat } from "./setup-chat.ts"
+import { setupQuestions } from "./setup-questions.ts"
+import { FULL_SETUP_OPTION, setup } from "./setup.ts"
 import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { PluginStore } from "./store.ts"
 import { OpenCodeTools } from "./tools.ts"
@@ -28,6 +33,11 @@ export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" 
 /** What a phase hands back to the human when it cannot go on: a message, never a crash. */
 class Refusal extends Error {}
 
+interface ActiveSetup {
+  controller: AbortController
+  chat?: SetupChat
+}
+
 /**
  * The plugin's runtime: one per OpenCode location. It turns `/dev-rover` commands and the delivery
  * tools of explore and plan into engine calls, and keeps the runs started here so that
@@ -36,6 +46,7 @@ class Refusal extends Error {}
 export class DevRover {
   private ctx: Context
   private active = new Map<string, AbortController>()
+  private setups = new Map<string, ActiveSetup>()
   /** Settled when a detached run ends: tests wait on it, the plugin cleanup aborts what is left. */
   readonly running = new Set<Promise<void>>()
 
@@ -45,14 +56,16 @@ export class DevRover {
 
   async command(sessionID: string, text: string, delivery?: "steer" | "queue"): Promise<void> {
     const notifier = new Notifier(this.ctx, sessionID)
-    const invocation = ["/dev-rover", text.trim()].filter(Boolean).join(" ")
+    const invocation = /^\s*setup\s+answer(?:\s|$)/.test(text) ? "/dev-rover setup answer" : ["/dev-rover", text.trim()].filter(Boolean).join(" ")
     let kind: Command["kind"] | undefined
     const substitutions = new Set<string>()
     const trackSubstitution = (value: string) => { if (value) substitutions.add(value) }
-    const reply = (report: string, failed = false) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
+    const reply = (report: string, failed = false, signal?: AbortSignal) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: `dev-rover${kind ? ` ${kind}` : ""}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`,
       summarize: kind === "init",
+      ensureVisible: kind === "setup" || kind === "setup-answer" || kind === "init",
       ...(delivery ? { delivery } : {}),
+      ...(signal ? { signal } : {}),
     })
     try {
       const command = parseCommand(text)
@@ -66,9 +79,10 @@ export class DevRover {
   /** Stops every run of this location when the plugin unloads; they resume from the tracker. */
   dispose() {
     for (const controller of this.active.values()) controller.abort()
+    for (const { controller } of this.setups.values()) controller.abort()
   }
 
-  private async dispatch(sessionID: string, command: Command, notifier: Notifier, reply: (report: string) => Promise<void>, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+  private async dispatch(sessionID: string, command: Command, notifier: Notifier, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
     switch (command.kind) {
       case "help":
         return reply(`\`\`\`text\n${USAGE}\n\`\`\``)
@@ -79,15 +93,27 @@ export class DevRover {
           : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
         return reply(initReport(notes))
       }
+      case "setup":
+        return this.launchSetup(sessionID, command.mode, notifier, reply, trackSubstitution, delivery)
+      case "setup-answer": {
+        const chat = this.setups.get(sessionID)?.chat
+        if (!chat) return reply("No chat wizard is waiting for an answer. Open one with `/dev-rover setup chat`.")
+        if (!chat.answer(command.answer)) return reply("That answer did not match an open question. Use a listed number (such as `#1`), or repeat the question with `/dev-rover setup chat`.")
+        return
+      }
       case "config":
         return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, true, redactCredentialFields))
       case "doctor": {
-        const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-        const location = { directory: project.dir }
-        const models = (await this.ctx.model.list({ location })).data.map((m) => `${m.providerID}/${m.id}`)
-        const skills = (await this.ctx.skill.list({ location })).data.map((s) => String(s.id))
-        const tools = new OpenCodeTools(this.ctx, sessionID)
-        return reply(`**dev-rover doctor**\n\n\`\`\`text\n${(await doctor({ project, models, skills, tools: (server) => tools.tools(server) })).join("\n")}\n\`\`\``)
+        let report: DoctorReport
+        try {
+          report = await this.diagnose(await this.project(sessionID, { onSubstitution: trackSubstitution }), sessionID)
+        } catch (error) {
+          const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
+            ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
+            : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
+          report = doctorFailure(describeError(error), action)
+        }
+        return reply(`**dev-rover doctor**\n\n${renderDoctorReport(report)}`)
       }
       case "status":
         return reply(await this.status(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.task))
@@ -115,6 +141,104 @@ export class DevRover {
         }, overrides)
       }
     }
+  }
+
+  private async launchSetup(
+    sessionID: string, mode: "chat" | "cancel" | undefined, notifier: Notifier, reply: CommandReply,
+    trackSubstitution: (value: string) => void, delivery?: "steer" | "queue",
+  ) {
+    const current = this.setups.get(sessionID)
+    if (mode === "cancel") {
+      if (!current) return reply("No setup is open in this session.")
+      current.controller.abort()
+      this.setups.delete(sessionID)
+      return reply("**dev-rover setup cancelled.** Unsaved changes were discarded.")
+    }
+    if (current) {
+      if (mode !== "chat") return reply("Setup is already open. Answer the current question, use `/dev-rover setup chat` if no form is visible, or `/dev-rover setup cancel` to exit.")
+      if (current.chat) {
+        if (!await current.chat.repeat()) await reply("Setup is preparing the next question. Wait for it to appear in chat.")
+        return
+      }
+      // The pending form may be invisible. Stop it and start again in chat from the saved config.
+      current.controller.abort()
+    }
+    const controller = new AbortController()
+    const values = new Set<string>()
+    const post = (label: string, report: string) => notifier.reply(label, redactSubstitutions(report, values), {
+      title: "dev-rover setup", summarize: false, ensureVisible: true, signal: controller.signal, ...(delivery ? { delivery } : {}),
+    })
+    let firstQuestion = true
+    const chat = mode === "chat" ? new SetupChat((report) => {
+      const label = firstQuestion ? "/dev-rover setup chat" : "/dev-rover setup answer"
+      firstQuestion = false
+      return post(label, report)
+    }, controller.signal) : undefined
+    const active: ActiveSetup = { controller, ...(chat ? { chat } : {}) }
+    this.setups.set(sessionID, active)
+    const run = (async () => {
+      try {
+        if (!chat) {
+          // The form alone may not appear in a new Desktop session. Make it visible in chat first.
+          await reply(`**dev-rover setup started.** Choose **${FULL_SETUP_OPTION}** (the first option) to walk through every section. If the form doesn't appear, run \`/dev-rover setup chat\` in this session, then \`/dev-rover setup answer #1\` for the full setup. To exit, use \`/dev-rover setup cancel\`.`, false, controller.signal)
+          controller.signal.throwIfAborted()
+        }
+        const main = await this.ctx.session.get({ sessionID })
+        const dir = path.resolve(findProjectDir(main.location?.directory ?? this.ctx.location.directory, this.ctx.location.project.directory))
+        const models = await this.offeredModels(dir)
+        const userFile = defaultUserConfigPath()
+        const tools = new OpenCodeTools(this.ctx, sessionID)
+        const options = { userConfigPath: userFile, onSubstitution: trackSubstitution, tools, signal: controller.signal }
+        const session = main.model ? { providerID: String(main.model.providerID), id: String(main.model.id) } : undefined
+        const onSubstitution = (value: string) => {
+          trackSubstitution(value)
+          if (value) values.add(value)
+        }
+        const report = await setup({
+          dir, userFile, models, proposal: proposeDriveModes(models, session) ?? {}, onSubstitution,
+          signal: controller.signal,
+          ask: chat ? (questions) => chat.ask(questions) : setupQuestions(this.ctx, sessionID, main.agent ?? "build", controller.signal),
+          render: redactCredentialFields,
+          redact: (text) => redactSubstitutions(text, values),
+          validate: (draft) => {
+            const project = openProject(dir, { ...options, ...draft.options })
+            const repos = Object.keys(project.config.repos?.catalog ?? {})
+            for (const repo of repos.length > 0 ? repos : [DEFAULT_REPO]) {
+              const config = project.repoConfig(repo)
+              for (const port of ["ci", "release"] as const) resolveAdapter(port, config[port], { projectDir: dir, packages: project.config.adapters })
+            }
+          },
+          diagnose: (draft) => this.diagnose(openProject(dir, { ...options, ...draft?.options }), sessionID),
+          testTracker: async (draft, id) => {
+            const project = openProject(dir, { ...options, ...draft.options })
+            const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: dir, packages: project.config.adapters })
+            if (resolved.base !== "local-md") {
+              const bundled = fileURLToPath(new URL(`../../presets/${resolved.name}/preset.jsonc`, import.meta.url))
+              if (resolved.source !== bundled || project.config.tracker.options.module !== undefined || project.config.tracker.options.operations !== undefined) {
+                throw new Error("The guided test does not run custom tracker implementations.")
+              }
+            }
+            const task = await project.tracker.fetch(id)
+            return `Read ${task.id} · ${task.title}\nStatus: ${task.status}\nAcceptance criteria found: ${task.acceptanceCriteria.length}. No work item was changed.`
+          },
+        })
+        if (!controller.signal.aborted) await post("dev-rover setup · result", report)
+      } catch (error) {
+        if (!controller.signal.aborted) await post("dev-rover setup · result", `**dev-rover setup could not complete**\n\n${describeError(error)}`)
+      } finally {
+        if (this.setups.get(sessionID) === active) this.setups.delete(sessionID)
+      }
+    })()
+    this.running.add(run)
+    void run.finally(() => this.running.delete(run))
+  }
+
+  private async diagnose(project: Project, sessionID: string): Promise<DoctorReport> {
+    const location = { directory: project.dir }
+    const models = (await this.ctx.model.list({ location })).data.map((m) => `${m.providerID}/${m.id}`)
+    const skills = (await this.ctx.skill.list({ location })).data.map((s) => String(s.id))
+    const tools = new OpenCodeTools(this.ctx, sessionID)
+    return doctor({ project, models, skills, tools: (server) => tools.tools(server) })
   }
 
   // ── explore and plan: the main session's model interviews the human ─────
@@ -393,7 +517,14 @@ export class DevRover {
 
   /** The models of the drive modes, proposed from what OpenCode offers, starting from the session's provider. */
   private async initDriveModes(sessionID: string, directory: string): Promise<string[]> {
-    const offered = (await this.ctx.model.list({ location: { directory } })).data.map((m) => {
+    const offered = await this.offeredModels(directory)
+    const main = await this.ctx.session.get({ sessionID })
+    const session = main.model ? { providerID: String(main.model.providerID), id: String(main.model.id) } : undefined
+    return initDriveModes(defaultUserConfigPath(), proposeDriveModes(offered, session))
+  }
+
+  private async offeredModels(directory: string) {
+    return (await this.ctx.model.list({ location: { directory } })).data.map((m) => {
       const cost = m.cost?.[0]
       return {
         providerID: String(m.providerID), id: String(m.id),
@@ -401,9 +532,6 @@ export class DevRover {
         ...(cost ? { cost: Number(cost.input) + Number(cost.output) } : {}),
       }
     })
-    const main = await this.ctx.session.get({ sessionID })
-    const session = main.model ? { providerID: String(main.model.providerID), id: String(main.model.id) } : undefined
-    return initDriveModes(defaultUserConfigPath(), proposeDriveModes(offered, session))
   }
 
   /** The launch confirmation: the work item as read, the route, the effective policy and its sources. */
@@ -456,6 +584,8 @@ export class DevRover {
     return new PluginStore(this.ctx.storage as never, project.key)
   }
 }
+
+type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal) => Promise<void>
 
 function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`

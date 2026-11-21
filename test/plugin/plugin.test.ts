@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -148,6 +148,13 @@ async function chatReply(sessionID: string, invocation: string) {
   return answer
 }
 
+async function assistantSays(sessionID: string, text: RegExp) {
+  return until(String(text), async () => (await history(sessionID))
+    .filter((message) => message.type === "assistant")
+    .map((message) => message.content?.map((part) => part.text ?? "").join("") ?? "")
+    .find((message) => text.test(message)), 15_000)
+}
+
 /** Include only pending notices with a description: Desktop uses that field to display them. */
 async function messages(sessionID: string): Promise<string[]> {
   const context = await history(sessionID)
@@ -166,6 +173,80 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
 }
 
 describe("plugin in OpenCode", { timeout: 300_000 }, () => {
+  it("initializes through native setup forms, then runs doctor", async () => {
+    const directory = mkdtempSync(path.join(root, "setup-"))
+    writeFileSync(path.join(directory, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }))
+    const sessionID = await mainSession(directory)
+    const file = path.join(directory, ".dev-rover", "config.jsonc")
+    script = commandReport
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "setup" })
+    await assistantSays(sessionID, /setup started.*Full setup: all options \(Recommended\).*setup chat/)
+    const seen = new Set<string>()
+    const answer = async (title: string, ...values: string[]) => {
+      const form = await until(title, async () => (await host.session.form.list({ sessionID })).find((f: { id: string }) => !seen.has(f.id)))
+      seen.add(form.id)
+      assert.equal(form.fields[0]?.title, title)
+      assert.equal(existsSync(file), false)
+      await host.session.form.reply({ sessionID, formID: form.id, answer: Object.fromEntries(values.map((value, i) => [`q${i}`, value])) })
+    }
+    await answer("dev-rover setup", "Tracker")
+    await answer("tracker adapter", 'Keep current: "local-md"')
+    await answer("Markdown directory", "work-items")
+    await answer("Test tracker (optional)", "Skip test")
+    await answer("Review setup", "Save and run doctor")
+
+    await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
+    assert.match(readFileSync(file, "utf8"), /"dir": "work-items"/)
+    assert.match(readFileSync(file, "utf8"), /"run": "npm test"/)
+    assert.match(readFileSync(path.join(directory, ".gitignore"), "utf8"), /\.dev-rover\/config\.local\.jsonc/)
+    const requests = llm.requests.filter((request) => request.headers["x-session-id"] === sessionID)
+    assert.equal(requests.length, 2)
+    assert.ok(requests.every((request) => (request.body.tools?.length ?? 0) === 0))
+  })
+
+  it("cancels a native setup form without initializing the project", async () => {
+    const directory = mkdtempSync(path.join(root, "setup-cancel-"))
+    const sessionID = await mainSession(directory)
+    script = commandReport
+    await host.session.command({ sessionID, name: "dev-rover", text: "setup" })
+    const form = await until("setup form", async () => (await host.session.form.list({ sessionID }))[0])
+    await host.session.form.cancel({ sessionID, formID: form.id })
+    await assistantSays(sessionID, /cancelled.*No files were changed/)
+    assert.equal(existsSync(path.join(directory, ".dev-rover")), false)
+  })
+
+  it("can replace an invisible native form with a wizard that can be completed in chat", async () => {
+    const directory = mkdtempSync(path.join(root, "setup-chat-"))
+    const sessionID = await mainSession(directory, null)
+    const file = path.join(directory, ".dev-rover", "config.jsonc")
+    const command = (text: string) => host.session.command({ sessionID, name: "dev-rover", text })
+    script = commandReport
+
+    await command("setup")
+    await assistantSays(sessionID, /setup started/)
+    await until("setup form", async () => (await host.session.form.list({ sessionID }))[0], 15_000)
+    await command("setup chat")
+    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    assert.deepEqual(await host.session.form.list({ sessionID }), [])
+
+    await command("setup answer #2")
+    await assistantSays(sessionID, /Review setup[\s\S]+#1 · Save and run doctor/)
+    assert.equal(existsSync(file), false)
+    await command("setup answer #1")
+    await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
+    assert.equal(existsSync(file), true)
+  })
+
+  it("reports the init result even if the model returns no text", async () => {
+    const directory = mkdtempSync(path.join(root, "init-no-text-"))
+    const sessionID = await mainSession(directory)
+    script = () => ({ text: "" })
+    await host.session.command({ sessionID, name: "dev-rover", text: "init" })
+    const notices = await pendingNotices(sessionID)
+    assert.ok(notices.some((notice) => notice.type === "synthetic" && /\/dev-rover init[\s\S]+wrote .*config\.jsonc/.test(notice.payload.description ?? "")))
+  })
+
   it("shows init and its summary as chat messages, with one tool-free model call", async () => {
     const directory = mkdtempSync(path.join(root, "init-"))
     writeFileSync(path.join(directory, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }))

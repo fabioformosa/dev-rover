@@ -3,20 +3,31 @@ import path from "node:path"
 import { exec } from "../adapters/exec.ts"
 import { DRIVE_LAYERS, type CheckConfig, type DriveLayer } from "../config/index.ts"
 
-/** The checks a repository already declares, read from its build files. Nothing is invented. */
+export const CONFIG_SCHEMA = "https://dev-rover.ai/config.schema.json"
+export const REPO_SCHEMA = "https://dev-rover.ai/repo.schema.json"
+
+/** Conventional checks suggested from files in the repository root. Never runs the build. */
 export function detectChecks(dir: string): CheckConfig[] {
+  const checks: CheckConfig[] = []
   const packageFile = path.join(dir, "package.json")
   if (existsSync(packageFile)) {
     const scripts = (JSON.parse(readFileSync(packageFile, "utf8")) as { scripts?: Record<string, string> }).scripts ?? {}
-    return ["build", "typecheck", "lint", "test"].filter((name) => scripts[name]).map((name) => ({ id: name, run: name === "test" ? "npm test" : `npm run ${name}` }))
+    checks.push(...["build", "typecheck", "lint", "test"].filter((name) => scripts[name]).map((name) => ({ id: name, run: name === "test" ? "npm test" : `npm run ${name}` })))
   }
-  const gradlew = process.platform === "win32" ? "gradlew.bat" : "./gradlew"
-  if (existsSync(path.join(dir, "gradlew")) || existsSync(path.join(dir, "gradlew.bat"))) {
-    return [{ id: "compile", run: `${gradlew} compileJava compileTestJava` }, { id: "test", run: `${gradlew} test` }]
+  const wrapper = process.platform === "win32" ? "gradlew.bat" : "gradlew"
+  const gradlew = process.platform === "win32" ? wrapper : `./${wrapper}`
+  const gradleProject = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].some((file) => existsSync(path.join(dir, file)))
+  if (existsSync(path.join(dir, wrapper))) {
+    checks.push({ id: "gradle-check", run: `${gradlew} check` })
+  } else if (gradleProject) {
+    checks.push({ id: "gradle-check", run: "gradle check" })
   }
-  if (existsSync(path.join(dir, "pom.xml"))) return [{ id: "verify", run: "mvn -q verify" }]
-  if (existsSync(path.join(dir, "Makefile"))) return [{ id: "test", run: "make test" }]
-  return []
+  if (existsSync(path.join(dir, "pom.xml"))) checks.push({ id: "verify", run: "mvn -q verify" })
+  const makefile = path.join(dir, "Makefile")
+  if (existsSync(makefile) && /^test[ \t]*:(?!=)/m.test(readFileSync(makefile, "utf8"))) {
+    checks.push({ id: checks.some(({ id }) => id === "test") ? "make-test" : "test", run: "make test" })
+  }
+  return checks
 }
 
 export async function detectMainBranch(dir: string): Promise<string | undefined> {
@@ -24,6 +35,31 @@ export async function detectMainBranch(dir: string): Promise<string | undefined>
   if (remote.code === 0) return remote.stdout.trim().replace(/^origin\//, "")
   const current = await exec("git", ["branch", "--show-current"], { cwd: dir })
   return current.code === 0 && current.stdout.trim() ? current.stdout.trim() : undefined
+}
+
+export async function projectScaffold(dir: string) {
+  const checks = detectChecks(dir)
+  const main = await detectMainBranch(dir)
+  return {
+    $schema: CONFIG_SCHEMA,
+    tracker: { adapter: "local-md", options: { dir: "tasks", prefix: "DR" } },
+    ci: { adapter: "none" },
+    vcs: { ...(main ? { main_branch: main } : {}), worktrees: "../worktrees" },
+    checks,
+    policy: { human_review_point: "before-merge" },
+  }
+}
+
+export function projectConfigText(config: Awaited<ReturnType<typeof projectScaffold>>): string {
+  return `// dev-rover configuration of the project, committed. See docs/design.md §5.\n${JSON.stringify(config, null, 2)}\n`
+}
+
+export const LOCAL_CONFIG_IGNORE = ".dev-rover/config.local.jsonc"
+
+export function ignoreLocalConfig(contents: string): string {
+  if (contents.split(/\r?\n/).includes(LOCAL_CONFIG_IGNORE)) return contents
+  const eol = contents.includes("\r\n") ? "\r\n" : "\n"
+  return `${contents}${contents && !contents.endsWith("\n") ? eol : ""}${LOCAL_CONFIG_IGNORE}${eol}`
 }
 
 /**
@@ -36,28 +72,19 @@ export async function initProject(dir: string): Promise<string[]> {
   if (existsSync(file)) {
     notes.push(`${file} already exists: left as it is`)
   } else {
-    const checks = detectChecks(dir)
-    const main = await detectMainBranch(dir)
-    const config = {
-      $schema: "https://dev-rover.dev/config.schema.json",
-      tracker: { adapter: "local-md", options: { dir: "tasks", prefix: "DR" } },
-      ci: { adapter: "none" },
-      vcs: { ...(main ? { main_branch: main } : {}), worktrees: "../worktrees" },
-      checks,
-      policy: { human_review_point: "before-merge" },
-    }
+    const config = await projectScaffold(dir)
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, `// dev-rover configuration of the project, committed. See docs/design.md §5.\n${JSON.stringify(config, null, 2)}\n`)
+    writeFileSync(file, projectConfigText(config))
     notes.push(`wrote ${file}`)
-    notes.push(checks.length > 0 ? `checks found: ${checks.map((c) => `${c.id} (${c.run})`).join(", ")}` : "no checks found in the build files: add them to \"checks\"")
-    if (!main) notes.push("main branch not found: set vcs.main_branch")
+    notes.push(config.checks.length > 0 ? `checks found: ${config.checks.map((c) => `${c.id} (${c.run})`).join(", ")}` : "no checks found in the build files: add them to \"checks\"")
+    if (!config.vcs.main_branch) notes.push("main branch not found: set vcs.main_branch")
   }
   const ignore = path.join(dir, ".gitignore")
-  const local = ".dev-rover/config.local.jsonc"
   const ignored = existsSync(ignore) ? readFileSync(ignore, "utf8") : ""
-  if (!ignored.split(/\r?\n/).includes(local)) {
-    appendFileSync(ignore, `${ignored && !ignored.endsWith("\n") ? "\n" : ""}${local}\n`)
-    notes.push(`added ${local} to .gitignore`)
+  const updated = ignoreLocalConfig(ignored)
+  if (updated !== ignored) {
+    appendFileSync(ignore, updated.slice(ignored.length))
+    notes.push(`added ${LOCAL_CONFIG_IGNORE} to .gitignore`)
   }
   return notes
 }
@@ -69,7 +96,7 @@ export async function initRepo(dir: string): Promise<string[]> {
   if (!existsSync(dir)) return [`${dir} does not exist`]
   const checks = detectChecks(dir)
   const main = await detectMainBranch(dir)
-  const repo = { $schema: "https://dev-rover.dev/repo.schema.json", ...(main ? { vcs: { main_branch: main } } : {}), checks }
+  const repo = { $schema: REPO_SCHEMA, ...(main ? { vcs: { main_branch: main } } : {}), checks }
   mkdirSync(path.dirname(file), { recursive: true })
   writeFileSync(file, `// dev-rover facts of this repository, committed with it.\n${JSON.stringify(repo, null, 2)}\n`)
   return [`wrote ${file}`, checks.length > 0 ? `checks found: ${checks.map((c) => c.id).join(", ")}` : "no checks found: add them to \"checks\""]
@@ -132,7 +159,7 @@ export function initDriveModes(userConfigPath: string, proposal: Record<DriveLay
   const listed = DRIVE_LAYERS.map((layer) => `${layer} ${proposal[layer]}`).join(", ")
   if (!existsSync(userConfigPath)) {
     mkdirSync(path.dirname(userConfigPath), { recursive: true })
-    const config = { $schema: "https://dev-rover.dev/config.schema.json", drive_mode: driveMode }
+    const config = { $schema: CONFIG_SCHEMA, drive_mode: driveMode }
     writeFileSync(userConfigPath, `// Your dev-rover configuration, for every project. drive_mode: the most each drive mode may use,\n// as "provider/model#effort" with the provider's model ID. Proposed by /dev-rover init: check it.\n${JSON.stringify(config, null, 2)}\n`)
     return [`wrote ${userConfigPath} with the drive modes: ${listed} (default eco; a run chooses with --drive-mode)`]
   }

@@ -7,7 +7,7 @@
 // (panels, media, mentions) comes back as HTML and does not match a template: plan rewrites it.
 // Comments are read newest first, the last 100: enough for the markers of a work item.
 {
-  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "$schema": "https://dev-rover.ai/preset.schema.json",
   "port": "tracker",
   "extends": "mcp",
   "description": "Jira Cloud via the Atlassian MCP server",

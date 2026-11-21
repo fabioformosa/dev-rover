@@ -2,6 +2,15 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { CommandError, parseCommand } from "../../src/command/parse.ts"
 
+it("accepts setup without arguments and supports chat answers and cancellation", () => {
+  assert.deepEqual(parseCommand("setup"), { kind: "setup" })
+  assert.deepEqual(parseCommand("setup chat"), { kind: "setup", mode: "chat" })
+  assert.deepEqual(parseCommand("setup cancel"), { kind: "setup", mode: "cancel" })
+  assert.deepEqual(parseCommand("setup answer #2"), { kind: "setup-answer", answer: "#2" })
+  assert.deepEqual(parseCommand('setup answer npm run "with args"'), { kind: "setup-answer", answer: 'npm run "with args"' })
+  assert.throws(() => parseCommand("setup --repo app"), /unexpected setup arguments/)
+})
+
 describe("parseCommand — run", () => {
   it("takes the task id after run", () => {
     assert.deepEqual(parseCommand("run ABC-12"), { kind: "run", task: "ABC-12", overrides: [], yes: false })

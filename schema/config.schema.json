@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://dev-rover.dev/config.schema.json",
+  "$id": "https://dev-rover.ai/config.schema.json",
   "title": "dev-rover configuration",
   "description": "User (~/.config/dev-rover/config.jsonc), project (.dev-rover/config.jsonc) and local (.dev-rover/config.local.jsonc) layers share this schema.",
   "type": "object",

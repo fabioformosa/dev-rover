@@ -238,12 +238,12 @@ describe("loadConfig — validation", () => {
     )
   })
 
-  it("tells the user to run init when no project config exists", () => {
+  it("tells the user to run setup when no project config exists", () => {
     const ws = workspace()
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "/dev-rover init",
+      "/dev-rover setup",
     )
   })
 
@@ -254,7 +254,7 @@ describe("loadConfig — validation", () => {
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
       "tracker.adapter",
-      "/dev-rover init",
+      "/dev-rover setup",
     )
   })
 

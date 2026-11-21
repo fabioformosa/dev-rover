@@ -6,7 +6,8 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 `explore`, `plan`, and `run` fit together. Start each of those phases in a fresh session.
 
 Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
-conversation; the other commands use one model reply with no tools. `run` and `resume` acknowledge
+conversation; `setup` posts a startup message and asks questions through OpenCode's interactive forms
+or in chat. The remaining commands use one model reply with no tools. `run` and `resume` acknowledge
 the request in chat, then report progress as background notifications without calling the main
 session's model again.
 
@@ -19,6 +20,7 @@ before sending the report to the model.
 | [`/dev-rover plan <ID>`](#plan) | Defines the spec for one work item and saves it in the work item’s description after you approve it. |
 | [`/dev-rover run <ID> [flags]`](#run) | Implements, checks, and reviews a planned work item, or runs eligible work items in a container. |
 | [`/dev-rover resume <ID>`](#resume) | Continues a stopped run from its last checkpoint. |
+| [`/dev-rover setup`](#setup) | Creates or revises configuration interactively, then runs `doctor`. |
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. |
 | `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
@@ -79,6 +81,13 @@ the merge against the latest target branch in that worktree without switching or
 in your own checkout, then pushes the result to the target branch on `origin` (`origin/main`
 when the target is `main`).
 
+By default, the task branch is `dev-rover/{id}-{slug}`. For example, `APP-42` titled “Fix login
+redirect” becomes `dev-rover/APP-42-fix-login-redirect`. Change **Task branch name** under
+**Setup → Repository**, or set `vcs.branch` in `.dev-rover/config.jsonc`, for example
+`"vcs": { "branch": "feature/{id}-{slug}" }`. `{id}` is the work item ID and `{slug}` is its
+normalized title, truncated to 40 characters. Keep `{id}` so tasks with similar titles use
+different branches. `vcs.main_branch` controls the merge target separately.
+
 Use `--flag=value` or `--flag value` for flags that take a value. Pass comma-separated lists as
 one argument. The defaults below apply when no configuration file sets a different value.
 The project’s `limits` still apply.
@@ -108,10 +117,49 @@ one argument and no flags: the policy is saved when the run starts.
 |---|---|
 | `<ID>` | The work item or container whose run should continue. |
 
+### `setup`
+
+Run `/dev-rover setup`. You should see **dev-rover setup started** in chat before the first
+interactive form. You don't need to run `init` first: if `.dev-rover/config.jsonc` is missing,
+setup prepares the same starter configuration, detecting the target branch and local checks.
+
+| Command | What it does |
+|---|---|
+| `/dev-rover setup` | Open the wizard with native OpenCode forms. |
+| `/dev-rover setup chat` | Use chat instead if the form doesn't appear. In the same session, this replaces the open form and starts from the saved configuration. Run it again to repeat the current chat question. |
+| `/dev-rover setup answer <value>` | Answer a chat question in the same session. Use `#1`, `#2`, and so on to select a listed option, or type a value for a free-text field. |
+| `/dev-rover setup cancel` | Discard the open draft in the current session. |
+
+Don't enter credentials in either mode; configure authentication in OpenCode. In chat mode, the
+session model renders the prompts but doesn't decide what gets saved.
+
+Choose **Full setup: all options (Recommended)**, the first option (`#1` in chat), to go
+through every section. You can also choose a single section, go directly to the preview, or
+(for an existing project) start from `doctor` warnings.
+The questions follow your choices: `local-md` asks for a Markdown directory and ID prefix, while
+Jira asks for the site, project key and workflow states. Each question explains what the setting
+changes, **Keep current** shows the effective value, and free-text fields include an example.
+Setup can read an existing work item through a supported tracker to verify its status and
+acceptance criteria, without updating it.
+The other guided sections cover repository checks, CI, release, policy, drive modes and templates.
+
+Local checks run in the task's checkout to verify changes before merging. Setup proposes common
+commands from the repository root without running them: declared npm scripts, Gradle's `check`
+task (using the wrapper when available), Maven's `verify`, or an explicit Makefile `test` target.
+It can't infer team-specific tasks, subprojects, flags, or external prerequisites. Keep the detected
+commands if they fit; otherwise enter the commands your team already uses.
+
+Setup previews the updated files and writes only after **Save and run doctor**. Dismissing a form
+or discarding the draft leaves files unchanged. Setup preserves unrelated JSONC settings and doesn't
+edit `config.local.jsonc`, `repo.jsonc`, or `opencode.jsonc`. If a local or repository override
+controls a setting, setup tells you where to edit it. Advanced adapter mappings, per-repository
+configuration and MCP authentication are still configured separately.
+
 ### `doctor`
 
 Use `doctor` after setup or a configuration change to check settings, integrations, and
-prerequisites before starting a run.
+prerequisites before starting a run. After the detailed report, **What to fix** lists the
+priority problems and the actions to take. `setup` includes the same report and summary after saving.
 
 | Arguments | Flags |
 |---|---|
@@ -119,8 +167,10 @@ prerequisites before starting a run.
 
 ### `init`
 
-Use `init` to generate `.dev-rover/config.jsonc` for a project. In a multi-repo project, use
+Use `init` to generate `.dev-rover/config.jsonc` without answering questions. It never overwrites
+an existing configuration file. For guided changes, use [`setup`](#setup). In a multi-repo project, use
 `--repo` to generate `.dev-rover/repo.jsonc` for a particular repository instead.
+If the session model returns no text, dev-rover posts the result as a session notice instead.
 
 | Flag | Value | Effect |
 |---|---|---|
@@ -132,7 +182,8 @@ Configure shared project settings in `.dev-rover/config.jsonc`. A project groups
 repositories; repository-specific settings can go in `<repo>/.dev-rover/repo.jsonc`. User and
 personal local configuration can also supply settings. See
 [configuration layers](../README.md#how-do-team-settings-and-personal-settings-interact) and the
-[configuration schema](../schema/config.schema.json) for constraints. Use
+[configuration schema](../schema/config.schema.json) for constraints. The `$schema` URL for
+project configuration is `https://dev-rover.ai/config.schema.json`. Use
 `/dev-rover config [<key>]` to inspect effective values and their origins.
 
 Keys below use dotted paths for nested JSON properties; `[]` denotes an array entry. Adapter

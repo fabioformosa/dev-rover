@@ -33,19 +33,40 @@ export class Notifier {
   }
 
   /** Record the slash command and render the report as an assistant message, without tools. */
-  async reply(invocation: string, report: string, options: { title: string; summarize: boolean; delivery?: "steer" | "queue" }): Promise<void> {
+  async reply(invocation: string, report: string, options: {
+    title: string; summarize: boolean; delivery?: "steer" | "queue"; ensureVisible?: boolean; signal?: AbortSignal
+  }): Promise<void> {
+    if (options.signal?.aborted) return
     try {
       // Give new sessions a title without a second model call.
       if (!(await this.ctx.session.get({ sessionID: this.sessionID })).title) await this.title(options.title)
-      await this.ctx.session.prompt({
+      const prompt = await this.ctx.session.prompt({
         sessionID: this.sessionID,
         text: invocation,
         metadata: { [COMMAND_REPORT_KEY]: { report, summarize: options.summarize } },
         ...(options.delivery ? { delivery: options.delivery } : {}),
-      })
+      }, options.signal ? { signal: options.signal } : undefined)
+      if (options.ensureVisible) {
+        const timeout = AbortSignal.timeout(15_000)
+        const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+        await this.ctx.session.wait({ sessionID: this.sessionID }, { signal })
+        if (options.signal?.aborted) return
+        const messages = await this.ctx.session.context({ sessionID: this.sessionID })
+        const at = messages.findIndex((message) => message.id === prompt.id)
+        let rendered = false
+        if (at !== -1) for (const message of messages.slice(at + 1)) {
+          if (message.type === "user") break
+          if (message.type !== "assistant" || message.error) continue
+          if (message.content.some((part) => part.type === "text" && part.text.trim())) {
+            rendered = true
+            break
+          }
+        }
+        if (!rendered) await this.say(`${invocation}\n\n${report}`)
+      }
     } catch {
-      // A failed prompt admission must not hide the result or rerun the command.
-      await this.say(`${invocation}\n\n${report}`)
+      // A failed admission or model turn must not hide the result or rerun the command.
+      if (!options.signal?.aborted) await this.say(`${invocation}\n\n${report}`)
     }
   }
 

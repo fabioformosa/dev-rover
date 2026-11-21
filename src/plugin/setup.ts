@@ -1,0 +1,541 @@
+import { isDeepStrictEqual } from "node:util"
+import { resolveAdapter, type Port } from "../adapters/registry.ts"
+import { ConfigError, DRIVE_LAYERS, parseModelRef, type CheckConfig, type ResolvedConfig } from "../config/index.ts"
+import { getPath } from "../config/merge.ts"
+import { detectChecks, type OfferedModel } from "./init.ts"
+import { doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
+import { SetupDraft } from "./setup-draft.ts"
+
+type Choice = readonly [label: string, description: string]
+export interface SetupQuestion {
+  header: string
+  question: string
+  options: Array<{ label: string; description: string }>
+}
+
+interface SetupInput {
+  dir: string
+  userFile: string
+  ask(questions: SetupQuestion[]): Promise<string[][] | undefined>
+  diagnose(draft?: SetupDraft): Promise<DoctorReport>
+  validate(draft: SetupDraft): void
+  testTracker(draft: SetupDraft, id: string): Promise<string>
+  models: OfferedModel[]
+  proposal: Partial<Record<(typeof DRIVE_LAYERS)[number], string>>
+  onSubstitution(value: string): void
+  render(key: string, value: unknown): string
+  redact(text: string): string
+  signal?: AbortSignal
+}
+
+const SECTIONS = [
+  ["Tracker", "Where dev-rover reads and updates tickets or Markdown tasks."],
+  ["Repository", "How task branches are named, where they merge, and which local checks must pass."],
+  ["CI", "Whether dev-rover also waits for checks on a remote build service after a push."],
+  ["Release", "Whether to publish artifacts from stages explicitly marked for release."],
+  ["Policy", "When dev-rover waits for you and what must pass before it merges."],
+  ["Models", "Which AI models dev-rover can use to implement and review changes."],
+  ["Templates", "Which sections dev-rover writes or reads when drafting and planning a task."],
+] as const
+type Section = (typeof SECTIONS)[number][0]
+
+const KEEP = "Keep current"
+const RECOMMENDED = "Use suggested value"
+export const FULL_SETUP_OPTION = "Full setup: all options (Recommended)"
+const WARNINGS = "Start from warnings"
+const SAVE = "Save and run doctor"
+const MORE = "Edit another section"
+const CANCEL = "Discard draft"
+class Cancelled extends Error {}
+
+const TRACKER_STATES = {
+  draft: ["an idea has been written up but not planned", "To Do"],
+  ready: ["the plan is approved and the task can be implemented", "Ready for Development"],
+  in_progress: ["a run starts implementing the task", "In Progress"],
+  in_review: ["the resulting change is being reviewed", "In Review"],
+  done: ["the change has been delivered", "Done"],
+  blocked: ["the run cannot continue and needs attention", "Blocked"],
+} as const
+
+interface FieldBase {
+  key: string
+  title: string
+  help: string
+  fallback?: unknown
+  /** A runtime default outside the config layer (for example an adapter option). */
+  implicit?: boolean
+  scope?: "user" | "project"
+  /** A required field cannot be left unset, e.g. when changing to a different adapter. */
+  required?: boolean
+}
+
+/** Every free-text field shows the format and an example. */
+type Field = FieldBase & (
+  | { choices: readonly Choice[]; example?: never; parse?: never }
+  | { choices?: never; example: string; parse?: (value: string) => unknown }
+)
+
+function question(header: string, text: string, choices: readonly Choice[]): SetupQuestion {
+  return { header, question: text, options: choices.map(([label, description]) => ({ label, description })) }
+}
+
+function keepChoice(value: string, source?: string): Choice {
+  const compact = value.replace(/\s+/g, " ")
+  const label = `${KEEP}: ${compact.length > 45 ? `${compact.slice(0, 44)}…` : compact}`
+  return [label, `Current value: ${value}.${source ? ` Managed by ${source}; edit that file to change it.` : ""}`]
+}
+
+export async function setup(input: SetupInput): Promise<string> {
+  const draft = await SetupDraft.open(input.dir, input.userFile, input.onSubstitution)
+  let view: ResolvedConfig
+  try {
+    view = draft.resolve()
+  } catch (error) {
+    // An otherwise valid project without a tracker can be repaired without rewriting its config.
+    if (!(error instanceof ConfigError) || error.issues.length !== 1 || error.issues[0]?.path !== "tracker.adapter"
+      || !error.issues[0].message.startsWith("no tracker configured")) throw error
+    draft.set("tracker.adapter", "local-md")
+    view = draft.resolve()
+  }
+  if (draft.fresh && !draft.userExists) {
+    for (const layer of DRIVE_LAYERS) {
+      if (!view.config.drive_mode[layer] && !draft.override(view, `drive_mode.${layer}`, "user") && input.proposal[layer]) {
+        draft.set(`drive_mode.${layer}`, input.proposal[layer], "user")
+      }
+    }
+  }
+  const wizard = new Wizard(input, draft)
+  try {
+    let mode = await wizard.menu()
+    for (;;) {
+      if (mode !== undefined) {
+        const sections = mode === FULL_SETUP_OPTION ? SECTIONS.map(([name]) => name)
+          : mode === WARNINGS ? await wizard.warnings() : [mode]
+        for (const section of sections) await wizard.section(section)
+      }
+      const changes = draft.summary(input.render)
+      const next = await wizard.choose("Review setup", changes.length > 0
+        ? `Only these changes will be saved:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
+        : "No files will change. Run doctor to check the current setup or edit another section.",
+      [[SAVE, "Validate the configuration, save the draft, then check integrations."], [MORE, "Keep the draft and return to the section menu."], [CANCEL, "Exit without saving any part of this draft."]])
+      if (next === CANCEL) throw new Cancelled()
+      if (next === MORE) {
+        mode = await wizard.menu()
+        continue
+      }
+      try {
+        input.validate(draft)
+      } catch (error) {
+        const followUp = await wizard.choose("Cannot save", errorMessage(error),
+          [[MORE, "Keep the draft and correct the problem."], [CANCEL, "Leave all files unchanged."]])
+        if (followUp === CANCEL) throw new Cancelled()
+        mode = await wizard.menu()
+        continue
+      }
+      input.signal?.throwIfAborted()
+      const files = draft.save()
+      let diagnostics: DoctorReport
+      try {
+        diagnostics = await input.diagnose()
+      } catch (error) {
+        diagnostics = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again.")
+      }
+      return `**dev-rover setup**\n\n${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
+    }
+  } catch (error) {
+    if (error instanceof Cancelled) return "**dev-rover setup cancelled.** No files were changed."
+    throw error
+  }
+}
+
+class Wizard {
+  private readonly input: SetupInput
+  private readonly draft: SetupDraft
+  constructor(input: SetupInput, draft: SetupDraft) {
+    this.input = input
+    this.draft = draft
+  }
+
+  private async ask(questions: SetupQuestion[]): Promise<string[][]> {
+    this.input.signal?.throwIfAborted()
+    const answers = await this.input.ask(questions.map((item) => ({
+      ...item,
+      question: this.input.redact(item.question),
+      options: item.options.map((option) => ({ ...option, description: this.input.redact(option.description) })),
+    })))
+    this.input.signal?.throwIfAborted()
+    if (!answers) throw new Cancelled()
+    return answers
+  }
+
+  async choose<T extends string>(header: string, text: string, choices: readonly (readonly [T, string])[]): Promise<T> {
+    for (;;) {
+      const [[answer] = []] = await this.ask([question(header, text, choices)])
+      if (choices.some(([label]) => label === answer)) return answer as T
+      text = `Select one of the listed options.\n\n${text.replace(/^Select one of the listed options\.\n\n/, "")}`
+    }
+  }
+
+  async menu(): Promise<Section | typeof FULL_SETUP_OPTION | typeof WARNINGS | undefined> {
+    const review = [FULL_SETUP_OPTION, "Go through every section step by step: Tracker, Repository, CI, Release, Policy, Models, and Templates. You can keep the suggested or current values."] as const
+    const preview = ["Review and save", "Skip the questions and preview the current draft before saving."] as const
+    const warnings = [WARNINGS, "Run doctor and open the sections linked to its warnings and errors."] as const
+    const workflow = "You start with a task. Explore can break an idea into tasks; plan defines what a task must deliver; run implements it in a separate checkout, checks and reviews the change, and merges it if your policy allows."
+    const mode = await this.choose("dev-rover setup", this.draft.fresh
+      ? `${workflow}\n\nNo project configuration found in ${this.draft.dir}. Choose the first option for the complete guided setup, or skip straight to a preview of the detected defaults. Nothing is written until you confirm.`
+      : `${workflow}\n\nConfigure ${this.draft.dir}. The first option goes through all settings covered by the wizard; choose an individual section if you only want to change one part.`,
+    [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "Leave all files unchanged."]])
+    if (mode === CANCEL) throw new Cancelled()
+    if (mode === preview[0]) return undefined
+    return mode
+  }
+
+  async warnings(): Promise<Section[]> {
+    let report: DoctorReport
+    try {
+      report = await this.input.diagnose(this.draft)
+    } catch (error) {
+      report = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Look at the reported setting or integration.")
+    }
+    const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === section.toLowerCase())).map(([section]) => section)
+    const findings = report.lines.filter((line) => /^[⚠✗]/.test(line))
+    const next = await this.choose("Doctor findings", findings.length ? findings.join("\n") : "No warnings or errors found.",
+      [["Continue", sections.length ? `Review ${sections.join(", ")}. Warnings such as missing skills or authentication may still need a manual fix.` : "No matching settings to edit. You can still edit a section at the preview."], [CANCEL, "Leave all files unchanged."]])
+    if (next === CANCEL) throw new Cancelled()
+    return sections
+  }
+
+  async section(section: Section): Promise<void> {
+    for (;;) {
+      const restore = this.draft.checkpoint()
+      try {
+        switch (section) {
+          case "Tracker": await this.tracker(); break
+          case "Repository": await this.repository(); break
+          case "CI": await this.ci(); break
+          case "Release": await this.release(); break
+          case "Policy": await this.policy(); break
+          case "Models": await this.models(); break
+          case "Templates": await this.templates(); break
+        }
+        this.draft.resolve()
+        return
+      } catch (error) {
+        restore()
+        if (error instanceof Cancelled || this.input.signal?.aborted) throw error
+        const next = await this.choose(`${section}: not applied`, errorMessage(error), [
+          ["Try again", `Retry the ${section.toLowerCase()} section.`],
+          ["Skip section", "Leave this section as it was before this attempt."],
+          [CANCEL, "Leave all files unchanged."],
+        ])
+        if (next === CANCEL) throw new Cancelled()
+        if (next === "Skip section") return
+      }
+    }
+  }
+
+  private async fields(view: ResolvedConfig, fields: Field[]) {
+    const prompts = fields.map((field) => {
+      const configured = getPath(view.config, field.key)
+      const current = configured === undefined && field.implicit ? field.fallback : configured
+      const source = this.draft.override(view, field.key, field.scope ?? "project")
+      const unset = current === undefined || current === ""
+      const display = unset ? "not set" : this.input.redact(this.input.render(field.key, current))
+      const keep = keepChoice(display, source)
+      const fallback: Choice[] = field.fallback === undefined || isDeepStrictEqual(field.fallback, current)
+        ? [] : [[RECOMMENDED, this.input.render(field.key, field.fallback)]]
+      const choices: Choice[] = source ? [keep] : [
+        ...(field.required && unset ? [] : [keep]), ...fallback,
+        ...(field.choices ?? []).filter(([label]) => label !== current),
+      ]
+      const origin = view.sources[field.key]
+      const help = source ? `${field.help} Managed by ${source}; setup will not overwrite this value.`
+        : `${field.help}${field.example ? ` Use “Type your own answer”. Example: ${field.example}.` : ""}`
+      return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
+    })
+    if (prompts.length === 0) return
+    const answers = await this.ask(prompts.map(({ prompt }) => prompt))
+    for (const [index, { field, current, unset, source, keep }] of prompts.entries()) {
+      const raw = answers[index]?.[0]?.trim()
+      if (source || raw === keep || !raw) {
+        if (unset && field.required) throw new Error(`${field.title} is required.${source ? ` Set it in ${source}.` : ""}`)
+        continue
+      }
+      let value: unknown
+      if (raw === RECOMMENDED && field.fallback !== undefined) value = field.fallback
+      else if (field.choices) {
+        if (!field.choices.some(([label]) => label === raw)) throw new Error(`${field.title}: select one of the listed options.`)
+        value = raw
+      } else value = field.parse ? field.parse(raw) : raw
+      if (!isDeepStrictEqual(value, current)) this.draft.set(field.key, value, field.scope)
+    }
+  }
+
+  private async adapter(port: Port, choices: readonly Choice[]): Promise<ResolvedConfig> {
+    const view = this.draft.resolve()
+    const key = `${port}.adapter`
+    const current = view.config[port].adapter
+    const help = {
+      tracker: "A tracker is where dev-rover reads the work to do, records progress and marks completed tasks. Choose what your team already uses; Markdown works without a service.",
+      ci: "Continuous integration (CI) runs checks on a remote service after you push. If enabled, dev-rover waits for the build for its exact commit. This is separate from the commands run locally before merging.",
+      release: "A release publishes something other projects or users can consume, such as a package. Most tasks just merge code. This setting only applies to stages marked for release in a work item's plan.",
+    }[port]
+    await this.fields(view, [{ key, title: `${port} adapter`, help, choices }])
+    const updated = this.draft.resolve()
+    if (current !== updated.config[port].adapter) {
+      // Never reuse settings for a different adapter or leave an override pointing at the wrong port.
+      const specific = port === "tracker" ? ["options", "states"] : ["options"]
+      for (const name of specific) {
+        const prefix = `${port}.${name}`
+        const override = Object.keys(view.sources).find((at) => (at === prefix || at.startsWith(`${prefix}.`)) && this.draft.override(view, at, "project"))
+        if (override) throw new Error(`Cannot switch ${port} while ${override} is set by ${view.sources[override]}. Edit that override first.`)
+        this.draft.set(prefix, undefined)
+      }
+    }
+    return this.draft.resolve()
+  }
+
+  private async tracker() {
+    const view = await this.adapter("tracker", [
+      ["local-md", "Store work items as Markdown files; no external service required."],
+      ["jira", "Use Jira Cloud issues through the Atlassian MCP server."],
+      ["github-issues", "Use GitHub Issues through the GitHub MCP server."],
+    ])
+    const name = view.config.tracker.adapter
+    const option = (name: string, title: string, help: string, example: string, fallback?: string, required = false): FieldBase & { example: string } => ({
+      key: `tracker.options.${name}`, title, help, example, fallback, implicit: fallback !== undefined, required,
+    })
+    if (name === "local-md") {
+      await this.fields(view, [
+        option("dir", "Markdown directory", "Dev-rover reads and writes one Markdown file per task here. A relative path starts at the project root.", "docs/work-items", "tasks"),
+        { ...option("prefix", "Work item ID prefix", "The prefix makes IDs recognizable in commands and Git branches; APP creates IDs like APP-1.", "APP", "DR"), parse: (value) => {
+          if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) throw new Error("Use letters, digits, dashes or underscores for the ID prefix.")
+          return value
+        } },
+        option("initial_status", "Initial status", "Status written to a newly created Markdown task before explore moves it to its configured draft status. Keep the default unless your project needs a different initial value.", "new", "new"),
+      ])
+    } else if (name === "jira") {
+      await this.fields(view, [
+        option("cloudId", "Jira site", "The Jira Cloud site where dev-rover looks up issues. Use its hostname, URL, or cloud ID, not a credential.", "acme.atlassian.net", undefined, true),
+        option("project", "Jira project key", "The Jira project where explore files new issues. Use the part before the dash in an issue ID such as APP-42.", "APP", undefined, true),
+        option("server", "Atlassian MCP server", "MCP is the connection OpenCode uses to talk to Jira. Enter the connection's name in OpenCode; set it up and sign in via /mcps.", "atlassian-jira", "atlassian-jira"),
+        option("issue_type", "New Jira issue type", "Jira needs a type for each new issue. Dev-rover uses this one if no type is provided when creating a task.", "Story", "Story"),
+      ])
+      await this.fields(this.draft.resolve(), [
+        { key: "tracker.hierarchy.container_types", title: "Jira container types", help: "These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names.", example: "Epic, Initiative", parse: csv },
+        ...Object.entries(TRACKER_STATES).map(([state, [when, example]]): Field => ({
+          key: `tracker.states.${state}`, title: `Jira: ${state}`, help: `When ${when}, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged.`, example,
+          parse: (text) => text === "none" ? null : text,
+        })),
+      ])
+    } else if (name === "github-issues") {
+      await this.fields(view, [
+        option("owner", "GitHub owner", "GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path.", "acme", undefined, true),
+        option("repo", "GitHub repository", "The repository whose issues dev-rover reads and creates. Use the name without the owner.", "web-app", undefined, true),
+        option("server", "GitHub MCP server", "The name of the connection that lets OpenCode access GitHub. Enable the issues toolset and issue_dependencies on that server.", "github", "github"),
+      ])
+      await this.fields(this.draft.resolve(), (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
+        option(`state_labels.${state}`, `GitHub: ${state}`, `Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when ${TRACKER_STATES[state][0]}. Done closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
+    }
+    // Never load a custom script or run an arbitrary command as part of the guided tracker test.
+    if (["local-md", "jira", "github-issues"].includes(name)) {
+      const example = name === "github-issues" ? "42" : name === "jira" ? "APP-42" : "DR-1"
+      const [[id] = []] = await this.ask([question("Test tracker (optional)", `Try reading one existing task before your first run. You'll see its status and how many requirements for completing the task (acceptance criteria) dev-rover recognizes. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
+      if (id?.trim() && id !== "Skip test") {
+        let result: string
+        try {
+          result = await this.input.testTracker(this.draft, id.trim())
+        } catch (error) {
+          result = `Could not read the work item: ${errorMessage(error)}`
+        }
+        if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "Leave all files unchanged."]]) === CANCEL) throw new Cancelled()
+      }
+    }
+  }
+
+  private async repository() {
+    const view = this.draft.resolve()
+    const fields: Field[] = [
+      { key: "vcs.main_branch", title: "Target Git branch", help: "The branch that receives finished changes. Dev-rover pushes to this branch on the Git remote named origin.", example: "main or develop", fallback: "main", implicit: true },
+      { key: "vcs.branch", title: "Task branch name", help: "Dev-rover creates this branch to develop a task; it is not the branch that receives the merge. Change the prefix or the whole pattern. {id} is the task ID and {slug} is a short Git-friendly version of its title. Keep {id} so tasks with similar titles get different branches.", example: "feature/{id}-{slug} → feature/APP-42-fix-login" },
+      { key: "vcs.worktrees", title: "Worktree directory", help: "Dev-rover makes a separate Git checkout for each task so it doesn't touch your working files. Choose the parent directory of those checkouts; a relative path starts at the project root.", example: "../worktrees" },
+      { key: "vcs.merge.strategy", title: "Merge strategy", help: "Choose how Git records each finished task on the target branch.", choices: [
+        ["ff-or-merge", "Keep the task commits as they are, adding a merge commit if the target branch has diverged."], ["squash", "Combine all commits for the task into one."], ["rebase", "Replay the individual task commits on top of the latest target branch."],
+      ] },
+    ]
+    if (view.config.vcs.merge.mode === "pull-request") fields.push({
+      key: "vcs.merge.mode", title: "Unsupported merge mode", help: "Pull request mode is not implemented in this version.",
+      choices: [["local-push", "Merge locally and push directly to origin."]],
+    })
+    await this.fields(view, fields)
+    await this.checks(view)
+  }
+
+  private async checks(view: ResolvedConfig) {
+    const source = this.draft.override(view, "checks", "project")
+    const current = view.config.checks ?? []
+    const describe = (list: CheckConfig[]) => list.map(({ id, run }) => `${id}: ${this.input.render("checks.run", run)}`).join("\n") || "none"
+    const currentText = this.input.redact(describe(current))
+    const keep = keepChoice(currentText, source)
+    const why = "Before merging, dev-rover runs these commands in the task's checkout to catch issues such as test failures. A failing check blocks the merge by default. Setup only proposes commands; it does not run them."
+    if (source) {
+      await this.choose("Local checks", `${why}\n\nThese checks are managed by ${source}:\n${currentText}`, [keep])
+      return
+    }
+    const detected = detectChecks(this.draft.dir)
+    const differs = !isDeepStrictEqual(detected, current)
+    const detection = !detected.length
+      ? "No standard checks were recognized in the repository root. If your team runs a test or build command, add it below."
+      : differs
+        ? `Suggested from the repository's build files:\n${describe(detected)}\nThese are conventions. If your team uses a different task, a subproject, or extra flags, use the commands your team actually runs.`
+        : "The current commands already match the suggestions from the repository's build files. Keep them unless your team runs different commands."
+    const action = await this.choose("Local checks", `${why}\n\nCurrent checks (${view.sources.checks ?? "default"}):\n${currentText}\n\n${detection}`, [
+      keep,
+      ...(detected.length && differs ? [["Use detected checks", describe(detected)] as const] : []),
+      ["Enter check commands", "Replace the list only if the suggested commands don't match what you need."],
+      ["No local checks", "Save an empty list. No local command will verify the work."],
+    ])
+    if (action === keep[0]) return
+    const next: CheckConfig[] = action === "Use detected checks" ? detected : []
+    if (action === "Enter check commands") {
+      for (;;) {
+        const [[id] = [], [run] = []] = await this.ask([
+          question("Check ID", "A short name you will see in run reports, so you can tell which command failed. Use “Type your own answer”. Example: integration-tests.", []),
+          question("Check command", `Enter the command you already run from the repository root to verify a change. Use “Type your own answer”. Examples: npm test or ${process.platform === "win32" ? "gradlew.bat" : "./gradlew"} :app:check. Do not enter credentials.`, []),
+        ])
+        if (!id?.trim() || !run?.trim()) throw new Error("Each check needs an ID and a command.")
+        if (next.some((check) => check.id === id.trim())) throw new Error("Check IDs must be unique.")
+        next.push({ id: id.trim(), run: run.trim() })
+        if (await this.choose("Local checks", `Draft checks:\n${describe(next)}`, [["Done", "Use this list."], ["Add another", "Enter one more check."]]) === "Done") break
+      }
+    }
+    if (!isDeepStrictEqual(current, next)) this.draft.set("checks", next)
+  }
+
+  private async ci() {
+    const view = await this.adapter("ci", [
+      ["none", "Do not wait for an external CI build; local checks still run."],
+      ["github-actions", "Wait for a GitHub Actions workflow matching the pushed commit."],
+      ["jenkins", "Wait for the Jenkins multibranch job matching the pushed commit."],
+    ])
+    const name = view.config.ci.adapter
+    const catalog = Object.keys(view.config.repos?.catalog ?? {}).length > 0
+    const option = (name: string, title: string, help: string, example: string, fallback?: string, required = false): Field => ({
+      key: `ci.options.${name}`, title,
+      help: `${help}${catalog ? " This is a shared setting; per-repo values belong in each repo.jsonc." : ""}`,
+      example, fallback, implicit: fallback !== undefined, required: required && !catalog,
+    })
+    const fields: Field[] = name === "github-actions" ? [
+      option("owner", "GitHub owner", "The account that owns the repository where CI runs. For github.com/acme/web-app, the owner is acme.", "acme", undefined, true),
+      option("repo", "GitHub repository", "The repository that runs the workflow, without the owner.", "web-app", undefined, true),
+      option("workflow", "Actions workflow", "The name of the workflow file under .github/workflows. It must run when changes are pushed to the target branch, otherwise dev-rover will wait for a build that never appears.", "ci.yml", undefined, true),
+      option("server", "GitHub MCP server", "The name of the connection OpenCode uses to query GitHub. Enable the actions toolset on that server so dev-rover can read build results.", "github", "github"),
+    ] : name === "jenkins" ? [
+      option("job", "Jenkins job", "The full path to the Jenkins multibranch job for this repository. Use the folder and job names, but omit the branch; dev-rover adds it.", "Platform/App", undefined, true),
+      option("server", "Jenkins MCP server", "The name of the connection that gives OpenCode access to Jenkins. Configure authentication in OpenCode, not here.", "jenkins", "jenkins"),
+    ] : []
+    if (name !== "none") fields.push(
+      { key: "policy.ci.queue_timeout", title: "CI queue timeout", help: "After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started.", example: "10m (ten minutes)" },
+      { key: "policy.ci.run_timeout", title: "CI run timeout", help: "Once dev-rover finds the build, this is how long it waits for a result before stopping.", example: "60m (one hour)" },
+      { key: "policy.ci.on_red_main", title: "If CI fails on main", help: "Choose what happens after a failed build on the target branch.", choices: [
+        ["fix-forward", "Try to fix the build with a follow-up commit."], ["revert", "Revert the change."], ["stop", "Stop and leave the diagnosis to a human."],
+      ] },
+    )
+    await this.fields(view, fields)
+    if (!catalog && (name === "github-actions" || name === "jenkins")) this.resolveAdapter("ci")
+  }
+
+  private async release() {
+    const view = await this.adapter("release", [
+      ["none", "Do not publish through dev-rover."],
+      ["command", "Use your existing shell command to publish."],
+      ["skill", "Use an installed OpenCode skill to publish."],
+    ])
+    const name = view.config.release.adapter
+    if (name === "command") await this.fields(view, [
+      { key: "release.options.publish", title: "Publish command", help: "The command dev-rover runs to publish an approved release. Use a script that reports the result as JSON to dev-rover. Do not enter credentials.", example: "npm run release:publish", required: true },
+      { key: "release.options.check", title: "Release check command", help: "An optional preflight command that verifies the release can proceed. Exit code 0 means it can. Setup won't run it.", example: "npm run release:check" },
+      { key: "release.options.preview", title: "Release preview command", help: "An optional command that prints what would be published so you can review it before approval. It should not publish anything.", example: "npm run release:preview" },
+    ])
+    if (name === "skill") await this.fields(view, [
+      { key: "release.options.skill", title: "Release skill", help: "The name of an OpenCode skill: a set of instructions that teaches dev-rover your team's release procedure. The skill must be installed.", example: "publish-library", required: true },
+    ])
+  }
+
+  private async policy() {
+    await this.fields(this.draft.resolve(), [
+      { key: "policy.human_review_point", title: "Human approval", help: "Even if build checks and automated review pass, dev-rover can wait for you before updating the target branch. Choose where it pauses for a single-stage run.", choices: [
+        ["before-merge", "Approve before changing the target branch."], ["before-push", "Approve after merging locally, before pushing."], ["never", "No human merge or push gate, if team limits allow."],
+      ] },
+      { key: "policy.review_gate", title: "Automated review gate", help: "AI reviewers look at the change independently from the AI that wrote it. Choose which findings must be fixed before dev-rover can merge.", choices: [
+        ["must-fix", "Block on findings reviewers mark as must-fix."], ["all", "Block on any finding."], ["none", "Do not block on reviewer findings."],
+      ] },
+      { key: "policy.reviewers", title: "Independent reviewers", help: "Choose which separate AI reviewers inspect the change: code quality, security, and test coverage. Enter comma-separated roles (code, security, test), or “none” to skip independent review.", example: "code, test", parse: csv },
+      { key: "policy.legs", title: "Multi-leg approval", help: "A complex plan can have several stages (legs), for example releasing a library before updating a service that uses it. Decide whether to approve each stage separately.", choices: [
+        ["halt", "Pause for human approval at each leg."], ["nonstop", "Require human approval only at the first leg."],
+      ] },
+      { key: "policy.max_dev_turns", title: "Max development turns", help: "A turn is one attempt to implement or fix the change. If checks or review keep finding problems, dev-rover stops at this limit for you to investigate.", example: "3", parse: (text) => {
+        if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error("Enter a whole number for max development turns.")
+        return Number(text)
+      } },
+    ])
+  }
+
+  private async models() {
+    const view = this.draft.resolve()
+    const scope = (key: string) => view.sources[key] === this.draft.projectSource ? "project" as const : "user" as const
+    await this.fields(view, [
+      { key: "drive_mode.default", title: "Default drive mode", help: "Dev-rover can use different AI models for coding and review. A drive mode sets the highest model tier it can use for a run, trading off cost and capability. New settings go in your user config unless the project already sets them.", scope: scope("drive_mode.default"), choices: [
+        ["manual", "Use the current session model and skip routing."], ["eco", "Use the eco model."],
+        ["cruise", "Allow eco and cruise models."], ["expedition", "Allow all mapped models."],
+      ] },
+    ])
+    const updated = this.draft.resolve()
+    if (updated.config.drive_mode.default === "manual") return
+    const offered = this.input.models[0]
+    const example = offered ? `${offered.providerID}/${offered.id}${offered.variants[0] ? `#${offered.variants[0]}` : ""}` : "openai/gpt-5#low (if available in OpenCode)"
+    const model = (text: string) => {
+      const ref = parseModelRef(text)
+      if (ref === "inherit" || !this.input.models.some((m) => m.providerID === ref.providerID && m.id === ref.id && (!ref.variant || m.variants.includes(ref.variant)))) {
+        throw new Error("OpenCode does not offer that model or variant. Use the suggestion or enter an available model.")
+      }
+      return text
+    }
+    await this.fields(updated, [
+      ...DRIVE_LAYERS.map((layer): Field => ({
+        key: `drive_mode.${layer}`, title: `${layer} model`, scope: scope(`drive_mode.${layer}`),
+        help: `The AI model used when dev-rover assigns work to the ${layer} tier. Use the model ID as OpenCode shows it, with an optional reasoning variant after #.`,
+        example: this.input.proposal[layer] ?? example,
+        fallback: this.input.proposal[layer], parse: model,
+      })),
+      {
+        key: "router.model", title: "Router model", scope: scope("router.model"),
+        help: "If the run can use several tiers, this model decides which one to use for each coding or review task. By default it uses the lowest configured tier; “inherit” uses the session model.",
+        example: `inherit or ${example}`,
+        parse: (text) => text === "inherit" ? text : model(text),
+      },
+    ])
+  }
+
+  private async templates() {
+    await this.fields(this.draft.resolve(), [
+      { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover.", example: "builtin:initiative or templates/initiative.md" },
+      { key: "explore.templates.item", title: "Explore draft template", help: "Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover.", example: "builtin:draft or templates/draft.md" },
+      { key: "plan.templates.*", title: "Default plan template", help: "Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template.", example: "builtin:work-item or templates/story.md" },
+      { key: "plan.templates.bug", title: "Bug plan template", help: "A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug.", example: "builtin:bug or templates/bug.md" },
+    ])
+  }
+
+  private resolveAdapter(port: Port) {
+    const { config } = this.draft.resolve()
+    return resolveAdapter(port, config[port], { projectDir: this.draft.dir, packages: config.adapters })
+  }
+}
+
+function csv(text: string): string[] {
+  return text === "none" ? [] : text.split(",").map((item) => item.trim()).filter(Boolean)
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

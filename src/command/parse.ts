@@ -8,6 +8,8 @@ export type Command =
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
   | { kind: "init"; repo?: string }
+  | { kind: "setup"; mode?: "chat" | "cancel" }
+  | { kind: "setup-answer"; answer: string }
   | { kind: "doctor" }
   | { kind: "config"; key?: string }
   | { kind: "help"; topic?: string }
@@ -19,7 +21,7 @@ export class CommandError extends Error {
   }
 }
 
-export const SUBCOMMANDS = ["explore", "plan", "run", "resume", "status", "stop", "init", "doctor", "config", "help"] as const
+export const SUBCOMMANDS = ["explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"] as const
 
 export const USAGE = `Usage:
   /dev-rover explore new [<idea>]    shape an idea into work items (or drop it)
@@ -29,7 +31,11 @@ export const USAGE = `Usage:
   /dev-rover resume <TASK-ID>        resume a stopped run, from any machine
   /dev-rover status [<TASK-ID>]      show the status board
   /dev-rover stop <TASK-ID>          stop a run cleanly
-  /dev-rover init [--repo <path>]    configure the project or one repository
+  /dev-rover setup                   create or revise configuration interactively
+  /dev-rover setup chat              use the wizard in chat if a form is not visible
+  /dev-rover setup answer <value>    answer the current chat question (#1, #2, … to select)
+  /dev-rover setup cancel            discard the open draft
+  /dev-rover init [--repo <path>]    generate starter configuration without questions
   /dev-rover doctor                  check configuration and integrations
   /dev-rover config [<key>]          show the effective configuration and its sources
   /dev-rover help [<topic>]          help
@@ -97,6 +103,8 @@ export function parseCommand(text: string): Command {
       return optionalArgument(rest, "config", (key) => ({ kind: "config", ...(key ? { key } : {}) }))
     case "help":
       return optionalArgument(rest, "help", (topic) => ({ kind: "help", ...(topic ? { topic } : {}) }))
+    case "setup":
+      return parseSetup(text, rest)
     case "doctor":
       if (rest.length > 0) throw new CommandError(`unexpected arguments: ${rest.join(" ")}`)
       return { kind: "doctor" }
@@ -107,6 +115,14 @@ export function parseCommand(text: string): Command {
         ? `start with a subcommand, e.g. /dev-rover run <TASK-ID> ${first}`
         : `unknown subcommand "${first}": to plan it, /dev-rover plan ${first}; to develop it, /dev-rover run ${first}; to start from an idea, /dev-rover explore new <idea>`)
   }
+}
+
+function parseSetup(text: string, rest: string[]): Command {
+  const answer = /^\s*setup\s+answer\s+([\s\S]+)$/.exec(text)
+  if (answer?.[1]?.trim()) return { kind: "setup-answer", answer: answer[1].trim() }
+  if (rest.length === 0) return { kind: "setup" }
+  if (rest.length === 1 && (rest[0] === "chat" || rest[0] === "cancel")) return { kind: "setup", mode: rest[0] }
+  throw new CommandError(`unexpected setup arguments: ${rest.join(" ")}`)
 }
 
 function parseExplore(rest: string[]): Command {

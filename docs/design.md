@@ -669,7 +669,7 @@ vocabolario fisso di dev-rover. Ogni adapter sa come tradurre "vai allo stato X"
 ```jsonc
 // my-app/.dev-rover/config.jsonc
 {
-  "$schema": "https://dev-rover.dev/config.schema.json",
+   "$schema": "https://dev-rover.ai/config.schema.json",
   "tracker": {
     "adapter": "github-issues",
     "states": { "in_progress": "label:status/in-progress", "in_review": "label:status/review", "done": "close" }
@@ -692,7 +692,7 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
 ```jsonc
 // hub/.dev-rover/config.jsonc   (team)
 {
-  "$schema": "https://dev-rover.dev/config.schema.json",
+   "$schema": "https://dev-rover.ai/config.schema.json",
   "tracker": {
     "adapter": "jira",
     "options": { "mcp": "atlassian-jira", "site": "acme.atlassian.net", "project": "ABC" },
@@ -733,7 +733,7 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
 ```jsonc
 // billing-service/.dev-rover/repo.jsonc   (owner del repo, nel repo)
 {
-  "$schema": "https://dev-rover.dev/repo.schema.json",
+   "$schema": "https://dev-rover.ai/repo.schema.json",
   "checks": [
     { "id": "compile", "run": "./gradlew compileJava compileTestJava" },
     { "id": "test",    "run": "./gradlew test", "targeted": "./gradlew test --tests \"{pattern}\"" },
@@ -767,7 +767,8 @@ Tutto il resto (review-gate, max-dev-turns, convenzioni dei branch…) usa i def
 
 | Comando | Cosa fa |
 |---|---|
-| `/dev-rover init` | Wizard guidato. Chiede tracker, forge e CI, propone gli stati leggendoli dal tracker, scopre i check dal repo (§7) e scrive i file. Propone i modelli dei drive mode dall'elenco dei modelli di OpenCode (§8). Non tocca `opencode.json` senza chiedere. |
+| `/dev-rover setup` | Wizard rilanciabile: rivede tutta la configurazione, una sezione o i warning di `doctor`. Parte dai default di `init` se la config manca. Chiede i dettagli in base al tracker, alla CI e al rilascio scelti; propone check e modelli. Mostra l'anteprima, salva alla conferma ed esegue `doctor`. Non modifica `opencode.json(c)` o gli override. |
+| `/dev-rover init` | Genera la configurazione di partenza senza domande e non sovrascrive file di configurazione esistenti. |
 | `/dev-rover init --repo <path>` | Solo il `repo.jsonc` di un repo: scoperta dei check e del job CI, conferma, scrittura. |
 | `/dev-rover doctor` | Valida lo schema e verifica i requisiti degli adapter (MCP presenti e autenticati, CLI installate, variabili d'ambiente). Prova il tracker leggendo un task, i comandi dei check (eseguibili), la CI (raggiungibile), i modelli (`ctx.model.list`), le skill, gli agent e i template del plan. |
 | `/dev-rover config [chiave]` | Config effettiva con la **fonte** di ogni valore. È la stessa tabella che appare alla conferma di avvio. |
@@ -1165,12 +1166,12 @@ Non ha adapter: è una lista di comandi in `repo.jsonc` (o in `config.jsonc` nel
 
 ## 7. Build, test e quality gate: scoperti una volta, poi fissati
 
-1. `/dev-rover init --repo` li **rileva**: package.json, Gradle/Maven, Makefile, pyproject, config
-   Sonar, e soprattutto **il file della pipeline CI**, che è la fonte più affidabile perché è
-   quello che deve passare. Li propone, tu confermi, finiscono in `repo.jsonc`.
-2. A runtime **non si indovina mai**. Se un comando manca: in `manual` lo chiede; in un run
-   unattended si ferma con la domanda (un comando sbagliato brucia turni di dev e sembra un bug del
-   codice).
+1. `setup` propone i check locali in base a `package.json`, Gradle, Maven e ai target espliciti del
+   Makefile. Sono proposte: il team può usare moduli, task e flag diversi, o avere requisiti
+   specifici nella pipeline CI, che oggi non viene interpretata. Il wizard li salva solo dopo
+   conferma; `init --repo` genera uno scheletro per un singolo repository.
+2. A runtime **non si indovina mai**: si usano i comandi configurati. Se non ce ne sono, `doctor`
+   lo segnala perché il lavoro non verrà verificato da check locali.
 
 Sonar: non esiste una CLI ufficiale di SonarLint. Le opzioni sono `sonar-scanner` (o il plugin
 Gradle/Maven) con `qualitygate.wait`, oppure il SonarQube MCP server. Per il core è un check come

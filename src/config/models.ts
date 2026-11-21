@@ -43,5 +43,5 @@ export function allowedLayers(modes: DriveModeConfig, drive: Drive = modes.defau
 /** Why a run in `drive` cannot start: its layer maps no model. */
 export function driveModeProblem(modes: DriveModeConfig, drive: Drive = modes.default): string | undefined {
   if (drive === "manual" || modes[drive]) return undefined
-  return `drive mode "${drive}" has no model: map drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one), or run with --drive-mode=manual`
+  return `drive mode "${drive}" has no model: map drive_mode.${drive} to "provider/model#effort" (/dev-rover setup suggests one), or run with --drive-mode=manual`
 }

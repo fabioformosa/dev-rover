@@ -42,7 +42,7 @@ export function findProjectDir(start: string, fallback: string): string {
   }
 }
 
-export interface OpenOptions extends Pick<LoadOptions, "overrides" | "userConfigPath" | "env" | "onSubstitution"> {
+export interface OpenOptions extends Pick<LoadOptions, "overrides" | "userConfigPath" | "env" | "onSubstitution" | "fileContents"> {
   signal?: AbortSignal
   skillRunner?: SkillRunner
   /** The MCP tools of OpenCode, for the "mcp" adapters. */

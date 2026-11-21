@@ -1,6 +1,6 @@
 // The official GitHub MCP server's issues toolset, with issue_dependencies enabled.
 {
-  "$schema": "https://dev-rover.dev/preset.schema.json",
+  "$schema": "https://dev-rover.ai/preset.schema.json",
   "port": "tracker",
   "extends": "script",
   "description": "GitHub Issues via the official GitHub MCP server",
