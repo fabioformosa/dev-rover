@@ -13,7 +13,7 @@ Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani�
 
 
 ## Outline ##
-[Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Get started](#get-started) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
+[Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Quick start](#quick-start) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
 
 
 ## Workflow
@@ -65,7 +65,9 @@ and pushes the result to `origin/main` (or to the configured target branch).
 - **You get results sooner when work can run in parallel.** Reviewers run concurrently, and independent work items and multi-repo stages can do the same.
 - **You make the workflow fit your project.** [Adapt checks and policies, or add an integration](#adapt-it-to-your-needs) without changing the workflow itself.
 
-## Get started
+## Quick start
+
+Try dev-rover on a project—it’s simple to set up. See for yourself whether it delivers tangible benefits.
 
 You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `origin` that allows direct pushes to the target branch. No external tracker or CI setup is needed.
 
