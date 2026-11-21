@@ -1,8 +1,19 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { ROLE_SKILLS, skillsSection } from "../../src/plugin/skills.ts"
+import { PHASE_SKILLS, ROLE_SKILLS, skillsSection } from "../../src/plugin/skills.ts"
 
 describe("skills of a role", () => {
+  it("preloads task breakdown for explore and plan", () => {
+    assert.ok(PHASE_SKILLS.explore.includes("planning-and-task-breakdown"))
+    assert.ok(PHASE_SKILLS.plan.includes("planning-and-task-breakdown"))
+  })
+
+  it("preloads simplification, API design and UI engineering for developers", () => {
+    for (const id of ["code-simplification", "api-and-interface-design", "frontend-ui-engineering"]) {
+      assert.ok(ROLE_SKILLS.dev.includes(id), id)
+    }
+  })
+
   it("gives the reviewers the skills behind the agent-skills personas", () => {
     assert.deepEqual(ROLE_SKILLS["reviewer.code"], ["code-review-and-quality"])
     assert.deepEqual(ROLE_SKILLS["reviewer.security"], ["security-and-hardening"])

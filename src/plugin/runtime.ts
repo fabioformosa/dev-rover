@@ -1,6 +1,5 @@
 import path from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import type { SkillRunner } from "../adapters/release.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type ModelRef } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
@@ -16,7 +15,7 @@ import { doctor } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { Notifier } from "./notify.ts"
-import { findProjectDir, openProject, type Project } from "./project.ts"
+import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { phaseContext } from "./prompts.ts"
 import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { PluginStore } from "./store.ts"
@@ -46,10 +45,21 @@ export class DevRover {
 
   async command(sessionID: string, text: string, delivery?: "steer" | "queue"): Promise<void> {
     const notifier = new Notifier(this.ctx, sessionID)
+    const invocation = ["/dev-rover", text.trim()].filter(Boolean).join(" ")
+    let kind: Command["kind"] | undefined
+    const substitutions = new Set<string>()
+    const trackSubstitution = (value: string) => { if (value) substitutions.add(value) }
+    const reply = (report: string, failed = false) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
+      title: `dev-rover${kind ? ` ${kind}` : ""}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`,
+      summarize: kind === "init",
+      ...(delivery ? { delivery } : {}),
+    })
     try {
-      await this.dispatch(sessionID, parseCommand(text), notifier, delivery)
+      const command = parseCommand(text)
+      kind = command.kind
+      await this.dispatch(sessionID, command, notifier, reply, trackSubstitution, delivery)
     } catch (error) {
-      await notifier.say(describeError(error))
+      await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
     }
   }
 
@@ -58,47 +68,52 @@ export class DevRover {
     for (const controller of this.active.values()) controller.abort()
   }
 
-  private async dispatch(sessionID: string, command: Command, notifier: Notifier, delivery?: "steer" | "queue"): Promise<void> {
+  private async dispatch(sessionID: string, command: Command, notifier: Notifier, reply: (report: string) => Promise<void>, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
     switch (command.kind) {
       case "help":
-        return notifier.say(`\`\`\`text\n${USAGE}\n\`\`\``)
+        return reply(`\`\`\`text\n${USAGE}\n\`\`\``)
       case "init": {
         const dir = await this.sessionDir(sessionID)
-        const notes = command.repo ? await initRepo(path.resolve(dir, command.repo)) : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
-        return notifier.say(`**dev-rover init**\n\n${notes.map((n) => `- ${n}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`)
+        const notes = command.repo
+          ? await initRepo(path.resolve(dir, command.repo))
+          : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
+        return reply(initReport(notes))
       }
       case "config":
-        return notifier.say(configTable(await this.project(sessionID), command.key))
+        return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, true, redactCredentialFields))
       case "doctor": {
-        const project = await this.project(sessionID)
+        const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
         const location = { directory: project.dir }
         const models = (await this.ctx.model.list({ location })).data.map((m) => `${m.providerID}/${m.id}`)
         const skills = (await this.ctx.skill.list({ location })).data.map((s) => String(s.id))
         const tools = new OpenCodeTools(this.ctx, sessionID)
-        return notifier.say(`**dev-rover doctor**\n\n\`\`\`text\n${(await doctor({ project, models, skills, tools: (server) => tools.tools(server) })).join("\n")}\n\`\`\``)
+        return reply(`**dev-rover doctor**\n\n\`\`\`text\n${(await doctor({ project, models, skills, tools: (server) => tools.tools(server) })).join("\n")}\n\`\`\``)
       }
       case "status":
-        return notifier.say(await this.status(await this.project(sessionID), command.task))
+        return reply(await this.status(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.task))
       case "stop": {
-        const project = await this.project(sessionID)
+        const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
         const controller = this.active.get(`${project.key}/${command.task}`)
-        if (!controller) return notifier.say(`No run of ${command.task} is active in this OpenCode: \`/dev-rover status ${command.task}\` shows where it is.`)
+        if (!controller) return reply(`No run of ${command.task} is active in this OpenCode: \`/dev-rover status ${command.task}\` shows where it is.`)
         controller.abort()
-        return notifier.say(`Stopping ${command.task} at the next step: the work stays where it is.`)
+        return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)
       case "explore":
         return this.startExplore(sessionID, command.source, delivery)
       case "run":
-        if (await this.isContainerTask(sessionID, command.task)) return this.launchContainer(sessionID, command.task, notifier, command.overrides, command.yes)
-        return this.launch(sessionID, command.task, notifier, async (deps, project) => {
-          await this.confirm(deps, project, command.task, command.overrides, command.yes)
-          return startRun(deps, command.task)
-        }, command.overrides)
-      case "resume":
-        if (await this.isContainerTask(sessionID, command.task)) return this.launchContainer(sessionID, command.task, notifier, [], false)
-        return this.launch(sessionID, command.task, notifier, (deps) => resumeRun(deps, command.task))
+      case "resume": {
+        const { task, kind } = command
+        const acknowledge = () => reply(`The ${kind} request for **${task}** is being handled in the background. Follow its progress and respond to any approval requests in this session.`)
+        const overrides = kind === "run" ? command.overrides : []
+        if (await this.isContainerTask(sessionID, task)) return this.launchContainer(sessionID, task, notifier, acknowledge, overrides, kind === "run" && command.yes)
+        return this.launch(sessionID, task, notifier, acknowledge, async (deps, project) => {
+          if (kind === "resume") return resumeRun(deps, task)
+          await this.confirm(deps, project, task, overrides, command.yes)
+          return startRun(deps, task)
+        }, overrides)
+      }
     }
   }
 
@@ -173,6 +188,7 @@ export class DevRover {
     sessionID: string,
     taskId: string,
     notifier: Notifier,
+    acknowledge: () => Promise<void>,
     start: (deps: EngineDeps, project: Project) => Promise<RunState>,
     overrides: ConfigOverride[] = [],
   ) {
@@ -182,7 +198,7 @@ export class DevRover {
       signal: controller.signal,
       started: (role, turn, id) => void notifier.say(`  ${role} #${turn} working in session ${id}`),
     })
-    const project = await this.project(sessionID, overrides, controller.signal, worker)
+    const project = await this.project(sessionID, { overrides, signal: controller.signal, skillRunner: worker })
     if (project.config.vcs.merge.mode === "pull-request") {
       throw new Refusal(`vcs.merge.mode "pull-request" is not available in this version of dev-rover: only "local-push"`)
     }
@@ -191,18 +207,26 @@ export class DevRover {
     // Registered before anything else is awaited, so that a second command cannot start it twice.
     this.active.set(key, controller)
     const store = this.store(project)
+    let stopped = false
+    let deps: EngineDeps
     try {
       await checkSession(store, sessionID, "run")
+      deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true))
+      await acknowledge()
     } catch (error) {
       this.active.delete(key)
       throw error
     }
 
-    let stopped = false
-    const deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true))
-    // The command returns now; the run goes on, reporting to this session without waking its model.
+    // After the chat acknowledgment, the run reports progress without waking the main model.
     const run = (async () => {
       try {
+        // Otherwise OpenCode can consume early progress as more input in the acknowledgment turn.
+        await this.ctx.session.wait({ sessionID }, { signal: controller.signal }).catch(() => {})
+        if (controller.signal.aborted) {
+          await notifier.say(`■ ${taskId} did not start: stopped with /dev-rover stop.`)
+          return
+        }
         const state = await start(deps, project)
         if (state.status === "stopped" && !stopped) await notifier.say(`■ ${taskId} did not start: ${state.stopReason}`)
       } catch (error) {
@@ -247,19 +271,24 @@ export class DevRover {
    * A run of a container: its planned work items, up to `policy.parallel.work_items` at a time, each
    * a run of its own. One confirmation for all of them; the merge gates stay per work item.
    */
-  private async launchContainer(sessionID: string, id: string, notifier: Notifier, overrides: ConfigOverride[], yes: boolean) {
+  private async launchContainer(sessionID: string, id: string, notifier: Notifier, acknowledge: () => Promise<void>, overrides: ConfigOverride[], yes: boolean) {
     const controller = new AbortController()
-    const project = await this.project(sessionID, overrides, controller.signal, new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal }))
+    const project = await this.project(sessionID, {
+      overrides, signal: controller.signal,
+      skillRunner: new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal }),
+    })
     if (project.config.vcs.merge.mode === "pull-request") throw new Refusal(`vcs.merge.mode "pull-request" is not available in this version of dev-rover: only "local-push"`)
     const key = `${project.key}/${id}`
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
     this.active.set(key, controller)
     const store = this.store(project)
     let plan: ContainerPlan
+    let router: ModelRouter
     try {
       await checkSession(store, sessionID, "run")
       plan = await planContainer({ config: project.config, tracker: project.tracker, store }, id)
-      await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, overrides, yes)
+      router = new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { directory: project.dir, signal: controller.signal })
+      await acknowledge()
     } catch (error) {
       this.active.delete(key)
       throw error
@@ -269,7 +298,6 @@ export class DevRover {
     let finished = plan.done.length
     const children = new Map<string, AbortController>()
     controller.signal.addEventListener("abort", () => children.forEach((child) => child.abort()), { once: true })
-    const router = new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { directory: project.dir, signal: controller.signal })
     const depsFor = (taskId: string): EngineDeps => {
       const child = new AbortController()
       if (controller.signal.aborted) child.abort()
@@ -291,6 +319,12 @@ export class DevRover {
 
     const run = (async () => {
       try {
+        await this.ctx.session.wait({ sessionID }, { signal: controller.signal }).catch(() => {})
+        if (controller.signal.aborted) {
+          await notifier.say(`■ ${id} did not start: stopped with /dev-rover stop.`)
+          return
+        }
+        await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, overrides, yes)
         const outcome = await runContainer({
           config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal,
           observe: (event) => {
@@ -413,14 +447,25 @@ export class DevRover {
     return session.location?.directory ?? this.ctx.location.directory
   }
 
-  private async project(sessionID: string, overrides: ConfigOverride[] = [], signal?: AbortSignal, skillRunner?: SkillRunner): Promise<Project> {
+  private async project(sessionID: string, options: Omit<OpenOptions, "tools"> = {}): Promise<Project> {
     const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
-    return openProject(dir, { overrides, tools: new OpenCodeTools(this.ctx, sessionID), ...(signal ? { signal } : {}), ...(skillRunner ? { skillRunner } : {}) })
+    return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID) })
   }
 
   private store(project: Project): PluginStore {
     return new PluginStore(this.ctx.storage as never, project.key)
   }
+}
+
+function initReport(notes: string[]): string {
+  return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
+}
+
+function redactSubstitutions(report: string, values: Set<string>): string {
+  if (values.size === 0) return report
+  const escaped = [...values].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
+  const pattern = escaped.sort((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+  return report.replace(new RegExp(pattern, "g"), "[redacted]")
 }
 
 function describeState(state: RunState, live: boolean): string {
@@ -441,7 +486,7 @@ function driveModeLine(project: Project): string {
 }
 
 /** The effective configuration with the source of every value, optionally under a key. */
-export function configTable(project: Project, key?: string, heading = true): string {
+export function configTable(project: Project, key?: string, heading = true, renderValue = (_at: string, value: unknown) => JSON.stringify(value)): string {
   const rows: Array<[string, string, string]> = []
   const walk = (value: unknown, at: string) => {
     if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length > 0) {
@@ -449,7 +494,7 @@ export function configTable(project: Project, key?: string, heading = true): str
       return
     }
     if (key && at !== key && !at.startsWith(`${key}.`)) return
-    rows.push([at, JSON.stringify(value), project.sources[at] ?? "default"])
+    rows.push([at, renderValue(at, value), project.sources[at] ?? "default"])
   }
   walk(project.config, "")
   if (rows.length === 0) return `No configuration key ${key}.`
@@ -457,6 +502,12 @@ export function configTable(project: Project, key?: string, heading = true): str
   const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
   const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
   return `${heading ? `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n` : ""}\`\`\`text\n${table}\n\`\`\``
+}
+
+function redactCredentialFields(at: string, value: unknown): string {
+  return /(?:^|[._-])(?:password|token|secret|api[_-]?key|authorization|credential)s?(?:$|\.)/i.test(at)
+    ? "[redacted]"
+    : JSON.stringify(value, (key, item) => /^(?:password|token|secret|api[_-]?key|authorization|credential)s?$/i.test(key) ? "[redacted]" : item)
 }
 
 function describePlan(outcome: PlanOutcome): string {

@@ -467,7 +467,8 @@ in OpenCode 2.3.2 nei test di `test/plugin/` (2026-11-19):
 | Gate di avvio, explore e plan (`dev-rover.run`, `.explore`, `.plan`) con il testo | `ctx.permission.assert` con il testo nei metadata; per il run anche un messaggio con il testo | ✅ (plan e run nei test del plugin) |
 | Tool di consegna di explore e plan, nella sessione principale | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ Il modello chiama il tool, l'engine valida, chiede il gate e scrive |
 | Legame sessione → fase (explore, plan o run) | ID della sessione nell'executor del comando e nei tool, + `ctx.storage` | ✅ |
-| Status board | `ctx.session.synthetic({ …, resume: false })` | ⚠️ Nessuna chiamata al modello, ma il messaggio **resta nell'inbox** della sessione e passa nella cronologia solo al risveglio successivo. Per questo lo stato corrente va anche nel **titolo** della sessione (`ctx.session.update`), visibile subito. Da verificare nella TUI se mostra l'inbox |
+| Risposte ai comandi | `ctx.session.prompt` e hook `context` per i resoconti | Il comando e la risposta restano nella cronologia. `explore` e `plan` aprono il dialogo; per gli altri il modello riceve solo il resoconto del plugin e non ha tool. |
+| Status board | `ctx.session.synthetic({ text, description: text, …, resume: false })` | Nessuna chiamata al modello. Il messaggio resta nell'inbox fino al risveglio successivo, ma Desktop può già mostrarlo come notifica nella timeline grazie a `description`. Lo stato del run va anche nel **titolo** della sessione (`ctx.session.update`). |
 | Stato del run | `ctx.storage` (per progetto) + commenti con marker sul tracker | ✅ |
 | Adapter `mcp` | `ctx.tool.list()` → tool MCP con `execute` → chiamata diretta | ✅ nello spike; l'adapter non è ancora scritto |
 | Modelli e skill | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` restituisce anche il **contenuto** di ogni skill | ✅ |
@@ -1258,8 +1259,8 @@ Il drive mode è un **profilo modelli/effort**, indipendente dall'autonomia (che
 | Fase | Core | Situazionali |
 |---|---|---|
 | EXPLORE (sessione principale) | idea-refine, interview-me, spec-driven-development (scope check, capability map, Specify dell'insieme), planning-and-task-breakdown | api-and-interface-design, documentation-and-adrs |
-| PLAN (sessione principale) | interview-me, spec-driven-development (Specify del singolo work item) | idea-refine, api-and-interface-design, documentation-and-adrs |
-| DEV | test-driven-development, incremental-implementation, context-engineering | source-driven-development, doubt-driven-development, frontend-ui-engineering, api-and-interface-design, debugging-and-error-recovery |
+| PLAN (sessione principale) | interview-me, spec-driven-development (Specify del singolo work item), planning-and-task-breakdown (passi interni al work item) | idea-refine, api-and-interface-design, documentation-and-adrs |
+| DEV | test-driven-development, incremental-implementation, code-simplification, frontend-ui-engineering, api-and-interface-design | context-engineering, source-driven-development, doubt-driven-development, debugging-and-error-recovery |
 | CHECKS | constraint-driven-development (guardia di integrità), debugging-and-error-recovery | performance-optimization |
 | Self-review (fine DEV) | code-review-and-quality, code-simplification | security-and-hardening |
 | REVIEW | code-review-and-quality, security-and-hardening, test-driven-development (uno per reviewer); coordinatore: shipping-and-launch | deprecation-and-migration, performance-optimization |
@@ -1278,8 +1279,8 @@ mancante viene nominata nel contesto e segnalata da `doctor`.
 
 | Ruolo | Skill core nel contesto |
 |---|---|
-| explore / plan | idea-refine (explore), interview-me, spec-driven-development |
-| dev | test-driven-development, incremental-implementation |
+| explore / plan | idea-refine (explore), interview-me, spec-driven-development, planning-and-task-breakdown |
+| dev | test-driven-development, incremental-implementation, code-simplification, api-and-interface-design, frontend-ui-engineering |
 | check-fixer | debugging-and-error-recovery |
 | reviewer.code / .security / .test | code-review-and-quality / security-and-hardening / test-driven-development |
 | coordinator | shipping-and-launch |

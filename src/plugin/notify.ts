@@ -1,14 +1,11 @@
 import type { Plugin } from "@opencode/plugin"
 import { formatModelRef } from "../config/index.ts"
 import type { RunEvent, Step } from "../engine/types.ts"
+import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY } from "./prompts.ts"
 
 type Context = Pick<Plugin.Context, "session">
 
-/**
- * Messages to the main session that never wake its model (`resume: false`): the run reports what
- * happens without spending a token. OpenCode keeps them in the session's inbox and moves them into
- * the history when the session next wakes; the title shows the live status meanwhile.
- */
+/** Command replies and background notices to the main session. */
 export class Notifier {
   private ctx: Context
   private sessionID: string
@@ -20,15 +17,36 @@ export class Notifier {
     this.sessionID = sessionID
   }
 
+  /** Background notices never wake the model. Desktop can render their description from the inbox. */
   say(text: string): Promise<void> {
     this.queue = this.queue.then(async () => {
       try {
-        await this.ctx.session.synthetic({ sessionID: this.sessionID, text, resume: false })
+        await this.ctx.session.synthetic({
+          sessionID: this.sessionID, text, description: text, resume: false,
+          metadata: { [BACKGROUND_NOTICE_KEY]: true },
+        })
       } catch (error) {
         console.error(`[dev-rover] could not post to session ${this.sessionID}: ${String(error)}`)
       }
     })
     return this.queue
+  }
+
+  /** Record the slash command and render the report as an assistant message, without tools. */
+  async reply(invocation: string, report: string, options: { title: string; summarize: boolean; delivery?: "steer" | "queue" }): Promise<void> {
+    try {
+      // Give new sessions a title without a second model call.
+      if (!(await this.ctx.session.get({ sessionID: this.sessionID })).title) await this.title(options.title)
+      await this.ctx.session.prompt({
+        sessionID: this.sessionID,
+        text: invocation,
+        metadata: { [COMMAND_REPORT_KEY]: { report, summarize: options.summarize } },
+        ...(options.delivery ? { delivery: options.delivery } : {}),
+      })
+    } catch {
+      // A failed prompt admission must not hide the result or rerun the command.
+      await this.say(`${invocation}\n\n${report}`)
+    }
   }
 
   /** The run's events, one milestone line each, and the live status in the session title. Fire-and-forget: the run never waits. */

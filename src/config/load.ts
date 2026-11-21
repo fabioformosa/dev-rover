@@ -17,6 +17,8 @@ export interface LoadOptions {
   /** Values for a single run, e.g. parsed command flags. Highest precedence. */
   overrides?: ConfigOverride[]
   env?: Record<string, string | undefined>
+  /** Lets a caller redact resolved environment and file values from model-facing reports. */
+  onSubstitution?: (value: string) => void
 }
 
 export interface ResolvedConfig {
@@ -29,7 +31,7 @@ const MERGE_MODE_RANK = { "local-push": 0, "pull-request": 1 } as const
 
 export function loadConfig(options: LoadOptions): ResolvedConfig {
   const env = options.env ?? process.env
-  const context: ReadContext = { env, issues: [], warnings: [] }
+  const context: ReadContext = { env, issues: [], warnings: [], ...(options.onSubstitution ? { onSubstitution: options.onSubstitution } : {}) }
   const userPath = options.userConfigPath ?? defaultUserConfigPath(env)
   const projectFile = path.join(options.projectDir, ".dev-rover", "config.jsonc")
   const localFile = path.join(options.projectDir, ".dev-rover", "config.local.jsonc")

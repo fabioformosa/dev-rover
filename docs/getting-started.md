@@ -59,6 +59,8 @@ OpenCode ricarica i plugin da solo dopo il salvataggio.
 
 ### 2. Collega tracker e CI a OpenCode
 
+Per le integrazioni incluse e le relative opzioni, vedi il [catalogo dei preset](integration-presets.md).
+
 Le credenziali restano nel posto in cui OpenCode e le CLI le tengono già. Alcuni esempi:
 
 | Sistema | Come collegarlo |
@@ -164,9 +166,13 @@ il task come ti aspetti.
 > `~/.config/dev-rover/config.jsonc` se il file non c'è ancora; altrimenti te li mostra da
 > aggiungere. Non sovrascrive mai un file che esiste. Il resto lo completi a mano.
 
+Il plugin scrive i file, poi il modello della sessione spiega l'esito con una normale risposta in
+chat. Il modello riceve il resoconto, senza strumenti: non modifica la configurazione e non
+esegue i check rilevati.
+
 ### 4. Verifica
 
-`init` esegue `doctor` alla fine; puoi rilanciarlo quando vuoi:
+Dopo `init`, esegui `doctor` per verificare il setup:
 
 ```
 /dev-rover doctor
@@ -368,8 +374,8 @@ Niente `init`.
 | Una sessione di dev per repository della stessa tappa | `policy.parallel.repos` o flag | `--parallel-repos=2` (il plan scrive il contratto tra i repository) |
 | Un tracker o una CI che non sono built-in | un preset in `.dev-rover/adapters/<nome>/preset.jsonc` | vedi sotto e [design §5.8](design.md#58-adapter-preset-e-integrazioni-nuove) |
 | I comandi di check di un repo | `<repo>/.dev-rover/repo.jsonc` | `/dev-rover init --repo <path>` |
-| Il template del work item | `.dev-rover/templates/*.md` + `plan.templates` | `{ "plan": { "templates": { "*": "templates/story.md" } } }` |
-| I template di explore | `explore.templates` | `{ "explore": { "templates": { "container": "templates/epic.md" } } }` |
+| Il [work item template](reference.md#work-item-templates) di `plan` | `.dev-rover/templates/*.md` + `plan.templates` | `{ "plan": { "templates": { "*": "templates/work-item-template.md" } } }` (`*`: qualsiasi tipo senza una voce propria) |
+| I work item template di `explore` | `explore.templates` | `{ "explore": { "templates": { "container": "templates/epic.md" } } }` |
 | I tipi che contengono altri work item | `tracker.hierarchy.container_types` | `["Epic"]` |
 | Gli stati tra le fasi | `explore.target_state`, `plan.entry_states`, `plan.target_state`, `tracker.entry_states` | vedi [design §2](design.md#2-tre-fasi-explore-plan-e-run) |
 

@@ -1,0 +1,86 @@
+# Integration presets
+
+dev-rover ships four presets for external systems: Jira Cloud and GitHub Issues for work items,
+and Jenkins and GitHub Actions for CI. You can also track work items in local Markdown without an
+external service. Choose a tracker and optionally a CI integration; they don’t have to come from
+the same provider.
+
+## Issue trackers
+
+All trackers support the shared [workflow settings](reference.md#workflow-configuration): choose
+which states a run can start from, whether acceptance criteria are required, which work item
+types are containers, the comment policy, and the language used to draft work items. The options
+below are specific to each integration.
+
+### Local Markdown
+
+- Store work items as Markdown files with YAML front matter. Keep them in `tasks/` or choose
+  another directory, relative to the project or absolute. No server or credentials are needed.
+- Choose the prefix for generated IDs (`DR` by default, as in `DR-1`) and the status new files
+  start with (`new` by default), before `explore` moves them to its configured target state.
+- Use dev-rover’s state names in the files or map them to your own names.
+
+[Configure Local Markdown in the reference](reference.md#local-markdown-local-md).
+
+### Jira Cloud
+
+- Select the Jira Cloud site by UUID, hostname, or URL, and choose the Jira project where
+  `explore` creates issues. Optionally supply a hostname for clickable issue links.
+- Choose the Atlassian MCP server configured in OpenCode (`atlassian-jira` by default) and
+  the type used for issues created without an explicit type (`Story` by default).
+- Map dev-rover states to your Jira statuses, or leave a state without an automatic
+  transition. Transitions are matched by destination status, not by transition name. Choose which
+  Jira issue types act as containers, such as Epic.
+- Descriptions and comments are read as Markdown. Jira content such as panels or mentions can
+  come back as HTML and may not match the [work item template](reference.md#work-item-templates).
+
+[Configure Jira Cloud in the reference](reference.md#jira-cloud-jira).
+
+### GitHub Issues
+
+- Choose the owner and repository to track, and the official GitHub MCP server configured in
+  OpenCode (`github` by default). Enable its issue tools and dependency feature. The integration
+  requires access to read and write issues, comments, and dependencies; it fails if dependency
+  reads are unavailable rather than assuming an issue is unblocked.
+- Create the default workflow labels (`status:draft`, `status:ready`, `status:in-progress`,
+  `status:in-review`, `status:blocked`) or replace individual labels with your own. Each state
+  needs a distinct label. You can also map dev-rover states to custom state names with matching
+  labels. An open issue without a state label is treated as a draft; closing an issue marks
+  it done, so no “done” label is needed. State changes preserve unrelated labels.
+- Choose which issue types act as containers. Any type used when creating issues must be enabled
+  in the repository. Issues, parents, children, and dependencies must be in the configured
+  repository, and an existing child cannot be moved to another parent by the integration.
+
+[Configure GitHub Issues in the reference](reference.md#github-issues-github-issues).
+
+## CI monitoring
+
+CI monitoring is optional. For both presets you can set separate limits for waiting for a run
+to start and for a running job to finish, or choose a different job or workflow for each repository
+in a multi-repo project. See the [CI workflow settings](reference.md#workflow-configuration)
+and the individual configuration examples below.
+
+### Jenkins
+
+- Choose a Jenkins multibranch job by its full path, including any folders, and the Jenkins MCP
+  server configured in OpenCode (`jenkins` by default).
+- Set how often dev-rover polls Jenkins (every 60 seconds by default).
+- The job must build the pushed branch and log `Obtained Jenkinsfile from <sha>` so dev-rover
+  can match the build to the pushed commit. A newer build for a different commit does not count.
+
+[Configure Jenkins in the reference](reference.md#jenkins-jenkins).
+
+### GitHub Actions
+
+- Choose the repository owner, repository, and one workflow to monitor. Choose the official
+  GitHub MCP server configured in OpenCode (`github` by default) and enable its Actions tools.
+- Set how often dev-rover polls GitHub (every 30 seconds by default).
+- The workflow must run on `push` for the tracked branch. dev-rover checks the latest 100 runs
+  returned for that workflow and branch and looks for the exact pushed commit. If several workflows
+  must pass, monitor one aggregate workflow or use a [custom adapter](reference.md#writing-an-extension).
+
+[Configure GitHub Actions in the reference](reference.md#github-actions-github-actions).
+
+If you need to change how an MCP-backed preset calls tools or interprets their responses, you can
+override its operation mappings. For custom integrations or release logic, see
+[Writing an extension](reference.md#writing-an-extension).

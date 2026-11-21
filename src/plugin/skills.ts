@@ -8,7 +8,7 @@ import type { WorkerRole } from "../engine/types.ts"
  * agent-skills personas (code-reviewer, security-auditor, test-engineer): the personas are not used.
  */
 export const ROLE_SKILLS: Record<WorkerRole, string[]> = {
-  dev: ["test-driven-development", "incremental-implementation"],
+  dev: ["test-driven-development", "incremental-implementation", "code-simplification", "api-and-interface-design", "frontend-ui-engineering"],
   "check-fixer": ["debugging-and-error-recovery"],
   "reviewer.code": ["code-review-and-quality"],
   "reviewer.security": ["security-and-hardening"],
@@ -18,8 +18,8 @@ export const ROLE_SKILLS: Record<WorkerRole, string[]> = {
 }
 
 export const PHASE_SKILLS: Record<"explore" | "plan", string[]> = {
-  explore: ["idea-refine", "interview-me", "spec-driven-development"],
-  plan: ["interview-me", "spec-driven-development"],
+  explore: ["idea-refine", "interview-me", "spec-driven-development", "planning-and-task-breakdown"],
+  plan: ["interview-me", "spec-driven-development", "planning-and-task-breakdown"],
 }
 
 /** The skills the phases and the roles of a run with this configuration put in context. */

@@ -16,10 +16,12 @@ stopped: the plan is then an **amendment**.
 `[dev-rover] Plan amendment` comment. The engine does all the writing when you submit; you never
 call the tracker yourself.
 
-**Skills:** `interview-me`, `spec-driven-development` (Specify, for this one work item), already in
-your context; with the `skill` tool, `idea-refine` when a choice inside the work item is still open, `api-and-interface-design` when it
-touches a contract, `documentation-and-adrs` when it takes an architectural decision. The
-specification lives in the work item: no spec file in the repository.
+**Skills:** `interview-me`, `spec-driven-development` (Specify, for this one work item), and
+`planning-and-task-breakdown` are already in your context. Use the breakdown skill to order
+verifiable steps within this work item when needed, not to split it into new items. Load `idea-refine`
+with the `skill` tool when a choice is still open, `api-and-interface-design` when the work touches a
+contract, and `documentation-and-adrs` for architectural decisions. The specification lives in the
+work item: no spec file in the repository.
 
 ## 1. Echo
 

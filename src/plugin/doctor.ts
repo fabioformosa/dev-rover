@@ -43,7 +43,8 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
   const { config } = project
   const lines: string[] = [`✓ config        ${path.join(project.dir, ".dev-rover", "config.jsonc")}`]
   for (const warning of project.warnings) lines.push(`⚠ config        ${warning}`)
-  lines.push(`✓ templates     ${Object.entries(config.plan.templates).map(([type, ref]) => `${type}: ${ref}`).join(" · ")}`)
+  const templates = Object.entries(config.plan.templates).map(([type, ref]) => `${type === "*" ? "any" : type}: ${ref}`)
+  lines.push(`✓ work item templates: ${templates.join(" · ")}`)
 
   lines.push(await describeAdapter("tracker", resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters }), tools, () => {
     const dir = typeof config.tracker.options.dir === "string" ? config.tracker.options.dir : "tasks"

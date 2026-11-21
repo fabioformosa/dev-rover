@@ -9,10 +9,11 @@ the repositories you work in (worktree path, branch, the commit your change star
 route of several legs the leg to develop now and what the earlier legs delivered (`upstream`:
 commits on main and published artifacts).
 
-**Skills:** `test-driven-development` and `incremental-implementation` are already in your context;
-load with the `skill` tool, when they apply, `context-engineering`, `source-driven-development`,
-`debugging-and-error-recovery`, `api-and-interface-design`, `frontend-ui-engineering`. Before
-reporting, a self-review with `code-review-and-quality` and `code-simplification`.
+**Skills:** `test-driven-development`, `incremental-implementation`, `code-simplification`,
+`api-and-interface-design`, and `frontend-ui-engineering` are already in your context. Apply the API
+and UI skills when the work touches those areas. Before reporting, self-review with
+`code-review-and-quality` (load it with the `skill` tool) and `code-simplification`. Also load
+`context-engineering`, `source-driven-development`, or `debugging-and-error-recovery` when they apply.
 
 ## What to do
 

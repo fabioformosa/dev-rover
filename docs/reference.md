@@ -5,6 +5,14 @@
 All commands start with `/dev-rover`. See the [workflow overview](../README.md#workflow) for how
 `explore`, `plan`, and `run` fit together. Start each of those phases in a fresh session.
 
+Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
+conversation; the other commands use one model reply with no tools. `run` and `resume` acknowledge
+the request in chat, then report progress as background notifications without calling the main
+session's model again.
+
+`config` masks common credential fields and values resolved from environment variables or files
+before sending the report to the model.
+
 | Command | What it does |
 |---|---|
 | [`/dev-rover explore new [<idea>]` or `/dev-rover explore <ID>`](#explore) | Turns a new idea or a large work item, such as an epic, into draft work items. |
@@ -18,7 +26,7 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | `/dev-rover help [<topic>]` | Shows command help. |
 
-See also: [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
+See also: [Workflow configuration](#workflow-configuration) · [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
 
 ### Work item IDs
 
@@ -51,10 +59,10 @@ split into smaller items. The resulting work items are drafts. `explore` takes n
 
 `explore` asks **how should we split this work?** `plan` asks **what exactly should this one
 work item deliver, and how will we verify it?** In a fresh `plan` session, you and the rover
-define the spec, including scope and acceptance criteria. Once you approve it, the rover saves
-the spec in the work item’s **description**: the issue description in Jira or GitHub, or the
-description in the work item’s Markdown file with `local-md`. `run` reads that spec from the
-work item, not from the chat. `plan` takes no flags.
+define the spec using a [work item template](#work-item-templates), including scope and acceptance
+criteria. Once you approve it, the rover saves the spec in the work item’s **description**: the
+issue description in Jira or GitHub, or the description in the work item’s Markdown file with
+`local-md`. `run` reads that spec from the work item, not from the chat. `plan` takes no flags.
 
 | Argument | Effect |
 |---|---|
@@ -118,12 +126,88 @@ Use `init` to generate `.dev-rover/config.jsonc` for a project. In a multi-repo 
 |---|---|---|
 | `--repo` | Repository path | Configures that repository instead of the project. Use `--repo <path>` or `--repo=<path>`. |
 
+## Workflow configuration
+
+Configure shared project settings in `.dev-rover/config.jsonc`. A project groups one or more
+repositories; repository-specific settings can go in `<repo>/.dev-rover/repo.jsonc`. User and
+personal local configuration can also supply settings. See
+[configuration layers](../README.md#how-do-team-settings-and-personal-settings-interact) and the
+[configuration schema](../schema/config.schema.json) for constraints. Use
+`/dev-rover config [<key>]` to inspect effective values and their origins.
+
+Keys below use dotted paths for nested JSON properties; `[]` denotes an array entry. Adapter
+`options` and release parameters depend on the selected integration.
+
+| Configuration | Purpose and supported values |
+|---|---|
+| `$schema` | JSON schema URL for editor validation and completion. |
+| `tracker.adapter`, `tracker.options` | Select and configure the issue tracker; see [integration presets](#integration-presets). |
+| `tracker.states` | Map logical states `draft`, `ready`, `in_progress`, `in_review`, `done`, and `blocked` to tracker states; `null` means comment only. |
+| `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
+| `tracker.comments`, `tracker.language` | Set the comment policy (`full`, `summary`, `none`) and the language used to draft work items. |
+| `tracker.hierarchy.container_types` | Work item types that contain other items; the first is used by `explore`. |
+| `forge.adapter`, `forge.options` | Select and configure the forge adapter. |
+| `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
+| `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
+| `repos.catalog.<name>.path` | Associate a repository name with its path. |
+| `repos.resolve[]` | Resolve repositories from a `field`, `label`, or `infer` rule, with optional `field` and `prefix`. |
+| `vcs.main_branch`, `vcs.branch`, `vcs.commit_message` | Set the target branch, task branch, and commit message configuration. |
+| `vcs.merge.mode`, `vcs.merge.strategy` | Choose merge mode and strategy (`ff-or-merge`, `squash`, `rebase`). The schema accepts `pull-request`, but only `local-push` is available in this version. |
+| `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
+| `checks[]` | Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), and `blocking`. |
+| `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
+| `explore.target_state` | Logical state assigned to work items created by `explore`; must be accepted by `plan.entry_states`. |
+| `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
+| `plan.entry_states`, `plan.target_state` | Set accepted planning states and the state after planning; the target must be accepted by `tracker.entry_states`. |
+| `policy.human_review_point`, `policy.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |
+| `policy.review_gate`, `policy.reviewers`, `policy.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the development turn limit. |
+| `policy.parallel.work_items`, `policy.parallel.legs`, `policy.parallel.repos` | Limit concurrent work items, independent stages, and repository development sessions (each `1`–`10`). |
+| `policy.ci.run_on` | Select CI targets from `branch` and `main`. |
+| `policy.ci.on_red_main`, `policy.ci.max_fix_turns` | Choose what happens on failed target-branch CI and limit fix-forward attempts; see [`run` flags](#run). |
+| `policy.ci.queue_timeout`, `policy.ci.run_timeout` | Set CI wait limits as durations such as `60s`, `10m`, or `1h`. |
+| `limits` | Project-only allowed values or numeric minimum and maximum for settings addressed by dotted path. |
+| `drive_mode.default`, `drive_mode.eco`, `drive_mode.cruise`, `drive_mode.expedition` | Choose the default drive mode and model for each routed layer; model references use `provider/model` with optional `#variant`. |
+| `escalation.enabled`, `escalation.after_failed_turns` | Enable model escalation after a number of failed turns, up to the run's drive mode. |
+| `router.model` | Choose the classifier model, or `inherit` for the session model. |
+| `adapters` | Additional directories or npm packages containing adapters or presets. |
+
+### Work item templates
+
+A work item template is a Markdown file that defines the sections of a work item’s description.
+`explore` uses work item templates for drafts and containers; `plan` uses them for the approved
+spec. The defaults are:
+
+| Phase | Applies to | Work item template |
+|---|---|---|
+| `plan` | Bug | [`builtin:bug`](../templates/bug.md) |
+| `plan` | Any other work item type, including items with no type | [`builtin:work-item`](../templates/work-item.md) |
+| `explore` | Container | [`builtin:initiative`](../templates/initiative.md) |
+| `explore` | Individual draft | [`builtin:draft`](../templates/draft.md) |
+
+In `plan.templates`, the required `"*"` key is the fallback for any type without its own entry.
+`/dev-rover doctor` displays that fallback as `any`. Type names are matched case-insensitively.
+Set a type-specific entry to `null` to remove it and use the fallback. To use a custom work item
+template, put a Markdown file such as
+`.dev-rover/templates/work-item-template.md` in the project and refer to it by its path
+relative to `.dev-rover/`:
+
+```jsonc
+{
+  "plan": {
+    "templates": {
+      "*": "templates/work-item-template.md",
+      "bug": "builtin:bug"
+    }
+  }
+}
+```
+
 ## Integration presets
 
 Integrations let the same workflow use your team’s issue tracker and monitor its CI runs. A preset
 is a ready-made integration: you select it by name and supply details such as your Jira project
-or Jenkins job. See [Adapt it to your needs](../README.md#adapt-it-to-your-needs) for how these
-settings fit into the project.
+or Jenkins job. See the [integration preset catalog](integration-presets.md) for what each
+integration supports.
 
 Set `tracker.adapter` or `ci.adapter` in `.dev-rover/config.jsonc` and supply its `options`. Your
 options override the preset defaults. For MCP-backed presets, set up the server and authentication
@@ -137,9 +221,19 @@ use `command` or `skill` to connect an existing release process.
 
 Use `local-md` when you don’t have an external issue tracker. It stores each work item as a
 Markdown file with YAML front matter for fields such as `id` and `status`. `/dev-rover init`
-sets it up for you. In the project’s `.dev-rover/config.jsonc`, `tracker.options.dir` defaults
-to `tasks` relative to the project, `prefix` defaults to `DR`, and `initial_status` defaults
-to `new` for newly created items.
+sets it up for you. To set or change its options, use the project’s `.dev-rover/config.jsonc`:
+
+```jsonc
+{
+  "tracker": {
+    "adapter": "local-md",
+    "options": { "dir": "tasks", "prefix": "DR", "initial_status": "new" }
+  }
+}
+```
+
+All three options are optional; the example shows their defaults. `dir` is relative to the project
+unless you give an absolute path.
 
 ### Jira Cloud (`jira`)
 
@@ -162,9 +256,6 @@ To use Jira Cloud for work items, add this to your project’s `.dev-rover/confi
 - Map the rover’s states to your Jira status names with `tracker.states`. Jira transitions are
   selected by destination status, not transition name. Set `tracker.hierarchy.container_types`
   for the issue types that hold child work items.
-- The preset uses the Atlassian MCP server and reads descriptions and comments as Markdown.
-  Descriptions containing elements such as panels or mentions can come back as HTML and may not
-  match the plan template.
 
 ### GitHub Issues (`github-issues`)
 
@@ -188,8 +279,7 @@ To use GitHub Issues and map the rover’s `ready` state to your own label, add 
   repository. An open issue without a state label is treated as `draft`; a closed issue is `done`.
   Transitions to `done` close the issue.
 - Use `tracker.states` with matching `state_labels` keys for custom state names; `done` must
-  remain `done`. Issues, parents, children, and dependencies must be in the configured
-  repository. Moving a child to another parent is not supported.
+  remain `done`.
 
 ### Jenkins (`jenkins`)
 
@@ -209,8 +299,6 @@ To monitor a Jenkins multibranch job, add this to your project’s `.dev-rover/c
   `.dev-rover/repo.jsonc`.
 - Optional: `server` defaults to `jenkins`; `poll` defaults to 60 seconds. Set
   `policy.ci.queue_timeout` and `policy.ci.run_timeout` to control how long to wait.
-- The preset reads the `Obtained Jenkinsfile from <sha>` line in the build log to match the pushed
-  commit. A newer build for a different commit does not count.
 
 ### GitHub Actions (`github-actions`)
 
@@ -230,10 +318,8 @@ To monitor a workflow in GitHub Actions, add this to your project’s `.dev-rove
   and `policy.ci.run_timeout` to adjust the wait.
 - In a multi-repo project, keep `ci.adapter` in the project config and put repository-specific
   `ci.options` in each repository’s `.dev-rover/repo.jsonc`.
-- The preset looks for a `push` run of **one** workflow on the pushed branch for the exact commit,
-  within the latest 100 runs returned for that workflow and branch. If multiple workflows must
-  pass, monitor an aggregate workflow or write another adapter. The selected workflow must run
-  on pushes to that branch.
+- Set `workflow` to the workflow you want to monitor, for example `ci.yml`. It must run on
+  pushes to the target branch.
 
 ## Writing an extension
 

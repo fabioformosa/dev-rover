@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, commandReplyInstructions } from "./plugin/prompts.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { isWorkerSession } from "./plugin/worker.ts"
 
@@ -57,6 +58,19 @@ export default Plugin.define({
   id: "dev-rover",
   async setup(ctx) {
     const rover = new DevRover(ctx)
+
+    await ctx.session.hook("context", (event) => {
+      // A run notice can reach the transcript behind the prompt, also with role "user".
+      const latest = event.messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true)
+      if (latest?.role !== "user") return
+      const reply = latest.metadata?.[COMMAND_REPORT_KEY]
+      if (!reply || typeof reply !== "object" || !("report" in reply) || typeof reply.report !== "string") return
+
+      // Only render the plugin's report in this turn; other turns keep their own context and tools.
+      event.messages = [latest]
+      event.system = [{ type: "text", text: commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true) }]
+      event.tools = {}
+    })
 
     await ctx.command.transform((editor) => {
       editor.add({

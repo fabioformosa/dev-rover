@@ -25,6 +25,13 @@ describe("doctor: adapters", () => {
   })
 })
 
+describe("doctor: work item templates", () => {
+  it("shows the fallback as any and keeps the type-specific mapping", async () => {
+    const lines = await doctor({ project: project({}), models: [], skills: [] })
+    assert.ok(lines.includes("✓ work item templates: any: builtin:work-item · bug: builtin:bug"))
+  })
+})
+
 describe("doctor: models and router", () => {
   const modes = { drive_mode: { default: "cruise", eco: "p/cheap#low", cruise: "p/strong#medium" } }
   const routerLine = (lines: string[]) => lines.find((line) => line.includes(" router "))!
@@ -58,13 +65,13 @@ describe("doctor: skills", () => {
     const lines = await doctor({ project: project({ reviewers: ["code"] }), models: [], skills: [] })
     const line = skillsLine(lines)
     assert.match(line, /^⚠ skills +missing: /)
-    for (const id of ["interview-me", "spec-driven-development", "test-driven-development", "incremental-implementation", "debugging-and-error-recovery", "shipping-and-launch", "code-review-and-quality"]) assert.ok(line.includes(id), id)
+    for (const id of ["interview-me", "spec-driven-development", "planning-and-task-breakdown", "test-driven-development", "incremental-implementation", "code-simplification", "api-and-interface-design", "frontend-ui-engineering", "debugging-and-error-recovery", "shipping-and-launch", "code-review-and-quality"]) assert.ok(line.includes(id), id)
     assert.ok(!line.includes("security-and-hardening"), "no security reviewer in the policy")
     assert.ok(!line.includes("ci-cd-and-automation"), "no CI: no ci-fixer")
   })
 
   it("confirms them when OpenCode can load them all", async () => {
-    const all = ["idea-refine", "interview-me", "spec-driven-development", "test-driven-development", "incremental-implementation", "debugging-and-error-recovery", "shipping-and-launch", "code-review-and-quality", "security-and-hardening"]
+    const all = ["idea-refine", "interview-me", "spec-driven-development", "planning-and-task-breakdown", "test-driven-development", "incremental-implementation", "code-simplification", "api-and-interface-design", "frontend-ui-engineering", "debugging-and-error-recovery", "shipping-and-launch", "code-review-and-quality", "security-and-hardening"]
     const lines = await doctor({ project: project({ reviewers: ["code", "security", "test"] }), models: [], skills: all })
     assert.match(skillsLine(lines), /^✓ skills +.*security-and-hardening/)
   })

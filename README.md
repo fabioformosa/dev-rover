@@ -35,8 +35,8 @@ flowchart LR
 
 | Connection | Why it matters | Built-in options |
 |---|---|---|
-| **Issue tracker** | The work item carries the approved spec, progress, and run checkpoints between sessions. The rover doesn’t have to rely on the previous chat. | [Local Markdown](docs/reference.md#local-markdown-local-md), [Jira Cloud](docs/reference.md#jira-cloud-jira), [GitHub Issues](docs/reference.md#github-issues-github-issues) |
-| **CI system (optional)** | The rover monitors CI for the commit it pushed, so it can respond to a failed build before closing the work item. | [Jenkins](docs/reference.md#jenkins-jenkins), [GitHub Actions](docs/reference.md#github-actions-github-actions) (one workflow) |
+| **Issue tracker** | The work item carries the approved spec, progress, and run checkpoints between sessions. The rover doesn’t have to rely on the previous chat. | [Local Markdown](docs/integration-presets.md#local-markdown), [Jira Cloud](docs/integration-presets.md#jira-cloud), [GitHub Issues](docs/integration-presets.md#github-issues) |
+| **CI system (optional)** | The rover monitors CI for the commit it pushed, so it can respond to a failed build before closing the work item. | [Jenkins](docs/integration-presets.md#jenkins), [GitHub Actions](docs/integration-presets.md#github-actions) (one workflow) |
 
 No external issue tracker? Use `local-md`, the built-in tracker that stores each work item as a
 Markdown file in the project’s `tasks/` directory by default. For other tools, you can
@@ -129,13 +129,15 @@ Want the final say on a change? Choose when the rover asks for
 before pushing to `origin/main`, or not at all if your team allows it.
 
 - **Command parameters.** Change a single run without editing a file: choose a drive mode, work on
-  several independent issues at once, or change when the rover pauses for your approval.
+  several independent issues at once, or change when the rover pauses for your approval. See the
+  [commands and their parameters](docs/reference.md#commands).
 - **Workflow configuration.** Choose which build, test, and lint commands run and which failures
-  block a merge. Give bugs and features different spec templates. Run independent stages in parallel
+  block a merge. Give bugs and features different
+  [work item templates](docs/reference.md#work-item-templates). Run independent stages in parallel
   while keeping dependent stages in order, so a library can be published before its consumers are
-  updated.
+  updated. See the [workflow configuration reference](docs/reference.md#workflow-configuration).
 - **Interoperability.** Connect an issue tracker such as Jira or GitHub Issues and a CI system such
-  as Jenkins or GitHub Actions. With the [included presets](docs/reference.md#integration-presets),
+  as Jenkins or GitHub Actions. With the [included presets](docs/integration-presets.md),
   you can map states to your Jira workflow or GitHub labels, and choose the Jenkins job or GitHub
   Actions workflow to monitor. You can also keep work items in local Markdown and run without CI.
 - **Extensibility.** Connect an unsupported issue tracker or CI system by mapping the rover’s
@@ -145,11 +147,13 @@ before pushing to `origin/main`, or not at all if your team allows it.
 
 ### Where do I make changes?
 
+Here, a **project** is a grouping of one or more repositories that share settings.
+
 - **One run:** `/dev-rover run EPIC-7 --parallel-work-items=3` lets up to three eligible work items
   run at once. See the [command flag reference](docs/reference.md#command-flags).
 - **Shared project settings:** [`/dev-rover init`](docs/reference.md#init) generates
   `.dev-rover/config.jsonc`. Commit it to share the settings that apply across the whole project:
-  its issue tracker, templates, approval policy, and limits.
+  its issue tracker, work item templates, approval policy, and limits.
 - **Repository settings:** `<repo>/.dev-rover/repo.jsonc` holds settings that vary by repository.
   For example, a backend and a frontend can share one issue tracker and approval policy, but use
   different test commands, target branches, and CI jobs. If the project is a single repository,

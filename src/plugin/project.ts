@@ -7,7 +7,7 @@ import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
 import { createCi, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
-import { loadConfig, type ConfigOverride, type DevRoverConfig, type Sources } from "../config/index.ts"
+import { loadConfig, type ConfigOverride, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
 import type { ChecksPort, CiPort, GitPort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import { loadTemplate, loadTemplates, type Template, type Templates } from "../template/index.ts"
@@ -42,10 +42,7 @@ export function findProjectDir(start: string, fallback: string): string {
   }
 }
 
-export interface OpenOptions {
-  overrides?: ConfigOverride[]
-  userConfigPath?: string
-  env?: Record<string, string | undefined>
+export interface OpenOptions extends Pick<LoadOptions, "overrides" | "userConfigPath" | "env" | "onSubstitution"> {
   signal?: AbortSignal
   skillRunner?: SkillRunner
   /** The MCP tools of OpenCode, for the "mcp" adapters. */
@@ -53,7 +50,7 @@ export interface OpenOptions {
 }
 
 export function openProject(dir: string, options: OpenOptions = {}): Project {
-  const base = { projectDir: dir, ...(options.overrides ? { overrides: options.overrides } : {}), ...(options.userConfigPath ? { userConfigPath: options.userConfigPath } : {}), ...(options.env ? { env: options.env } : {}) }
+  const base = { projectDir: dir, ...options }
   const resolved = loadConfig({ ...base, repoDir: dir })
   const config = withTrackerDefaults(resolved.config)
   const catalog = config.repos?.catalog ?? {}

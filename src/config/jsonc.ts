@@ -8,6 +8,7 @@ export interface ReadContext {
   env: Record<string, string | undefined>
   issues: ConfigIssue[]
   warnings: string[]
+  onSubstitution?: (value: string) => void
 }
 
 /** Reads a JSONC config file. Returns undefined when the file does not exist. */
@@ -36,6 +37,7 @@ function substitute(value: unknown, baseDir: string, label: string, context: Rea
       if (kind === "env") {
         const resolved = context.env[name]
         if (resolved === undefined) context.warnings.push(`${label}: environment variable ${name} is not set`)
+        else context.onSubstitution?.(resolved)
         return resolved ?? ""
       }
       const file = resolvePath(name, baseDir)
@@ -43,7 +45,9 @@ function substitute(value: unknown, baseDir: string, label: string, context: Rea
         context.warnings.push(`${label}: file ${name} does not exist`)
         return ""
       }
-      return readFileSync(file, "utf8").trimEnd()
+      const resolved = readFileSync(file, "utf8").trimEnd()
+      context.onSubstitution?.(resolved)
+      return resolved
     })
   }
   if (Array.isArray(value)) return value.map((item) => substitute(item, baseDir, label, context))
