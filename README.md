@@ -1,70 +1,126 @@
-# dev-rover - An Agentic Development Workflow for OpenCode
+![dev-rover banner](docs/banner.png)
 
-OpenCode V2 harness that carries work from an idea to a green main branch, in three separate phases,
-each in a session of its own:
+# dev-rover — An Open-Source Agentic Workflow for AI Coding
 
-- **explore**: shapes an idea, or a work item too large for one run, into nothing, one work item, or
-  a container holding draft work items in order;
-- **plan**: refines one work item through an interview with the human and a configurable template,
-  leaving it in the state run starts from. Mandatory before a run;
-- **run**: development in a worktree, checks, independent review, rework turns, merge, CI and task
-  closure. Its checkpoint lives on the tracker, so it resumes from any machine. A work item that
-  spans several repositories is developed in **legs**, one after the other, each reviewed and
-  merged on its own; a leg other legs build against can be published in between through the
-  project's own release logic.
+Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani’s agent skills](https://github.com/addyosmani/agent-skills) for the full workflow.
 
-Built on [Addy Osmani's agent skills](https://github.com/addyosmani/agent-skills).
+**An AI coding chat can keep you on call.** Questions arrive mid-implementation, decisions get buried in the thread, and you have to keep prompting for fixes, tests, and review.
 
-> Status: early development. The OpenCode plugin works end to end with work items as markdown files
-> (`local-md`), real git (worktrees, merge, push to the remote main), checks run from the shell,
-> release logic as shell commands or as a skill of the team, a model router when the drive mode is
-> not manual, adapters as configuration (generic `mcp`, `command` and `script` adapters and presets,
-> for trackers, CIs and releases, with Jira and Jenkins presets), and parallel runs of a
-> container's work items, of independent legs and of the repositories of a leg. Still design: pull
-> requests and the interactive `init`.
+**dev-rover turns that chat into a workflow.** Agree on scope and acceptance criteria up front. Then step away while dev-rover implements, tests, and gets the change independently reviewed. By default, you approve the merge.
 
-- [Getting started](docs/getting-started.md) — how a developer sets it up
-- [Design](docs/design.md) — architecture, configuration, loop, testing strategy
+<img src="docs/human-agent-workflow.png" width="680" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result.">
 
-## Try it
+[Workflow](#workflow) · [Benefits](#benefits) · [Get started](#get-started) · [Customize](#adapt-it-to-your-team) · [Roadmap](#roadmap) · [Support](#support-the-project)
 
-In a git repository with a remote `origin`, add the plugin to the project's `opencode.jsonc` (a
-local path until it is published):
+## Workflow
 
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["C:/repos/github/dev-rover"]
-}
+```mermaid
+flowchart LR
+    spec["Spec<br/>Scope + acceptance criteria"] --> plan["Plan<br/>Tracked work item"]
+    plan --> dev["Dev<br/>Git worktree"]
+    dev --> qa["Test & QA<br/>Build, tests, lint"]
+    qa --> review["Independent review"]
+    review --> merge["Merge & push<br/>Human approval by default"]
+    merge --> ci["CI<br/>If configured"]
+    ci --> done["Done"]
+    qa -.->|Failing checks| dev
+    review -.->|Changes requested| dev
+    ci -.->|Fix-forward| dev
 ```
 
-then in OpenCode: `/dev-rover init`, `/dev-rover doctor`, and a work item in `tasks/` through
-`/dev-rover explore new <idea>`, `/dev-rover plan <ID>` and `/dev-rover run <ID>`, each in a new
-session.
+| Connect | Built in / preset | Via a custom adapter |
+|---|---|---|
+| **Work items** | Markdown, Jira | GitHub Issues |
+| **CI** | Jenkins | GitHub Actions |
 
-## Development
+**`explore` → `plan` → `run`.** Shape or split an idea (optional), agree on the spec (required), then launch. Like a rover mission, you plan before launch and check progress on the status board. Use a fresh session for each phase; the work item holds the decisions and the run checkpoint.
 
-Requires Node.js 24 or later. TypeScript runs directly through Node's type stripping, so there is
-no build step; use only erasable syntax (no enums, namespaces or constructor parameter properties).
+## Benefits
 
-```sh
-npm install        # uses the public npm registry, see .npmrc
-npm test           # node:test, all suites (git and OpenCode suites take about a minute)
-npm run test:fast  # without the adapter and plugin suites
-npm run typecheck
-npm run check      # typecheck and all tests
-```
+- **Engineering best practices.** Spec-driven development, test-first implementation, and small, verifiable increments.
+- **Fewer tokens.** Settle decisions up front to reduce clarification and rework. The router aims for the lightest adequate model tier within your ceiling; workers get a brief, not the whole chat.
+- **Code quality.** Independent, adversarial review challenges the implementation on five axes: correctness, readability, architecture, security, and performance.
+- **Faster turnaround.** Reviewers run in parallel. Independent work items and multi-repo stages can run in parallel too.
+- **Extensibility.** [Adapt templates, checks, policies, and integrations](#adapt-it-to-your-team) without rebuilding the workflow.
 
-| Path | Contents |
+## Get started
+
+You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `origin` that allows direct pushes to the target branch. No external tracker or CI setup is needed.
+
+1. **Install from a local checkout.**
+
+   ```sh
+   git clone https://github.com/fabioformosa/dev-rover.git
+   cd dev-rover
+   npm install
+   ```
+
+   In the project’s `opencode.jsonc`, append the checkout path to `plugins`:
+
+   ```jsonc
+   {
+     "$schema": "https://opencode.ai/config.json",
+     "plugins": ["/absolute/path/to/dev-rover"]
+   }
+   ```
+
+   From the project directory, install the required skills:
+
+   ```sh
+   npx skills add addyosmani/agent-skills
+   ```
+
+2. **Generate and verify the config** in OpenCode:
+
+   ```text
+   /dev-rover init
+   /dev-rover doctor
+   ```
+
+   `init` sets up Markdown work items and detects checks. Review the target branch and check commands before running.
+
+3. **Try a small change.** Start a **new session for each command** and pass the ID from `explore` to `plan` and `run`:
+
+   ```text
+   /dev-rover explore new Add one usage example to the README
+   /dev-rover plan <ID>
+   /dev-rover run <ID>
+   ```
+
+   Approve the draft and spec, then confirm the run. To preview the result without pushing, decline the merge.
+
+See the [setup guide](docs/getting-started.md) for troubleshooting and integration examples.
+
+## Adapt it to your team
+
+Start with the defaults. Swap the parts you need without rebuilding the workflow.
+
+| Customize | What you can change |
 |---|---|
-| `schema/` | JSON Schemas of the configuration files (also used by editors) |
-| `templates/` | Built-in templates: `work-item`, `bug` (plan), `initiative`, `draft` (explore) |
-| `skills/dev-rover/` | Playbooks run by an LLM: `phases/` (explore, plan, in the main session), `roles/` (the worker sessions of a run) |
-| `src/index.ts` | The OpenCode plugin: the `/dev-rover` command, the `dev_rover_plan` and `dev_rover_explore` tools, the gates |
-| `src/plugin/` | Wiring to OpenCode: commands, the detached run, worker sessions, gates as permissions, notifications, storage, init, doctor |
-| `src/adapters/` | git (CLI), checks (shell), `local-md` tracker, release as shell commands |
-| `src/config/` | Configuration layers, merge, sources, team limits, validation, model mapping |
-| `src/command/` | Parsing of `/dev-rover` arguments |
-| `src/template/` | Work item templates: parsing, conformance, rendering, acceptance criteria, route (legs) |
-| `src/engine/` | Explore, plan, the run loop (state machine, legs, route board), tracker checkpoints, sessions, ports, report validation, integrity guard. No OpenCode import |
-| `test/` | Unit tests and scenarios with in-memory fakes (`test/support/fakes.ts`); adapters on real git repositories; the plugin hosted in OpenCode with a fake model (`test/plugin/`) |
+| **Specs and task flow** | Explore templates for initiatives and drafts, plan templates by work item type, tracker states, acceptance criteria requirements, and which types group multiple work items. |
+| **Models and effort** | Map models and reasoning effort to `eco`, `cruise`, and `expedition`; set the router model and escalation rules, or use `manual`. |
+| **Checks and approval** | Set check commands and when they run, choose reviewers and which findings block progress, cap rework, and decide where human approval is required, including whether to pause at every stage of multi-repo work. |
+| **Git and CI** | Set the target branch, branch and commit naming, worktree location, merge strategy, cleanup, and what to do when CI fails. |
+| **Trackers, CI, and releases** | Keep Markdown or use presets such as Jira and Jenkins. Add integrations through MCP tools, CLI commands, or script adapters. Use your own release command or skill. |
+| **Multi-repo work and parallelism** | Define a repository catalog and an ordered route, release a dependency before its consumers, and set concurrency for work items, independent stages, or repositories in a stage. |
+
+Set defaults per user, project, or repo; override them locally or per run within team limits. `/dev-rover config <key>` shows where a value came from.
+
+[Customization examples](docs/getting-started.md#personalizzare-opzionale) · [Config schema](schema/config.schema.json) · [Adapter presets](presets/README.md) · [Design and architecture](docs/design.md)
+
+## Roadmap
+
+- **npm registry release** so you can install without a local checkout.
+- **GitHub adapter** for GitHub Issues and GitHub Actions without custom adapter configuration.
+- **Pull request workflows** for protected branches and teams that review and merge in their forge.
+- **Guided setup** that detects integrations and validates them against a real work item.
+- **Desktop or webhook notifications** when a run needs a decision.
+- **Next-ready work item selection** based on dependencies, rather than requiring an explicit ID.
+
+## Support the project
+
+If dev-rover is useful to you, a [star on GitHub](https://github.com/fabioformosa/dev-rover) is a small way to support its continued development. ⭐
+
+If you try it, [tell us what worked or where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
+
+[How to contribute](CONTRIBUTING.md)
