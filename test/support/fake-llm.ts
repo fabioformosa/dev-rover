@@ -10,14 +10,14 @@ export interface LlmRequest {
 export type LlmAnswer = { text: string } | { tool: { name: string; input: unknown } }
 
 /** An OpenAI-compatible model that records every request and answers from a script. */
-export async function startFakeLlm(script: (request: LlmRequest) => LlmAnswer | undefined) {
+export async function startFakeLlm(script: (request: LlmRequest) => LlmAnswer | undefined | Promise<LlmAnswer | undefined>) {
   const requests: LlmRequest[] = []
   const server = http.createServer(async (req, res) => {
     let raw = ""
     for await (const chunk of req) raw += chunk
     const request: LlmRequest = { path: req.url ?? "", headers: req.headers, body: raw ? JSON.parse(raw) : {} }
     requests.push(request)
-    const answer = script(request) ?? { text: "OK" }
+    const answer = await script(request) ?? { text: "OK" }
     const base = { id: "chatcmpl-fake", object: "chat.completion.chunk", created: 0, model: request.body.model ?? "fake" }
     const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
     if (!request.body.stream) {

@@ -20,7 +20,7 @@ import { commitFile, git, gitFixture } from "../support/git.ts"
 const REPORT = JSON.stringify({ status: "DONE", summary: "nothing left to change", verdict: "GO", findings: [] })
 const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## Acceptance criteria\n\n- hello\n\n## Tasks\n\n- [ ] hello\n\n## Testability\n\n**Steps**\n1. hello"
 
-let script: (request: LlmRequest) => LlmAnswer | undefined = () => undefined
+let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 const llm = await startFakeLlm((request) => script(request))
 const templates = loadTemplates({ "*": "builtin:work-item", bug: "builtin:bug" }, { projectDir: ".", requireAcceptanceCriteria: true })
 
@@ -33,6 +33,16 @@ const fakeProvider = Plugin.define({
       models: [{ ...Model.Info.default(providerID, Model.ID.make("fast")), name: "Fake fast", capabilities: { tools: true, input: ["text"], output: ["text"] } } as never],
     }))
     await ctx.session.hook("http.request", (event) => event.request.headers.set("x-session-id", event.sessionID))
+    await ctx.tool.transform((editor) => editor.add({
+      name: "fixture_edit",
+      description: "Commit the fixture greeting in the tool's working directory",
+      input: { type: "object", properties: {}, additionalProperties: false },
+      options: { codemode: false },
+      async execute() {
+        commitFile(ctx.location.directory, "greeting.txt", "Hello from the worker!\n")
+        return { content: "Greeting committed" }
+      },
+    }))
   },
 })
 
@@ -76,6 +86,8 @@ writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringif
 const tracker = new LocalMdTracker({ dir: path.join(fx.project, "tasks"), prefix: "DR", templates })
 
 let host: Awaited<ReturnType<typeof OpenCode.create>>
+type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>
+type PermissionRequest = Awaited<ReturnType<Plugin.Context["permission"]["list"]>>[number]
 /** dev-rover permission requests answered, in order. */
 const answered: string[] = []
 let answering = true
@@ -104,10 +116,10 @@ after(async () => {
   await llm.close()
 })
 
-async function mainSession(directory = fx.project, title: string | null = "main") {
+async function mainSession(directory = fx.project, title: string | null = "main", autoApprove = true) {
   const session = await host.session.create({ ...(title !== null ? { title } : {}), location: { directory }, model: { providerID: "fake", id: "fast" } })
   // The human: says yes to every dev-rover gate of this session.
-  void (async () => {
+  if (autoApprove) void (async () => {
     while (answering) {
       const pending = await host.permission.list({ sessionID: session.id }).catch(() => [])
       for (const request of (Array.isArray(pending) ? pending : []) as Array<{ id: string; action: string }>) {
@@ -119,6 +131,10 @@ async function mainSession(directory = fx.project, title: string | null = "main"
     }
   })()
   return session.id
+}
+
+async function childrenOf(parentID: string): Promise<readonly SessionInfo[]> {
+  return (await host.session.list({ parentID })).data
 }
 
 function pendingNotices(sessionID: string): Promise<Array<{ type: string; payload: { description?: string; text?: string } }>> {
@@ -173,6 +189,23 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
 }
 
 describe("plugin in OpenCode", { timeout: 300_000 }, () => {
+  it("moves a native child into a Git worktree without moving the parent or losing the link", async () => {
+    const worktree = path.join(fx.root, "native-child-worktree")
+    git(fx.project, "worktree", "add", "--quiet", "--detach", worktree)
+    const parentID = await mainSession()
+    const child = await host.session.create({ parentID, location: { directory: worktree }, title: "Placement probe" })
+    assert.equal(path.normalize(child.location.directory), fx.project)
+
+    await host.session.move({ sessionID: child.id, directory: worktree })
+    await host.session.wait({ sessionID: child.id })
+
+    const children = await childrenOf(parentID)
+    assert.deepEqual(children.map(({ id }) => id), [child.id])
+    assert.equal(children[0]?.parentID, parentID)
+    assert.equal(path.normalize(children[0]!.location.directory), worktree)
+    assert.equal(path.normalize((await host.session.get({ sessionID: parentID })).location.directory), fx.project)
+  })
+
   it("initializes through native setup forms, then runs doctor", async () => {
     const directory = mkdtempSync(path.join(root, "setup-"))
     writeFileSync(path.join(directory, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }))
@@ -349,28 +382,73 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const { id } = await tracker.create({ title: "Say hello", description: WORK_ITEM })
     await tracker.transition(id, "ready")
     await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
-    script = (request) => commandReport(request) ?? { text: REPORT }
-    const sessionID = await mainSession()
+    const sessionID = await mainSession(fx.project, "main", false)
+    const holdDev = Promise.withResolvers<void>()
+    const remoteBefore = fx.remoteMain()
+    const firstDev = Promise.withResolvers<SessionInfo>()
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      if (request.body.messages?.some((m) => m.role === "tool")) return { text: REPORT }
+      const session = await host.session.get({ sessionID: requester })
+      if (session.title?.includes(" · dev #")) {
+        firstDev.resolve(session)
+        await holdDev.promise
+        return { tool: { name: "fixture_edit", input: {} } }
+      }
+      return { text: REPORT }
+    }
+    const command = `run ${id} --reviewers=code`
+    const gate = (action: string) => until(`the ${action} gate`, async () =>
+      (await host.permission.list({ sessionID }) as readonly PermissionRequest[]).find((request) => request.action === `dev-rover.${action}` && request.resources.includes(id)), 15_000)
 
-    await host.session.command({ sessionID, name: "dev-rover", text: `run ${id}` })
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: command })
+      assert.match(await chatReply(sessionID, `/dev-rover ${command}`), /run request .* is being handled in the background/)
+      const launch = await gate("run")
+      assert.deepEqual(await childrenOf(sessionID), [])
+      await host.permission.reply({ sessionID, requestID: launch.id, decision: "once" })
 
-    assert.match(await chatReply(sessionID, `/dev-rover run ${id}`), /run request .* is being handled in the background/)
-    await until("the run to finish", async () => ((await tracker.fetch(id)).status === "done" ? true : undefined))
-    assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
-    assert.ok(answered.includes("dev-rover.run") && answered.includes("dev-rover.merge"))
-    const workers = new Set(llm.requests.map((r) => r.headers["x-session-id"]).filter((s) => s !== sessionID))
-    assert.ok(workers.size >= 2, "a dev session and a coordinator session")
-    assert.ok(llm.requests.some((r) => r.headers["x-session-id"] !== sessionID && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
+      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), 15_000)
+      const worktree = path.normalize(dev.location.directory)
+      assert.equal(dev.parentID, sessionID)
+      assert.notEqual(worktree, fx.project)
+      assert.match(git(worktree, "branch", "--show-current"), /^dev-rover\//)
+      assert.ok((await messages(sessionID)).some((text) => text.includes(`${id} · development`)))
+      holdDev.resolve()
+
+      const merge = await gate("merge")
+      assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
+      assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
+      assert.equal(existsSync(path.join(fx.project, "greeting.txt")), false)
+      const children = await childrenOf(sessionID)
+      assert.deepEqual(children.map((child) => child.title?.split(" · ").at(-1)).sort(), ["coordinator #1", "dev #1", "reviewer.code #1"])
+      for (const child of children) {
+        assert.equal(path.normalize(child.location.directory), worktree)
+        assert.ok((await messages(child.id)).includes(REPORT), child.title ?? child.id)
+      }
+      await host.permission.reply({ sessionID, requestID: merge.id, decision: "once" })
+    } finally {
+      holdDev.resolve()
+    }
+
     const texts = await until("the done message", async () => {
       const all = await messages(sessionID)
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes("approval needed: run")))
+    assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    const dev = await firstDev.promise
+    assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
+    await host.session.wait({ sessionID })
     const mainRequests = llm.requests.filter((r) => r.headers["x-session-id"] === sessionID)
-    assert.equal(mainRequests.length, 1, "progress does not wake the main model after the chat acknowledgment")
-    assert.equal(mainRequests[0]!.body.tools?.length ?? 0, 0)
+    assert.ok(mainRequests.some((r) => JSON.stringify(r.body.messages).includes("<subagent sessionID=")), "OpenCode delivered a native child completion")
+    assert.ok(mainRequests.every((r) => (r.body.tools?.length ?? 0) === 0))
+    assert.equal(path.normalize((await host.session.get({ sessionID })).location.directory), fx.project)
     assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*"), "")
     assert.equal((await host.session.get({ sessionID })).title, `dev-rover · ${id} · done`)
+    await host.session.command({ sessionID, name: "dev-rover", text: `status ${id}` })
+    assert.match(await assistantSays(sessionID, new RegExp(`\\*\\*${id}\\*\\* Say hello — done`)), /done/)
   })
 
   it("shows the task title and effective flag values in chat before launch approval", async () => {

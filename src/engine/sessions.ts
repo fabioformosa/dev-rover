@@ -1,5 +1,13 @@
 import type { SessionKind, SessionRecord, StorePort } from "./types.ts"
 
+/** A run session could not be linked and placed safely. The engine must stop, not retry or fall back. */
+export class WorkerPlacementError extends Error {
+  constructor(role: string, directory: string, cause: unknown) {
+    super(`could not place ${role} as a native child in ${directory}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+    this.name = "WorkerPlacementError"
+  }
+}
+
 /** Why each phase wants a session of its own: it must start from what is written, not from a conversation. */
 const WHY: Record<SessionKind, string> = {
   explore: "an exploration starts from the idea and the human, not from the details of a work item or a run",

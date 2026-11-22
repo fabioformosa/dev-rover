@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
 import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
+import { placeChild } from "./child-session.ts"
 import { extractReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
 import { ROLE_SKILLS, skillsSection } from "./skills.ts"
 
@@ -80,8 +81,7 @@ interface Turn {
 type TurnResult = { text: string } | { stopped: true } | { timedOut: true; sessionID: string }
 
 /**
- * Every turn is a fresh, independent session in the worktree: not a child of the main session, so
- * its end does not wake the main session's model. It gets its playbook, the skills of its role and
+ * Every turn is a fresh native child in its assigned directory. It gets its playbook, the skills of its role and
  * its brief as instructions, and answers with a JSON report that the engine validates.
  */
 export class SessionWorker implements WorkerPort, SkillRunner {
@@ -140,9 +140,8 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const { signal } = this.options
     if (signal?.aborted) return { stopped: true }
     const model = await this.model(turn.model)
-    const session = await this.ctx.session.create({
+    const session = await placeChild(this.ctx.session, this.options.mainSessionID, turn.directory, turn.label, {
       title: turn.title,
-      location: { directory: turn.directory },
       ...(model ? { model } : {}),
       metadata: { devRover: turn.metadata },
       permissions: turn.permissions,

@@ -5,7 +5,7 @@ import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { integrityFindings } from "./integrity.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
-import { bindSession, checkSession } from "./sessions.ts"
+import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
@@ -370,7 +370,12 @@ class Run {
   private async step() {
     const turn = this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn
     this.emit({ type: "step", step: this.s.step, turn, phase: this.s.phase, leg: this.at + 1 })
-    await this[this.s.step]()
+    try {
+      await this[this.s.step]()
+    } catch (error) {
+      if (!(error instanceof WorkerPlacementError)) throw error
+      await this.stop(error.message, this.s.phase === "post-merge")
+    }
     await this.deps.store.save(this.state)
   }
 
