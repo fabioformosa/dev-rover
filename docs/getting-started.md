@@ -1,6 +1,7 @@
 # dev-rover — Getting started
 
-dev-rover porta il lavoro da un'idea fino al merge su main, in tre fasi separate:
+dev-rover porta il lavoro da un'idea fino al merge su main. Per registrare rapidamente una richiesta
+puoi usare **capture** (facoltativo); le tre fasi successive sono separate:
 
 - **explore** (facoltativa): con te, dà forma a un'idea o a un work item troppo grande: lo scarta,
   ne fa un work item, oppure un contenitore con più work item in bozza e il loro ordine;
@@ -144,7 +145,24 @@ git commit -m "chore: configure dev-rover"
 
 `.dev-rover/config.local.jsonc` (i tuoi override personali) è già in `.gitignore`.
 
-### 6. Da un'idea: explore (facoltativo)
+### 6. Registra una richiesta: capture (facoltativo)
+
+Se vuoi solo tracciare una modifica e rifinirla più avanti:
+
+```
+/dev-rover capture Export delle fatture per la contabilità
+```
+
+dev-rover usa la prima riga come titolo (al massimo 120 caratteri) e il testo completo come
+descrizione. Mostra entrambi per l'approvazione: se rifiuti, non crea nulla e puoi ripetere il
+comando con un testo corretto. Se approvi, crea un solo work item nel tracker e ne restituisce l'ID
+e il link, se disponibile. Non aggiunge requisiti e non lo pianifica.
+
+Puoi poi usare `plan <ID>` per prepararlo allo sviluppo, oppure `explore <ID>` se serve chiarirlo o
+suddividerlo. `capture` non vincola la sessione a una fase; le fasi explore, plan e run richiedono
+ciascuna una sessione separata.
+
+### 7. Da un'idea: explore (facoltativo)
 
 Se parti da un'idea, o da un work item troppo grande per un solo sviluppo:
 
@@ -166,7 +184,7 @@ Ogni work item in bozza va poi pianificato con il suo plan, **ognuno in una nuov
 
 Se il work item esiste già ed è della misura giusta, salta questo passo.
 
-### 7. Il plan
+### 8. Il plan
 
 Su un work item che esiste già, in una **nuova sessione**:
 
@@ -188,7 +206,7 @@ Su un work item che esiste già, in una **nuova sessione**:
 Il plan è **obbligatorio**: il run rifiuta un work item che non ci è passato. Un contenitore non si
 pianifica: si esplora, e si pianificano i suoi work item.
 
-### 8. Il primo run, in una nuova sessione
+### 9. Il primo run, in una nuova sessione
 
 Apri una **nuova sessione** e scrivi:
 
@@ -203,10 +221,11 @@ Apri una **nuova sessione** e scrivi:
 > macchina non avrebbe). E la conversazione precedente non pesa sui passi successivi. Per questo
 > dev-rover rifiuta explore, plan e run in una sessione già usata da un'altra fase.
 
-1. dev-rover mostra il task (titolo, stato, acceptance criteria) e la **tabella della config
-   effettiva**, con la fonte di ogni valore. Aspetta la tua conferma: se l'ID è sbagliato te ne
-   accorgi qui. Se il work item non è passato dal plan, o è bloccato da altri work item non ancora
-   chiusi, si ferma e te lo dice.
+1. Prima dell'autorizzazione di OpenCode, dev-rover mostra **in chat** ID e titolo del task,
+   i parametri effettivi con i nomi dei flag (es. `--max-dev-turns=3`) e la fonte di ogni valore,
+   anche per i default. Nel riepilogo trovi anche stato e acceptance criteria del work item.
+   Se l'ID è sbagliato te ne accorgi qui. Se il work item non è passato dal plan, o è bloccato da
+   altri work item non ancora chiusi, si ferma e te lo dice.
 2. Lavora da solo: worktree, sviluppo, check, review, eventuali turni di rework. Nella sessione vedi
    una status board aggiornata a ogni passaggio, con i link ai commenti sul tracker e alle run CI.
 3. Con i default **si ferma prima del merge** e ti chiede l'approvazione.
@@ -234,7 +253,7 @@ chiamare il modello:
 - `/dev-rover status DR-3` dice dove è arrivato, `/dev-rover stop DR-3` lo ferma al passo
   successivo lasciando tutto com'è.
 
-### 9. Un work item su più repository: le tappe
+### 10. Un work item su più repository: le tappe
 
 Se il work item tocca più repository del catalogo, il plan te lo fa notare e scrive con te la
 **route**: le **tappe** in cui verrà sviluppato, in ordine.

@@ -3,7 +3,8 @@
 ## Commands
 
 All commands start with `/dev-rover`. See the [workflow overview](../README.md#workflow) for how
-`explore`, `plan`, and `run` fit together. Start each of those phases in a fresh session.
+`capture`, `explore`, `plan`, and `run` fit together. Start each of the `explore`, `plan`, and
+`run` phases in a fresh session; `capture` does not bind the session to a phase.
 
 Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
 conversation; `setup` posts a startup message and asks questions through OpenCode's interactive forms
@@ -16,6 +17,7 @@ before sending the report to the model.
 
 | Command | What it does |
 |---|---|
+| [`/dev-rover capture <description>`](#capture) | Records one unplanned work item after approval, without refinement. |
 | [`/dev-rover explore new [<idea>]` or `/dev-rover explore <ID>`](#explore) | Turns a new idea or a large work item, such as an epic, into draft work items. |
 | [`/dev-rover plan <ID>`](#plan) | Defines the spec for one work item and saves it in the work item’s description after you approve it. |
 | [`/dev-rover run <ID> [flags]`](#run) | Implements, checks, and reviews a planned work item, or runs eligible work items in a container. |
@@ -46,6 +48,21 @@ without the angle brackets:
 Flags change how a command runs. Only `run` and `init` accept flags; the tables for the other
 commands show which arguments they accept instead.
 
+### `capture`
+
+Use `/dev-rover capture <description>` to record one change request quickly. The first line
+(up to 120 characters) becomes its title and the full text becomes its description. The rover
+shows both for approval before creating the item with the tracker's default type. It leaves the
+item in a state accepted by `plan`, but does not plan it or add requirements. If approval is
+rejected, nothing is created; run the command again with a revised description.
+
+Next, use `/dev-rover plan <ID>` in a fresh session, or `/dev-rover explore <ID>` if the work needs
+shaping or splitting.
+
+| Argument | Effect |
+|---|---|
+| `<description>` | Required text to record; quotes and text beginning with `--` are retained as part of the description. |
+
 ### `explore`
 
 Use `explore` to decide how to break down the work before writing a detailed spec. Start from a
@@ -74,6 +91,9 @@ issue description in Jira or GitHub, or the description in the work item’s Mar
 
 Use `run` to implement, check, and review a planned work item or to run eligible work items from
 a container. Pass the work item or container ID, followed by any overrides for this run.
+
+Before the native launch approval, chat shows the work item or container title and the effective
+run parameters as `--flag=value`, with their sources, including defaults.
 
 For a new change, the rover starts a task branch from the latest `origin/main` (or the configured
 target branch) and checks it out in a separate [Git worktree](../README.md#workflow). It prepares
@@ -204,7 +224,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `repos.resolve[]` | Resolve repositories from a `field`, `label`, or `infer` rule, with optional `field` and `prefix`. |
 | `vcs.main_branch`, `vcs.branch`, `vcs.commit_message` | Set the target branch, task branch, and commit message configuration. |
 | `vcs.push_branch` | `true` (default) publishes the task branch to `origin`. `false` keeps it local and disallows PRs and task-branch CI. Resume a local-only run on the original machine. |
-| `vcs.merge.mode`, `vcs.merge.strategy` | `local-push` (default) merges and pushes directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. |
+| `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
 | `checks[]` | Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), and `blocking`. |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
@@ -254,7 +274,7 @@ opens or reuses a PR, and shows the link in the run status. Merge the PR manuall
 landed, then runs any configured target-branch CI. In PR mode it never pushes directly to the
 target branch, even if that CI fails. It leaves remote task-branch deletion to the forge.
 
-For a local-only task branch, use `vcs.push_branch: false` with `local-push` and either
+For a local-only task branch, use `vcs.push_branch: false` with `local-merge` and either
 `policy.ci.run_on: ["main"]` or `ci.adapter: "none"`. This still pushes finished work to the
 target branch. In a multi-repository project, `repo.jsonc` can select its own forge, require PR
 mode, or override `vcs.push_branch`.

@@ -16,7 +16,7 @@
         "merge": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "mode": { "enum": ["local-push", "pull-request"] } }
+          "properties": { "mode": { "enum": ["local-merge", "local-push", "pull-request"] } }
         }
       }
     },

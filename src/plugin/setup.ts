@@ -116,7 +116,7 @@ export async function setup(input: SetupInput): Promise<string> {
       }
       const changes = draft.summary(input.render)
       const next = await wizard.choose("Review setup", changes.length > 0
-        ? `Only these changes will be saved:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
+        ? `These changes are not yet saved. Choose “${SAVE}” to save them and run doctor:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
         : "No files will change. Run doctor to check the current setup or edit another section.",
       [[SAVE, "Validate the configuration, save the draft, then check integrations."], [MORE, "Keep the draft and return to the section menu."], [CANCEL, "Exit without saving any part of this draft."]])
       if (next === CANCEL) throw new Cancelled()
@@ -141,7 +141,7 @@ export async function setup(input: SetupInput): Promise<string> {
       } catch (error) {
         diagnostics = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again.")
       }
-      return `**dev-rover setup**\n\n${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
+      return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
     }
   } catch (error) {
     if (error instanceof Cancelled) return "**dev-rover setup cancelled.** No files were changed."
@@ -365,7 +365,7 @@ class Wizard {
         ["ff-or-merge", "Keep the task commits as they are, adding a merge commit if the target branch has diverged."], ["squash", "Combine all commits for the task into one."], ["rebase", "Replay the individual task commits on top of the latest target branch."],
       ] },
       { key: "vcs.merge.mode", title: "Merge workflow", help: "Choose how finished changes reach the target branch.", choices: [
-        ["local-push", "Merge locally and push directly to origin."], ["pull-request", "Open a pull request, have a person merge it, then resume the run."],
+        ["local-merge", "Merge locally into the target branch, then push it directly to origin."], ["pull-request", "Open a pull request, have a person merge it, then resume the run."],
       ] },
       { key: "vcs.push_branch", title: "Publish task branch", help: "Branch CI and pull requests need a published task branch. A local-only branch cannot be resumed on another machine.", choices: [
         ["Publish to origin", "Publish the task branch; required for branch CI or pull requests."],

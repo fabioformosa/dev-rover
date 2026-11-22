@@ -236,7 +236,7 @@ function configureWorkflows(state: RunState, deps: EngineDeps): string | undefin
   for (const repo of new Set(state.route.flatMap((leg) => leg.repos))) {
     const config = configFor(deps, repo)
     const frozen = workflows[repo]
-    const vcs = frozen ? { ...config.vcs, push_branch: frozen.pushBranch, merge: { ...config.vcs.merge, mode: frozen.mergeMode } } : config.vcs
+    const vcs = frozen ? { ...config.vcs, push_branch: frozen.pushBranch, merge: { ...config.vcs.merge, mode: frozen.mergeMode === "local-push" ? "local-merge" as const : frozen.mergeMode } } : config.vcs
     if (frozen && frozen.ciAdapter !== config.ci.adapter) return `${repo}: restore the run's CI adapter "${frozen.ciAdapter}" before resuming`
     const run_on = frozen?.ciTargets ?? deps.config.policy.ci.run_on
     const problem = workflowProblem({ ...config, vcs, policy: { ...deps.config.policy, ci: { ...deps.config.policy.ci, run_on } } })

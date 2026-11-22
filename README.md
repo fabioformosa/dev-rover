@@ -20,7 +20,9 @@ Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani�
 
 ```mermaid
 flowchart LR
-   explore["Explore (optional)<br/>Draft and split work items"] --> plan["Plan<br/>Write the spec in the work item"]
+   capture["Capture (optional)<br/>Record one work item"] --> plan["Plan<br/>Write the spec in the work item"]
+   capture -.->|Needs shaping| explore["Explore (optional)<br/>Shape and split work"]
+   explore --> plan
    plan --> dev["Run: work on a task branch<br/>in a Git worktree"]
    dev --> qa["Test & QA<br/>(build, tests, lint)"]
    qa --> review["Adversarial review via agents"]
@@ -42,8 +44,10 @@ No external issue tracker? Use `local-md`, the built-in tracker that stores each
 Markdown file in the project’s `tasks/` directory by default. For other tools, you can
 [add an integration](docs/reference.md#writing-an-extension).
 
-Use a fresh session for each phase:
+Choose how to start, then use a fresh session for each of the `explore`, `plan`, and `run` phases:
 
+- [**`capture`**](docs/reference.md#capture) (optional) quickly records one unplanned work item
+  after approval, without refining or splitting it. Plan it later, or explore it if it needs shaping.
 - [**`explore`**](docs/reference.md#explore) (optional) turns an idea into a draft work item or
   breaks a large item, such as an epic, into smaller ones.
 - [**`plan`**](docs/reference.md#plan) (required) defines the spec for one work item: what to build
@@ -114,17 +118,18 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    numbered prompts. To skip the wizard entirely, run `/dev-rover init` and then
    `/dev-rover doctor`.
 
-3. **Try a small change.** Start a **new session for each command** and pass the
-   [work item ID](docs/reference.md#work-item-ids) from `explore` to `plan` and `run`:
+3. **Try a small change.** Capture it, then start a **new session for each phase** and pass the
+   [work item ID](docs/reference.md#work-item-ids) to `plan` and `run`:
 
    ```text
-   /dev-rover explore new Add one usage example to the README
+   /dev-rover capture Add one usage example to the README
    /dev-rover plan <ID>
    /dev-rover run <ID>
    ```
 
-   Approve the draft and spec, then confirm the run. To preview the result without pushing to
-   `origin/main`, decline approval to merge into `main`.
+   Approve the captured item and spec, then confirm the run. If the work needs shaping or splitting
+   first, use `explore` instead. To preview the result without pushing to `origin/main`, decline
+   approval to merge into `main`.
 
 See the [setup guide](docs/getting-started.md) for troubleshooting and integration examples.
 
@@ -196,6 +201,7 @@ your setup. See the [configuration schema](schema/config.schema.json) for all pr
 - **Support for more skill collections**, including Superpowers and Matt Pocock’s skills.
 - **Support for more coding agents**, including Claude Code, Pi, and Codex.
 - **More integrations:** Linear for issue tracking and CircleCI for CI.
+- **LLM wiki integration.**
 
 <a name="support-the-project"></a>
 

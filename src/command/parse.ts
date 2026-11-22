@@ -1,6 +1,7 @@
 import type { ConfigOverride } from "../config/index.ts"
 
 export type Command =
+  | { kind: "capture"; description: string }
   | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
   | { kind: "plan"; task: string }
   | { kind: "run"; task: string; overrides: ConfigOverride[]; yes: boolean }
@@ -21,9 +22,10 @@ export class CommandError extends Error {
   }
 }
 
-export const SUBCOMMANDS = ["explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"] as const
+export const SUBCOMMANDS = ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"] as const
 
 export const USAGE = `Usage:
+  /dev-rover capture <description>    quickly record one work item
   /dev-rover explore new [<idea>]    shape an idea into work items (or drop it)
   /dev-rover explore <TASK-ID>       shape a work item too large for one run
   /dev-rover plan <TASK-ID>          refine one work item until a run can develop it
@@ -45,7 +47,7 @@ Explore, plan and run each need a session of their own.`
 type FlagKind = "string" | "integer" | "list"
 
 /** Run flags: kebab-case config keys. Values are validated by the config schema, like any other layer. */
-const RUN_FLAGS: Record<string, { path: string; kind: FlagKind }> = {
+export const RUN_FLAGS: Readonly<Record<string, { path: string; kind: FlagKind }>> = {
   "--drive-mode": { path: "drive_mode.default", kind: "string" },
   "--human-review-point": { path: "policy.human_review_point", kind: "string" },
   "--legs": { path: "policy.legs", kind: "string" },
@@ -72,6 +74,11 @@ export function parseCommand(text: string): Command {
   if (first === undefined) return { kind: "help" }
 
   switch (first) {
+    case "capture": {
+      const description = text.replace(/^\s*capture(?:\s+|$)/, "").trim()
+      if (!description) throw new CommandError("capture needs a description")
+      return { kind: "capture", description }
+    }
     case "explore":
       return parseExplore(rest)
     case "plan": {

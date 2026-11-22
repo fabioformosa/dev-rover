@@ -27,12 +27,14 @@
 
 <a name="2-tre-fasi-explore-plan-e-run"></a>
 
-## 2. Three phases: explore, plan, and run
+## 2. Capture and the three phases: explore, plan, and run
 
-dev-rover has three separate phases. Launch each one independently, **in its own session**:
+`capture` quickly records one work item without binding the session. dev-rover also has three
+separate phases: launch each one independently, **in its own session**:
 
 | Phase | Command | Question | Who does the work | Result | Required? |
 |---|---|---|---|---|---|
+| **capture** | `/dev-rover capture <description>` | *What should we record for later?* | engine + human approval | one unplanned work item | no: use when quickly recording a request |
 | **explore** | `/dev-rover explore new [<idea>]` · `/dev-rover explore <ID>` | *What should we do, and how should we split it?* | main session + human | nothing (discarded idea), a draft work item, or a container with its draft work items and their order — `Explored` comment | no: for ideas, oversized work items, or containers |
 | **plan** | `/dev-rover plan <ID>` | *How do we implement and verify this piece?* | main session + human | the work item refined to match the template and ready to run — `Planned` comment | **yes**: run rejects a work item without `Planned` |
 | **run** | `/dev-rover run <ID>` | — | engine + fresh worker sessions | code on main, green CI, closed work item | — |
@@ -42,14 +44,14 @@ The work item's state follows the phases. Markers prove that a phase took place:
 append-only, so nobody can move them by accident.
 
 ```
-              explore                    plan                     run
- idea ──────────────────▶ draft ──────────────────▶ ready ──────────────▶ in_progress → in_review → done
-                     marker Explored          marker Planned
+              capture or explore            plan                     run
+ idea ───────────────────────▶ work item ─────────────────▶ ready ──────────────▶ in_progress → in_review → done
+                              explore may add Explored     marker Planned
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `explore.target_state` | `draft` | state explore leaves work items in; must be in `plan.entry_states` |
+| `explore.target_state` | `draft` | target state used by capture and explore when the current state is not accepted by plan; must be in `plan.entry_states` |
 | `plan.entry_states` | `draft`, `ready`, `in_progress`, `blocked` | states plan accepts (`ready` = re-plan before a run; `in_progress`/`blocked` = re-plan after a STOP) |
 | `plan.target_state` | `ready` | state plan leaves the work item in; must be in `tracker.entry_states` |
 | `tracker.entry_states` | `ready`, `in_progress` | states run accepts |
@@ -63,6 +65,16 @@ next phase does not accept. A phase leaves the state unchanged if the next phase
 Specify step for a single slice: acceptance criteria, testability, and decisions. The spec lives
 in the tracker (container and work item), not in repository files. The skill allows this when the
 project already has a system for specs.
+
+### Capture: quick work-item creation
+
+`/dev-rover capture <description>` records one change request in the configured tracker without
+refining it. It prepares a title and description without inventing requirements, shows the exact
+item for approval, and writes nothing if approval is denied. The resulting item uses the tracker's
+default type and a state accepted by plan; the response includes its ID and link when available.
+It has no Planned marker and cannot be run until planned. Capture does not interview, refine, split,
+or implement the request. The next step is `plan <ID>`, or `explore <ID>` if the scope needs shaping.
+Tests cover parsing, approval, rejection, draft creation and the missing Planned marker.
 
 ### The run loop
 
@@ -90,7 +102,7 @@ project already has a system for specs.
    ▼
  6 MERGE         fetch; fast-forward or merge commit onto <main> (local) | merge the PR
    ▼
- 7 [GATE before-push]   (local-push mode only)
+ 7 [GATE before-push]   (local-merge mode only)
    ▼
  8 PUSH          push <main> to origin (never force); "Merged" comment
    ▼
@@ -434,7 +446,7 @@ in `policy.ci.run_on`, `main` means the configured target branch (`vcs.main_bran
 |---|---|
 | `policy.ci.run_on: ["branch", "main"]` | Default for an enabled CI adapter: require green task-branch CI before merge and also monitor the target branch after merge. |
 | `policy.ci.run_on: ["main"]` | Explicit opt-out of task-branch monitoring: local checks still run before merge, but dev-rover monitors remote CI only after merge on the target branch. This does not disable any checks enforced by the forge. |
-| `vcs.merge.mode: "local-push"` | Merge locally and push the target branch, which must allow direct pushes. This works with either a published task branch or a local-only one. |
+| `vcs.merge.mode: "local-merge"` | Merge locally and push the target branch, which must allow direct pushes. This works with either a published task branch or a local-only one. The deprecated `local-push` value remains supported. |
 | `vcs.merge.mode: "pull-request"` | Publish the task branch and use a forge preset that can open or find a PR from that branch to the configured target. Keep the PR URL in the run status and checkpoint. Never bypass the PR by pushing directly to the target. |
 | `vcs.push_branch: false` | Never push the task branch, including at checkpoints. Incompatible with branch CI and PR mode; use target-branch-only CI or no CI. Resume a stopped local-only run on its original machine. |
 
@@ -765,7 +777,7 @@ Everything else (review gate, maximum development turns, branch conventions…) 
   "vcs": {
     "branch": "dev-rover/{id}-{slug}",
     "commit_message": "[{id}] {type}: {summary}",
-    "merge": { "mode": "local-push", "strategy": "ff-or-merge" },
+    "merge": { "mode": "local-merge", "strategy": "ff-or-merge" },
     "cleanup": ["worktree", "local-branch", "remote-branch"],
     "worktrees": "../worktrees"           // default: <worktrees>/<task>/<repository>
   },
@@ -822,8 +834,8 @@ Everything else (review gate, maximum development turns, branch conventions…) 
 | `/dev-rover init` | Generates starter configuration without asking questions or overwriting existing configuration files. |
 | `/dev-rover init --repo <path>` | For a single repository's `repo.jsonc` only: discovers checks and the CI job, asks for confirmation, and writes the file. |
 | `/dev-rover doctor` | Validates the schema and checks adapter prerequisites (MCP servers present and authenticated, CLIs installed, environment variables). Reads a task to test the tracker and checks that local check commands are executable, CI is reachable, and models (`ctx.model.list`), skills, agents, and plan templates are available. |
-| `/dev-rover config [key]` | Shows the effective config and the **source** of each value. The same table appears at startup confirmation. |
-| `/dev-rover run <id>` | Resolves and validates the config, shows the table, asks for confirmation, and freezes the config for the run. |
+| `/dev-rover config [key]` | Shows the effective config and the **source** of each value. |
+| `/dev-rover run <id>` | Resolves and validates the config, posts the task title and effective flag values with their sources in chat, asks for native confirmation, and freezes the config for the run. |
 
 Example `/dev-rover config` output during a run started with `--drive-mode=cruise`:
 
@@ -1448,7 +1460,7 @@ dev-rover/
 | # | Topic | Proposed default | Configurable |
 |---|---|---|---|
 | 1 | Branch CI before merge | required by default when CI is enabled; the repository must run CI on pushes matching its task branch pattern (§2.6) | `policy.ci.run_on: ["branch","main"]`; explicitly use `["main"]` for post-merge monitoring only |
-| 2 | Direct merge vs. PR | `local-push`; a protected repository selects `pull-request` and a PR-capable forge preset (§2.6) | `vcs.merge.mode` (repositories can only tighten the rule), `forge.adapter` |
+| 2 | Direct merge vs. PR | `local-merge`; a protected repository selects `pull-request` and a PR-capable forge preset (§2.6) | `vcs.merge.mode` (repositories can only tighten the rule), `forge.adapter` |
 | 3 | Red main | `fix-forward`, with review of the fix's delta and the same human gate | `policy.ci.on_red_main: fix-forward\|revert\|stop` |
 | 4 | Main moves between review and merge | fetch and create a merge commit; check the result; conflicts trigger an extra development turn and re-review of the delta | — |
 | 5 | Definition of Ready | plan completed (`Planned` comment), not a container, state in `entry_states`, acceptance criteria present, and no open blockers; otherwise STOP with instructions on what to do | `tracker.entry_states`, `require_acceptance_criteria`, `plan.*`, `tracker.hierarchy` |

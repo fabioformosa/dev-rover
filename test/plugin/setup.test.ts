@@ -199,6 +199,31 @@ it("can select manual GitHub PRs and target-only CI in setup", async () => {
   assert.deepEqual(config.policy.ci.run_on, ["main"])
 })
 
+it("reviews and persists a CI change before diagnosing the saved configuration", async () => {
+  const fx = fixture(JSON.stringify({
+    tracker: { adapter: "local-md" },
+    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", workflow: "ci.yml" } },
+  }))
+  const report = await fx.run([
+    ["dev-rover setup", ["CI"]],
+    ["ci adapter", ["none"]],
+    ["Review setup", ["Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /not yet saved/i)
+      assert.match(preview!.question, /Save and run doctor/)
+      assert.match(preview!.question, /ci\.adapter: "none"/)
+      assert.match(fx.read(), /github-actions/)
+    }],
+  ], {
+    diagnose: async () => {
+      assert.equal(JSON.parse(fx.read()).ci.adapter, "none")
+      assert.equal(fx.resolve().config.ci.adapter, "none")
+      return { lines: ["✓ ci none"], findings: [] }
+    },
+  })
+  assert.match(report, new RegExp(fx.dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+  assert.match(report, /ci none/)
+})
+
 it("collects individual check commands without asking the user to write JSON", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   await fx.run([

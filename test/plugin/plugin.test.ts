@@ -373,6 +373,44 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.equal((await host.session.get({ sessionID })).title, `dev-rover · ${id} · done`)
   })
 
+  it("shows the task title and effective flag values in chat before launch approval", async () => {
+    const directory = mkdtempSync(path.join(root, "run-preview-"))
+    mkdirSync(path.join(directory, ".dev-rover"))
+    writeFileSync(path.join(directory, ".dev-rover", "release.txt"), "fake-release-credential")
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+      policy: { max_dev_turns: 4, reviewers: [] },
+      release: { params: { kind: "snapshot", token: "fake-inline-token", custom: "{file:release.txt}" } },
+    }))
+    const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
+    const { id } = await localTracker.create({ title: "Preview a greeting", description: WORK_ITEM })
+    await localTracker.transition(id, "ready")
+    const { id: sessionID } = await host.session.create({ title: "Run preview", location: { directory }, model: { providerID: "fake", id: "fast" } })
+    script = commandReport
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `run ${id} --max-dev-turns=2 --release.bump=minor` })
+    const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    try {
+      assert.equal(permission.action, "dev-rover.run")
+      assert.deepEqual(permission.resources, [id])
+      const preview = (await pendingNotices(sessionID)).find((notice) => notice.payload.description?.includes("approval needed: run"))?.payload.description
+      assert.ok(preview, "launch preview is already in chat when approval is requested")
+      assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
+      assert.match(preview, /Effective run parameters/)
+      assert.match(preview, /--max-dev-turns=2\s+flag --max-dev-turns/)
+      assert.match(preview, /--review-gate=must-fix\s+default/)
+      assert.match(preview, /--reviewers=none\s+\.dev-rover[/\\]config\.jsonc/)
+      assert.match(preview, /--release\.kind=snapshot\s+\.dev-rover[/\\]config\.jsonc/)
+      assert.match(preview, /--release\.bump=minor\s+flag --release\.bump/)
+      assert.match(preview, /--release\.token=\[redacted\]/)
+      assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
+      assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
+      assert.equal((await localTracker.fetch(id)).status, "ready")
+    } finally {
+      await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
+    }
+  })
+
   it("acknowledges /dev-rover resume in chat before reporting progress in the background", async () => {
     const sessionID = await mainSession()
     script = commandReport
@@ -380,6 +418,20 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     await host.session.command({ sessionID, name: "dev-rover", text: "resume DR-404" })
 
     assert.match(await chatReply(sessionID, "/dev-rover resume DR-404"), /resume request .* is being handled in the background/)
+  })
+
+  it("captures a work item through the command and approval gate", async () => {
+    const sessionID = await mainSession()
+    script = commandReport
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
+    const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+    const id = /DR-\d+/.exec(reply)?.[0]
+    assert.ok(id, reply)
+    const item = await tracker.fetch(id)
+    assert.equal(item.title, "Export invoices as CSV")
+    assert.equal(item.description.trim(), "Export invoices as CSV")
+    assert.equal((await tracker.markers(id)).some((marker) => marker.marker === "Planned"), false)
+    assert.ok(answered.includes("dev-rover.capture"))
   })
 
   it("starts /dev-rover explore as a conversation in chat", async () => {
@@ -468,7 +520,11 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     for (const id of ids) assert.equal((await tracker.fetch(id)).status, "done")
     const texts = await messages(sessionID)
     assert.ok(texts.some((t) => t.includes(`2 of 2 work items done`)), texts.join("\n"))
-    assert.ok(texts.some((t) => t.includes("up to 2 at a time")))
+    const preview = texts.find((t) => t.includes("up to 2 at a time"))
+    assert.ok(preview, texts.join("\n"))
+    assert.ok(preview.includes(`**${epic.id}** · Greetings`), preview)
+    assert.match(preview, /--parallel-work-items=2\s+flag --parallel-work-items/)
+    assert.match(preview, /--max-dev-turns=3\s+default/)
   })
 
   it("runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration", async () => {

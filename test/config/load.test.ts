@@ -51,6 +51,7 @@ describe("loadConfig — layers", () => {
     assert.equal(config.ci.adapter, "none")
     assert.deepEqual(config.policy.ci.run_on, ["branch", "main"])
     assert.equal(config.vcs.push_branch, true)
+    assert.equal(config.vcs.merge.mode, "local-merge")
     assert.equal(sources["policy.review_gate"], "default")
     assert.equal(sources["tracker.adapter"], ".dev-rover/config.jsonc")
   })
@@ -452,6 +453,29 @@ describe("loadConfig — plan", () => {
 })
 
 describe("loadConfig — repository layer", () => {
+  it("accepts the new merge mode and normalizes the deprecated name", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, vcs: { merge: { mode: "local-push" } } })
+    const result = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+    assert.equal(result.config.vcs.merge.mode, "local-merge")
+    assert.ok(result.warnings.some((warning) => warning.includes("local-push") && warning.includes("local-merge")))
+  })
+
+  it("accepts local-merge with existing local-push project limits", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, vcs: { merge: { mode: "local-merge" } }, limits: { "vcs.merge.mode": ["local-push"] } })
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+    assert.equal(config.vcs.merge.mode, "local-merge")
+  })
+
+  it("does not let local-merge loosen a pull-request requirement", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "billing")
+    ws.project({ ...minimalProject, vcs: { merge: { mode: "pull-request" } } })
+    ws.repo(repoDir, { vcs: { merge: { mode: "local-merge" } } })
+    expectConfigError(() => loadConfig({ projectDir: ws.projectDir, repoDir, userConfigPath: ws.userConfigPath }), "vcs.merge.mode", "pull-request")
+  })
+
   it("takes checks and the main branch from the repository file", () => {
     const ws = workspace()
     const repoDir = path.join(ws.root, "repos", "billing")

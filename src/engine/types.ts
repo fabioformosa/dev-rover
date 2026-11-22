@@ -258,7 +258,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "explore" | "plan" | "run" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "run" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */
@@ -377,7 +377,7 @@ export interface RunState {
 /** The part of the run state each run marker carries on the tracker, with the policy and the drive mode frozen at the start. */
 export interface RepoWorkflow {
   pushBranch: boolean
-  mergeMode: "local-push" | "pull-request"
+  mergeMode: "local-merge" | "local-push" | "pull-request"
   mainBranch: string
   ciAdapter: string
   ciTargets: Array<"branch" | "main">

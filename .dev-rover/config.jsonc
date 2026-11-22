@@ -1,0 +1,31 @@
+// dev-rover configuration of the project, committed. See docs/design.md §5.
+{
+  "$schema": "https://dev-rover.ai/config.schema.json",
+  "tracker": {
+    "adapter": "github-issues",
+    "options": {
+      "owner": "fabioformosa",
+      "repo": "dev-rover"
+    }
+  },
+  "ci": {
+    "adapter": "none"
+  },
+  "vcs": {
+    "main_branch": "main",
+    "worktrees": "../worktrees"
+  },
+  "checks": [
+    {
+      "id": "typecheck",
+      "run": "npm run typecheck"
+    },
+    {
+      "id": "test",
+      "run": "npm test"
+    }
+  ],
+  "policy": {
+    "human_review_point": "never"
+  }
+}

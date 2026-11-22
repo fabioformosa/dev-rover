@@ -2,9 +2,10 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { resolveAdapter } from "../adapters/registry.ts"
-import { parseCommand, USAGE, type Command } from "../command/parse.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type ModelRef } from "../config/index.ts"
+import { parseCommand, RUN_FLAGS, USAGE, type Command } from "../command/parse.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ModelRef } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
+import { capture } from "../engine/capture.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
 import { resumeRun, startRun, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
@@ -59,7 +60,6 @@ export class DevRover {
     const invocation = /^\s*setup\s+answer(?:\s|$)/.test(text) ? "/dev-rover setup answer" : ["/dev-rover", text.trim()].filter(Boolean).join(" ")
     let kind: Command["kind"] | undefined
     const substitutions = new Set<string>()
-    const trackSubstitution = (value: string) => { if (value) substitutions.add(value) }
     const reply = (report: string, failed = false, signal?: AbortSignal) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: `dev-rover${kind ? ` ${kind}` : ""}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`,
       summarize: kind === "init",
@@ -70,7 +70,7 @@ export class DevRover {
     try {
       const command = parseCommand(text)
       kind = command.kind
-      await this.dispatch(sessionID, command, notifier, reply, trackSubstitution, delivery)
+      await this.dispatch(sessionID, command, notifier, reply, substitutions, delivery)
     } catch (error) {
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
     }
@@ -82,7 +82,8 @@ export class DevRover {
     for (const { controller } of this.setups.values()) controller.abort()
   }
 
-  private async dispatch(sessionID: string, command: Command, notifier: Notifier, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+  private async dispatch(sessionID: string, command: Command, notifier: Notifier, reply: CommandReply, substitutions: Set<string>, delivery?: "steer" | "queue"): Promise<void> {
+    const trackSubstitution = (value: string) => { if (value) substitutions.add(value) }
     switch (command.kind) {
       case "help":
         return reply(`\`\`\`text\n${USAGE}\n\`\`\``)
@@ -102,7 +103,7 @@ export class DevRover {
         return
       }
       case "config":
-        return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, true, redactCredentialFields))
+        return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, redactCredentialFields))
       case "doctor": {
         let report: DoctorReport
         try {
@@ -124,6 +125,12 @@ export class DevRover {
         controller.abort()
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
+      case "capture": {
+        const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
+        const result = await capture({ config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }) }, command.description)
+        if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
+        return reply(`Created **${result.id}**${result.url ? ` (${result.url})` : ""}. It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`)
+      }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)
       case "explore":
@@ -132,13 +139,14 @@ export class DevRover {
       case "resume": {
         const { task, kind } = command
         const acknowledge = () => reply(`The ${kind} request for **${task}** is being handled in the background. Follow its progress and respond to any approval requests in this session.`)
-        const overrides = kind === "run" ? command.overrides : []
-        if (await this.isContainerTask(sessionID, task)) return this.launchContainer(sessionID, task, notifier, acknowledge, overrides, kind === "run" && command.yes)
+        const options = { overrides: kind === "run" ? command.overrides : [], onSubstitution: trackSubstitution }
+        const preview = (lines: string[]) => redactSubstitutions(lines.join("\n"), substitutions)
+        if (await this.isContainerTask(sessionID, task)) return this.launchContainer(sessionID, task, notifier, acknowledge, options, preview, kind === "run" && command.yes)
         return this.launch(sessionID, task, notifier, acknowledge, async (deps, project) => {
           if (kind === "resume") return resumeRun(deps, task)
-          await this.confirm(deps, project, task, overrides, command.yes)
+          await this.confirm(deps, project, task, preview, command.yes)
           return startRun(deps, task)
-        }, overrides)
+        }, options)
       }
     }
   }
@@ -314,7 +322,7 @@ export class DevRover {
     notifier: Notifier,
     acknowledge: () => Promise<void>,
     start: (deps: EngineDeps, project: Project) => Promise<RunState>,
-    overrides: ConfigOverride[] = [],
+    options: OpenOptions,
   ) {
     const controller = new AbortController()
     const worker = new SessionWorker(this.ctx, {
@@ -322,7 +330,7 @@ export class DevRover {
       signal: controller.signal,
       started: (role, turn, id) => void notifier.say(`  ${role} #${turn} working in session ${id}`),
     })
-    const project = await this.project(sessionID, { overrides, signal: controller.signal, skillRunner: worker })
+    const project = await this.project(sessionID, { ...options, signal: controller.signal, skillRunner: worker })
     const key = `${project.key}/${taskId}`
     if (this.active.has(key)) throw new Refusal(`a run of ${taskId} is already going in this OpenCode: \`/dev-rover status ${taskId}\``)
     // Registered before anything else is awaited, so that a second command cannot start it twice.
@@ -393,10 +401,10 @@ export class DevRover {
    * A run of a container: its planned work items, up to `policy.parallel.work_items` at a time, each
    * a run of its own. One confirmation for all of them; the merge gates stay per work item.
    */
-  private async launchContainer(sessionID: string, id: string, notifier: Notifier, acknowledge: () => Promise<void>, overrides: ConfigOverride[], yes: boolean) {
+  private async launchContainer(sessionID: string, id: string, notifier: Notifier, acknowledge: () => Promise<void>, options: OpenOptions, preview: RunPreview, yes: boolean) {
     const controller = new AbortController()
     const project = await this.project(sessionID, {
-      overrides, signal: controller.signal,
+      ...options, signal: controller.signal,
       skillRunner: new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal }),
     })
     const key = `${project.key}/${id}`
@@ -446,7 +454,7 @@ export class DevRover {
           await notifier.say(`■ ${id} did not start: stopped with /dev-rover stop.`)
           return
         }
-        await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, overrides, yes)
+        await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, preview, yes)
         const outcome = await runContainer({
           config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal,
           observe: (event) => {
@@ -477,7 +485,7 @@ export class DevRover {
     void run.finally(() => this.running.delete(run))
   }
 
-  private async confirmContainer(project: Project, plan: ContainerPlan, sessionID: string, signal: AbortSignal, notifier: Notifier, overrides: ConfigOverride[], yes: boolean) {
+  private async confirmContainer(project: Project, plan: ContainerPlan, sessionID: string, signal: AbortSignal, notifier: Notifier, preview: RunPreview, yes: boolean) {
     const { container } = plan
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${container.id} not started: ${problem}`)
@@ -485,15 +493,17 @@ export class DevRover {
       const why = plan.skipped.length > 0 ? `\n\n${plan.skipped.map((s) => `- ${s.id}: ${s.reason}`).join("\n")}` : ""
       throw new Refusal(`${container.id} has no work item to develop${plan.done.length > 0 ? ` (${plan.done.length} already done)` : ""}.${why}`)
     }
-    const lines = [`**${container.id}** · ${container.title} — ${plan.runnable.length} work items, up to ${project.config.policy.parallel.work_items} at a time`, ""]
+    if (yes) return
+    const lines = [
+      `**${container.id}** · ${container.title} — ${plan.runnable.length} work items, up to ${project.config.policy.parallel.work_items} at a time`,
+      "", runParameters(project), "", driveModeLine(project), "",
+    ]
     lines.push(...plan.runnable.map(({ task, resume }) => `- ${task.id} · ${task.title}${resume ? " (resumed)" : ""}${task.blockedBy?.length ? ` — after ${task.blockedBy.join(", ")}` : ""}`))
     if (plan.done.length > 0) lines.push("", `Already done: ${plan.done.join(", ")}`)
     if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
-    lines.push("", "Every work item stops at its own merge gate, as the policy says.", "", driveModeLine(project), "", configTable(project, "policy", false))
-    if (overrides.length > 0) lines.push(`Flags: ${overrides.map((o) => o.source.replace(/^flag /, "")).join(" ")}`)
-    if (yes) return
+    lines.push("", "Every work item stops at its own merge gate, as the policy says.")
     const gate = new PermissionGate(this.ctx, { sessionID, signal, announce: (text) => notifier.say(text) })
-    if (!(await gate.approve({ action: "run", taskId: container.id, summary: lines.join("\n") }))) throw new Refusal(`${container.id} not started: the launch was not confirmed`)
+    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw new Refusal(`${container.id} not started: the launch was not confirmed`)
   }
 
   /** Whether a run command names a container, whose work items are then run together. */
@@ -532,13 +542,17 @@ export class DevRover {
     })
   }
 
-  /** The launch confirmation: the work item as read, the route, the effective policy and its sources. */
-  private async confirm(deps: EngineDeps, project: Project, taskId: string, overrides: ConfigOverride[], yes: boolean) {
+  /** The launch confirmation: the work item as read, the route, and the effective run parameters. */
+  private async confirm(deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean) {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
     const task = await project.tracker.fetch(taskId)
     const route = routeOf(templateFor(project.templates, task.type), task.description)
-    const lines = [`**${task.id}** · ${task.title}`, `${task.status}${task.url ? ` · ${task.url}` : ""}`]
+    if (yes) return
+    const lines = [
+      `**${task.id}** · ${task.title}`, `${task.status}${task.url ? ` · ${task.url}` : ""}`,
+      "", runParameters(project), "", driveModeLine(project),
+    ]
     if (task.acceptanceCriteria.length > 0) lines.push("", "Acceptance criteria:", ...task.acceptanceCriteria.map((c) => `- ${c}`))
     if (route && route.legs.length > 0) {
       lines.push("", "Route:", ...route.legs.map((leg, i) => `${i + 1}. ${leg.repos.join(", ")}${leg.release ? " [release]" : ""}: ${leg.summary}`))
@@ -546,11 +560,7 @@ export class DevRover {
         lines.push("", `legs: ${project.config.policy.legs} (default): a human gate at every leg. To merge the legs without stopping, answer no and relaunch with --legs=nonstop.`)
       }
     }
-    lines.push("", driveModeLine(project), "", configTable(project, "policy", false))
-    if (Object.keys(project.config.release.params).length > 0) lines.push(configTable(project, "release.params", false))
-    if (overrides.length > 0) lines.push(`Flags: ${overrides.map((o) => o.source.replace(/^flag /, "")).join(" ")}`)
-    if (yes) return
-    if (!(await deps.gate.approve({ action: "run", taskId, summary: lines.join("\n") }))) throw new Refusal(`${taskId} not started: the launch was not confirmed`)
+    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw new Refusal(`${taskId} not started: the launch was not confirmed`)
   }
 
   private async status(project: Project, taskId?: string): Promise<string> {
@@ -585,6 +595,7 @@ export class DevRover {
 }
 
 type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal) => Promise<void>
+type RunPreview = (lines: string[]) => string
 
 function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
@@ -614,23 +625,53 @@ function driveModeLine(project: Project): string {
     : `Drive mode: **${modes.default}** (${source}) — every role uses ${layers[0]}.`
 }
 
-/** The effective configuration with the source of every value, optionally under a key. */
-export function configTable(project: Project, key?: string, heading = true, renderValue = (_at: string, value: unknown) => JSON.stringify(value)): string {
-  const rows: Array<[string, string, string]> = []
-  const walk = (value: unknown, at: string) => {
-    if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length > 0) {
-      for (const [name, child] of Object.entries(value)) walk(child, at ? `${at}.${name}` : name)
-      return
+const FLAG_BY_PATH = new Map(Object.entries(RUN_FLAGS).map(([flag, { path, kind }]) => [path, { flag, kind }]))
+
+function runParameters(project: Project): string {
+  const flags: Array<[string, string]> = []
+  const other: Array<[string, string]> = []
+  const rows: Array<[string, unknown]> = [
+    ["drive_mode.default", project.config.drive_mode.default],
+    ...configEntries(project.config.policy, "policy"),
+    ...Object.entries(project.config.release.params).flatMap(([name, value]) => configEntries(value, `release.params.${name}`)),
+  ]
+  for (const [at, value] of rows) {
+    const definition = FLAG_BY_PATH.get(at)
+    const release = /^release\.params\.([^.]+)$/.exec(at)
+    const flag = definition?.flag ?? (release ? `--release.${release[1]}` : undefined)
+    const source = project.sources[at] ?? "default"
+    let rendered = redactCredentialFields(at, value)
+    if (!flag) {
+      other.push([`${at} = ${rendered}`, source])
+      continue
     }
-    if (key && at !== key && !at.startsWith(`${key}.`)) return
-    rows.push([at, renderValue(at, value), project.sources[at] ?? "default"])
+    if (definition?.kind === "list" && Array.isArray(value)) rendered = value.join(",") || "none"
+    else if (typeof value === "string" && /^[\w.,/-]+$/.test(value) && rendered !== "[redacted]") rendered = value
+    flags.push([`${flag}=${rendered}`, source])
   }
-  walk(project.config, "")
+  const width = Math.min(48, Math.max(...flags.map(([value]) => value.length)))
+  const table = (entries: Array<[string, string]>) => entries.map(([value, source]) => `${value.padEnd(width)}  ${source}`).join("\n")
+  return `**Effective run parameters** (value · source)\n\n\`\`\`text\n${table(flags)}\n\`\`\``
+    + (other.length ? `\n\nOther run settings:\n\n\`\`\`text\n${table(other)}\n\`\`\`` : "")
+}
+
+function configEntries(value: unknown, at = ""): Array<[string, unknown]> {
+  if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length > 0) {
+    return Object.entries(value).flatMap(([name, child]) => configEntries(child, at ? `${at}.${name}` : name))
+  }
+  return [[at, value]]
+}
+
+/** The effective configuration with the source of every value, optionally under a key. */
+function configTable(project: Project, key: string | undefined, renderValue: (at: string, value: unknown) => string): string {
+  const rows = configEntries(project.config)
+    .filter(([at]) => !key || at === key || at.startsWith(`${key}.`))
+    .map(([at, value]) => [at, renderValue(at, value), project.sources[at] ?? "default"] as const)
   if (rows.length === 0) return `No configuration key ${key}.`
   const width = Math.max(...rows.map(([at]) => at.length))
   const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
   const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
-  return `${heading ? `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n` : ""}\`\`\`text\n${table}\n\`\`\``
+  return `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n\`\`\`text\n${table}\n\`\`\``
 }
 
 function redactCredentialFields(at: string, value: unknown): string {

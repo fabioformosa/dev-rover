@@ -17,7 +17,7 @@ export function defaults(): Record<string, unknown> {
       branch: "dev-rover/{id}-{slug}",
       push_branch: true,
       commit_message: "{type}({id}): {summary}",
-      merge: { mode: "local-push", strategy: "ff-or-merge" },
+      merge: { mode: "local-merge", strategy: "ff-or-merge" },
       cleanup: ["worktree", "local-branch", "remote-branch"],
       worktrees: "../worktrees",
     },

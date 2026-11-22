@@ -2,6 +2,11 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { CommandError, parseCommand } from "../../src/command/parse.ts"
 
+it("captures the supplied text without interpreting quotes or flags", () => {
+  assert.deepEqual(parseCommand('capture Add "CSV export" with --headers'), { kind: "capture", description: 'Add "CSV export" with --headers' })
+  assert.throws(() => parseCommand("capture  "), /capture needs a description/)
+})
+
 it("accepts setup without arguments and supports chat answers and cancellation", () => {
   assert.deepEqual(parseCommand("setup"), { kind: "setup" })
   assert.deepEqual(parseCommand("setup chat"), { kind: "setup", mode: "chat" })

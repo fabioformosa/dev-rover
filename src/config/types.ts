@@ -115,7 +115,7 @@ export interface DevRoverConfig {
     branch: string
     push_branch: boolean
     commit_message: string
-    merge: { mode: "local-push" | "pull-request"; strategy: "ff-or-merge" | "squash" | "rebase" }
+    merge: { mode: "local-merge" | "pull-request"; strategy: "ff-or-merge" | "squash" | "rebase" }
     cleanup: Array<"worktree" | "local-branch" | "remote-branch">
     /** Directory of the task worktrees, relative to the project. */
     worktrees: string

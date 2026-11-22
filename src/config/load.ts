@@ -29,7 +29,7 @@ export interface ResolvedConfig {
   warnings: string[]
 }
 
-const MERGE_MODE_RANK = { "local-push": 0, "pull-request": 1 } as const
+const MERGE_MODE_RANK = { "local-merge": 0, "local-push": 0, "pull-request": 1 } as const
 
 export function loadConfig(options: LoadOptions): ResolvedConfig {
   const env = options.env ?? process.env
@@ -66,6 +66,11 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
     mergeLayer(merged, repo, label(repoFile), sources)
   }
   for (const override of options.overrides ?? []) setPath(merged, override.path, override.value, override.source, sources)
+  if (getPath(merged, "vcs.merge.mode") === "local-push") {
+    const source = sourceOf(sources, "vcs.merge.mode")
+    context.warnings.push(`${source}: vcs.merge.mode "local-push" is deprecated; use "local-merge" instead`)
+    setPath(merged, "vcs.merge.mode", "local-merge", source, sources)
+  }
   normalize(merged)
 
   const issues = [
@@ -140,7 +145,10 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
   for (const [key, rule] of Object.entries(config.limits)) {
     const value = getPath(config, key)
     if (value === undefined) continue
-    const violation = checkLimit(value, rule)
+    const effectiveRule = key === "vcs.merge.mode" && Array.isArray(rule)
+      ? rule.map((item) => item === "local-push" ? "local-merge" : item)
+      : rule
+    const violation = checkLimit(value, effectiveRule)
     if (violation) {
       issues.push({
         source: sourceOf(sources, key),
