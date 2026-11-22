@@ -55,7 +55,9 @@ below are specific to each integration.
 
 ## CI monitoring
 
-CI monitoring is optional. For both presets you can set separate limits for waiting for a run
+CI monitoring is optional. When enabled, dev-rover monitors the pushed task branch before merging
+and the target branch after merging by default. See [branch CI and pull requests](reference.md#branch-ci-and-pull-requests)
+for pipeline triggers and the target-only opt-out. For both presets you can set separate limits for waiting for a run
 to start and for a running job to finish, or choose a different job or workflow for each repository
 in a multi-repo project. See the [CI workflow settings](reference.md#workflow-configuration)
 and the individual configuration examples below.
@@ -75,11 +77,17 @@ and the individual configuration examples below.
 - Choose the repository owner, repository, and one workflow to monitor. Choose the official
   GitHub MCP server configured in OpenCode (`github` by default) and enable its Actions tools.
 - Set how often dev-rover polls GitHub (every 30 seconds by default).
-- The workflow must run on `push` for the tracked branch. dev-rover checks the latest 100 runs
+- The workflow must run on `push` for the monitored branches. dev-rover checks the latest 100 runs
   returned for that workflow and branch and looks for the exact pushed commit. If several workflows
   must pass, monitor one aggregate workflow or use a [custom adapter](reference.md#writing-an-extension).
 
 [Configure GitHub Actions in the reference](reference.md#github-actions-github-actions).
+
+## Pull requests
+
+The `github` forge preset opens and tracks pull requests on GitHub.com using the authenticated GitHub
+CLI. It does not use the GitHub MCP connection used by the tracker and CI presets. A person merges
+the PR on GitHub; dev-rover checks its result when the run resumes.
 
 If you need to change how an MCP-backed preset calls tools or interprets their responses, you can
 override its operation mappings. For custom integrations or release logic, see

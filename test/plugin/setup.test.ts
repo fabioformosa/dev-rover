@@ -178,6 +178,27 @@ it("shows and saves the task branch pattern separately from the merge target", a
   assert.equal(fx.resolve().config.vcs.main_branch, "develop")
 })
 
+it("can select manual GitHub PRs and target-only CI in setup", async () => {
+  const fx = fixture(JSON.stringify({
+    tracker: { adapter: "local-md" },
+    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", workflow: "ci.yml" } },
+  }))
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Target Git branch", [undefined, undefined, undefined, undefined, "pull-request", undefined, "github"]],
+    ["Local checks", ["Keep current"]],
+    ["Review setup", ["Edit another section"]],
+    ["dev-rover setup", ["CI"]],
+    ["ci adapter", ["Keep current"]],
+    ["GitHub owner", [undefined, undefined, undefined, undefined, "Target only"]],
+    save,
+  ])
+  const { config } = fx.resolve()
+  assert.equal(config.vcs.merge.mode, "pull-request")
+  assert.equal(config.forge.adapter, "github")
+  assert.deepEqual(config.policy.ci.run_on, ["main"])
+})
+
 it("collects individual check commands without asking the user to write JSON", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   await fx.run([
@@ -213,6 +234,24 @@ it("offers detected Gradle checks without requiring the user to enter a command"
     save,
   ])
   assert.deepEqual(fx.resolve().config.checks, [{ id: "gradle-check", run: command }])
+})
+
+it("shows how to enable the GitHub Issues MCP dependency tools in Tracker setup", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Tracker"]],
+    ["tracker adapter", ["github-issues"]],
+    ["GitHub owner", ["acme", "app", "github-tracker"], ([,, server]) => {
+      assert.equal(server!.header, "GitHub MCP server")
+      assert.match(server!.question, /issues.*toolset/)
+      assert.match(server!.question, /`"X-MCP-Features": "issue_dependencies"`.*`headers`.*`opencode\.json\(c\)`/)
+      assert.match(server!.question, /`GITHUB_FEATURES=issue_dependencies`/)
+    }],
+    ["GitHub: draft", ["Keep current"]],
+    ["Test tracker (optional)", ["Skip test"]],
+    save,
+  ])
+  assert.equal(fx.resolve().config.tracker.options.server, "github-tracker")
 })
 
 it("follows the chosen adapter and only saves the new adapter's settings", async () => {

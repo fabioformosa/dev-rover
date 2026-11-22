@@ -19,6 +19,8 @@ export function testConfig(edit: (config: DevRoverConfig) => void = () => {}): D
   config.tracker.adapter = "fake"
   config.tracker.states = { draft: "Draft", ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done" }
   config.ci.adapter = "fake"
+  // Existing scenarios exercise the explicit main-only workflow unless they opt in to branch CI.
+  config.policy.ci.run_on = ["main"]
   config.vcs.main_branch = "main"
   config.checks = [{ id: "test", run: "npm test" }]
   // The model of the session for every role: the tests of the drive modes map their own.
@@ -157,8 +159,9 @@ export class FakeGit implements GitPort {
     return { ...workspace, path: `/other-machine${workspace.path}` }
   }
 
-  async publish(): Promise<void> {
+  async publish(): Promise<string> {
     this.published++
+    return "task1"
   }
 
   async diff(): Promise<string> {

@@ -1,6 +1,8 @@
 import type { CiPort, CiResult } from "../engine/types.ts"
 import { runOperation, type Invoker, type Operation } from "./operations.ts"
 
+type CiInput = Parameters<CiPort["waitFor"]>[0]
+
 /** A CI run as the operations answer it, after select/map. */
 interface RunInfo {
   id?: unknown
@@ -66,13 +68,14 @@ export class OperationCi implements CiPort {
     this.signal = input.signal
   }
 
-  async waitFor(input: { repo: string; sha: string; branch: string }): Promise<CiResult> {
+  async waitFor(input: CiInput): Promise<CiResult> {
     const started = this.clock.now()
     let running: number | undefined
     let run: RunInfo | undefined
     for (;;) {
       if (this.signal?.aborted) return { result: "unknown", ...url(run) }
       run = run?.id !== undefined && this.operations.status ? await this.status(run, input) : await this.find(input)
+      if (run?.sha !== undefined && String(run.sha) !== input.sha) run = undefined
       const status = run ? statusOf(run) : "missing"
       if (status === "completed") return this.finish(run!, input)
       const now = this.clock.now()
@@ -83,11 +86,11 @@ export class OperationCi implements CiPort {
     }
   }
 
-  private async find(input: { repo: string; sha: string; branch: string }): Promise<RunInfo | undefined> {
+  private async find(input: CiInput): Promise<RunInfo | undefined> {
     const answer = await this.run("find", input)
     const runs = (Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]
     return runs.find((run) => run.sha !== undefined && String(run.sha) === input.sha)
-      ?? (runs.length === 1 && runs[0]!.sha === undefined ? runs[0] : undefined)
+      ?? (!input.requireSha && runs.length === 1 && runs[0]!.sha === undefined ? runs[0] : undefined)
   }
 
   private async status(run: RunInfo, input: { repo: string; sha: string; branch: string }): Promise<RunInfo> {
@@ -122,7 +125,7 @@ export class CiByRepo implements CiPort {
     this.adapterOf = adapterOf
   }
 
-  async waitFor(input: { repo: string; sha: string; branch: string }): Promise<CiResult> {
+  async waitFor(input: CiInput): Promise<CiResult> {
     const adapter = this.adapterOf(input.repo)
     return adapter ? adapter.waitFor(input) : { result: "success" }
   }

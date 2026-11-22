@@ -1,4 +1,5 @@
 import { allowedLayers, driveModeProblem, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { workflowProblem } from "../config/workflow.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
@@ -7,8 +8,8 @@ import { MalformedReportError, parseReviewReport, parseWorkReport } from "./repo
 import { bindSession, checkSession } from "./sessions.ts"
 import {
   DEFAULT_REPO,
-  type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type GatePort, type GitPort, type Leg,
-  type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type ReviewReport, type RouterPort,
+  type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
+  type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoWorkflow, type ReviewReport, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -26,6 +27,7 @@ export interface EngineDeps {
   sessionId: string
   /** Absent when no CI is configured: the loop ends after the push. */
   ci?: CiPort
+  forgeFor?: (repo: string) => ForgePort | undefined
   /** The work item templates say which section holds the route. Without them every work item is one leg. */
   templates?: Templates
   /** Effective configuration of a repository of the route, with its repo.jsonc. Defaults to `config`. */
@@ -77,6 +79,7 @@ export async function startRun(deps: EngineDeps, taskId: string): Promise<RunSta
     ?? entryProblem(task, deps.config, markers)
     ?? route.problem
     ?? routeProblem(task, route.legs, deps)
+    ?? configureWorkflows(state, deps)
     ?? (await blockerProblem(task, deps))
     ?? (await releaseCheckProblem(state, deps))
   if (refusal) return { ...state, status: "stopped", stopReason: refusal }
@@ -109,10 +112,13 @@ export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunSt
     deps.observe?.({ type: "resumed", from: "local", step: state.step })
   } else {
     state = fromCheckpoint(latest!.checkpoint, task)
-    if (state.status !== "done") await restoreWorkspaces({ ...deps, config }, state)
     deps.observe?.({ type: "resumed", from: "tracker", step: state.step })
   }
   if (state.status === "done") return state
+  if (state.invalidatedPullRequests) throw new Error(`the plan of ${taskId} changed after a pull request was prepared: do not merge the old plan; handle the amendment manually`)
+  const problem = configureWorkflows(state, { ...deps, config })
+  if (problem) throw new Error(problem)
+  if (!(local && (!latest || latest.checkpoint.seq === local.seq))) await restoreWorkspaces({ ...deps, config }, state)
 
   await bindSession(deps.store, deps.sessionId, "run")
   state.status = "active"
@@ -215,7 +221,37 @@ async function releaseCheckProblem(state: RunState, deps: EngineDeps): Promise<s
 async function restoreWorkspaces(deps: EngineDeps, state: RunState) {
   for (const leg of state.legs.filter((leg) => leg.status === "active")) {
     for (const [repo, progress] of Object.entries(leg.repos)) {
-      if (progress.workspace) progress.workspace = await deps.git.restoreWorkspace(progress.workspace, mainBranchOf(deps, repo))
+      if (!progress.workspace) continue
+      const workflow = state.workflows![repo]!
+      if (!workflow.pushBranch) throw new Error(`the task branch of ${repo} is local-only; resume on the machine that started this run`)
+      // A human merge can delete the task branch. Verify the PR before restoring from the target.
+      if (progress.prHeadSha && !progress.pushedSha) continue
+      progress.workspace = await deps.git.restoreWorkspace(progress.workspace, workflow.mainBranch, progress.pullRequest ? progress.pushedSha : undefined)
+    }
+  }
+}
+
+function configureWorkflows(state: RunState, deps: EngineDeps): string | undefined {
+  const workflows = (state.workflows ??= {})
+  for (const repo of new Set(state.route.flatMap((leg) => leg.repos))) {
+    const config = configFor(deps, repo)
+    const frozen = workflows[repo]
+    const vcs = frozen ? { ...config.vcs, push_branch: frozen.pushBranch, merge: { ...config.vcs.merge, mode: frozen.mergeMode } } : config.vcs
+    if (frozen && frozen.ciAdapter !== config.ci.adapter) return `${repo}: restore the run's CI adapter "${frozen.ciAdapter}" before resuming`
+    const run_on = frozen?.ciTargets ?? deps.config.policy.ci.run_on
+    const problem = workflowProblem({ ...config, vcs, policy: { ...deps.config.policy, ci: { ...deps.config.policy.ci, run_on } } })
+    if (problem) return `${repo}: ${problem}`
+    if (config.ci.adapter !== "none" && run_on.length > 0 && !deps.ci) return `${repo}: no CI adapter is available`
+    if (vcs.merge.mode === "pull-request") {
+      try {
+        if (!deps.forgeFor?.(repo)) return `${repo}: no PR-capable forge adapter is available`
+      } catch (error) {
+        return `${repo}: ${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+    workflows[repo] ??= {
+      pushBranch: vcs.push_branch, mergeMode: vcs.merge.mode, mainBranch: mainBranchOf(deps, repo),
+      ciAdapter: config.ci.adapter, ciTargets: [...run_on],
     }
   }
 }
@@ -349,6 +385,10 @@ class Run {
     if (live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.pushedSha))) {
       return this.stop(`the plan of ${this.state.taskId} changed after the merge: plan the change as a new work item`)
     }
+    if (live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.prHeadSha))) {
+      this.state.invalidatedPullRequests = true
+      return this.stop(`the plan of ${this.state.taskId} changed while a pull request is open: do not merge the old plan; handle the amendment manually`)
+    }
     const fresh = readRoute(this.deps, this.state.task)
     if (fresh.problem) return this.stop(fresh.problem)
     const started = this.state.legs.flatMap((leg, index) => (leg.status !== "pending" ? [index] : []))
@@ -361,6 +401,8 @@ class Run {
     this.state.route = fresh.legs
     this.state.legs = fresh.legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
     this.state.releaseParams = { ...releaseParams(this.deps, fresh.legs), ...this.state.releaseParams }
+    const workflow = configureWorkflows(this.state, this.deps)
+    if (workflow) return this.stop(workflow)
 
     for (const index of live) {
       const run = parallelLegs(this.config, this.state) ? (this.state.legs[index]!.run ??= freshLegRun()) : this.state
@@ -416,12 +458,26 @@ class Run {
   }
 
   private mainBranch(repo: string): string {
-    return mainBranchOf(this.deps, repo)
+    return this.workflow(repo).mainBranch
+  }
+
+  private workflow(repo: string): RepoWorkflow {
+    return this.state.workflows![repo]!
+  }
+
+  private watches(repo: string, target: "branch" | "main"): boolean {
+    const workflow = this.workflow(repo)
+    return workflow.ciAdapter !== "none" && workflow.ciTargets.includes(target)
   }
 
   /** The repositories of the leg not yet green on main: all of them before the merge, the red ones after. */
   private activeRepos(): string[] {
     return this.leg.repos.filter((repo) => !this.progress.repos[repo]?.green)
+  }
+
+  private developmentRepos(): string[] {
+    // A leg may include both direct-push and PR repositories. Never edit a confirmed PR's checkout.
+    return this.activeRepos().filter((repo) => !this.repo(repo).pullRequest)
   }
 
   /** " in <repo>" when the work item names its repositories. */
@@ -459,7 +515,7 @@ class Run {
 
   private async dev() {
     const role: WorkerRole = this.s.phase === "post-merge" ? "ci-fixer" : "dev"
-    const repos = this.activeRepos()
+    const repos = this.developmentRepos()
     const width = Math.max(1, this.config.policy.parallel?.repos ?? 1)
     if (role === "dev" && width > 1 && repos.length > 1) return this.devInParallel(repos, width)
     const report = await this.work(role, this.brief(role))
@@ -500,12 +556,12 @@ class Run {
   }
 
   private async checks() {
-    for (const repo of this.activeRepos()) {
-      const green = await this.runChecks(repo, this.repoConfig(repo).checks.filter((check) => check.when !== "before-merge"))
+    for (const repo of this.developmentRepos()) {
+      const green = await this.runChecks(repo, this.repoConfig(repo).checks)
       if (!green) return
     }
     const integrity: Finding[] = []
-    for (const repo of this.activeRepos()) {
+    for (const repo of this.developmentRepos()) {
       const found = integrityFindings(await this.deps.git.diff(this.workspace(repo), this.diffBase(repo)))
       integrity.push(...found.map((f) => (repo === DEFAULT_REPO ? f : { ...f, location: `${repo}: ${f.location}` })))
     }
@@ -536,16 +592,50 @@ class Run {
 
   private async merge() {
     const repos = this.activeRepos().filter((repo) => !this.repo(repo).mergedSha)
+    const prs = repos.filter((repo) => this.workflow(repo).mergeMode === "pull-request")
+    const heads = new Map<string, string>()
     for (const repo of repos) {
-      const extra = this.repoConfig(repo).checks.filter((check) => check.when === "before-merge")
-      if (extra.length > 0 && !(await this.runChecks(repo, extra))) return
+      if (this.repo(repo).pullRequest) continue
+      if (!this.watches(repo, "branch") && !prs.includes(repo)) continue
+      const workspace = this.workspace(repo)
+      const sha = await this.deps.git.publish(workspace, this.mainBranch(repo))
+      heads.set(repo, sha)
+      if (!this.watches(repo, "branch") || this.repo(repo).branchGreenSha === sha) continue
+      let result
+      try {
+        result = await this.deps.ci!.waitFor({ repo, sha, branch: workspace.branch, requireSha: true })
+      } catch (error) {
+        if (this.deps.signal?.aborted) return this.stop(STOPPED_BY_HUMAN)
+        return this.stop(`branch CI check failed for ${workspace.branch}${this.where(repo)}: ${error instanceof Error ? error.message : String(error)}. Check the CI connection and the push trigger for vcs.branch, then resume.`)
+      }
+      if (this.deps.signal?.aborted) return this.stop(STOPPED_BY_HUMAN)
+      this.emit({ type: "ci", repo, result })
+      if (result.result === "success") {
+        this.repo(repo).branchGreenSha = sha
+      } else if (result.result === "failure") {
+        return this.requestRework([{
+          severity: "MUST-FIX", title: `CI failed on ${workspace.branch}${this.where(repo)}`, source: "ci",
+          ...(result.logTail ? { detail: result.logTail } : {}),
+          location: `${repo}: ${result.url ?? sha}`,
+        }], `branch CI is still red on ${workspace.branch}${this.where(repo)}`)
+      } else {
+        return this.stop(`branch CI gave no successful result for ${workspace.branch}${this.where(repo)} at ${sha}: ${result.result}${result.url ? ` (${result.url})` : ""}. Check the push trigger and branch filters against vcs.branch, then resume.`)
+      }
+    }
+    if (prs.length > 0) {
+      if (this.gatePoint() !== "never" && !this.mergeApproved && !(await this.ask("merge", "open a pull request for"))) return
+      for (const repo of prs) this.repo(repo).prHeadSha = heads.get(repo)!
+      this.s.step = "pullRequest"
+      await this.deps.store.save(this.state)
+      await this.comment("Merge ready", "The task branches are ready for pull requests.")
+      return
     }
     if (this.gatePoint() === "before-merge" && !this.mergeApproved) {
       if (!(await this.ask("merge"))) return
     }
     for (const repo of repos) {
       const main = this.mainBranch(repo)
-      const result = await this.deps.git.merge(this.workspace(repo), main)
+      const result = await this.deps.git.merge(this.workspace(repo), main, heads.get(repo))
       this.emit({ type: "merge", repo, result })
       if (result.kind === "conflict") {
         const conflict: Finding = {
@@ -567,12 +657,50 @@ class Run {
     this.s.step = "push"
   }
 
+  private async pullRequest() {
+    const repos = this.activeRepos().filter((repo) => this.workflow(repo).mergeMode === "pull-request" && !this.repo(repo).pushedSha)
+    const waiting: string[] = []
+    for (const repo of repos) {
+      const progress = this.repo(repo)
+      const forge = this.deps.forgeFor!(repo)!
+      const head = this.workspace(repo).branch
+      const base = this.mainBranch(repo)
+      if (!progress.pullRequest) {
+        const sha = progress.prHeadSha!
+        const { id, title } = this.state.task
+        const opened = await forge.open({ head, base, sha, title: `${id}: ${title}`, body: `Work item: ${id}\n\nMerge manually, then run \`/dev-rover resume ${id}\`.` })
+        progress.pullRequest = { ...opened, headSha: sha }
+        await this.deps.store.save(this.state)
+        await this.comment("Merge ready", `Pull request${this.where(repo)}: ${opened.url}. Merge it manually, then resume.`)
+      }
+      const pr = progress.pullRequest
+      const result = await forge.read({ number: pr.number, url: pr.url, head, base })
+      if (result.headSha !== pr.headSha) return this.stop(`pull request head changed${this.where(repo)}: ${pr.url}; expected ${pr.headSha}, got ${result.headSha}. Verify the reviewed commit before resuming.`)
+      if (result.status === "closed") return this.stop(`pull request closed without merging${this.where(repo)}: ${pr.url}. Reopen it and merge it manually, then resume.`)
+      if (result.status !== "merged") {
+        waiting.push(pr.url)
+        continue
+      }
+      progress.workspace = await this.deps.git.restoreWorkspace(this.workspace(repo), this.mainBranch(repo), result.mergeSha)
+      progress.mergedSha = result.mergeSha
+      progress.pushedSha = result.mergeSha
+      await this.comment("Merged", `Pull request merged manually${this.where(repo)}: ${pr.url} (${result.mergeSha})`)
+    }
+    if (waiting.length > 0) return this.stop(`waiting for a manual pull request merge: ${waiting.join(", ")}`)
+    const unmerged = this.activeRepos().some((repo) => !this.repo(repo).pushedSha)
+    if (unmerged) this.s.step = "merge"
+    else this.advanceAfterPush()
+  }
+
   private async push() {
-    if (this.gatePoint() === "before-push" && !(await this.ask("push"))) return
     const repos = this.activeRepos().filter((repo) => {
       const progress = this.repo(repo)
       return progress.mergedSha !== undefined && progress.mergedSha !== progress.pushedSha
     })
+    if (repos.some((repo) => this.workflow(repo).mergeMode === "pull-request")) {
+      return this.stop("refusing a direct push for a repository configured for pull requests")
+    }
+    if (this.gatePoint() === "before-push" && !(await this.ask("push"))) return
     for (const repo of repos) {
       const progress = this.repo(repo)
       const sha = progress.mergedSha!
@@ -592,12 +720,16 @@ class Run {
       progress.pushedSha = sha
     }
     this.s.mergeAttempts = 0
-    const ci = this.deps.ci !== undefined && this.config.ci.adapter !== "none"
-    if (!ci) for (const repo of repos) this.repo(repo).green = true
-    this.s.step = ci ? "ci" : this.afterGreen()
+    this.advanceAfterPush()
     const pushed = repos.map((repo) => `${repo === DEFAULT_REPO ? "" : `${repo} `}into ${this.mainBranch(repo)} as ${this.repo(repo).pushedSha}`).join("; ")
     if (this.s.phase === "post-merge") await this.comment("Post-merge fix", `Fix for the red CI pushed: ${pushed}`)
     else await this.comment("Merged", `${this.state.task.id}${this.multiLeg ? `, leg ${this.at + 1},` : ""} merged ${pushed}`)
+  }
+
+  private advanceAfterPush() {
+    const repos = this.activeRepos()
+    for (const repo of repos) if (!this.watches(repo, "main")) this.repo(repo).green = true
+    this.s.step = this.activeRepos().length ? "ci" : this.afterGreen()
   }
 
   private async ci() {
@@ -605,7 +737,7 @@ class Run {
       const progress = this.repo(repo)
       const sha = progress.pushedSha!
       const main = this.mainBranch(repo)
-      const result = await this.deps.ci!.waitFor({ repo, sha, branch: main })
+      const result = await this.deps.ci!.waitFor({ repo, sha, branch: main, ...(progress.pullRequest ? { requireSha: true } : {}) })
       this.emit({ type: "ci", repo, result })
       if (result.result === "success") {
         progress.green = true
@@ -613,6 +745,7 @@ class Run {
       }
       const where = result.url ? ` (${result.url})` : ""
       if (result.result !== "failure") return this.stop(`CI gave no result for ${sha}${this.where(repo)}: ${result.result}${where}`)
+      if (progress.pullRequest) return this.stop(`main is red: CI failed on ${sha}${this.where(repo)}${where}. Rerun CI if transient, or resolve the failure through a separate PR and reconcile this work item manually. Dev-rover will not push to ${main}.`, true)
 
       const policy = this.config.policy.ci
       if (policy.on_red_main !== "fix-forward" || this.s.fixTurns >= policy.max_fix_turns) {
@@ -790,10 +923,10 @@ class Run {
     await this.transition("in_progress")
   }
 
-  private async ask(action: "merge" | "push"): Promise<boolean> {
+  private async ask(action: "merge" | "push", summaryAction: string = action): Promise<boolean> {
     const { id } = this.state.task
     const what = this.activeRepos().map((repo) => `${this.workspace(repo).branch} into ${this.mainBranch(repo)}${this.where(repo)}`).join("; ")
-    const lines = [this.multiLeg ? `${id}, leg ${this.at + 1} of ${this.state.route.length}: ${action} ${what}` : `${id}: ${action} ${what}`]
+    const lines = [this.multiLeg ? `${id}, leg ${this.at + 1} of ${this.state.route.length}: ${summaryAction} ${what}` : `${id}: ${summaryAction} ${what}`]
     if (this.multiLeg && this.config.policy.legs === "nonstop") lines.push("", "legs: nonstop — this yes also covers the merge of the next legs, which will not stop for a review.")
     const preview = this.deps.release?.preview?.bind(this.deps.release)
     if (this.leg.release && preview && this.s.phase === "pre-merge") {
@@ -816,7 +949,7 @@ class Run {
     return approved
   }
 
-  private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.activeRepos()): Promise<WorkReport | undefined> {
+  private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.developmentRepos()): Promise<WorkReport | undefined> {
     const model = await this.modelFor(role, brief)
     const workspaces = repos.map((repo) => this.workspace(repo))
     const raw = await this.deps.worker.run({ role, model, workspaces, brief })
@@ -844,7 +977,7 @@ class Run {
       turn: this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn,
       phase: this.s.phase,
       changeRequest: this.s.changeRequest,
-      repos: this.activeRepos().map((repo) => {
+      repos: this.developmentRepos().map((repo) => {
         const { path, branch } = this.workspace(repo)
         return { repo, path, branch, baseSha: this.diffBase(repo) }
       }),
@@ -926,7 +1059,7 @@ class Run {
   /** Lines added or removed so far, in the repositories of the turn: a fact for the router. */
   private async diffLines(): Promise<number> {
     let lines = 0
-    for (const repo of this.activeRepos()) {
+    for (const repo of this.developmentRepos()) {
       const diff = await this.deps.git.diff(this.workspace(repo), this.diffBase(repo))
       lines += diff.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line)).length
     }
@@ -947,8 +1080,10 @@ class Run {
     if (this.config.tracker.comments === "none") return
     this.state.seq++
     if (this.s.phase === "pre-merge") {
-      for (const progress of Object.values(this.progress.repos)) {
-        if (progress.workspace && !progress.mergedSha) await this.deps.git.publish(progress.workspace)
+      for (const [repo, progress] of Object.entries(this.progress.repos)) {
+        if (progress.workspace && !progress.mergedSha && !progress.prHeadSha && this.workflow(repo).pushBranch) {
+          await this.deps.git.publish(progress.workspace, this.mainBranch(repo))
+        }
       }
     }
     const data = toCheckpoint(this.state, this.config) as unknown as Record<string, unknown>
@@ -974,10 +1109,11 @@ class Run {
   }
 
   private async cleanupLeg() {
-    for (const progress of Object.values(this.progress.repos)) {
+    for (const [repo, progress] of Object.entries(this.progress.repos)) {
       if (!progress.workspace) continue
       try {
-        await this.deps.git.cleanup(progress.workspace, this.config.vcs.cleanup)
+        const cleanup = this.config.vcs.cleanup.filter((what) => what !== "remote-branch" || (this.workflow(repo).pushBranch && !progress.pullRequest))
+        await this.deps.git.cleanup(progress.workspace, cleanup)
       } catch (error) {
         this.emit({ type: "warning", message: `cleanup failed: ${String(error)}` })
       }

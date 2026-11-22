@@ -197,13 +197,14 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
 | `tracker.comments`, `tracker.language` | Set the comment policy (`full`, `summary`, `none`) and the language used to draft work items. |
 | `tracker.hierarchy.container_types` | Work item types that contain other items; the first is used by `explore`. |
-| `forge.adapter`, `forge.options` | Select and configure the forge adapter. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.catalog.<name>.path` | Associate a repository name with its path. |
 | `repos.resolve[]` | Resolve repositories from a `field`, `label`, or `infer` rule, with optional `field` and `prefix`. |
 | `vcs.main_branch`, `vcs.branch`, `vcs.commit_message` | Set the target branch, task branch, and commit message configuration. |
-| `vcs.merge.mode`, `vcs.merge.strategy` | Choose merge mode and strategy (`ff-or-merge`, `squash`, `rebase`). The schema accepts `pull-request`, but only `local-push` is available in this version. |
+| `vcs.push_branch` | `true` (default) publishes the task branch to `origin`. `false` keeps it local and disallows PRs and task-branch CI. Resume a local-only run on the original machine. |
+| `vcs.merge.mode`, `vcs.merge.strategy` | `local-push` (default) merges and pushes directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
 | `checks[]` | Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), and `blocking`. |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
@@ -213,7 +214,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `policy.human_review_point`, `policy.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |
 | `policy.review_gate`, `policy.reviewers`, `policy.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the development turn limit. |
 | `policy.parallel.work_items`, `policy.parallel.legs`, `policy.parallel.repos` | Limit concurrent work items, independent stages, and repository development sessions (each `1`–`10`). |
-| `policy.ci.run_on` | Select CI targets from `branch` and `main`. |
+| `policy.ci.run_on` | With CI enabled, defaults to `["branch", "main"]`: verify the pushed task branch before merge, and the target branch after merge. Set `["main"]` to monitor only after integration. `main` refers to `vcs.main_branch`. |
 | `policy.ci.on_red_main`, `policy.ci.max_fix_turns` | Choose what happens on failed target-branch CI and limit fix-forward attempts; see [`run` flags](#run). |
 | `policy.ci.queue_timeout`, `policy.ci.run_timeout` | Set CI wait limits as durations such as `60s`, `10m`, or `1h`. |
 | `limits` | Project-only allowed values or numeric minimum and maximum for settings addressed by dotted path. |
@@ -221,6 +222,42 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `escalation.enabled`, `escalation.after_failed_turns` | Enable model escalation after a number of failed turns, up to the run's drive mode. |
 | `router.model` | Choose the classifier model, or `inherit` for the session model. |
 | `adapters` | Additional directories or npm packages containing adapters or presets. |
+
+### Branch CI and pull requests
+
+If `branch` monitoring is enabled, the CI pipeline must run **on pushes** to remote branches matching
+`vcs.branch`. For example, for `vcs.branch: "dev-rover/{id}-{slug}"`, configure GitHub Actions with:
+
+```yaml
+on:
+  push:
+    branches: [main, 'dev-rover/**']
+```
+
+Replace the target and task-branch pattern to match your configuration. A workflow triggered only by
+`pull_request` cannot satisfy the pre-merge branch gate. dev-rover checks the exact SHA and attempts
+fixes on the same task branch within `policy.max_dev_turns`; it does not merge past a missing build.
+If the repository runs CI only on the target branch, set `policy.ci.run_on` to `["main"]`.
+
+For a protected GitHub.com repository, install and authenticate GitHub CLI (`gh auth login`), then set:
+
+```jsonc
+{
+  "forge": { "adapter": "github" },
+  "vcs": { "merge": { "mode": "pull-request" } }
+}
+```
+
+The preset uses the same repository as the Git `origin`. dev-rover publishes the task branch,
+opens or reuses a PR, and shows the link in the run status. Merge the PR manually, then run
+`/dev-rover resume <ID>`. dev-rover verifies the reviewed PR head and the commit that actually
+landed, then runs any configured target-branch CI. In PR mode it never pushes directly to the
+target branch, even if that CI fails. It leaves remote task-branch deletion to the forge.
+
+For a local-only task branch, use `vcs.push_branch: false` with `local-push` and either
+`policy.ci.run_on: ["main"]` or `ci.adapter: "none"`. This still pushes finished work to the
+target branch. In a multi-repository project, `repo.jsonc` can select its own forge, require PR
+mode, or override `vcs.push_branch`.
 
 ### Work item templates
 
@@ -323,8 +360,12 @@ To use GitHub Issues and map the rover’s `ready` state to your own label, add 
 ```
 
 - Required: `owner` and `repo`. `server` defaults to `github`. Enable the `issues` toolset and the
-  `issue_dependencies` feature on the GitHub MCP server. The adapter requires dependency reads
-  and support for issue writes and comments.
+  `issue_dependencies` feature on the GitHub MCP server. For a remote server, add
+  `"X-MCP-Features": "issue_dependencies"` to that server's `headers` in `opencode.json(c)`.
+  If the header already exists, append `issue_dependencies` to its comma-separated list. For a
+  local server, add `issue_dependencies` to `GITHUB_FEATURES`.
+  Run `/reload` and `/dev-rover doctor` to check that OpenCode exposes the required issue,
+  comment, and dependency tools. The preset needs write access, not a read-only server.
 - `state_labels` overrides individual label names. Defaults are `status:draft`, `status:ready`,
   `status:in-progress`, `status:in-review`, and `status:blocked`; create the labels in the
   repository. An open issue without a state label is treated as `draft`; a closed issue is `done`.
@@ -371,6 +412,19 @@ To monitor a workflow in GitHub Actions, add this to your project’s `.dev-rove
   `ci.options` in each repository’s `.dev-rover/repo.jsonc`.
 - Set `workflow` to the workflow you want to monitor, for example `ci.yml`. It must run on
   pushes to the target branch.
+
+The remote GitHub MCP does not expose the `actions` toolset by default. If `doctor` reports missing
+tools for this preset, add the following entry under `mcp.servers.github.headers` (replace `github`
+if you configured a different server name):
+
+```json
+"X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions"
+```
+
+Edit the `opencode.json` or `opencode.jsonc` that defines the server: check the project root, its
+`.opencode/` directory, or `~/.config/opencode/` for the global configuration. If you already set
+this header, append `actions` to its list instead of replacing it. For a local GitHub MCP server,
+add `actions` to `GITHUB_TOOLSETS` or `--toolsets` instead. Then run `/dev-rover doctor` again.
 
 ## Writing an extension
 

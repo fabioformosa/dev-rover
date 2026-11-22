@@ -104,9 +104,10 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     const ws = await workspace()
     writeFileSync(path.join(ws.path, "a.txt"), "a\n")
 
-    await cli.publish(ws)
+    const published = await cli.publish(ws)
 
-    assert.equal(git(fx.origin, "rev-parse", "dev-rover/DR-1-x"), git(ws.path, "rev-parse", "HEAD"))
+    assert.equal(published, git(fx.origin, "rev-parse", "dev-rover/DR-1-x"))
+    assert.equal(published, git(ws.path, "rev-parse", "HEAD"))
     assert.equal(git(ws.path, "status", "--porcelain"), "")
   })
 
@@ -135,6 +136,24 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     const restored = await cli.restoreWorkspace(ws, "main")
 
     assert.equal(git(restored.path, "rev-parse", "HEAD"), unpublished)
+  })
+
+  it("restores the actual squash commit from main after a human deletes the task branch", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    const original = commitFile(ws.path, "a.txt", "a\n")
+    await cli.publish(ws)
+    const reviewer = fx.clone("reviewer")
+    git(reviewer, "merge", "--squash", `origin/${ws.branch}`)
+    git(reviewer, "commit", "-m", "Squashed by a reviewer")
+    const squashed = git(reviewer, "rev-parse", "HEAD")
+    git(reviewer, "push", "origin", "main")
+    git(reviewer, "push", "origin", "--delete", ws.branch)
+    const clone = fx.clone("following-machine")
+    const other = new GitCli({ repoDir: () => clone, worktreeRoot: path.join(fx.root, "following-worktrees") })
+    const restored = await other.restoreWorkspace(ws, "main", squashed)
+    assert.notEqual(squashed, original)
+    assert.equal(git(restored.path, "rev-parse", "HEAD"), squashed)
   })
 
   it("restores from a checkpoint written on Windows to the same task folder", async () => {

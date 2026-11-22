@@ -1,12 +1,17 @@
 import { existsSync } from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
+import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type DevRoverConfig } from "../config/index.ts"
+import { workflowProblem } from "../config/workflow.ts"
+import { githubRepository } from "../../presets/github/forge.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
 import { routerModel } from "./router.ts"
 import { requiredSkills } from "./skills.ts"
+import { GITHUB_ISSUES_MCP_SETUP } from "./tools.ts"
 
 export interface DoctorInput {
   project: Project
@@ -62,18 +67,34 @@ async function describeAdapter(port: "tracker" | "ci" | "release", label: string
   const prefix = label.padEnd(13)
   const origin = resolved.source === "built-in" ? "" : ` (preset ${resolved.source})`
   const head = `${prefix} ${resolved.name}${resolved.base !== resolved.name ? ` → ${resolved.base}` : ""}${origin}`
-  if (resolved.base !== "mcp") return ok(head)
+  const githubIssues = port === "tracker" && resolved.base === "script"
+    && resolved.options.module === fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url))
+  if (resolved.base !== "mcp" && !githubIssues) return ok(head)
   const server = String(resolved.options.server ?? "")
   if (!tools) return ok(`${head} · MCP server ${server}`)
   const offered = await tools(server)
+  const actionsHint = port === "ci" && resolved.name === "github-actions"
+    ? `For the remote GitHub MCP, add \`"X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions"\` under \`mcp.servers.${server}.headers\` in the \`opencode.json(c)\` that defines it (in the project root, under \`.opencode/\`, or under \`~/.config/opencode/\`). If you already set that header, append \`actions\` to the existing list. Then run doctor again.`
+    : ""
+  const retryIssues = "Then run `/reload` and `/dev-rover doctor` again."
   if (offered.length === 0) return issue("error", port, `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
-    `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in, or check the server name in \`/dev-rover setup\`.`)
-  const needed = toolsOf(resolved)
+    `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in, or check the server name in \`/dev-rover setup\`.${actionsHint ? ` If Actions tools are still missing: ${actionsHint}` : ""}${githubIssues ? ` If GitHub Issues tools are still missing: ${GITHUB_ISSUES_MCP_SETUP} ${retryIssues}` : ""}`)
+  const needed = githubIssues ? GITHUB_ISSUES_TOOLS : toolsOf(resolved)
   const missing = needed.filter((tool) => !offered.includes(tool))
-  return missing.length === 0
-    ? ok(`${head} · MCP server ${server}: ${needed.length} tools found`)
-    : issue("error", port, `${head} · MCP server "${server}" lacks: ${missing.join(", ")}`,
-      `**MCP server \`${server}\` is missing tools.** Enable the required tools listed above in OpenCode's server configuration, then run doctor again.`)
+  if (missing.length === 0) return ok(`${head} · MCP server ${server}: ${needed.length} tools found`)
+  let fix = actionsHint || "Enable the required tools listed above in OpenCode's server configuration, then run doctor again."
+  if (githubIssues) {
+    const missingFeature = missing.includes("issue_dependency_read") && missing.includes("issue_dependency_write")
+    const writesMissing = missing.some((tool) => tool === "issue_write" || tool === "issue_dependency_write" || tool === "add_issue_comment")
+    fix = [
+      missingFeature ? GITHUB_ISSUES_MCP_SETUP : "Check that the `issues` toolset is enabled.",
+      "Make sure the missing tools aren't filtered out.",
+      writesMissing ? "Make sure the server isn't in read-only mode." : "",
+      retryIssues,
+    ].filter(Boolean).join(" ")
+  }
+  return issue("error", port, `${head} · MCP server "${server}" lacks: ${missing.join(", ")}`,
+    `**MCP server \`${server}\` is missing tools.** ${fix}`)
 }
 
 /** What would stop a run, checked before a run finds it. */
@@ -129,6 +150,34 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
         `**${label} isn't configured correctly.** ${repo === DEFAULT_REPO ? "Open `/dev-rover setup` → CI" : `Edit the CI options in the \`${repo}\` repository's \`repo.jsonc\``} and fill in the missing settings shown above.`))
     }
   }
+  for (const repo of repos.length === 1 ? repos : repos.slice(1)) {
+    const label = repo === DEFAULT_REPO ? "workflow" : `workflow (${repo})`
+    try {
+      const effective = project.repoConfig(repo)
+      const problem = workflowProblem(effective)
+      if (problem) {
+        results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} is inconsistent.** ${problem}.`))
+        continue
+      }
+      if (effective.vcs.merge.mode === "pull-request") {
+        project.forgeFor(repo)
+        if (effective.forge.adapter === "github") {
+          await githubRepository(project.repoDir(repo))
+          const auth = await exec("gh", ["auth", "status", "--hostname", "github.com"], {
+            cwd: project.repoDir(repo), timeout: 15_000, env: { GH_PROMPT_DISABLED: "1" },
+          }).catch(() => undefined)
+          if (auth?.code !== 0) throw new Error("install GitHub CLI and authenticate with `gh auth login --hostname github.com`")
+        }
+        results.push(ok(`${label}: manual pull request merge (${effective.forge.adapter})`))
+      }
+      if (effective.ci.adapter !== "none" && effective.policy.ci.run_on.includes("branch")) {
+        results.push(ok(`${label}: branch CI expects push runs matching vcs.branch "${effective.vcs.branch}" (pipeline trigger not verified)`))
+      }
+    } catch (error) {
+      const problem = error instanceof Error ? error.message : String(error)
+      results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} needs attention.** ${problem}.`))
+    }
+  }
   for (const repo of repos) {
     try {
       const release = project.repoConfig(repo).release
@@ -140,8 +189,6 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     }
   }
   results.push(ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`))
-  if (config.vcs.merge.mode === "pull-request") results.push(issue("error", "repository", `merge         "pull-request" is not available in this version: runs merge with "local-push"`,
-    "**Pull-request mode isn't supported yet.** Switch to `local-push` in Setup → Repository, provided the target branch allows direct pushes."))
 
   results.push(describeModels(config, models), describeRouter(config, models))
 

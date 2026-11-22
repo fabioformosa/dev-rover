@@ -5,6 +5,7 @@ import { getPath } from "../config/merge.ts"
 import { detectChecks, type OfferedModel } from "./init.ts"
 import { doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { SetupDraft } from "./setup-draft.ts"
+import { GITHUB_ISSUES_MCP_SETUP } from "./tools.ts"
 
 type Choice = readonly [label: string, description: string]
 export interface SetupQuestion {
@@ -71,7 +72,7 @@ interface FieldBase {
 
 /** Every free-text field shows the format and an example. */
 type Field = FieldBase & (
-  | { choices: readonly Choice[]; example?: never; parse?: never }
+  | { choices: readonly Choice[]; example?: never; parse?: (value: string) => unknown }
   | { choices?: never; example: string; parse?: (value: string) => unknown }
 )
 
@@ -265,7 +266,7 @@ class Wizard {
       if (raw === RECOMMENDED && field.fallback !== undefined) value = field.fallback
       else if (field.choices) {
         if (!field.choices.some(([label]) => label === raw)) throw new Error(`${field.title}: select one of the listed options.`)
-        value = raw
+        value = field.parse ? field.parse(raw) : raw
       } else value = field.parse ? field.parse(raw) : raw
       if (!isDeepStrictEqual(value, current)) this.draft.set(field.key, value, field.scope)
     }
@@ -279,6 +280,7 @@ class Wizard {
       tracker: "A tracker is where dev-rover reads the work to do, records progress and marks completed tasks. Choose what your team already uses; Markdown works without a service.",
       ci: "Continuous integration (CI) runs checks on a remote service after you push. If enabled, dev-rover waits for the build for its exact commit. This is separate from the commands run locally before merging.",
       release: "A release publishes something other projects or users can consume, such as a package. Most tasks just merge code. This setting only applies to stages marked for release in a work item's plan.",
+      forge: "The forge opens and tracks pull requests. Dev-rover does not merge them.",
     }[port]
     await this.fields(view, [{ key, title: `${port} adapter`, help, choices }])
     const updated = this.draft.resolve()
@@ -299,7 +301,7 @@ class Wizard {
     const view = await this.adapter("tracker", [
       ["local-md", "Store work items as Markdown files; no external service required."],
       ["jira", "Use Jira Cloud issues through the Atlassian MCP server."],
-      ["github-issues", "Use GitHub Issues through the GitHub MCP server."],
+      ["github-issues", "Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled."],
     ])
     const name = view.config.tracker.adapter
     const option = (name: string, title: string, help: string, example: string, fallback?: string, required = false): FieldBase & { example: string } => ({
@@ -332,7 +334,7 @@ class Wizard {
       await this.fields(view, [
         option("owner", "GitHub owner", "GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path.", "acme", undefined, true),
         option("repo", "GitHub repository", "The repository whose issues dev-rover reads and creates. Use the name without the owner.", "web-app", undefined, true),
-        option("server", "GitHub MCP server", "The name of the connection that lets OpenCode access GitHub. Enable the issues toolset and issue_dependencies on that server.", "github", "github"),
+        option("server", "GitHub MCP server", `Enter the connection's name in OpenCode. ${GITHUB_ISSUES_MCP_SETUP}`, "github", "github"),
       ])
       await this.fields(this.draft.resolve(), (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
         option(`state_labels.${state}`, `GitHub: ${state}`, `Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when ${TRACKER_STATES[state][0]}. Done closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
@@ -356,17 +358,23 @@ class Wizard {
   private async repository() {
     const view = this.draft.resolve()
     const fields: Field[] = [
-      { key: "vcs.main_branch", title: "Target Git branch", help: "The branch that receives finished changes. Dev-rover pushes to this branch on the Git remote named origin.", example: "main or develop", fallback: "main", implicit: true },
+      { key: "vcs.main_branch", title: "Target Git branch", help: "The branch that receives finished changes, through a direct push or a manually merged pull request.", example: "main or develop", fallback: "main", implicit: true },
       { key: "vcs.branch", title: "Task branch name", help: "Dev-rover creates this branch to develop a task; it is not the branch that receives the merge. Change the prefix or the whole pattern. {id} is the task ID and {slug} is a short Git-friendly version of its title. Keep {id} so tasks with similar titles get different branches.", example: "feature/{id}-{slug} → feature/APP-42-fix-login" },
       { key: "vcs.worktrees", title: "Worktree directory", help: "Dev-rover makes a separate Git checkout for each task so it doesn't touch your working files. Choose the parent directory of those checkouts; a relative path starts at the project root.", example: "../worktrees" },
       { key: "vcs.merge.strategy", title: "Merge strategy", help: "Choose how Git records each finished task on the target branch.", choices: [
         ["ff-or-merge", "Keep the task commits as they are, adding a merge commit if the target branch has diverged."], ["squash", "Combine all commits for the task into one."], ["rebase", "Replay the individual task commits on top of the latest target branch."],
       ] },
+      { key: "vcs.merge.mode", title: "Merge workflow", help: "Choose how finished changes reach the target branch.", choices: [
+        ["local-push", "Merge locally and push directly to origin."], ["pull-request", "Open a pull request, have a person merge it, then resume the run."],
+      ] },
+      { key: "vcs.push_branch", title: "Publish task branch", help: "Branch CI and pull requests need a published task branch. A local-only branch cannot be resumed on another machine.", choices: [
+        ["Publish to origin", "Publish the task branch; required for branch CI or pull requests."],
+        ["Keep local", "Do not push the task branch. Use direct merge and main-only CI, or disable CI."],
+      ], parse: (choice) => choice === "Publish to origin" },
+      { key: "forge.adapter", title: "Pull request forge", help: "Select GitHub for GitHub.com repositories using pull-request mode. Authenticate with gh auth login.", choices: [
+        ["none", "Do not open pull requests."], ["github", "Open and track pull requests using GitHub CLI."],
+      ] },
     ]
-    if (view.config.vcs.merge.mode === "pull-request") fields.push({
-      key: "vcs.merge.mode", title: "Unsupported merge mode", help: "Pull request mode is not implemented in this version.",
-      choices: [["local-push", "Merge locally and push directly to origin."]],
-    })
     await this.fields(view, fields)
     await this.checks(view)
   }
@@ -428,13 +436,18 @@ class Wizard {
     const fields: Field[] = name === "github-actions" ? [
       option("owner", "GitHub owner", "The account that owns the repository where CI runs. For github.com/acme/web-app, the owner is acme.", "acme", undefined, true),
       option("repo", "GitHub repository", "The repository that runs the workflow, without the owner.", "web-app", undefined, true),
-      option("workflow", "Actions workflow", "The name of the workflow file under .github/workflows. It must run when changes are pushed to the target branch, otherwise dev-rover will wait for a build that never appears.", "ci.yml", undefined, true),
+      option("workflow", "Actions workflow", "The workflow file under .github/workflows. Configure its push triggers for the task-branch pattern and the target branch, according to the monitored targets below.", "ci.yml", undefined, true),
       option("server", "GitHub MCP server", "The name of the connection OpenCode uses to query GitHub. Enable the actions toolset on that server so dev-rover can read build results.", "github", "github"),
     ] : name === "jenkins" ? [
       option("job", "Jenkins job", "The full path to the Jenkins multibranch job for this repository. Use the folder and job names, but omit the branch; dev-rover adds it.", "Platform/App", undefined, true),
       option("server", "Jenkins MCP server", "The name of the connection that gives OpenCode access to Jenkins. Configure authentication in OpenCode, not here.", "jenkins", "jenkins"),
     ] : []
     if (name !== "none") fields.push(
+      { key: "policy.ci.run_on", title: "CI targets", help: "By default, dev-rover requires green CI on the pushed task branch before merge and then watches the target branch. The CI pipeline must trigger on pushes to each selected target.", choices: [
+        ["Task branch and target", "Monitor the task branch before merge and the target branch after merge."],
+        ["Target only", "Monitor only after merge; local checks still run before merge."],
+        ["Task branch only", "Monitor only before merge."],
+      ], parse: (choice) => choice === "Target only" ? ["main"] : choice === "Task branch only" ? ["branch"] : ["branch", "main"] },
       { key: "policy.ci.queue_timeout", title: "CI queue timeout", help: "After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started.", example: "10m (ten minutes)" },
       { key: "policy.ci.run_timeout", title: "CI run timeout", help: "Once dev-rover finds the build, this is how long it waits for a result before stopping.", example: "60m (one hour)" },
       { key: "policy.ci.on_red_main", title: "If CI fails on main", help: "Choose what happens after a failed build on the target branch.", choices: [

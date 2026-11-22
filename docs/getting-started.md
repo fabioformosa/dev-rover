@@ -420,7 +420,8 @@ leggendo i tool del server MCP.)*
 | Il task viene letto ma senza acceptance criteria | La descrizione non corrisponde al template | `/dev-rover setup` → Tracker per la prova, Templates per configurare il template |
 | Il run si ferma all'avvio con "stato non ammesso" | il task non è in uno degli `entry_states` | sposta il task, o rivedi `tracker.entry_states` |
 | I check falliscono subito anche senza modifiche | comando sbagliato o main già rosso | `/dev-rover init --repo <path>`, oppure sistema main |
-| Il push su main viene rifiutato | branch protection | `vcs.merge.mode: "pull-request"` in `repo.jsonc` |
+| Il push su main viene rifiutato | branch protection | Imposta `vcs.merge.mode: "pull-request"` e `forge.adapter: "github"`. Un umano esegue il merge; poi usa `/dev-rover resume <ID>`. Vedi [i requisiti del preset](reference.md#branch-ci-and-pull-requests). |
+| `doctor` segnala la CI sul branch ma non parte alcuna build | La pipeline non si attiva su `push` per il pattern di `vcs.branch` | Aggiungi il filtro sul branch di lavoro. Se il team vuole monitorare la CI solo dopo il merge, imposta `policy.ci.run_on: ["main"]`. |
 | Il run si ferma all'avvio: "names repositories that are not in repos.catalog" | la route nomina un repository che il progetto non conosce | correggi la route con `/dev-rover plan <ID>`, o aggiungi il repository al catalogo |
 | Il run si ferma all'avvio: "no release adapter is configured" | una tappa `[release]` su un repository senza logica di rilascio | configura `release` nel `repo.jsonc` di quel repository o nel progetto |
 | Il run si ferma all'avvio: "the release logic refuses" | la logica di rilascio non può pubblicare come chiesto (es. niente snapshot su main) | rilancia con altri `--release.*`, come suggerisce il messaggio |

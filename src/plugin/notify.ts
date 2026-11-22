@@ -107,6 +107,7 @@ const STEP_LABEL: Partial<Record<Step, string>> = {
   checks: "checks",
   review: "review",
   merge: "merge",
+  pullRequest: "waiting for manual pull request merge",
   push: "push",
   ci: "waiting for the CI",
   release: "release",

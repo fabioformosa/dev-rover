@@ -49,6 +49,8 @@ describe("loadConfig — layers", () => {
     assert.equal(config.policy.human_review_point, "before-merge")
     assert.deepEqual(config.policy.reviewers, ["code", "security", "test"])
     assert.equal(config.ci.adapter, "none")
+    assert.deepEqual(config.policy.ci.run_on, ["branch", "main"])
+    assert.equal(config.vcs.push_branch, true)
     assert.equal(sources["policy.review_gate"], "default")
     assert.equal(sources["tracker.adapter"], ".dev-rover/config.jsonc")
   })

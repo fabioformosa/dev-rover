@@ -113,6 +113,7 @@ export interface DevRoverConfig {
   vcs: {
     main_branch?: string
     branch: string
+    push_branch: boolean
     commit_message: string
     merge: { mode: "local-push" | "pull-request"; strategy: "ff-or-merge" | "squash" | "rebase" }
     cleanup: Array<"worktree" | "local-branch" | "remote-branch">

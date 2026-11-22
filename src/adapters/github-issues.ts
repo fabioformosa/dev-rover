@@ -16,6 +16,9 @@ type Issue = {
   url?: string
 }
 
+/** Required MCP tools, checked by doctor without calling GitHub. */
+export const GITHUB_ISSUES_TOOLS = ["issue_read", "issue_write", "add_issue_comment", "issue_dependency_read", "issue_dependency_write"] as const
+
 /** A script preset because paginated dependencies must also be read for every child. */
 export default function githubIssues(options: Record<string, unknown>, context: ScriptContext): TrackerPort {
   const { owner, repo, server = "github", state_labels: configured } = options

@@ -12,6 +12,7 @@
       "additionalProperties": false,
       "properties": {
         "main_branch": { "type": "string", "minLength": 1 },
+        "push_branch": { "type": "boolean" },
         "merge": {
           "type": "object",
           "additionalProperties": false,
@@ -20,6 +21,7 @@
       }
     },
     "checks": { "$ref": "config.schema.json#/definitions/checks" },
+    "forge": { "$ref": "config.schema.json#/definitions/port" },
     "ci": {
       "type": "object",
       "additionalProperties": false,

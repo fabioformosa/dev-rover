@@ -323,9 +323,6 @@ export class DevRover {
       started: (role, turn, id) => void notifier.say(`  ${role} #${turn} working in session ${id}`),
     })
     const project = await this.project(sessionID, { overrides, signal: controller.signal, skillRunner: worker })
-    if (project.config.vcs.merge.mode === "pull-request") {
-      throw new Refusal(`vcs.merge.mode "pull-request" is not available in this version of dev-rover: only "local-push"`)
-    }
     const key = `${project.key}/${taskId}`
     if (this.active.has(key)) throw new Refusal(`a run of ${taskId} is already going in this OpenCode: \`/dev-rover status ${taskId}\``)
     // Registered before anything else is awaited, so that a second command cannot start it twice.
@@ -375,6 +372,7 @@ export class DevRover {
       git: project.git,
       checks: project.checks,
       ...(project.ci ? { ci: project.ci } : {}),
+      forgeFor: (repo) => project.forgeFor(repo, signal),
       ...(project.release ? { release: project.release } : {}),
       templates: project.templates,
       repoConfig: project.repoConfig,
@@ -401,7 +399,6 @@ export class DevRover {
       overrides, signal: controller.signal,
       skillRunner: new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal }),
     })
-    if (project.config.vcs.merge.mode === "pull-request") throw new Refusal(`vcs.merge.mode "pull-request" is not available in this version of dev-rover: only "local-push"`)
     const key = `${project.key}/${id}`
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
     this.active.set(key, controller)
@@ -434,6 +431,7 @@ export class DevRover {
       return {
         config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
+        forgeFor: (repo) => project.forgeFor(repo, child.signal),
         templates: project.templates, repoConfig: project.repoConfig, store, sessionId: sessionID, signal: child.signal, worker, router,
         gate: new PermissionGate(this.ctx, { sessionID, signal: child.signal, announce: (text) => notifier.say(text) }),
         observe: notifier.observer(taskId, { title: false }),
@@ -565,7 +563,8 @@ export class DevRover {
     const state = await store.load(taskId)
     if (!state) return `This machine knows no run of ${taskId}. A run started elsewhere resumes here with \`/dev-rover resume ${taskId}\`.`
     const board = state.route.length > 1 ? `\n\n${routeBoard(state, project.config.policy.legs)}` : ""
-    return `${describeState(state, this.active.has(`${project.key}/${taskId}`))}${state.stopReason ? `\n\nStopped: ${state.stopReason}` : ""}${board}`
+    const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
+    return `${describeState(state, this.active.has(`${project.key}/${taskId}`))}${state.stopReason ? `\n\nStopped: ${state.stopReason}` : ""}${prs.length ? `\n\nPull requests: ${prs.join(", ")}` : ""}${board}`
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────

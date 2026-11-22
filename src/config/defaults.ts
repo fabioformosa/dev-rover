@@ -15,6 +15,7 @@ export function defaults(): Record<string, unknown> {
     release: { adapter: "none", options: {}, params: {} },
     vcs: {
       branch: "dev-rover/{id}-{slug}",
+      push_branch: true,
       commit_message: "{type}({id}): {summary}",
       merge: { mode: "local-push", strategy: "ff-or-merge" },
       cleanup: ["worktree", "local-branch", "remote-branch"],
@@ -38,7 +39,7 @@ export function defaults(): Record<string, unknown> {
       max_dev_turns: 3,
       parallel: { work_items: 1, legs: 1, repos: 1 },
       ci: {
-        run_on: ["main"],
+        run_on: ["branch", "main"],
         on_red_main: "fix-forward",
         max_fix_turns: 3,
         queue_timeout: "10m",

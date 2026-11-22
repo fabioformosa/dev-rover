@@ -85,16 +85,16 @@ export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rej
 export interface GitPort {
   createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace>
   /** Reuses the local worktree of the branch, or recreates it from the branch on the remote (resume on another machine). */
-  restoreWorkspace(workspace: Workspace, mainBranch: string): Promise<Workspace>
-  /** Pushes the task branch (never main) so that another machine can restore it. */
-  publish(workspace: Workspace): Promise<void>
+  restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace>
+  /** Pushes the task branch (never the target branch) and returns the exact pushed SHA. */
+  publish(workspace: Workspace, mainBranch?: string): Promise<string>
   /** Unified diff of the workspace (committed and uncommitted) against `fromSha`. */
   diff(workspace: Workspace, fromSha: string): Promise<string>
   /**
    * Integrates the task branch with the latest remote main, leaving the result checked out in the workspace.
    * Idempotent: when main already contains the branch, it returns the current main as a fast-forward.
    */
-  merge(workspace: Workspace, mainBranch: string): Promise<MergeResult>
+  merge(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult>
   push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult>
   cleanup(workspace: Workspace, what: string[]): Promise<void>
 }
@@ -122,7 +122,20 @@ export interface CiResult {
 
 export interface CiPort {
   /** Finds the run for exactly this commit of the repository and waits for it. No model is involved while waiting. */
-  waitFor(input: { repo: string; sha: string; branch: string }): Promise<CiResult>
+  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean }): Promise<CiResult>
+}
+
+export interface PullRequest {
+  number: number
+  url: string
+}
+
+export interface ForgePort {
+  /** Opens or recovers a PR for this branch, base, and reviewed SHA. No merge operation. */
+  open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
+  read(input: { number: number; url: string; head: string; base: string }): Promise<
+    { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string }
+  >
 }
 
 /** What a release adapter receives. dev-rover knows nothing of the technology behind it. */
@@ -285,7 +298,7 @@ export interface StorePort {
   saveSession(record: SessionRecord): Promise<void>
 }
 
-export type Step = "setup" | "dev" | "checks" | "review" | "merge" | "push" | "ci" | "release" | "arrive" | "close"
+export type Step = "setup" | "dev" | "checks" | "review" | "merge" | "pullRequest" | "push" | "ci" | "release" | "arrive" | "close"
 export type Phase = "pre-merge" | "post-merge"
 
 export interface WorkReport {
@@ -304,6 +317,10 @@ export interface RepoProgress {
   workspace?: Workspace
   mergedSha?: string
   pushedSha?: string
+  branchGreenSha?: string
+  /** The reviewed SHA saved before contacting the forge, for idempotent PR recovery. */
+  prHeadSha?: string
+  pullRequest?: PullRequest & { headSha: string }
   /** The CI went green on `pushedSha` (or there is no CI). */
   green?: boolean
   publication?: Publication
@@ -347,14 +364,25 @@ export interface RunState {
   legs: LegProgress[]
   /** Release parameters per repository, frozen at the start like the policy. */
   releaseParams: Record<string, Record<string, unknown>>
+  /** Frozen workflow choices; optional for older checkpoints. */
+  workflows?: Record<string, RepoWorkflow>
   changeRequest: Finding[]
   integrity: Finding[]
   stopReason?: string
+  invalidatedPullRequests?: true
   /** True when the run stopped with main red: the one stop that leaves something broken. */
   mainRed?: boolean
 }
 
 /** The part of the run state each run marker carries on the tracker, with the policy and the drive mode frozen at the start. */
+export interface RepoWorkflow {
+  pushBranch: boolean
+  mergeMode: "local-push" | "pull-request"
+  mainBranch: string
+  ciAdapter: string
+  ciTargets: Array<"branch" | "main">
+}
+
 export type Checkpoint = { v: 1; policy: PolicyConfig; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "mainRed">
 
 export type RunEvent =

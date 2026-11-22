@@ -8,6 +8,7 @@ const DOING: Record<Step, string> = {
   checks: "checks",
   review: "review",
   merge: "merge",
+  pullRequest: "manual pull request merge",
   push: "push",
   ci: "CI on main",
   release: "release",

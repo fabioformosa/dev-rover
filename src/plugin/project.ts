@@ -5,10 +5,10 @@ import { CiByRepo } from "../adapters/ci-ops.ts"
 import { GitCli } from "../adapters/git.ts"
 import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
-import { createCi, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
+import { createCi, createForge, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
 import { loadConfig, type ConfigOverride, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
-import type { ChecksPort, CiPort, GitPort, ReleasePort, TrackerPort } from "../engine/types.ts"
+import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import { loadTemplate, loadTemplates, type Template, type Templates } from "../template/index.ts"
 
@@ -28,6 +28,7 @@ export interface Project {
   git: GitPort
   checks: ChecksPort
   ci?: CiPort
+  forgeFor(repo: string, signal?: AbortSignal): ForgePort | undefined
   release?: ReleasePort
 }
 
@@ -104,6 +105,7 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     git: new GitCli({ repoDir, worktreeRoot: path.resolve(dir, config.vcs.worktrees), ...(options.signal ? { signal: options.signal } : {}) }),
     checks: new ShellChecks(options.signal ? { signal: options.signal } : {}),
     ...(config.ci.adapter !== "none" ? { ci: new CiByRepo(ciOf) } : {}),
+    forgeFor: (repo, signal) => createForge({ ...context, ...(signal ? { signal } : {}) }, repoConfig(repo), repoDir(repo)),
     release: new ReleaseByRepo(releaseOf),
   }
 }

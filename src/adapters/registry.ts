@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { DevRoverConfig, PortConfig } from "../config/index.ts"
 import { isPlainObject, readLayer } from "../config/jsonc.ts"
-import type { CiPort, ReleasePort, TrackerPort } from "../engine/types.ts"
+import type { CiPort, ForgePort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import type { Templates } from "../template/index.ts"
 import { OperationCi } from "./ci-ops.ts"
 import { shell } from "./exec.ts"
@@ -14,13 +14,14 @@ import type { Invoker } from "./operations.ts"
 import { CommandRelease, OperationRelease, SkillRelease, type SkillRunner } from "./release.ts"
 import { OperationTracker } from "./tracker-ops.ts"
 
-export type Port = "tracker" | "ci" | "release"
+export type Port = "tracker" | "ci" | "release" | "forge"
 
 /** The adapters written in dev-rover's code. Every other name is a preset of one of them. */
 export const BUILT_IN: Record<Port, readonly string[]> = {
   tracker: ["local-md", "mcp", "command", "script"],
   ci: ["none", "mcp", "command", "script"],
   release: ["none", "command", "skill", "mcp", "script"],
+  forge: ["none", "script"],
 }
 
 /** What a preset may extend: the generic adapters. */
@@ -28,6 +29,7 @@ const EXTENDABLE: Record<Port, readonly string[]> = {
   tracker: ["mcp", "command", "script"],
   ci: ["mcp", "command", "script"],
   release: ["command", "skill", "mcp", "script"],
+  forge: ["script"],
 }
 
 const BUILT_IN_PRESETS = fileURLToPath(new URL("../../presets/", import.meta.url))
@@ -187,6 +189,16 @@ export function createRelease(context: AdapterContext, repoConfig: DevRoverConfi
     default:
       return new OperationRelease({ adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, context.projectDir), repoDir: context.repoDir })
   }
+}
+
+export function createForge(context: AdapterContext, config: DevRoverConfig, repoDir: string): ForgePort | undefined {
+  const resolved = resolveAdapter("forge", config.forge, { projectDir: context.projectDir, packages: context.config.adapters })
+  if (resolved.base === "none") return undefined
+  const scoped = { ...context, projectDir: repoDir }
+  // A module configured directly uses the project-relative path; a module shipped in a preset is absolute.
+  const module = resolved.options.module
+  if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
+  return lazyPort<ForgePort>({ ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } }, scoped, ["open", "read"])
 }
 
 function invokerFor(resolved: ResolvedAdapter, context: AdapterContext, cwd: string): Invoker {

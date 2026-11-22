@@ -55,19 +55,27 @@ export class GitCli implements GitPort {
     return this.locked(input.repo, () => this.create(input))
   }
 
-  async restoreWorkspace(workspace: Workspace, mainBranch: string): Promise<Workspace> {
-    return this.locked(workspace.repo, () => this.restore(workspace, mainBranch))
+  async restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace> {
+    return this.locked(workspace.repo, () => integratedSha === undefined
+      ? this.restore(workspace)
+      : this.restoreIntegrated(workspace, mainBranch, integratedSha))
   }
 
-  async publish(workspace: Workspace): Promise<void> {
+  async publish(workspace: Workspace, mainBranch = "main"): Promise<string> {
     return this.locked(workspace.repo, async () => {
+      if (workspace.branch === mainBranch) throw new GitError("push", "the task branch must differ from the target branch")
+      if (!(await this.owns(workspace.path, this.options.repoDir(workspace.repo), workspace.branch))) {
+        throw new GitError("push", `expected task branch ${workspace.branch} in ${workspace.path}`)
+      }
       await this.commitPending(workspace)
-      await this.git(workspace.path, ["push", "--quiet", "-u", this.remote, `HEAD:refs/heads/${workspace.branch}`])
+      const sha = await this.git(workspace.path, ["rev-parse", "HEAD"])
+      await this.git(workspace.path, ["push", "--quiet", this.remote, `${sha}:refs/heads/${workspace.branch}`])
+      return sha
     })
   }
 
-  async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
-    return this.locked(workspace.repo, () => this.mergeInto(workspace, mainBranch))
+  async merge(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult> {
+    return this.locked(workspace.repo, () => this.mergeInto(workspace, mainBranch, expectedHead))
   }
 
   async push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
@@ -84,6 +92,7 @@ export class GitCli implements GitPort {
 
   private async create(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace> {
     const repoDir = this.options.repoDir(input.repo)
+    if (input.branch === input.mainBranch) throw new GitError("branch", "the task branch must differ from the target branch")
     await this.checkBranch(repoDir, input.branch)
     await this.requireRemote(repoDir)
     await this.git(repoDir, ["fetch", "--quiet", this.remote, input.mainBranch])
@@ -99,7 +108,7 @@ export class GitCli implements GitPort {
     return { repo: input.repo, path: dir, branch: input.branch, baseSha }
   }
 
-  private async restore(workspace: Workspace, _mainBranch: string): Promise<Workspace> {
+  private async restore(workspace: Workspace): Promise<Workspace> {
     const repoDir = this.options.repoDir(workspace.repo)
     if (await this.owns(workspace.path, repoDir, workspace.branch)) return workspace
     // The task folder of the machine that wrote the checkpoint, whatever its path separator.
@@ -122,6 +131,29 @@ export class GitCli implements GitPort {
     return { ...workspace, path: dir }
   }
 
+  /** A forge can squash the PR and delete its branch. Recover the actual commit from the target ref. */
+  private async restoreIntegrated(workspace: Workspace, mainBranch: string, sha: string): Promise<Workspace> {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha)) throw new GitError("worktree", "invalid integrated commit SHA")
+    const repoDir = this.options.repoDir(workspace.repo)
+    await this.git(repoDir, ["fetch", "--quiet", this.remote, mainBranch])
+    if (!(await this.isAncestor(repoDir, sha, this.remoteRef(mainBranch)))) {
+      throw new GitError("worktree", `commit ${sha} is not on ${this.remote}/${mainBranch}`)
+    }
+    const task = workspace.path.split(/[\\/]/).filter(Boolean).at(-2) ?? "task"
+    const dir = this.worktreePath(task, workspace.repo, repoDir)
+    if (await this.owns(dir, repoDir)) {
+      if (!await this.owns(dir, repoDir, workspace.branch) && (await this.git(dir, ["rev-parse", "HEAD"])) !== sha) {
+        throw new GitError("worktree", `${dir} is not on ${workspace.branch} or ${sha}`)
+      }
+      if (await this.git(dir, ["status", "--porcelain"])) throw new GitError("worktree", `${dir} contains local changes`)
+      await this.git(dir, ["checkout", "--quiet", "--detach", sha])
+    } else {
+      mkdirSync(path.dirname(dir), { recursive: true })
+      await this.git(repoDir, ["worktree", "add", "--quiet", "--detach", dir, sha])
+    }
+    return { ...workspace, path: dir }
+  }
+
   async diff(workspace: Workspace, fromSha: string): Promise<string> {
     // Untracked files become visible to diff without staging their content.
     await this.git(workspace.path, ["add", "--intent-to-add", "--all"])
@@ -134,13 +166,14 @@ export class GitCli implements GitPort {
    * parent. The branch is moved to the result, so later fixes build on what is pushed. Idempotent:
    * when main already contains the branch, main is returned as it is.
    */
-  private async mergeInto(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
+  private async mergeInto(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult> {
     await this.requireOwned(workspace)
     await this.commitPending(workspace)
     await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
     await this.git(workspace.path, ["fetch", "--quiet", this.remote, mainBranch])
     const main = await this.git(workspace.path, ["rev-parse", this.remoteRef(mainBranch)])
     const head = await this.git(workspace.path, ["rev-parse", "HEAD"])
+    if (expectedHead && head !== expectedHead) throw new GitError("merge", `the head changed from ${expectedHead} to ${head} after branch CI`)
     if (await this.isAncestor(workspace.path, head, main)) {
       await this.git(workspace.path, ["reset", "--quiet", "--hard", main])
       return { kind: "fast-forward", sha: main }

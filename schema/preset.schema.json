@@ -8,7 +8,7 @@
   "required": ["port", "extends"],
   "properties": {
     "$schema": { "type": "string" },
-    "port": { "enum": ["tracker", "ci", "release"] },
+    "port": { "enum": ["tracker", "ci", "release", "forge"] },
     "extends": {
       "description": "The generic adapter that runs the preset: mcp (tools of an MCP server), command (shell commands), script (a module), or for release also skill.",
       "enum": ["mcp", "command", "script", "skill"]
