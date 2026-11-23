@@ -81,8 +81,18 @@ export async function startRun(deps: EngineDeps, taskId: string): Promise<RunSta
     ?? routeProblem(task, route.legs, deps)
     ?? configureWorkflows(state, deps)
     ?? (await blockerProblem(task, deps))
-    ?? (await releaseCheckProblem(state, deps))
   if (refusal) return { ...state, status: "stopped", stopReason: refusal }
+  try {
+    const releaseProblem = await releaseCheckProblem(state, deps)
+    if (releaseProblem) return { ...state, status: "stopped", stopReason: releaseProblem }
+  } catch (error) {
+    if (!(error instanceof WorkerPlacementError)) throw error
+    state.releaseCheckPending = true
+    await bindSession(deps.store, deps.sessionId, "run")
+    await new Run(deps, state).stop(error.message)
+    await deps.store.save(state)
+    return state
+  }
   await bindSession(deps.store, deps.sessionId, "run")
   await deps.store.save(state)
   return driveRoute(deps, state)
@@ -124,12 +134,28 @@ export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunSt
   state.status = "active"
   delete state.stopReason
   delete state.mainRed
-  const run = new Run({ ...deps, config }, state)
+  const resumedDeps = { ...deps, config }
+  const run = new Run(resumedDeps, state)
   run.showBoard()
+  if (state.releaseCheckPending) {
+    let problem: string | undefined
+    try {
+      problem = await releaseCheckProblem(state, resumedDeps)
+    } catch (error) {
+      if (!(error instanceof WorkerPlacementError)) throw error
+      problem = error.message
+    }
+    if (problem) {
+      await run.stop(problem)
+      await deps.store.save(state)
+      return state
+    }
+    delete state.releaseCheckPending
+  }
   const amendment = amendmentSince(markers, latest?.index ?? -1)
   if (amendment) await run.amend(amendment)
   await deps.store.save(state)
-  return driveRoute({ ...deps, config }, state)
+  return driveRoute(resumedDeps, state)
 }
 
 /** A "Plan amendment" newer than the checkpoint the run resumes from: the requirement changed meanwhile. */
@@ -308,7 +334,7 @@ async function driveRoute(deps: EngineDeps, state: RunState): Promise<RunState> 
     if (running.size === 0) break
     await Promise.race(running.values())
   }
-  if (deps.signal?.aborted && state.status === "active") await new Run(deps, state, 0).stopForHuman()
+  if (deps.signal?.aborted && state.status === "active") await new Run(deps, state, 0).stop(STOPPED_BY_HUMAN)
   if (state.status === "active" && state.legs.every((leg) => leg.status === "done")) await new Run(deps, state, state.route.length - 1).closeRoute()
   await deps.store.save(state)
   return state
@@ -827,11 +853,6 @@ class Run {
     await this.comment("Leg done", `Leg ${finished + 1} of ${this.state.route.length} of ${this.state.task.id} is on main.\n\n${this.board()}`)
   }
 
-  /** With legs in parallel, when `/dev-rover stop` came between two legs. */
-  async stopForHuman() {
-    await this.stop(STOPPED_BY_HUMAN)
-  }
-
   /** With legs in parallel, once every leg is done. */
   async closeRoute() {
     this.state.step = "close"
@@ -955,21 +976,29 @@ class Run {
   }
 
   private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.developmentRepos()): Promise<WorkReport | undefined> {
-    const model = await this.modelFor(role, brief)
-    const workspaces = repos.map((repo) => this.workspace(repo))
-    const raw = await this.deps.worker.run({ role, model, workspaces, brief })
-    if (this.deps.signal?.aborted) {
-      await this.stop(STOPPED_BY_HUMAN)
-      return undefined
-    }
     try {
-      const report = kind === "review" ? parseReviewReport(raw) : parseWorkReport(raw)
-      this.emit({ type: "worker", role, model, status: report.status })
-      return report
+      const model = await this.modelFor(role, brief)
+      if (this.state.status !== "active") return undefined
+      const workspaces = repos.map((repo) => this.workspace(repo))
+      const raw = await this.deps.worker.run({ role, model, workspaces, brief })
+      if (this.deps.signal?.aborted) {
+        await this.stop(STOPPED_BY_HUMAN)
+        return undefined
+      }
+      if (this.state.status !== "active") return undefined
+      try {
+        const report = kind === "review" ? parseReviewReport(raw) : parseWorkReport(raw)
+        this.emit({ type: "worker", role, model, status: report.status })
+        return report
+      } catch (error) {
+        if (!(error instanceof MalformedReportError)) throw error
+        this.emit({ type: "worker", role, model, status: "MALFORMED" })
+        await this.stop(`malformed report from ${role}: ${error.message}`)
+        return undefined
+      }
     } catch (error) {
-      if (!(error instanceof MalformedReportError)) throw error
-      this.emit({ type: "worker", role, model, status: "MALFORMED" })
-      await this.stop(`malformed report from ${role}: ${error.message}`)
+      if (!(error instanceof WorkerPlacementError)) throw error
+      await this.stop(error.message, this.s.phase === "post-merge")
       return undefined
     }
   }
@@ -1047,6 +1076,7 @@ class Run {
       }
       return { layer: picked, reason: decision.reason, ...(decision.session ? { session: decision.session } : {}) }
     } catch (error) {
+      if (error instanceof WorkerPlacementError) throw error
       this.emit({ type: "warning", message: `the router could not classify ${role} (${error instanceof Error ? error.message : String(error)}): ${allowed.at(-1)} is used` })
       return undefined
     }
@@ -1096,7 +1126,7 @@ class Run {
     this.emit({ type: "comment", marker, ...(url ? { url } : {}) })
   }
 
-  private async stop(reason: string, mainRed = false) {
+  async stop(reason: string, mainRed = false) {
     // With legs in parallel the first stop is the run's; the others only end their leg's loop.
     if (this.state.status === "stopped") return
     this.state.status = "stopped"

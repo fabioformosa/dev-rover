@@ -1,4 +1,5 @@
 import type { Publication, ReleaseInput, ReleasePort } from "../engine/types.ts"
+import { WorkerPlacementError } from "../engine/sessions.ts"
 import { shell, tail } from "./exec.ts"
 import { runOperation, type Invoker, type Operation as OperationSpec } from "./operations.ts"
 
@@ -126,6 +127,7 @@ export class SkillRelease implements ReleasePort {
       if (answer?.ok === false) return String(answer.reason ?? "the release skill refuses, without a reason")
       return `the release skill ${this.skill} did not answer the check as { "ok": … }`
     } catch (error) {
+      if (error instanceof WorkerPlacementError) throw error
       return `the release skill ${this.skill} could not check: ${error instanceof Error ? error.message : String(error)}`
     }
   }
@@ -136,6 +138,7 @@ export class SkillRelease implements ReleasePort {
       const answer = await this.ask("preview", input.workspace.path, withoutWorkspace(input)) as { preview?: unknown }
       return typeof answer?.preview === "string" ? answer.preview : `the release skill ${this.skill} did not answer the preview as { "preview": "…" }`
     } catch (error) {
+      if (error instanceof WorkerPlacementError) throw error
       return `the preview failed: ${error instanceof Error ? error.message : String(error)}`
     }
   }
@@ -148,6 +151,7 @@ export class SkillRelease implements ReleasePort {
       }
       return { ...value, status: value.status, summary: String(value.summary ?? ""), artifacts: Array.isArray(value.artifacts) ? value.artifacts : [] }
     } catch (error) {
+      if (error instanceof WorkerPlacementError) throw error
       return { status: "failed", summary: `the release skill ${this.skill} did not finish: ${error instanceof Error ? error.message : String(error)}`, artifacts: [] }
     }
   }

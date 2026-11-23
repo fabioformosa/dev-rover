@@ -158,6 +158,8 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       if (signal?.aborted) return { stopped: true }
       const skills = await this.skills(turn.directory, turn.skills)
       await this.ctx.session.instructions.entry.put({ sessionID: session.id, key: "dev-rover", value: turn.context(skills) })
+      if (signal?.aborted) return { stopped: true }
+      if (timedOut) return { timedOut: true, sessionID: session.id }
       await this.ctx.session.prompt({ sessionID: session.id, text: turn.kickoff })
       await this.ctx.session.wait({ sessionID: session.id })
       if (signal?.aborted) return { stopped: true }

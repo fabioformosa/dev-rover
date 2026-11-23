@@ -72,9 +72,13 @@ export default Plugin.define({
         return
       }
 
-      // Native completion reports are synthetic user messages with OpenCode's subagent metadata.
-      for (const { metadata } of messages) {
-        if (metadata?.source !== "subagent" || typeof metadata.childID !== "string") continue
+      // A completion can wake the parent after another turn has already consumed its report.
+      // Keep such wakes tool-free until the next user input, not just the next assistant message.
+      for (let index = event.messages.length - 1; index >= 0; index--) {
+        const { role, metadata } = event.messages[index]!
+        if (role !== "user" || metadata?.[BACKGROUND_NOTICE_KEY] === true) continue
+        if (metadata?.source !== "subagent") break
+        if (typeof metadata.childID !== "string") continue
         const child = await ctx.session.get({ sessionID: metadata.childID }).catch(() => undefined)
         if (child && (child.parentID !== event.sessionID || !child.metadata?.devRover)) continue
         // On lookup failure also fail closed: a child can disappear after OpenCode delivers its report.

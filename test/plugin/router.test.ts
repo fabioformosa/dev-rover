@@ -21,9 +21,12 @@ const request: RouteRequest = {
 function fakeCtx(answer: string) {
   const created: Array<Record<string, unknown>> = []
   const prompts: string[] = []
+  let location = { directory: "/parent" }
   const ctx = {
     session: {
-      create: async (input: Record<string, unknown>) => (created.push(input), { id: `ses_${created.length}` }),
+      create: async (input: Record<string, unknown>) => (created.push(input), { id: `ses_${created.length}`, parentID: input.parentID, location }),
+      move: async (input: { directory: string }) => { location = { directory: input.directory } },
+      get: async () => ({ id: "ses_1", parentID: created[0]?.parentID, location }),
       prompt: async (input: { text: string }) => void prompts.push(input.text),
       wait: async () => {},
       interrupt: async () => {},
@@ -36,14 +39,14 @@ function fakeCtx(answer: string) {
 describe("model router", () => {
   it("asks its model in a session of its own, with the facts of the assignment and the models it may pick", async () => {
     const { ctx, created, prompts } = fakeCtx('```json\n{ "layer": "eco", "reason": "two precise findings" }\n```')
-    const router = new ModelRouter(ctx, { providerID: "p", id: "router", variant: "low" }, { directory: "/project" })
+    const router = new ModelRouter(ctx, { providerID: "p", id: "router", variant: "low" }, { parentID: "ses_parent", directory: "/project" })
 
     const decision = await router.route(request)
 
     assert.deepEqual(decision, { layer: "eco", reason: "two precise findings", session: "ses_1" })
     assert.deepEqual(created[0]!.model, { providerID: "p", id: "router", variant: "low" })
     assert.equal(created[0]!.title, "dev-rover · ABC-1 · router · dev #2")
-    assert.deepEqual(created[0]!.location, { directory: "/project" })
+    assert.equal(created[0]!.parentID, "ses_parent")
     assert.deepEqual(created[0]!.permissions, [{ action: "*", resource: "*", effect: "deny" }])
     const prompt = prompts[0]!
     assert.match(prompt, /lowest one adequate/)
@@ -55,7 +58,7 @@ describe("model router", () => {
 
   it("fails when the answer has no layer: the engine then keeps the drive mode's own", async () => {
     const { ctx } = fakeCtx("eco, I think")
-    await assert.rejects(new ModelRouter(ctx, undefined, { directory: "/project" }).route(request), /did not answer.*ses_1/)
+    await assert.rejects(new ModelRouter(ctx, undefined, { parentID: "ses_parent", directory: "/project" }).route(request), /did not answer.*ses_1/)
   })
 
   it("sends a bounded part of a long work item", () => {

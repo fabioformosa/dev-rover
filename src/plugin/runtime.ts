@@ -347,7 +347,7 @@ export class DevRover {
       throw error
     }
 
-    // After the chat acknowledgment, the run reports progress without waking the main model.
+    // After the chat acknowledgment, engine notices do not wake the main model.
     const run = (async () => {
       try {
         // Otherwise OpenCode can consume early progress as more input in the acknowledgment turn.
@@ -389,7 +389,7 @@ export class DevRover {
       signal,
       gate: new PermissionGate(this.ctx, { sessionID, signal, announce: (text) => notifier.say(text) }),
       worker,
-      router: new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { directory: project.dir, signal }),
+      router: new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { parentID: sessionID, directory: project.dir, signal }),
       observe: (event) => {
         if (event.type === "stopped") onStopped()
         observe(event)
@@ -416,7 +416,7 @@ export class DevRover {
     try {
       await checkSession(store, sessionID, "run")
       plan = await planContainer({ config: project.config, tracker: project.tracker, store }, id)
-      router = new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { directory: project.dir, signal: controller.signal })
+      router = new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { parentID: sessionID, directory: project.dir, signal: controller.signal })
       await acknowledge()
     } catch (error) {
       this.active.delete(key)

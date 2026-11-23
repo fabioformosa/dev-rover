@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { DRIVE_LAYERS, layerModel, parseModelRef, type DevRoverConfig, type Drive, type ModelRef } from "../config/index.ts"
 import type { RouteDecision, RouteRequest, RouterPort } from "../engine/types.ts"
+import { placeChild } from "./child-session.ts"
 import { extractReport, playbook } from "./prompts.ts"
 import { lastAssistantText } from "./worker.ts"
 
@@ -13,6 +14,7 @@ const DESCRIPTION_LIMIT = 4000
 const NO_TOOLS = [{ action: "*", resource: "*", effect: "deny" as const }]
 
 export interface ModelRouterOptions {
+  parentID: string
   /** Where the router's sessions live: the project. */
   directory: string
   signal?: AbortSignal
@@ -42,9 +44,8 @@ export class ModelRouter implements RouterPort {
     if (signal?.aborted) throw new Error("the run was stopped")
     const timeout = this.options.timeout ?? 5 * 60_000
     const { brief } = request
-    const session = await this.ctx.session.create({
+    const session = await placeChild(this.ctx.session, this.options.parentID, this.options.directory, `router for ${request.role}`, {
       title: `dev-rover · ${brief.task.id} · router · ${request.role} #${brief.turn}`,
-      location: { directory: this.options.directory },
       ...(this.model ? { model: { providerID: this.model.providerID, id: this.model.id, ...(this.model.variant ? { variant: this.model.variant } : {}) } } : {}),
       metadata: { devRover: { task: brief.task.id, role: "router", for: request.role, turn: brief.turn } },
       permissions: NO_TOOLS,
@@ -58,6 +59,7 @@ export class ModelRouter implements RouterPort {
     signal?.addEventListener("abort", stop, { once: true })
     let text: string
     try {
+      if (signal?.aborted) throw new Error("the run was stopped")
       await this.ctx.session.prompt({ sessionID: session.id, text: routerPrompt(request) })
       await this.ctx.session.wait({ sessionID: session.id })
       if (timedOut) throw new Error(`no answer within ${Math.round(timeout / 60_000)} minutes (session ${session.id})`)

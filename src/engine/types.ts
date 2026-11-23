@@ -364,6 +364,8 @@ export interface RunState {
   legs: LegProgress[]
   /** Release parameters per repository, frozen at the start like the policy. */
   releaseParams: Record<string, Record<string, unknown>>
+  /** A release check could not start; resume must still run preflight before preparing worktrees. */
+  releaseCheckPending?: true
   /** Frozen workflow choices; optional for older checkpoints. */
   workflows?: Record<string, RepoWorkflow>
   changeRequest: Finding[]
