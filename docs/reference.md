@@ -95,11 +95,23 @@ a container. Pass the work item or container ID, followed by any overrides for t
 Before the native launch approval, chat shows the work item or container title and the effective
 run parameters as `--flag=value`, with their sources, including defaults.
 
+The command acknowledges the request and returns while the run continues. Watch progress, answer
+approval requests, and see the outcome in that chat. Use OpenCode's native child-session navigation
+to open each development, review, coordination, routing, or release-skill turn, including turns for
+work items in a container. OpenCode can make an extra call to the chat's model when a child finishes.
+That automatic turn has no tools: only the engine advances the run, and required approvals still
+come from you.
+
 For a new change, the rover starts a task branch from the latest `origin/main` (or the configured
 target branch) and checks it out in a separate [Git worktree](../README.md#workflow). It prepares
 the merge against the latest target branch in that worktree without switching or updating `main`
 in your own checkout, then pushes the result to the target branch on `origin` (`origin/main`
 when the target is `main`).
+
+The invoking chat stays in its original directory. Development and review turns for the same
+repository share the run's worktree. The router stays in the project directory; a release skill
+checks in the repository and previews and publishes in the worktree. If dev-rover cannot verify
+a child's parent or working directory, it stops the run without sending that child a work prompt.
 
 By default, the task branch is `dev-rover/{id}-{slug}`. For example, `APP-42` titled “Fix login
 redirect” becomes `dev-rover/APP-42-fix-login-redirect`. Change **Task branch name** under
@@ -131,7 +143,9 @@ The project’s `limits` still apply.
 ### `resume`
 
 Use `resume` to pick up a stopped run from its last checkpoint without starting over. It takes
-one argument and no flags: the policy is saved when the run starts.
+one argument and no flags: the policy is saved when the run starts. Progress and approvals appear
+in the chat that issued `resume`. New workers are children of that chat; earlier workers remain
+under the chat that started them.
 
 | Argument | Effect |
 |---|---|

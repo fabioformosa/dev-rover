@@ -520,7 +520,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | dev-rover feature | V2 API | Result |
 |---|---|---|
 | `/dev-rover` command with subcommands (see below) | `ctx.command.transform` | ✅ The caller **awaits** the executor: the run starts in the background and the command returns immediately |
-| Worker sessions | `ctx.session.create({ location: worktree, model, permissions, metadata })` → `prompt` → `wait` → `context` | ✅ **Independent** sessions, not children: with `parentID`, the end of each turn wakes the main session's LLM. The run test makes zero requests to the main session's model |
+| Worker sessions | `ctx.session.create({ parentID, model, permissions, metadata })` → child `move` if needed → `wait` for the move → `get` to verify placement → `prompt` → `wait` → `context` | ✅ Fresh native children of the invoking session. The parent never moves; native child navigation works even when the child's directory differs. |
 | Model and effort per tier (drive mode) | `model: { providerID, id, variant }` when creating the session | ✅ The variant reaches the provider request (e.g. `reasoning_effort: "high"`) |
 | Context injected into the worker | `ctx.session.instructions.entry.put` | ✅ Role playbook, role skills (§10), and brief, in `skills/dev-rover/roles/` |
 | Tools restricted by role | `deny` rules in session `permissions` | ✅ Reviewers and the coordinator have no `edit`; no worker has `question`, `subagent`, `git push`, or `git reset --hard`. Shell rules are best-effort, not a guarantee (`git -C . push` gets through). Real enforcement comes from branch protection on the remote |
@@ -536,7 +536,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
 | Models and skills | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` also returns each skill's **content** | ✅ |
-| Model router | `ctx.session.create({ model, permissions: [* * deny], metadata })` → `prompt` → `wait` → `context`: one session per assignment, with no tools | ✅ The decision and reason stay in the router session; verified in the plugin test |
+| Model router | Same native child placement contract, with project directory and `permissions: [* * deny]` | ✅ One tool-free child per assignment; the decision and reason stay in its transcript. |
 | Location unloaded during long waits | `experimental.location_idle_timeout` | ⚠️ Not observed over 12 s with a 3 s timeout. Still a risk; resuming from the tracker provides recovery (§12) |
 
 ### The `/dev-rover` command
@@ -1283,8 +1283,9 @@ The drive mode is a **model and effort profile**, independent of autonomy (which
   the reason stays in its session. Model: `router.model`, defaulting to the lowest mapped tier's model.
 - **Rules live in code, not the prompt:** the router never exceeds the drive mode. A review
   (including its coordinator) never goes below the tier used for the development it reviews.
-  If the router fails or chooses a disallowed tier, the drive mode's model is used with a
-  warning (never a silent downgrade). With only one allowed tier, the router is not called.
+  If a correctly placed router fails to decide or chooses a disallowed tier, the drive mode's
+  model is used with a warning (never a silent downgrade). A linking or placement failure stops
+  the run instead. With only one allowed tier, the router is not called.
 - `escalation`: after a failed turn, the role moves up one tier **from the one the router chose**,
   never above the run's drive mode.
 - **Every choice appears in the main session** before work starts: `model for dev:
@@ -1300,15 +1301,21 @@ The drive mode is a **model and effort profile**, independent of autonomy (which
 
 ## 9. Token optimization techniques
 
-1. **Orchestration in code.** Zero tokens to route work, count turns, and choose the next step.
-   The main session receives only the status board, in synthetic messages with `resume: false`
-   that do not wake the model. Workers are independent sessions, not children: a child session
-   ending its turn would trigger a call to the main session's model.
+1. **Orchestration in code.** The engine counts turns, chooses the next step, and enforces gates.
+   Engine progress notices use synthetic messages with `resume: false` and do not wake the model.
+   OpenCode's native child-completion reports can wake the parent and incur extra model calls.
+   The session `context` hook strips tools from those turns using the native report metadata;
+   those turns can display results but cannot run the engine or approve gates. Explicit
+   `/dev-rover` commands still work in the parent chat.
 2. **Deterministic CI wait.** Polling with an LLM every ~3 minutes used to keep the prompt cache
    warm. Here the engine waits on its own and wakes an LLM only on failure, passing
    `{result, url, log_tail, log_path}`.
-3. **Fresh sessions and compact handoffs.** Rework starts a fresh session with the change
-   request, not the history.
+3. **Fresh sessions and compact handoffs.** Rework starts a fresh child with the change request,
+   not the history. OpenCode initially creates children at the parent's location. Before sending
+   a work prompt, dev-rover uses the [public session API](https://opencode.ai/v2/docs/api#tag-session)
+   to move only the child if needed, then checks its directory and `parentID`. Failure stops
+   the run at its checkpoint, with no standalone retry. On resume, only new children attach
+   to the invoking chat. The engine's checkouts and cleanup policy do not change.
 4. **Progressive disclosure.** The worker gets only its phase's playbook, its brief, and
    Osmani's skills for that phase (§10).
 5. **Tools restricted by role** via `deny` rules in worker session permissions. Verified:
@@ -1359,7 +1366,7 @@ Missing skills are named in the context and flagged by `doctor`.
 | ci-fixer | ci-cd-and-automation, debugging-and-error-recovery |
 
 **Osmani's agents are not needed.** `code-reviewer`, `security-auditor`, and `test-engineer` are
-subagent profiles. dev-rover reviewers are independent sessions created by the engine, with
+subagent profiles. dev-rover reviewers are separate native children created by the engine, with
 the `roles/reviewer.md` playbook and the skill for their area. No worker session can launch a subagent.
 
 ---
