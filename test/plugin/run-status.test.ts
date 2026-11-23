@@ -1,0 +1,106 @@
+import assert from "node:assert/strict"
+import { it } from "node:test"
+import { RunStatuses } from "../../src/plugin/run-status.ts"
+import { runStatusLabel, type RunStatusSnapshot } from "../../src/run-status-rpc.ts"
+import { watchRunStatus } from "../../src/plugin/watch-run-status.ts"
+import { runProgress } from "../../src/plugin/run-progress.ts"
+import { SessionKickoffs } from "../../src/plugin/worker.ts"
+import type { WorkerInput } from "../../src/engine/types.ts"
+
+it("shows the newest outstanding launch and restores the earlier one when it clears", () => {
+  const changes: RunStatusSnapshot[] = []
+  const statuses = new RunStatuses((snapshot) => changes.push(snapshot))
+  const earlier = statuses.begin("owner", "DR-1")
+  const later = statuses.begin("owner", "DR-2")
+  earlier.update({ phase: "checks" })
+  assert.deepEqual(statuses.snapshot("owner").status, { taskId: "DR-2", phase: "preparing" })
+  assert.equal(statuses.snapshot("other").status, undefined)
+  later.update(undefined) // The native approval UI takes over.
+  assert.equal(statuses.snapshot("owner").status, undefined)
+  later.clear()
+  assert.deepEqual(statuses.snapshot("owner").status, { taskId: "DR-1", phase: "checks" })
+  later.update({ phase: "running" })
+  earlier.clear()
+  earlier.update({ phase: "running" })
+  assert.equal(statuses.snapshot("owner").status, undefined)
+  assert.deepEqual(changes.map((snapshot) => snapshot.status?.phase), ["preparing", "preparing", undefined, "checks", undefined])
+  assert.ok(changes.every((snapshot, i) => i === 0 || snapshot.revision > changes[i - 1]!.revision))
+})
+
+it("observes only the submitted kickoff, not other deliveries to the same child", () => {
+  const kickoffs = new SessionKickoffs()
+  let executions = 0
+  const unwatch = kickoffs.watch("reviewer", "kickoff", () => executions++)
+  kickoffs.delivered("reviewer", "move")
+  kickoffs.delivered("other", "kickoff")
+  assert.equal(executions, 0)
+  kickoffs.delivered("reviewer", "kickoff")
+  kickoffs.delivered("reviewer", "kickoff")
+  assert.equal(executions, 1)
+  unwatch()
+})
+
+it("does not revive cleared status with an old event or a late snapshot, or borrow another session's status", async () => {
+  const label: (string | undefined)[] = []
+  const ready = Promise.withResolvers<RunStatusSnapshot>()
+  const refresh = Promise.withResolvers<RunStatusSnapshot>()
+  const stream: { receive?: (event: RunStatusSnapshot) => void; reconnect?: () => void } = {}
+  const stop = watchRunStatus("owner", {
+    listen(receive, reconnect) {
+      stream.receive = receive
+      stream.reconnect = reconnect
+      return () => { delete stream.receive }
+    },
+    snapshot: () => ready.promise,
+  }, (status) => label.push(runStatusLabel(status)))
+  ready.resolve({ sessionID: "owner", revision: 1 })
+  await ready.promise
+  label.length = 0
+  stream.receive!({ sessionID: "owner", revision: 2, status: { taskId: "DR-1", phase: "review-preparing", reviewTurn: 2 } })
+  stream.receive!({ sessionID: "other", revision: 10, status: { taskId: "DR-2", phase: "running" } })
+  stream.receive!({ sessionID: "owner", revision: 3 })
+  stream.receive!({ sessionID: "owner", revision: 2, status: { taskId: "DR-1", phase: "reviewing", reviewTurn: 2 } })
+  stop()
+  assert.equal(stream.receive, undefined)
+  assert.deepEqual(label, ["Preparing review 2…", undefined])
+
+  const stopAfterReturn = watchRunStatus("owner", {
+    listen(receive) {
+      receive({ sessionID: "owner", revision: 4, status: { taskId: "DR-1", phase: "coordinating", reviewTurn: 2 } })
+      return () => {}
+    },
+    snapshot: () => refresh.promise,
+  }, (status) => label.push(runStatusLabel(status)))
+  refresh.resolve({ sessionID: "owner", revision: 5 })
+  await refresh.promise
+  stopAfterReturn()
+  assert.deepEqual(label, ["Preparing review 2…", undefined, undefined])
+})
+
+it("only promotes the current review and uses an aggregate status while legs overlap", () => {
+  const statuses = new RunStatuses()
+  const progress = runProgress(statuses.begin("owner", "DR-1"), "DR-1")
+  const current = () => runStatusLabel(statuses.snapshot("owner").status)
+  const reviewer = (turn: number, phase: WorkerInput["brief"]["phase"], leg: number): WorkerInput => ({
+    role: "reviewer.code", model: "inherit", workspaces: [],
+    brief: {
+      role: "reviewer.code", task: { id: "DR-1", title: "", description: "", acceptanceCriteria: [] },
+      turn, phase, changeRequest: [], repos: [], leg: { number: leg, of: 2, summary: "", release: false },
+    },
+  })
+  progress.observe({ type: "parallel-leg", leg: 1, active: true })
+  progress.observe({ type: "step", step: "review", phase: "post-merge", turn: 2, leg: 1 })
+  progress.kickoff(reviewer(2, "pre-merge", 1))
+  progress.kickoff(reviewer(1, "post-merge", 1))
+  progress.kickoff(reviewer(2, "post-merge", 2))
+  assert.equal(current(), "Preparing review 2…")
+  progress.observe({ type: "parallel-leg", leg: 2, active: true })
+  progress.kickoff(reviewer(2, "post-merge", 1))
+  progress.observe({ type: "activity", activity: "checks", leg: 2 })
+  assert.equal(current(), "Running DR-1…")
+  progress.observe({ type: "parallel-leg", leg: 2, active: false })
+  assert.equal(current(), "Review 2 in progress")
+  progress.observe({ type: "stopped", reason: "fixture stop", mainRed: false })
+  progress.kickoff(reviewer(2, "post-merge", 1))
+  assert.equal(current(), undefined)
+})

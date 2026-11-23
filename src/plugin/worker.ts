@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
@@ -62,6 +63,25 @@ export interface SessionWorkerOptions {
   turnTimeout?: number
   /** Called with the id of every worker session, for the status board. */
   started?: (role: string, turn: number, sessionID: string) => void
+  kickoffs?: SessionKickoffs
+  kickoffStarted?: (input: WorkerInput) => void
+}
+
+/** Match the exact kickoff that the OpenCode runner takes from the child's inbox. */
+export class SessionKickoffs {
+  private pending = new Map<string, { id: string; started: () => void }>()
+
+  watch(sessionID: string, id: string, started: () => void): () => void {
+    this.pending.set(sessionID, { id, started })
+    return () => this.pending.delete(sessionID)
+  }
+
+  delivered(sessionID: string, id: string) {
+    const kickoff = this.pending.get(sessionID)
+    if (kickoff?.id !== id) return
+    this.pending.delete(sessionID)
+    kickoff.started()
+  }
 }
 
 interface Turn {
@@ -76,6 +96,7 @@ interface Turn {
   timeout: number
   label: string
   turn: number
+  onKickoff?: () => void
 }
 
 type TurnResult = { text: string } | { stopped: true } | { timedOut: true; sessionID: string }
@@ -108,6 +129,8 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       timeout,
       label: role,
       turn: brief.turn,
+      ...((role.startsWith("reviewer.") || role === "coordinator") && this.options.kickoffStarted
+        ? { onKickoff: () => this.options.kickoffStarted?.(input) } : {}),
     })
     if ("stopped" in result) return STOPPED
     if ("timedOut" in result) {
@@ -154,18 +177,24 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       stop()
     }, turn.timeout)
     signal?.addEventListener("abort", stop, { once: true })
+    let unwatch: (() => void) | undefined
     try {
       if (signal?.aborted) return { stopped: true }
       const skills = await this.skills(turn.directory, turn.skills)
       await this.ctx.session.instructions.entry.put({ sessionID: session.id, key: "dev-rover", value: turn.context(skills) })
       if (signal?.aborted) return { stopped: true }
       if (timedOut) return { timedOut: true, sessionID: session.id }
-      await this.ctx.session.prompt({ sessionID: session.id, text: turn.kickoff })
+      const id = turn.onKickoff ? `msg_${randomUUID()}` : undefined
+      if (id) unwatch = this.options.kickoffs?.watch(session.id, id, () => {
+        if (!signal?.aborted && !timedOut) turn.onKickoff?.()
+      })
+      await this.ctx.session.prompt({ sessionID: session.id, text: turn.kickoff, ...(id ? { id } : {}) })
       await this.ctx.session.wait({ sessionID: session.id })
       if (signal?.aborted) return { stopped: true }
       if (timedOut) return { timedOut: true, sessionID: session.id }
       return { text: lastAssistantText(await this.ctx.session.context({ sessionID: session.id })) }
     } finally {
+      unwatch?.()
       clearTimeout(timer)
       signal?.removeEventListener("abort", stop)
     }

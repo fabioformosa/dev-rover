@@ -1,7 +1,9 @@
 import { Plugin } from "@opencode/plugin"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, commandReplyInstructions } from "./plugin/prompts.ts"
+import { RunStatuses } from "./plugin/run-status.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { isWorkerSession } from "./plugin/worker.ts"
+import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
   type: "object",
@@ -57,7 +59,19 @@ const EXPLORE_INPUT = {
 export default Plugin.define({
   id: "dev-rover",
   async setup(ctx) {
-    const rover = new DevRover(ctx)
+    const statuses = new RunStatuses((snapshot) => {
+      void registration.events.emit("changed", snapshot).catch((error) => console.error("[dev-rover] could not publish run status:", error))
+    })
+    const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: async ({ sessionID }) => statuses.snapshot(sessionID) })
+    const rover = new DevRover(ctx, statuses)
+    const executions = new AbortController()
+    void (async () => {
+      for await (const event of ctx.event.subscribe({ types: ["session.inbox.delivered"], signal: executions.signal })) {
+        rover.kickoffs.delivered(event.data.sessionID, event.data.inboxID)
+      }
+    })().catch((error) => {
+      if (!executions.signal.aborted) console.error("[dev-rover] could not observe worker execution:", error)
+    })
 
     await ctx.session.hook("context", async (event) => {
       // A run notice can reach the transcript behind the prompt, also with role "user".
@@ -131,6 +145,9 @@ export default Plugin.define({
       }
     })
 
-    return () => rover.dispose()
+    return () => {
+      executions.abort()
+      rover.dispose()
+    }
   },
 })

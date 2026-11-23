@@ -9,6 +9,7 @@ import { OpenCode } from "@opencode/sdk"
 import devRover from "../../src/index.ts"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
 import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
+import { RunStatusRpc } from "../../src/run-status-rpc.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { startFakeLlm, type LlmAnswer, type LlmRequest } from "../support/fake-llm.ts"
 import { commitFile, git, gitFixture } from "../support/git.ts"
@@ -24,6 +25,7 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
 
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
+let beforeKickoff: ((sessionID: string) => Promise<void>) | undefined
 const roverWithPlacementProbe = Plugin.define({
   ...devRover,
   setup(ctx) {
@@ -32,6 +34,10 @@ const roverWithPlacementProbe = Plugin.define({
       async get(input, options) {
         const session = await ctx.session.get(input, options)
         return placementFault?.(session) ?? session
+      },
+      async prompt(input, options) {
+        await beforeKickoff?.(input.sessionID)
+        return ctx.session.prompt(input, options)
       },
     } })
   },
@@ -66,6 +72,7 @@ const fakeProvider = Plugin.define({
 
 /** An issue tracker behind tools of a "fake-tracker" namespace, as an MCP server's tools appear in OpenCode. */
 const issues = new Map<string, { title: string; status: string; description: string; comments: string[] }>()
+let beforeLookup: ((id: string) => Promise<void>) | undefined
 const ANY = { type: "object", additionalProperties: true } as const
 const fakeTrackerServer = Plugin.define({
   id: "fake-tracker-server",
@@ -74,9 +81,12 @@ const fakeTrackerServer = Plugin.define({
       editor.namespace({ name: "fake-tracker", description: "A fake issue tracker" })
       const tool = (name: string, run: (input: Record<string, string>) => unknown) => editor.add({
         name, description: name, input: ANY, options: { namespace: "fake-tracker" },
-        execute: async (input) => ({ content: JSON.stringify(run(input as Record<string, string>) ?? {}) }),
+        execute: async (input) => ({ content: JSON.stringify(await run(input as Record<string, string>) ?? {}) }),
       })
-      tool("get_issue", ({ key }) => ({ key, ...issues.get(key!) }))
+      tool("get_issue", async ({ key }) => {
+        await beforeLookup?.(key!)
+        return { key, ...issues.get(key!) }
+      })
       tool("set_status", ({ key, status }) => void (issues.get(key!)!.status = status!))
       tool("add_comment", ({ key, body }) => void issues.get(key!)!.comments.push(body!))
       tool("list_comments", ({ key }) => ({ comments: issues.get(key!)!.comments }))
@@ -470,9 +480,19 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     await tracker.transition(id, "ready")
     await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
     const sessionID = await mainSession(fx.project, "main", false)
+    const status = () => host.rpc(RunStatusRpc).snapshot({ sessionID }, { location: { directory: fx.project } })
     const holdDev = Promise.withResolvers<void>()
     const remoteBefore = fx.remoteMain()
     const firstDev = Promise.withResolvers<SessionInfo>()
+    const holdKickoff = Promise.withResolvers<void>()
+    const holdReviewer = Promise.withResolvers<void>()
+    const reviewerReady = Promise.withResolvers<SessionInfo>()
+    beforeKickoff = async (id) => {
+      const session = await host.session.get({ sessionID: id })
+      if (!session.title?.endsWith(" · reviewer.code #1")) return
+      reviewerReady.resolve(session)
+      await holdKickoff.promise
+    }
     script = async (request) => {
       const requester = String(request.headers["x-session-id"])
       if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
@@ -483,6 +503,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
         await holdDev.promise
         return { tool: { name: "fixture_edit", input: {} } }
       }
+      if (session.title?.endsWith(" · reviewer.code #1")) await holdReviewer.promise
       return { text: REPORT }
     }
     const command = `run ${id} --reviewers=code`
@@ -494,9 +515,11 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       assert.match(await chatReply(sessionID, `/dev-rover ${command}`), /run request .* is being handled in the background/)
       const approval = await gate("run")
       assert.deepEqual(await childrenOf(sessionID), [])
+      assert.equal((await status()).status, undefined)
       await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
 
       const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), 15_000)
+      assert.deepEqual((await status()).status, { taskId: id, phase: "running" })
       const worktree = path.normalize(dev.location.directory)
       assert.equal(dev.parentID, sessionID)
       assert.notEqual(worktree, fx.project)
@@ -504,6 +527,12 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
       assert.ok((await messages(sessionID)).some((text) => text.includes(`${id} · development`)))
       holdDev.resolve()
+      const reviewer = await reviewerReady.promise
+      assert.deepEqual(requestsOf(reviewer.id), [])
+      assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
+      holdKickoff.resolve()
+      await until("review execution, before the reviewer answers", async () => (await status()).status?.phase === "reviewing" || undefined, 15_000)
+      holdReviewer.resolve()
 
       const merge = await gate("merge")
       assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
@@ -518,6 +547,9 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       await host.permission.reply({ sessionID, requestID: merge.id, decision: "once" })
     } finally {
       holdDev.resolve()
+      holdKickoff.resolve()
+      holdReviewer.resolve()
+      beforeKickoff = undefined
     }
 
     const texts = await until("the done message", async () => {
@@ -525,6 +557,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes("approval needed: run")))
+    assert.equal((await status()).status, undefined)
+    assert.ok(texts.every((text) => !/Preparing review|Review 1 in progress|Checks in progress/.test(text)))
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
@@ -868,8 +902,26 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     issues.set("FT-1", { title: "Say hello", status: "Ready", description: WORK_ITEM, comments: ["**[dev-rover] Planned**"] })
     script = () => ({ text: REPORT })
     const sessionID = await mainSession(other.project)
+    const status = (owner: string) => host.rpc(RunStatusRpc).snapshot({ sessionID: owner }, { location: { directory: other.project } })
+    const another = await mainSession(other.project)
+    const lookupEntered = Promise.withResolvers<void>()
+    const releaseLookup = Promise.withResolvers<void>()
+    beforeLookup = async (id) => {
+      if (id !== "FT-1") return
+      lookupEntered.resolve()
+      await releaseLookup.promise
+    }
 
-    await launch(sessionID, "run FT-1")
+    const request = launch(sessionID, "run FT-1")
+    try {
+      await lookupEntered.promise
+      assert.deepEqual((await status(sessionID)).status, { taskId: "FT-1", phase: "preparing" })
+      assert.equal((await status(another)).status, undefined)
+    } finally {
+      beforeLookup = undefined
+      releaseLookup.resolve()
+    }
+    await request
 
     await until("the run to finish", async () => ((await host.session.get({ sessionID })).title === "dev-rover · FT-1 · done" ? true : undefined))
     assert.equal(issues.get("FT-1")!.status, "Done")

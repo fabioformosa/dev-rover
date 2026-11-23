@@ -20,18 +20,21 @@ export class PermissionGate implements GatePort {
   private source: ToolSource | undefined
   private announce: ((text: string) => Promise<void>) | undefined
   private signal: AbortSignal | undefined
+  private beforeAsk: ((action: GateAction) => void) | undefined
 
-  constructor(ctx: Context, options: { sessionID: string; source?: ToolSource; announce?: (text: string) => Promise<void>; signal?: AbortSignal }) {
+  constructor(ctx: Context, options: { sessionID: string; source?: ToolSource; announce?: (text: string) => Promise<void>; signal?: AbortSignal; beforeAsk?: (action: GateAction) => void }) {
     this.ctx = ctx
     this.sessionID = options.sessionID
     this.source = options.source
     this.announce = options.announce
     this.signal = options.signal
+    this.beforeAsk = options.beforeAsk
   }
 
   async approve(input: { action: GateAction; taskId?: string; summary: string }): Promise<boolean> {
     if (this.signal?.aborted) return false
     await this.announce?.(`**dev-rover · approval needed: ${input.action}${input.taskId ? ` ${input.taskId}` : ""}**\n\n${input.summary}`)
+    this.beforeAsk?.(input.action)
     const asked = this.ctx.permission.assert({
       sessionID: this.sessionID,
       action: `dev-rover.${input.action}`,

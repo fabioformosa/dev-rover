@@ -316,7 +316,11 @@ async function driveRoute(deps: EngineDeps, state: RunState): Promise<RunState> 
   const start = (index: number) => {
     const progress = state.legs[index]!
     progress.status = "active"
-    const loop = new Run(deps, state, index).driveLeg().finally(() => running.delete(index))
+    deps.observe?.({ type: "parallel-leg", leg: index + 1, active: true })
+    const loop = new Run(deps, state, index).driveLeg().finally(() => {
+      running.delete(index)
+      deps.observe?.({ type: "parallel-leg", leg: index + 1, active: false })
+    })
     running.set(index, loop)
   }
   for (;;) {
@@ -678,10 +682,12 @@ class Run {
         return this.requestRework([conflict], "merge conflicts remain")
       }
       if (result.kind === "merge-commit") {
+        this.emit({ type: "activity", activity: "checks", leg: this.at + 1 })
         const results = await this.deps.checks.run(this.workspace(repo), this.repoConfig(repo).checks)
         this.emit({ type: "checks", repo, results })
         const failing = blockingFailures(results)
         if (failing.length > 0) return this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map((r) => r.id).join(", ")}`)
+        this.emit({ type: "activity", activity: "running", leg: this.at + 1 })
       }
       this.repo(repo).mergedSha = result.sha
     }
@@ -905,6 +911,7 @@ class Run {
   /** Runs the checks of a repository, letting the check-fixer repair blocking failures a bounded number of times. */
   private async runChecks(repo: string, checks: DevRoverConfig["checks"]): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
+      this.emit({ type: "activity", activity: "checks", leg: this.at + 1 })
       const results = await this.deps.checks.run(this.workspace(repo), checks)
       this.emit({ type: "checks", repo, results })
       const failing = blockingFailures(results).map((result) => (repo === DEFAULT_REPO ? result : { ...result, repo }))
@@ -913,6 +920,7 @@ class Run {
         await this.stop(`checks still failing${this.where(repo)} after ${MAX_CHECK_FIXES} fix attempts: ${failing.map(describeCheck).join("; ")}`)
         return false
       }
+      this.emit({ type: "activity", activity: "fixing-checks", leg: this.at + 1 })
       const report = await this.work("check-fixer", { ...this.brief("check-fixer"), failingChecks: failing })
       if (!report) return false
       if (report.status === "BLOCKED") {

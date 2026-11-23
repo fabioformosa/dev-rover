@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./config": "./src/config/index.ts"
+    "./config": "./src/config/index.ts",
+    "./tui": "./src/tui.tsx"
   },
   "files": [
     "src",
@@ -22,6 +23,7 @@
   "scripts": {
     "test": "node --test --no-warnings \"test/**/*.test.ts\"",
     "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
+    "test:tui": "node --no-warnings test/tui/run-progress.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test"
   },
@@ -29,11 +31,23 @@
     "@opencode/plugin": "2.3.2",
     "ajv": "8.20.0",
     "jsonata": "2.2.2",
-    "jsonc-parser": "3.3.1"
+    "jsonc-parser": "3.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@opencode/client": "2.3.2",
     "@opencode/sdk": "2.3.2",
+    "@opentui/core": "0.8.4",
+    "@opentui/solid": "0.8.4",
     "@types/node": "26.6.6",
+    "@xterm/headless": "6.0.0",
+    "node-pty": "1.1.0",
+    "solid-js": "1.9.17",
     "typescript": "7.0.2"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.4",
+    "@opentui/solid": ">=0.8.4",
+    "solid-js": ">=1.9.0"
   }
 }

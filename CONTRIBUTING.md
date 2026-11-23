@@ -14,4 +14,9 @@ npm run check      # typecheck and full test suite
 
 The workflow engine is independent of OpenCode. Engine tests use in-memory fakes, adapter tests exercise real Git repositories, and plugin tests run in OpenCode with a fake model. Add or update tests alongside behavior changes.
 
+Run `npm run test:tui` with OpenCode V2 CLI 2.3.2 on `PATH`, or set `OPENCODE_TUI_BIN` to the
+absolute path of that executable. The test starts an isolated loopback server and drives the real
+TUI through a pseudoterminal, checking the rendered screen with a local fake model, disposable
+Git repository, and tracker. It does not use your account or need manual approvals.
+
 See the [design](docs/design.md) and [testing strategy](docs/design.md#14-testare-dev-rover) for details.

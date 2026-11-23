@@ -389,6 +389,8 @@ export type Checkpoint = { v: 1; policy: PolicyConfig; drive_mode?: Drive } & Om
 
 export type RunEvent =
   | { type: "step"; step: Step; turn: number; phase: Phase; leg: number }
+  | { type: "activity"; activity: "checks" | "fixing-checks" | "running"; leg: number }
+  | { type: "parallel-leg"; leg: number; active: boolean }
   | { type: "transition"; to: LogicalState; state: string }
   | { type: "comment"; marker: Marker; url?: string }
   | { type: "worker"; role: WorkerRole; model: ModelRef | "inherit"; status: string }

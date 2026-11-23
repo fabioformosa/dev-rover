@@ -102,6 +102,14 @@ work items in a container. OpenCode can make an extra call to the chat's model w
 That automatic turn has no tools: only the engine advances the run, and required approvals still
 come from you.
 
+In the OpenCode terminal UI, the session that submitted `/dev-rover run <ID>` shows a status above
+its input. `Preparing <ID>…` starts when dev-rover receives the command, not while OpenCode is
+still delivering it. It stays until the launch approval takes over, the run starts, or an error is
+reported. During a run it shows checks and repairs, then prepares each numbered review and marks
+it in progress once a reviewer starts. With no reviewers, it shows the coordinator instead.
+Containers and overlapping legs show one `Running <ID>…` status. The row clears when the run
+ends; it is not part of the transcript and does not appear for `resume`.
+
 For a new change, the rover starts a task branch from the latest `origin/main` (or the configured
 target branch) and checks it out in a separate [Git worktree](../README.md#workflow). It prepares
 the merge against the latest target branch in that worktree without switching or updating `main`
