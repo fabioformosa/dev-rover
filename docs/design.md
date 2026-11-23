@@ -34,7 +34,7 @@ separate phases: launch each one independently, **in its own session**:
 
 | Phase | Command | Question | Who does the work | Result | Required? |
 |---|---|---|---|---|---|
-| **capture** | `/dev-rover capture <description>` | *What should we record for later?* | engine + human approval | one unplanned work item | no: use when quickly recording a request |
+| **capture** | `/dev-rover capture <description>` | *What should we record for later?* | session model + engine + human approval | one unplanned work item | no: use when quickly recording a request |
 | **explore** | `/dev-rover explore new [<idea>]` · `/dev-rover explore <ID>` | *What should we do, and how should we split it?* | main session + human | nothing (discarded idea), a draft work item, or a container with its draft work items and their order — `Explored` comment | no: for ideas, oversized work items, or containers |
 | **plan** | `/dev-rover plan <ID>` | *How do we implement and verify this piece?* | main session + human | the work item refined to match the template and ready to run — `Planned` comment | **yes**: run rejects a work item without `Planned` |
 | **run** | `/dev-rover run <ID>` | — | engine + fresh worker sessions | code on main, green CI, closed work item | — |
@@ -51,13 +51,14 @@ append-only, so nobody can move them by accident.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `explore.target_state` | `draft` | target state used by capture and explore when the current state is not accepted by plan; must be in `plan.entry_states` |
+| `explore.target_state` | `draft` | target state always used by capture, and by explore when the current state is not accepted by plan; must be in `plan.entry_states` |
 | `plan.entry_states` | `draft`, `ready`, `in_progress`, `blocked` | states plan accepts (`ready` = re-plan before a run; `in_progress`/`blocked` = re-plan after a STOP) |
 | `plan.target_state` | `ready` | state plan leaves the work item in; must be in `tracker.entry_states` |
 | `tracker.entry_states` | `ready`, `in_progress` | states run accepts |
 
 The resolver rejects configurations in which one phase would leave a work item in a state the
-next phase does not accept. A phase leaves the state unchanged if the next phase already accepts it.
+next phase does not accept. Explore and plan leave the state unchanged if the next phase already
+accepts it; capture leaves the item in the mapped `explore.target_state`.
 
 **How this maps to Osmani's skills.** In `spec-driven-development` and
 `planning-and-task-breakdown`, “plan” means *breaking work into tasks*. Here, **explore** does that
@@ -68,13 +69,17 @@ project already has a system for specs.
 
 ### Capture: quick work-item creation
 
-`/dev-rover capture <description>` records one change request in the configured tracker without
-refining it. It prepares a title and description without inventing requirements, shows the exact
-item for approval, and writes nothing if approval is denied. The resulting item uses the tracker's
-default type and a state accepted by plan; the response includes its ID and link when available.
-It has no Planned marker and cannot be run until planned. Capture does not interview, refine, split,
-or implement the request. The next step is `plan <ID>`, or `explore <ID>` if the scope needs shaping.
-Tests cover parsing, approval, rejection, draft creation and the missing Planned marker.
+`/dev-rover capture <description>` uses the OpenCode session's model to prepare a concise title, a
+faithful description, and an explicit unplanned-draft notice for the description. All three use
+`tracker.language` (default `en`), with no separate copy of the original request in the issue.
+The engine shows the exact title and description for approval; failed preparation or rejection
+writes nothing. The approved item uses the tracker's default type and the mapped
+`explore.target_state`. If the state change fails after creation, capture reports the item ID and
+warns not to repeat the command.
+
+Capture does not interview, refine, split, or implement the request. The item has no Planned marker
+and cannot be run until `plan <ID>` replaces its draft description with the spec. Use `explore <ID>`
+first if the scope needs shaping.
 
 ### The run loop
 
@@ -1040,7 +1045,9 @@ A list, with one criterion per entry.
   a section is empty or contains `TBD`, a section is not in the template, or the acceptance
   criteria are not a list.
 - The work item is written in Markdown, with sections in template order. The adapter converts
-  it to the tracker's format (e.g. ADF in Jira). Language: `tracker.language`.
+  it to the tracker's format (e.g. ADF in Jira). Titles and description content use
+  `tracker.language`, including for containers and work items created by explore. Template
+  section names stay as configured.
 - Plan uses the work item's type to select the template and does not change the type. In explore,
   the planner and the human choose the type of each work item.
 

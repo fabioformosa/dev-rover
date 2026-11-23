@@ -46,8 +46,9 @@ Markdown file in the project’s `tasks/` directory by default. For other tools,
 
 Choose how to start, then use a fresh session for each of the `explore`, `plan`, and `run` phases:
 
-- [**`capture`**](docs/reference.md#capture) (optional) quickly records one unplanned work item
-  after approval, without refining or splitting it. Plan it later, or explore it if it needs shaping.
+- [**`capture`**](docs/reference.md#capture) (optional) uses the session's model to prepare one
+  unplanned draft in the tracker language and shows the exact title and description for approval.
+  Plan it later, or explore it if it needs shaping.
 - [**`explore`**](docs/reference.md#explore) (optional) turns an idea into a draft work item or
   breaks a large item, such as an epic, into smaller ones.
 - [**`plan`**](docs/reference.md#plan) (required) defines the spec for one work item: what to build

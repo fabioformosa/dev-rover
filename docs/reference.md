@@ -50,24 +50,32 @@ commands show which arguments they accept instead.
 
 ### `capture`
 
-Use `/dev-rover capture <description>` to record one change request quickly. The first line
-(up to 120 characters) becomes its title and the full text becomes its description. The rover
-shows both for approval before creating the item with the tracker's default type. It leaves the
-item in a state accepted by `plan`, but does not plan it or add requirements. If approval is
-rejected, nothing is created; run the command again with a revised description.
+Use `/dev-rover capture <description>` to record one change request quickly. The OpenCode
+session's selected model prepares a concise title and faithfully restates the request in
+`tracker.language` (default `en`). The description starts with a notice in that language that the
+item is a draft and has not yet been planned. Capture does not add requirements or include a
+separate copy of the original text in the issue.
 
-Next, use `/dev-rover plan <ID>` in a fresh session, or `/dev-rover explore <ID>` if the work needs
-shaping or splitting.
+The rover shows the exact title and description before asking for approval. Rejection or failed
+preparation (including an unavailable model) creates nothing. On approval, the rover creates the
+item with the tracker's default type and leaves it in the tracker state mapped from
+`explore.target_state` by `tracker.states`, even if the initial state already allows planning.
+If setting the state fails after creation, use the reported item ID to fix its state instead of
+repeating capture.
+
+Next, use `/dev-rover plan <ID>` in a fresh session to refine the item and replace the draft
+description, or `/dev-rover explore <ID>` if the work needs shaping or splitting.
 
 | Argument | Effect |
 |---|---|
-| `<description>` | Required text to record; quotes and text beginning with `--` are retained as part of the description. |
+| `<description>` | Required source text for the draft; quotes and text beginning with `--` are passed to the model as part of the request. |
 
 ### `explore`
 
 Use `explore` to decide how to break down the work before writing a detailed spec. Start from a
 new idea or give it the [ID of a large work item](#work-item-ids), such as an epic you want to
-split into smaller items. The resulting work items are drafts. `explore` takes no flags.
+split into smaller items. The resulting work items are drafts. Titles and descriptions for new
+containers and work items use `tracker.language`. `explore` takes no flags.
 
 | Argument | Effect |
 |---|---|
@@ -229,7 +237,8 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.adapter`, `tracker.options` | Select and configure the issue tracker; see [integration presets](#integration-presets). |
 | `tracker.states` | Map logical states `draft`, `ready`, `in_progress`, `in_review`, `done`, and `blocked` to tracker states; `null` means comment only. |
 | `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
-| `tracker.comments`, `tracker.language` | Set the comment policy (`full`, `summary`, `none`) and the language used to draft work items. |
+| `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
+| `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that contain other items; the first is used by `explore`. |
 | `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
@@ -242,7 +251,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
 | `checks[]` | Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), and `blocking`. |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
-| `explore.target_state` | Logical state assigned to work items created by `explore`; must be accepted by `plan.entry_states`. |
+| `explore.target_state` | Logical draft target for `capture` and `explore`; must be accepted by `plan.entry_states`. Capture always uses it; explore keeps other plan-accepted states. |
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
 | `plan.entry_states`, `plan.target_state` | Set accepted planning states and the state after planning; the target must be accepted by `tracker.entry_states`. |
 | `policy.human_review_point`, `policy.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |

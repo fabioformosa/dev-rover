@@ -153,16 +153,25 @@ Se vuoi solo tracciare una modifica e rifinirla più avanti:
 /dev-rover capture Export delle fatture per la contabilità
 ```
 
-dev-rover usa la prima riga come titolo (al massimo 120 caratteri) e il testo completo come
-descrizione. Mostra entrambi per l'approvazione: se rifiuti, non crea nulla e puoi ripetere il
-comando con un testo corretto. Se approvi, crea un solo work item nel tracker e ne restituisce l'ID
-e il link, se disponibile. Non aggiunge requisiti e non lo pianifica.
+Il modello selezionato nella sessione OpenCode prepara un titolo breve e riformula fedelmente la
+richiesta nella lingua `tracker.language` (predefinita: `en`). La descrizione si apre con un avviso,
+nella stessa lingua, che il work item è una bozza non ancora pianificata. Il modello non aggiunge
+requisiti e il work item non contiene una copia separata del testo originale.
 
-Puoi poi usare `plan <ID>` per prepararlo allo sviluppo, oppure `explore <ID>` se serve chiarirlo o
-suddividerlo. `capture` non vincola la sessione a una fase; le fasi explore, plan e run richiedono
-ciascuna una sessione separata.
+dev-rover mostra il titolo e la descrizione esatti prima di chiedere l'approvazione. Se rifiuti o la
+preparazione fallisce, non crea nulla. Se approvi, crea un solo work item nello stato del tracker
+corrispondente a `explore.target_state` e ne restituisce l'ID e il link, se disponibile. Se il
+cambio di stato fallisce dopo la creazione, correggi lo stato del work item indicato senza ripetere
+`capture`.
+
+Puoi poi usare `plan <ID>` per sostituire la bozza con la specifica, oppure `explore <ID>` se serve
+chiarirla o suddividerla. `capture` non vincola la sessione a una fase; le fasi explore, plan e run
+richiedono ciascuna una sessione separata.
 
 ### 7. Da un'idea: explore (facoltativo)
+
+Anche i titoli e le descrizioni dei nuovi contenitori e work item creati da `explore` usano
+`tracker.language`.
 
 Se parti da un'idea, o da un work item troppo grande per un solo sviluppo:
 
