@@ -19,7 +19,7 @@ import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { Notifier } from "./notify.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { phaseContext } from "./prompts.ts"
+import { capturePrompt, extractReport, phaseContext } from "./prompts.ts"
 import { SetupChat } from "./setup-chat.ts"
 import { setupQuestions } from "./setup-questions.ts"
 import { FULL_SETUP_OPTION, setup } from "./setup.ts"
@@ -63,7 +63,7 @@ export class DevRover {
     const reply = (report: string, failed = false, signal?: AbortSignal) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: `dev-rover${kind ? ` ${kind}` : ""}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`,
       summarize: kind === "init",
-      ensureVisible: kind === "setup" || kind === "setup-answer" || kind === "init",
+      ensureVisible: kind === "setup" || kind === "setup-answer" || kind === "init" || kind === "capture",
       ...(delivery ? { delivery } : {}),
       ...(signal ? { signal } : {}),
     })
@@ -127,7 +127,18 @@ export class DevRover {
       }
       case "capture": {
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-        const result = await capture({ config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }) }, command.description)
+        const { session } = this.ctx
+        const result = await capture({
+          config: project.config,
+          tracker: project.tracker,
+          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.say(text) }),
+          async prepare(input) {
+            // Transient generation uses this session's model without adding a turn.
+            // https://opencode.ai/docs/build/plugins/server#sessions
+            const { text } = await session.generate({ sessionID, prompt: capturePrompt(input) })
+            return extractReport(text)
+          },
+        }, command.description)
         if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
         return reply(`Created **${result.id}**${result.url ? ` (${result.url})` : ""}. It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`)
       }

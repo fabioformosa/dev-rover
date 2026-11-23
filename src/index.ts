@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, commandReplyInstructions } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, commandReplyInstructions } from "./plugin/prompts.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { isWorkerSession } from "./plugin/worker.ts"
 
@@ -58,6 +58,16 @@ export default Plugin.define({
   id: "dev-rover",
   async setup(ctx) {
     const rover = new DevRover(ctx)
+
+    await ctx.session.hook("generate", (event) => {
+      const latest = event.messages.at(-1)
+      const prompt = latest?.content[0]
+      if (latest?.role !== "user" || prompt?.type !== "text" || !prompt.text.startsWith(CAPTURE_PROMPT_PREFIX)) return
+      // Capture only the supplied request, not requirements from the session's chat or tools.
+      event.messages = [latest]
+      event.system = []
+      event.tools = {}
+    })
 
     await ctx.session.hook("context", async (event) => {
       // A run notice can reach the transcript behind the prompt, also with role "user".

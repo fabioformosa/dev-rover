@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -45,7 +45,9 @@ const fakeProvider = Plugin.define({
     const providerID = Provider.ID.make("fake")
     await ctx.provider.transform((editor) => editor.add({
       info: { ...Provider.Info.empty(providerID), name: "Fake", activation: "enabled", package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: llm.url, apiKey: "fake" } } as never,
-      models: [{ ...Model.Info.default(providerID, Model.ID.make("fast")), name: "Fake fast", capabilities: { tools: true, input: ["text"], output: ["text"] } } as never],
+      models: ["fast", "alternate"].map((id) => ({
+        ...Model.Info.default(providerID, Model.ID.make(id)), name: `Fake ${id}`, capabilities: { tools: true, input: ["text"], output: ["text"] },
+      } as never)),
     }))
     await ctx.session.hook("http.request", (event) => {
       event.request.headers.set("x-session-id", event.sessionID)
@@ -98,7 +100,7 @@ commitFile(fx.project, ".opencode/skills/test-driven-development/SKILL.md", "---
 git(fx.project, "push", "--quiet", "origin", "HEAD:main")
 mkdirSync(path.join(fx.project, ".dev-rover"))
 writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringify({
-  tracker: { adapter: "local-md" },
+  tracker: { adapter: "local-md", language: "it" },
   checks: [{ id: "node", run: "node --version" }],
   vcs: { main_branch: "main" },
   policy: { reviewers: [] },
@@ -589,18 +591,77 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.match(await chatReply(sessionID, "/dev-rover resume DR-404"), /resume request .* is being handled in the background/)
   })
 
-  it("captures a work item through the command and approval gate", async () => {
-    const sessionID = await mainSession()
-    script = commandReport
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
-    const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+  it("uses the session model to prepare and show the exact localized draft before approval", async () => {
+    const sessionID = await mainSession(fx.project, "Capture", false)
+    const earlierPrompt = "An unrelated planning request"
+    await host.session.prompt({ sessionID, text: earlierPrompt })
+    await host.session.wait({ sessionID })
+    await host.session.switchModel({ sessionID, model: { providerID: "fake", id: "alternate" } })
+    const request = "Export invoices as CSV. Solo fatture pagate."
+    const draft = {
+      title: "Esportare le fatture in CSV",
+      draftNotice: "Bozza: questo lavoro non è ancora stato pianificato.",
+      description: "Esportare in CSV solo le fatture pagate.",
+    }
+    script = (call) => commandReport(call) ?? { text: JSON.stringify(draft) }
+
+    const command = host.session.command({ sessionID, name: "dev-rover", text: `capture ${request}` })
+    const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    const description = `> ${draft.draftNotice}\n\n${draft.description}`
+    const summary = `Create one work item\n\nTitle: ${draft.title}\n\nDescription:\n${description}`
+    try {
+      assert.equal(permission.action, "dev-rover.capture")
+      assert.equal(permission.metadata?.summary, summary)
+      assert.ok((await pendingNotices(sessionID)).some((notice) =>
+        notice.payload.description === `**dev-rover · approval needed: capture**\n\n${summary}`))
+      const generation = requestsOf(sessionID).find((call) => JSON.stringify(call.body.messages).includes(request))
+      assert.equal(generation?.body.model, "alternate")
+      const prompt = generation?.body.messages?.at(-1)?.content
+      assert.equal(typeof prompt, "string")
+      assert.match(String(prompt), /"language":"it"/)
+      assert.ok(String(prompt).includes(request))
+      assert.match(String(prompt), /unplanned draft|draft.*not.*planned/i)
+      assert.ok(!JSON.stringify(generation?.body.messages).includes(earlierPrompt), "draft preparation ignores earlier chat")
+      assert.ok(!generation?.body.tools?.length, "draft preparation is tool-free")
+    } finally {
+      await host.permission.reply({ sessionID, requestID: permission.id, decision: "once" })
+      await command
+    }
+    const reply = await chatReply(sessionID, `/dev-rover capture ${request}`)
     const id = /DR-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
     const item = await tracker.fetch(id)
-    assert.equal(item.title, "Export invoices as CSV")
-    assert.equal(item.description.trim(), "Export invoices as CSV")
+    assert.equal(item.title, draft.title)
+    assert.equal(item.description.trim(), description)
+    assert.equal(item.status, "draft")
     assert.equal((await tracker.markers(id)).some((marker) => marker.marker === "Planned"), false)
-    assert.ok(answered.includes("dev-rover.capture"))
+  })
+
+  it("reports unsuccessful capture preparation without a fallback write or approval", async () => {
+    const sessionID = await mainSession()
+    const dir = path.join(fx.project, "tasks")
+    const before = existsSync(dir) ? readdirSync(dir) : []
+    script = (call) => commandReport(call) ?? { text: "Could not generate a draft." }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
+
+    assert.match(await chatReply(sessionID, "/dev-rover capture Export invoices"), /Could not prepare capture; nothing was created/)
+    assert.deepEqual(await host.permission.list({ sessionID }), [])
+    assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], before)
+  })
+
+  it("reports an unavailable capture model without relying on that model to show the error", async () => {
+    const sessionID = await mainSession()
+    const dir = path.join(fx.project, "tasks")
+    const before = existsSync(dir) ? readdirSync(dir) : []
+    await host.session.switchModel({ sessionID, model: { providerID: "fake", id: "unavailable" } })
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
+
+    const report = (await messages(sessionID)).find((text) => text.includes("Could not prepare capture; nothing was created"))
+    assert.match(report ?? "", /model unavailable/i)
+    assert.deepEqual(await host.permission.list({ sessionID }), [])
+    assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], before)
   })
 
   it("starts /dev-rover explore as a conversation in chat", async () => {
@@ -614,6 +675,10 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const user = (await history(sessionID)).find((message) => message.type === "user")
     assert.match(user?.text ?? "", /^\/dev-rover explore:/)
     assert.equal(await chatReply(sessionID, user!.text!), question)
+    const system = requestsOf(sessionID)[0]!.body.messages?.filter((message) => message.role === "system").map((message) => message.content).join("\n") ?? ""
+    const playbook = system.slice(system.indexOf("# dev-rover — Explore"))
+    assert.match(playbook, /"language": "it"/)
+    assert.match(playbook, /write the title and description of every new container and work item in the tracker language\s+\(`language` in the brief\)/i)
   })
 
   it("routes assignments in native children and falls back after a correctly placed router gives an invalid answer", async () => {

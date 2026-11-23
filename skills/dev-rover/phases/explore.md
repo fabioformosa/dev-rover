@@ -110,6 +110,9 @@ not written surfaces as a gap.
 ## Guardrails
 
 - Nothing is written to the tracker except through `dev_rover_explore`, after the human's approval.
+- Write the title and description of every new container and work item in the tracker language
+  (`language` in the brief), regardless of the conversation language. Use the template's section
+  names as written, and write the content of each section in the tracker language.
 - No code changes, no branches, no worktrees, no refining work items to the end.
 - Never invent requirements: ask, or write the open question in the container.
 - Every work item is a vertical slice that fits one run.
