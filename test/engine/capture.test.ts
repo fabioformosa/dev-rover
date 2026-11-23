@@ -77,6 +77,23 @@ it("does not transition an item the tracker already created in the mapped target
   assert.equal((await h.tracker.fetch("NEW-1")).status, "Backlog")
 })
 
+it("refuses a comment-only draft target before approval or creation", async () => {
+  const h = fixture()
+  h.config.tracker.states.blocked = null
+
+  await assert.rejects(capture(h.deps, request), /nothing was created.*tracker\.states\.blocked.*comment only/i)
+  assert.deepEqual(h.journal, [])
+  assert.deepEqual(h.tracker.created, [])
+})
+
+it("uses the logical draft target name when its mapping is omitted", async () => {
+  const h = fixture()
+  delete h.config.tracker.states.blocked
+
+  assert.equal((await capture(h.deps, request)).status, "written")
+  assert.equal((await h.tracker.fetch("NEW-1")).status, "blocked")
+})
+
 it("checks the current state when the tracker does not return a status on creation", async () => {
   const h = fixture()
   h.config.tracker.states.blocked = "Backlog"

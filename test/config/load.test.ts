@@ -116,14 +116,26 @@ describe("loadConfig — layers", () => {
 
   it("removes an inherited value when a higher layer sets it to null", () => {
     const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", options: { dir: "work", prefix: "DR" } } })
+    ws.local({ tracker: { options: { dir: null } } })
+
+    const { config, sources } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.tracker.options.dir, undefined)
+    assert.equal(config.tracker.options.prefix, "DR")
+    assert.equal(sources["tracker.options.dir"], undefined)
+  })
+
+  it("keeps a comment-only state mapping when a higher layer disables an inherited transition", () => {
+    const ws = workspace()
     ws.project({ tracker: { adapter: "local-md", states: { blocked: "Blocked", done: "Done" } } })
     ws.local({ tracker: { states: { blocked: null } } })
 
     const { config, sources } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.tracker.states.blocked, undefined)
+    assert.equal(config.tracker.states.blocked, null)
     assert.equal(config.tracker.states.done, "Done")
-    assert.equal(sources["tracker.states.blocked"], undefined)
+    assert.equal(sources["tracker.states.blocked"], ".dev-rover/config.local.jsonc")
   })
 
   it("drops inherited adapter settings when a higher layer switches adapter", () => {

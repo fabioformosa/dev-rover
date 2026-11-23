@@ -23,7 +23,7 @@ export interface ReleaseConfig extends PortConfig {
 }
 
 export interface TrackerConfig extends PortConfig {
-  states: Partial<Record<LogicalState, string>>
+  states: Partial<Record<LogicalState, string | null>>
   /** Logical states a run starts from. */
   entry_states: LogicalState[]
   require_acceptance_criteria: boolean

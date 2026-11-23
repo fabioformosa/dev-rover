@@ -680,7 +680,8 @@ dev-rover defaults
   < command flags                              (run)
 ```
 
-- Objects merge by key; **arrays and scalars replace earlier values**; `null` clears a value.
+- Objects merge by key; **arrays and scalars replace earlier values**; `null` clears a value except in
+  an individual `tracker.states` mapping, where it explicitly disables transitions.
 - Adapter `options` merge only when the adapter is the same. If a layer changes `adapter`, the
   inherited options are discarded.
 - **Team limits**: the team can restrict the values allowed in higher layers. Users and flags

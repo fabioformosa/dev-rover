@@ -717,6 +717,25 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], before)
   })
 
+  it("does not create a local-md capture when its target is explicitly comment only", async () => {
+    const directory = path.join(root, "capture-comment-only")
+    mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md", options: { initial_status: "Backlog" }, states: { blocked: null, ready: "Backlog" } },
+      explore: { target_state: "blocked" },
+    }))
+    const sessionID = await mainSession(directory)
+    script = (call) => commandReport(call) ?? { text: JSON.stringify({
+      title: "Export invoices", draftNotice: "Draft: not yet planned.", description: "Export invoices.",
+    }) }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
+
+    assert.match((await messages(sessionID)).join("\n"), /nothing was created.*tracker\.states\.blocked.*comment only/i)
+    assert.deepEqual(await host.permission.list({ sessionID }), [])
+    assert.equal(existsSync(path.join(directory, "tasks")), false)
+  })
+
   it("starts /dev-rover explore as a conversation in chat", async () => {
     const sessionID = await mainSession()
     const question = "Who should receive the greeting?"

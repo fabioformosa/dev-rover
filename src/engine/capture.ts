@@ -1,6 +1,5 @@
 import type { DevRoverConfig } from "../config/index.ts"
 import type { GatePort, TrackerPort } from "./types.ts"
-import { stateName } from "./work-items.ts"
 
 interface CaptureDeps {
   config: DevRoverConfig
@@ -17,8 +16,11 @@ export async function capture(
 ): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string }> {
   const request = input.trim()
   if (!request) throw new Error("capture needs a description")
+  const logical = deps.config.explore.target_state
+  const mapping = deps.config.tracker.states[logical]
+  if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
+  const target = mapping ?? logical
   const { title, description } = await prepareDraft(deps, request)
-  const target = stateName(deps.config, deps.config.explore.target_state)
   const approved = await deps.gate.approve({ action: "capture", summary: `Create one work item\n\nTitle: ${title}\n\nDescription:\n${description}` })
   if (!approved) return { status: "not-approved" }
   const created = await deps.tracker.create({ title, description })

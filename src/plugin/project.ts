@@ -113,11 +113,12 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
 const LOGICAL_STATES = ["draft", "ready", "in_progress", "in_review", "done", "blocked"] as const
 
 /**
- * An unmapped state means "do not transition" for a tracker with its own workflow. In local-md the
- * state is just a field of the file: there, an unmapped state is written with its logical name.
+ * The local-md tracker uses logical names for omitted mappings. An explicit null still
+ * means comment only, so preserve it rather than substituting the logical name.
  */
 function withTrackerDefaults(config: DevRoverConfig): DevRoverConfig {
   if (config.tracker.adapter !== "local-md") return config
-  const states = Object.fromEntries(LOGICAL_STATES.map((state) => [state, config.tracker.states[state] ?? state]))
+  const states = { ...config.tracker.states }
+  for (const state of LOGICAL_STATES) if (states[state] === undefined) states[state] = state
   return { ...config, tracker: { ...config.tracker, states } }
 }

@@ -60,6 +60,7 @@ The rover shows the exact title and description before asking for approval. Reje
 preparation (including an unavailable model) creates nothing. On approval, the rover creates the
 item with the tracker's default type and leaves it in the tracker state mapped from
 `explore.target_state` by `tracker.states`, even if the initial state already allows planning.
+If that mapping is explicitly `null` (comment only), capture stops before creating anything.
 If setting the state fails after creation, use the reported item ID to fix its state instead of
 repeating capture.
 
