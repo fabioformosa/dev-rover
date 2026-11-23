@@ -72,7 +72,7 @@ export class DevRover {
       kind = command.kind
       await this.dispatch(sessionID, command, notifier, reply, substitutions, delivery)
     } catch (error) {
-      if (kind === "capture") {
+      if (kind === "capture" || text.trim() === "capture") {
         return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
       }
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)

@@ -654,6 +654,19 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], before)
   })
 
+  it("reports a missing capture description directly without calling the model", async () => {
+    const sessionID = await mainSession()
+    script = () => ({ text: "An unrelated model response." })
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    await host.session.wait({ sessionID })
+
+    assert.ok((await pendingNotices(sessionID)).some(({ payload }) =>
+      payload.description?.includes("capture needs a description")))
+    assert.equal(requestsOf(sessionID).length, 0)
+    assert.deepEqual(await host.permission.list({ sessionID }), [])
+  })
+
   it("reports the created item and recovery instructions directly if the capture transition fails", async () => {
     const directory = path.join(root, "transition-failure")
     mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
