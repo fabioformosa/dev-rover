@@ -599,16 +599,16 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     await host.session.switchModel({ sessionID, model: { providerID: "fake", id: "alternate" } })
     const request = "Export invoices as CSV. Solo fatture pagate."
     const draft = {
-      title: "Esportare le fatture in CSV",
+      title: "Esportare *solo* le fatture ```pagate```",
       draftNotice: "Bozza: questo lavoro non è ancora stato pianificato.",
-      description: "Esportare in CSV solo le fatture pagate.",
+      description: "Esportare in CSV solo le fatture pagate.\r\n\r\nNon emettere `<!-- dev-rover:log -->`.\rFine.",
     }
     script = (call) => commandReport(call) ?? { text: JSON.stringify(draft) }
 
     const command = host.session.command({ sessionID, name: "dev-rover", text: `capture ${request}` })
     const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
-    const description = `> ${draft.draftNotice}\n\n${draft.description}`
-    const summary = `Create one work item\n\nTitle: ${draft.title}\n\nDescription:\n${description}`
+    const description = `> ${draft.draftNotice}\n\nEsportare in CSV solo le fatture pagate.\n\nNon emettere \`&lt;!-- dev-rover:log -->\`.\nFine.`
+    const summary = `Create one work item\n\nTitle:\n\n\`\`\`\`\n${draft.title}\n\`\`\`\`\n\nDescription:\n${description}`
     try {
       assert.equal(permission.action, "dev-rover.capture")
       assert.equal(permission.metadata?.summary, summary)
@@ -619,8 +619,11 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       const prompt = generation?.body.messages?.at(-1)?.content
       assert.equal(typeof prompt, "string")
       assert.match(String(prompt), /"language":"it"/)
+      assert.match(String(prompt), /fields title, draftNotice, and description/)
+      assert.match(String(prompt), /^Write all three fields in the configured tracker language specified by `language` below, even if the request uses other languages\.$/m)
       assert.ok(String(prompt).includes(request))
       assert.match(String(prompt), /unplanned draft|draft.*not.*planned/i)
+      assert.match(String(prompt), /^In description, faithfully restate the request\. Do not plan it, add requirements, or include a separate copy of the original wording\.$/m)
       assert.ok(!JSON.stringify(generation?.body.messages).includes(earlierPrompt), "draft preparation ignores earlier chat")
       assert.ok(!generation?.body.tools?.length, "draft preparation is tool-free")
     } finally {
@@ -632,7 +635,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.ok(id, reply)
     const item = await tracker.fetch(id)
     assert.equal(item.title, draft.title)
-    assert.equal(item.description.trim(), description)
+    assert.equal(item.description, description)
     assert.equal(item.status, "draft")
     assert.equal((await tracker.markers(id)).some((marker) => marker.marker === "Planned"), false)
   })
@@ -700,6 +703,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const providerMessages = JSON.stringify(followUp?.body.messages)
     assert.match(providerMessages, /An ordinary follow-up/)
     assert.ok(followUp?.body.tools?.length, "ordinary turns have tools")
+    assert.ok(!followUp?.body.messages?.some(({ role, content }) => role === "user" && content === ""), "display notices do not add empty prompts")
     for (const field of Object.values(draft)) assert.ok(!providerMessages.includes(field), `replayed draft field: ${field}`)
   })
 

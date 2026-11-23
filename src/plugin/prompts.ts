@@ -9,6 +9,7 @@ const cache = new Map<string, string>()
 /** Keep the facts with the prompt, without displaying them in the user's command bubble. */
 export const COMMAND_REPORT_KEY = "dev-rover.command-report"
 export const BACKGROUND_NOTICE_KEY = "dev-rover.background-notice"
+export const DISPLAY_NOTICE_KEY = "dev-rover.display-notice"
 
 export const CAPTURE_PROMPT_PREFIX = "dev-rover — Prepare a capture draft\n"
 

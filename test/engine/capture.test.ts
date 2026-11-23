@@ -38,7 +38,7 @@ it("shows the exact localized draft before writing and moves it from a plan-acce
   assert.deepEqual(h.journal, ["prepare", "gate:capture:yes", "create:NEW-1", "transition:Bozza"])
   const description = `> ${draft.draftNotice}\n\n${draft.description}`
   assert.deepEqual(h.tracker.created, [{ id: "NEW-1", title: draft.title, description }])
-  assert.deepEqual(h.gate.summaries, [`Create one work item\n\nTitle: ${draft.title}\n\nDescription:\n${description}`])
+  assert.deepEqual(h.gate.summaries, [`Create one work item\n\nTitle:\n\n\`\`\`\n${draft.title}\n\`\`\`\n\nDescription:\n${description}`])
   assert.equal((await h.tracker.fetch("NEW-1")).status, "Bozza")
   assert.deepEqual(await h.tracker.markers("NEW-1"), [])
 })
@@ -66,6 +66,22 @@ it("rejects model output that omits the draft notice before asking for approval"
   await assert.rejects(capture(h.deps, request), /capture.*nothing was created.*draft notice/i)
   assert.deepEqual(h.gate.calls, [])
   assert.deepEqual(h.tracker.created, [])
+})
+
+it("rejects a draft notice consisting only of an invisible HTML comment", async () => {
+  const h = fixture({ ...draft, draftNotice: `<!-- ${draft.draftNotice} -->` })
+
+  await assert.rejects(capture(h.deps, request), /capture.*nothing was created.*draft notice/i)
+  assert.deepEqual(h.gate.calls, [])
+  assert.deepEqual(h.tracker.created, [])
+})
+
+it("renders the draft notice literally when it contains Markdown syntax", async () => {
+  const h = fixture({ ...draft, draftNotice: "Bozza: *non pianificata*." })
+
+  await capture(h.deps, request)
+
+  assert.equal(h.tracker.created[0]?.description, `> Bozza: \\*non pianificata\\*.\n\n${draft.description}`)
 })
 
 it("does not transition an item the tracker already created in the mapped target state", async () => {

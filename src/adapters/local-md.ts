@@ -63,6 +63,10 @@ export class LocalMdTracker implements TrackerPort {
     return { id, status, url: pathToFileURL(file).href }
   }
 
+  normalizeDescription(description: string): string {
+    return inert(description.replace(/\r\n?/g, "\n").trim())
+  }
+
   async update(id: string, input: { title: string; description: string; parent?: string }): Promise<void> {
     const item = this.find(id)
     item.fields.title = input.title
@@ -179,7 +183,7 @@ export class LocalMdTracker implements TrackerPort {
     const log = item.log ? `\n\n${LOG}\n\n${item.log}\n` : "\n"
     // Written aside and renamed: a crash never leaves half a file, nor loses the log the run resumes from.
     const temp = `${item.file}.${process.pid}.tmp`
-    writeFileSync(temp, `---\n${front.join("\n")}\n---\n\n${inert(item.description.trim())}\n${log}`)
+    writeFileSync(temp, `---\n${front.join("\n")}\n---\n\n${this.normalizeDescription(item.description)}\n${log}`)
     renameSync(temp, item.file)
   }
 }

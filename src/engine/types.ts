@@ -53,6 +53,8 @@ export interface TrackerPort {
   children(id: string): Promise<Task[]>
   /** Creates a work item in the tracker's initial state. `description` is markdown. */
   create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }>
+  /** Optional, idempotent storage normalization to apply before previewing a description. */
+  normalizeDescription?(description: string): string
   /** Replaces title and description, and the parent when given. `description` is markdown. */
   update(id: string, input: { title: string; description: string; parent?: string }): Promise<void>
   /** `from` must be done before `to` can be developed. */

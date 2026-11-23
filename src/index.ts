@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, commandReplyInstructions } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions } from "./plugin/prompts.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { isWorkerSession } from "./plugin/worker.ts"
 
@@ -70,6 +70,8 @@ export default Plugin.define({
     })
 
     await ctx.session.hook("context", async (event) => {
+      // OpenCode replays even empty synthetic text as a user message.
+      event.messages = event.messages.filter((message) => message.metadata?.[DISPLAY_NOTICE_KEY] !== true)
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")

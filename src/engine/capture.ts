@@ -21,7 +21,8 @@ export async function capture(
   if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
   const target = mapping ?? logical
   const { title, description } = await prepareDraft(deps, request)
-  const approved = await deps.gate.approve({ action: "capture", summary: `Create one work item\n\nTitle: ${title}\n\nDescription:\n${description}` })
+  const summary = `Create one work item\n\nTitle:\n\n${literalTitle(title)}\n\nDescription:\n${description}`
+  const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
   const created = await deps.tracker.create({ title, description })
   try {
@@ -38,14 +39,37 @@ async function prepareDraft(deps: CaptureDeps, request: string) {
     const answer = await deps.prepare({ request, language: deps.config.tracker.language })
     if (typeof answer !== "object" || answer === null || Array.isArray(answer)) throw new Error("the model did not return a draft")
     const fields = answer as Record<string, unknown>
-    const title = typeof fields.title === "string" ? fields.title.trim() : ""
-    const notice = typeof fields.draftNotice === "string" ? fields.draftNotice.trim() : ""
-    const description = typeof fields.description === "string" ? fields.description.trim() : ""
-    if (!title || title.length > 120 || /[\r\n]/.test(title)) throw new Error("the model did not return a concise, single-line title")
-    if (!notice || /[\r\n]/.test(notice)) throw new Error("the model did not return a single-line draft notice")
+    const title = draftText(fields.title)
+    const notice = draftText(fields.draftNotice)
+    const description = draftText(fields.description)
+    if (!title || title.length > 120 || !singleLine(title)) throw new Error("the model did not return a concise, single-line title")
+    if (!singleLine(notice) || !/\p{L}/u.test(notice.replace(/<!--.*?(?:-->|$)/g, ""))) {
+      throw new Error("the model did not return a visible, single-line draft notice")
+    }
     if (!description) throw new Error("the model did not return a description")
-    return { title, description: `> ${notice}\n\n${description}` }
+    const body = `> ${literalNotice(notice)}\n\n${description}`
+    return { title, description: deps.tracker.normalizeDescription?.(body) ?? body }
   } catch (error) {
     throw new Error(`Could not prepare capture; nothing was created. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
+}
+
+function draftText(value: unknown): string {
+  return typeof value === "string" ? value.trim().toWellFormed() : ""
+}
+
+function singleLine(text: string): boolean {
+  return !/[\p{Cc}\u2028\u2029]/u.test(text)
+}
+
+function literalTitle(title: string): string {
+  const longestRun = Math.max(2, ...Array.from(title.matchAll(/`+/g), ([run]) => run.length))
+  const fence = "`".repeat(longestRun + 1)
+  return `${fence}\n${title}\n${fence}`
+}
+
+/** The notice is text, not markup inside the draft's blockquote. */
+function literalNotice(notice: string): string {
+  return notice.replace(/[\\`*_~[\]<>&!|$]/g, "\\$&")
+    .replace(/^(?:[-+#]|[0-9]{1,9}[.)](?=\s|$))/, (prefix) => `${prefix.slice(0, -1)}\\${prefix.slice(-1)}`)
 }

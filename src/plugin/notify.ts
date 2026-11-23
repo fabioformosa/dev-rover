@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { formatModelRef } from "../config/index.ts"
 import type { RunEvent, Step } from "../engine/types.ts"
-import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY } from "./prompts.ts"
+import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY } from "./prompts.ts"
 
 type Context = Pick<Plugin.Context, "session">
 
@@ -36,7 +36,7 @@ export class Notifier {
   async display(description: string): Promise<void> {
     await this.ctx.session.synthetic({
       sessionID: this.sessionID, text: "", description, resume: false,
-      metadata: { [BACKGROUND_NOTICE_KEY]: true },
+      metadata: { [DISPLAY_NOTICE_KEY]: true },
     })
   }
 
