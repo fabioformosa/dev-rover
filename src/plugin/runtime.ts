@@ -72,6 +72,9 @@ export class DevRover {
       kind = command.kind
       await this.dispatch(sessionID, command, notifier, reply, substitutions, delivery)
     } catch (error) {
+      if (kind === "capture") {
+        return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
+      }
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
     }
   }
@@ -131,7 +134,7 @@ export class DevRover {
         const result = await capture({
           config: project.config,
           tracker: project.tracker,
-          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.say(text) }),
+          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
           async prepare(input) {
             // Transient generation uses this session's model without adding a turn.
             // https://opencode.ai/docs/build/plugins/server#sessions

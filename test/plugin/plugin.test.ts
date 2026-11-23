@@ -641,13 +641,66 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const sessionID = await mainSession()
     const dir = path.join(fx.project, "tasks")
     const before = existsSync(dir) ? readdirSync(dir) : []
-    script = (call) => commandReport(call) ?? { text: "Could not generate a draft." }
+    script = () => ({ text: "An unrelated model response." })
 
     await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
 
-    assert.match(await chatReply(sessionID, "/dev-rover capture Export invoices"), /Could not prepare capture; nothing was created/)
+    assert.match((await messages(sessionID)).join("\n"), /Could not prepare capture; nothing was created/)
+    assert.equal(requestsOf(sessionID).length, 1, "only draft preparation may call the model")
     assert.deepEqual(await host.permission.list({ sessionID }), [])
     assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], before)
+  })
+
+  it("reports the created item and recovery instructions directly if the capture transition fails", async () => {
+    const directory = path.join(root, "transition-failure")
+    mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "script", options: { module: "./tracker.mjs" } },
+    }))
+    writeFileSync(path.join(directory, "tracker.mjs"), `
+      export default () => ({
+        create: async () => ({ id: "FIXTURE-42", status: "Backlog" }),
+        transition: async () => { throw new Error("transition denied") },
+      })
+    `)
+    const sessionID = await mainSession(directory, "Capture")
+    script = (call) => JSON.stringify(call.body.messages).includes("Prepare a capture draft")
+      ? { text: JSON.stringify({ title: "Export invoices", draftNotice: "Draft: not yet planned.", description: "Export invoices." }) }
+      : { text: "An unrelated model response." }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
+
+    assert.match((await messages(sessionID)).join("\n"), /FIXTURE-42 was created.*Do not repeat capture.*transition denied/)
+    assert.equal(requestsOf(sessionID).length, 1, "a model cannot rewrite the recovery notice")
+  })
+
+  it("keeps a rejected capture preview out of the next ordinary model request", async () => {
+    const sessionID = await mainSession(fx.project, "Capture", false)
+    const dir = path.join(fx.project, "tasks")
+    const before = existsSync(dir) ? readdirSync(dir) : []
+    const draft = { title: "Titolo da non ripetere", draftNotice: "Bozza non pianificata.", description: "Dettagli da non ripetere." }
+    script = (call) => commandReport(call) ?? { text: JSON.stringify(draft) }
+
+    const command = host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
+    const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    try {
+      assert.ok((await pendingNotices(sessionID)).some(({ payload }) => payload.description?.includes(draft.description)))
+    } finally {
+      await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
+      await command
+    }
+    assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], before)
+    await host.session.wait({ sessionID })
+
+    script = () => ({ text: "Ordinary answer" })
+    await host.session.prompt({ sessionID, text: "An ordinary follow-up" })
+    await host.session.wait({ sessionID })
+
+    const followUp = requestsOf(sessionID).at(-1)
+    const providerMessages = JSON.stringify(followUp?.body.messages)
+    assert.match(providerMessages, /An ordinary follow-up/)
+    assert.ok(followUp?.body.tools?.length, "ordinary turns have tools")
+    for (const field of Object.values(draft)) assert.ok(!providerMessages.includes(field), `replayed draft field: ${field}`)
   })
 
   it("reports an unavailable capture model without relying on that model to show the error", async () => {

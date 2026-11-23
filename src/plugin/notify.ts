@@ -32,6 +32,14 @@ export class Notifier {
     return this.queue
   }
 
+  /** Keep the notice in the client display field, not the text replayed to models. */
+  async display(description: string): Promise<void> {
+    await this.ctx.session.synthetic({
+      sessionID: this.sessionID, text: "", description, resume: false,
+      metadata: { [BACKGROUND_NOTICE_KEY]: true },
+    })
+  }
+
   /** Record the slash command and render the report as an assistant message, without tools. */
   async reply(invocation: string, report: string, options: {
     title: string; summarize: boolean; delivery?: "steer" | "queue"; ensureVisible?: boolean; signal?: AbortSignal
