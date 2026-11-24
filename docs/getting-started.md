@@ -46,7 +46,7 @@ Oppure solo per questo progetto, nell'`opencode.jsonc`:
 ```
 
 Finché il pacchetto non è pubblicato, al posto del nome va il percorso della cartella di dev-rover
-(es. `"C:/repos/github/dev-rover"`), dopo un `npm install` lì dentro.
+ (es. `"C:/repos/github/dev-rover"`), dopo un `npm ci --ignore-scripts` lì dentro.
 
 OpenCode ricarica i plugin da solo dopo il salvataggio.
 

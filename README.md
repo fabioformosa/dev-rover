@@ -80,7 +80,7 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    ```sh
    git clone https://github.com/fabioformosa/dev-rover.git
    cd dev-rover
-   npm install
+   npm ci --ignore-scripts
    ```
 
    In the project’s `opencode.jsonc`, append the checkout path to `plugins`:

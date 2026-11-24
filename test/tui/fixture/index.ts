@@ -17,6 +17,13 @@ export default Plugin.define({
         await fetch(`${process.env.ROVER_FIXTURE_BARRIERS}/${role.task}-${role.role}-${role.turn}`)
       }
     })
+    await ctx.session.hook("context", async ({ sessionID }) => {
+      const session = await ctx.session.get({ sessionID })
+      const role = session.metadata?.devRover as { role?: string; turn?: number; task?: string } | undefined
+      if (role?.role && (role.role.startsWith("reviewer.") || role.role === "coordinator")) {
+        await fetch(`${process.env.ROVER_FIXTURE_BARRIERS}/${role.task}-${role.role}-${role.turn}-delivered`)
+      }
+    })
     await ctx.session.hook("http.request", async ({ sessionID, request }) => {
       const session = await ctx.session.get({ sessionID })
       request.headers.set("x-fixture-worker", JSON.stringify(session.metadata?.devRover ?? {}))

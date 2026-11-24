@@ -4,12 +4,17 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  return runGit(cwd, args)
+}
+
+function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
+  return execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
 }
 
 /** A bare origin with one commit on main, and a clone of it: the project. */
-export function gitFixture(name = "repo") {
-  const root = mkdtempSync(path.join(tmpdir(), "dev-rover-git-"))
+export function gitFixture(name = "repo", options: { root?: string; env?: NodeJS.ProcessEnv } = {}) {
+  const root = options.root ?? mkdtempSync(path.join(tmpdir(), "dev-rover-git-"))
+  const git = (cwd: string, ...args: string[]) => runGit(cwd, args, options.env)
   const origin = path.join(root, `${name}.git`)
   mkdirSync(origin)
   git(origin, "init", "--quiet", "--bare", "--initial-branch=main")
@@ -37,7 +42,7 @@ export function gitFixture(name = "repo") {
     return git(other, "rev-parse", "HEAD")
   }
   const remoteMain = () => git(origin, "rev-parse", "main")
-  return { root, origin, project, clone, pushToMain, remoteMain }
+  return { root, origin, project, clone, pushToMain, remoteMain, git }
 }
 
 export function commitFile(dir: string, file: string, content: string, message = `edit ${file}`): string {

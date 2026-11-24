@@ -26,6 +26,7 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
 let beforeKickoff: ((sessionID: string) => Promise<void>) | undefined
+let afterKickoffQueued: ((sessionID: string, messageID: string) => void) | undefined
 let beforeModelStep: ((sessionID: string) => Promise<void>) | undefined
 let beforePermission: ((taskId: string) => Promise<void>) | undefined
 let beforeNotice: ((text: string) => Promise<void>) | undefined
@@ -40,7 +41,9 @@ const roverWithPlacementProbe = Plugin.define({
       },
       async prompt(input, options) {
         await beforeKickoff?.(input.sessionID)
-        return ctx.session.prompt(input, options)
+        const admitted = await ctx.session.prompt(input, options)
+        afterKickoffQueued?.(input.sessionID, admitted.id)
+        return admitted
       },
       async synthetic(input, options) {
         await beforeNotice?.(input.text)
@@ -227,7 +230,7 @@ function pendingNotices(sessionID: string): Promise<Array<{ type: string; payloa
   return host.session.inbox.list({ sessionID })
 }
 
-function history(sessionID: string): Promise<Array<{ type: string; text?: string; content?: Array<{ type: string; text?: string }> }>> {
+function history(sessionID: string): Promise<Array<{ id: string; type: string; text?: string; content?: Array<{ type: string; text?: string }> }>> {
   return host.session.context({ sessionID })
 }
 
@@ -497,6 +500,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const firstDev = Promise.withResolvers<SessionInfo>()
     const holdKickoff = Promise.withResolvers<void>()
     const holdReviewer = Promise.withResolvers<void>()
+    const queued = Promise.withResolvers<string>()
     const delivered = Promise.withResolvers<void>()
     const startReviewer = Promise.withResolvers<void>()
     const reviewerReady = Promise.withResolvers<SessionInfo>()
@@ -505,6 +509,11 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       if (!session.title?.endsWith(" · reviewer.code #1")) return
       reviewerReady.resolve(session)
       await holdKickoff.promise
+    }
+    afterKickoffQueued = (sessionID, messageID) => {
+      void reviewerReady.promise.then((reviewer) => {
+        if (reviewer.id === sessionID) queued.resolve(messageID)
+      })
     }
     beforeModelStep = async (id) => {
       const session = await host.session.get({ sessionID: id })
@@ -550,8 +559,10 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       assert.deepEqual(requestsOf(reviewer.id), [])
       assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
       holdKickoff.resolve()
+      const kickoffId = await queued.promise
+      assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
       await delivered.promise
-      assert.ok((await host.session.context({ sessionID: reviewer.id })).some((message: { type: string }) => message.type === "user"))
+      assert.ok((await history(reviewer.id)).some((message) => message.type === "user" && message.id === kickoffId))
       assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
       startReviewer.resolve()
       await until("review execution, before the reviewer answers", async () => (await status()).status?.phase === "reviewing" || undefined, 15_000)
@@ -574,6 +585,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       startReviewer.resolve()
       holdReviewer.resolve()
       beforeKickoff = undefined
+      afterKickoffQueued = undefined
       beforeModelStep = undefined
     }
 
@@ -604,14 +616,20 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
   it("keeps a coordinator-only review in preparation after delivery until its model step starts", async () => {
     const sessionID = await mainSession()
     const id = await planned("Coordinator execution")
+    const queued = Promise.withResolvers<string>()
     const delivered = Promise.withResolvers<string>()
     const start = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
     let coordinatorID: string | undefined
-    beforeModelStep = async (workerID) => {
+    beforeKickoff = async (workerID) => {
       const session = await host.session.get({ sessionID: workerID })
-      if (session.parentID !== sessionID || !session.title?.endsWith(" · coordinator #1")) return
-      coordinatorID = workerID
+      if (session.parentID === sessionID && session.title?.endsWith(" · coordinator #1")) coordinatorID = workerID
+    }
+    afterKickoffQueued = (workerID, messageID) => {
+      if (workerID === coordinatorID) queued.resolve(messageID)
+    }
+    beforeModelStep = async (workerID) => {
+      if (workerID !== coordinatorID) return
       delivered.resolve(workerID)
       await start.promise
     }
@@ -624,12 +642,16 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const status = () => host.rpc(RunStatusRpc).snapshot({ sessionID }, { location: { directory: fx.project } })
     try {
       await launch(sessionID, `run ${id} --yes --reviewers=none`)
+      const kickoffId = await queued.promise
+      assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
       const workerID = await delivered.promise
-      assert.ok((await host.session.context({ sessionID: workerID })).some((message: { type: string }) => message.type === "user"))
+      assert.ok((await history(workerID)).some((message) => message.type === "user" && message.id === kickoffId))
       assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
       start.resolve()
       await until("the coordinator model step", async () => (await status()).status?.phase === "coordinating")
     } finally {
+      beforeKickoff = undefined
+      afterKickoffQueued = undefined
       beforeModelStep = undefined
       start.resolve()
       finish.resolve()
