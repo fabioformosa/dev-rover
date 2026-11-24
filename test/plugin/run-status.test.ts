@@ -120,6 +120,54 @@ it("reconciles a reconnect before rendering events missed around the disconnect"
   assert.deepEqual(labels, [undefined, undefined])
 })
 
+for (const buffered of [false, true]) {
+  it(`hides a failed refresh and retries against a cleared snapshot (${buffered ? "with" : "without"} a buffered event)`, async () => {
+    const running: RunStatusSnapshot = { sessionID: "owner", revision: 1, status: { taskId: "DR-1", phase: "running" } }
+    const initial = Promise.resolve(running)
+    const failed = Promise.withResolvers<RunStatusSnapshot>()
+    const cleared = Promise.withResolvers<RunStatusSnapshot>()
+    const retry = Promise.withResolvers<void>()
+    let refresh = () => {}
+    let receive = (_event: RunStatusSnapshot) => {}
+    let reads = 0
+    const labels: (string | undefined)[] = []
+    const stop = watchRunStatus("owner", {
+      listen(onChange, reconnect) {
+        receive = onChange
+        refresh = reconnect
+        return () => {}
+      },
+      snapshot() {
+        if (++reads === 1) return initial
+        if (reads === 2) return failed.promise
+        retry.resolve()
+        return cleared.promise
+      },
+    }, (status) => labels.push(runStatusLabel(status)))
+    try {
+      await initial
+      assert.deepEqual(labels, ["Running DR-1…"])
+      refresh()
+      if (buffered) receive({ ...running, revision: 2, status: { taskId: "DR-1", phase: "checks" } })
+      failed.reject(new Error("disconnected"))
+      await failed.promise.catch(() => {})
+      assert.equal(labels.at(-1), undefined)
+      receive({ ...running, revision: 3 })
+      assert.equal(labels.at(-1), undefined)
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("snapshot was not retried")), 2_000)
+        void retry.promise.then(() => { clearTimeout(timeout); resolve() })
+      })
+      cleared.resolve({ sessionID: "owner", revision: 4 })
+      await cleared.promise
+      receive({ ...running, revision: 3 })
+      assert.deepEqual(labels.filter(Boolean), ["Running DR-1…"])
+    } finally {
+      stop()
+    }
+  })
+}
+
 it("only promotes the current review and uses an aggregate status while legs overlap", () => {
   const statuses = new RunStatuses()
   const progress = runProgress(statuses.begin("owner", "alias"))
