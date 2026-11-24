@@ -43,7 +43,6 @@ it("observes only the submitted kickoff, not other deliveries to the same child"
 it("does not revive cleared status with an old event or a late snapshot, or borrow another session's status", async () => {
   const label: (string | undefined)[] = []
   const ready = Promise.withResolvers<RunStatusSnapshot>()
-  const refresh = Promise.withResolvers<RunStatusSnapshot>()
   const stream: { receive?: (event: RunStatusSnapshot) => void; reconnect?: () => void } = {}
   const stop = watchRunStatus("owner", {
     listen(receive, reconnect) {
@@ -63,18 +62,38 @@ it("does not revive cleared status with an old event or a late snapshot, or borr
   stop()
   assert.equal(stream.receive, undefined)
   assert.deepEqual(label, ["Preparing review 2…", undefined])
+})
 
-  const stopAfterReturn = watchRunStatus("owner", {
+it("waits for the snapshot when returning to a session so a delayed event cannot flash old status", async () => {
+  const labels: (string | undefined)[] = []
+  const snapshot = Promise.withResolvers<RunStatusSnapshot>()
+  const stop = watchRunStatus("owner", {
     listen(receive) {
       receive({ sessionID: "owner", revision: 4, status: { taskId: "DR-1", phase: "coordinating", reviewTurn: 2 } })
       return () => {}
     },
-    snapshot: () => refresh.promise,
-  }, (status) => label.push(runStatusLabel(status)))
-  refresh.resolve({ sessionID: "owner", revision: 5 })
-  await refresh.promise
-  stopAfterReturn()
-  assert.deepEqual(label, ["Preparing review 2…", undefined, undefined])
+    snapshot: () => snapshot.promise,
+  }, (status) => labels.push(runStatusLabel(status)))
+  snapshot.resolve({ sessionID: "owner", revision: 5 })
+  await snapshot.promise
+  stop()
+  assert.deepEqual(labels, [undefined])
+})
+
+it("applies a live event newer than the initial snapshot without rendering the old snapshot", async () => {
+  const labels: (string | undefined)[] = []
+  const snapshot = Promise.withResolvers<RunStatusSnapshot>()
+  const stop = watchRunStatus("owner", {
+    listen(receive) {
+      receive({ sessionID: "owner", revision: 3 })
+      return () => {}
+    },
+    snapshot: () => snapshot.promise,
+  }, (status) => labels.push(runStatusLabel(status)))
+  snapshot.resolve({ sessionID: "owner", revision: 2, status: { taskId: "DR-1", phase: "preparing" } })
+  await snapshot.promise
+  stop()
+  assert.deepEqual(labels, [undefined])
 })
 
 it("only promotes the current review and uses an aggregate status while legs overlap", () => {
