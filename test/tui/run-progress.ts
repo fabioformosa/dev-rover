@@ -124,23 +124,29 @@ try {
   const create = async (title: string) => (await client.session.create({ title, location, model: { providerID: "fixture", id: "fast" } })).id
   const owner = await create("Run indicator owner")
   const other = await create("Other fixture session")
+  await client.session.prompt({ sessionID: other, text: "Unrelated fixture session" })
   const serverUrl = new URL(baseUrl)
   serverUrl.username = "opencode"
   serverUrl.password = password
-  const screen = terminal = openTerminal(cli, ["--server", serverUrl.href, "--session", owner, fx.project], fx.project, env)
+  const attach = () => openTerminal(cli, ["--server", serverUrl.href, "--session", owner, fx.project], fx.project, env)
+  let screen = terminal = attach()
   const snapshot = () => client.rpc(RunStatusRpc).snapshot({ sessionID: owner }, { location })
   const submit = (text: string) => screen.command(`/dev-rover ${text}`)
   const switchTo = async (title: string) => {
     screen.send("\x18l")
     await screen.waitFor("Search")
-    screen.send(title)
-    await until(`session filter ${title}`, () => screen.screen().split("\n").filter((line) => line.includes(title)).length >= 2, screen.screen)
-    screen.send("\r")
-    await until(`active session ${title}`, () => screen.screen().split("\n")[0]?.includes(title), screen.screen)
+    const entry = await until(`session list entry ${title}`, () => {
+      const lines = screen.screen().split("\n")
+      const row = lines.findIndex((line, index) => index > 0 && line.trim().replace(/^● /, "") === title)
+      return row < 0 ? undefined : { row, col: lines[row]!.indexOf(title) }
+    }, screen.screen)
+    screen.click(entry.row, entry.col)
+    await screen.waitWithout(/Sessions for run-progress/)
   }
   const approval = async (task: string, decision: "once" | "reject") => {
     const request = await until(`launch permission for ${task}`, async () => (await client.permission.list({ sessionID: owner }))
       .find((item) => item.action === "dev-rover.run" && item.resources.includes(task)))
+    await until("the native approval prompt", () => /allow once/i.test(screen.screen()), screen.screen)
     await screen.waitWithout(indicator)
     await client.permission.reply({ sessionID: owner, requestID: request.id, decision })
   }
@@ -160,6 +166,7 @@ try {
   await lookup.reached()
   await screen.waitFor(`Preparing ${refused}…`)
   await switchTo("Other fixture session")
+  await screen.waitFor("Unrelated fixture session")
   await screen.waitWithout(indicator)
   assert.equal((await client.rpc(RunStatusRpc).snapshot({ sessionID: other }, { location })).status, undefined)
   await switchTo("Run indicator owner")
@@ -167,6 +174,10 @@ try {
   lookup.release()
   await approval(refused, "reject")
   await settled("the launch was not confirmed")
+  // The 2.3.2 TUI can leave the composer unfocused when a permission is rejected via the API.
+  await screen.close()
+  screen = terminal = attach()
+  await screen.waitFor("the launch was not confirmed")
 
   const missing = hold("DR-999-lookup")
   await submit("run DR-999 --yes")
@@ -174,6 +185,7 @@ try {
   await screen.waitFor("Preparing DR-999…")
   missing.release()
   await settled("work item DR-999")
+  await screen.waitFor("no work item DR-999")
 
   rework = await planned("Two review turns")
   const red = hold("checks")
@@ -239,8 +251,12 @@ try {
   const { id: container } = await tracker.create({ type: "epic", title: "Fixture container", description: "## Summary\n\nFixture." })
   await planned("First fixture child", { parent: container })
   await planned("Second fixture child", { parent: container })
+  const containerLookup = hold(`${container}-lookup`)
   const contained = hold("checks")
   await submit(`run ${container} --yes --parallel-work-items=2`)
+  await containerLookup.reached()
+  await screen.waitFor(`Preparing ${container}…`)
+  containerLookup.release()
   await contained.reached()
   await screen.waitFor(`Running ${container}…`)
   assert.doesNotMatch(screen.screen(), /Checks in progress|Preparing review|Review \d+ in progress/)

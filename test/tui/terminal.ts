@@ -26,11 +26,15 @@ export function openTerminal(executable: string, args: string[], cwd: string, en
     const buffer = terminal.buffer.active
     return Array.from({ length: size.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "").join("\n")
   }
+  const click = (row: number, col: number) => {
+    pty.write(`\x1b[<0;${col + 1};${row + 1}M\x1b[<0;${col + 1};${row + 1}m`)
+  }
   return {
     waitFor: (text: string) => until(JSON.stringify(text), () => screen().includes(text), screen),
     waitWithout: (text: RegExp) => until(`screen without ${text}`, () => !text.test(screen()), screen),
     screen,
     send: (keys: string) => pty.write(keys),
+    click,
     async command(text: string) {
       pty.write(`\x1b[200~${text}\x1b[201~`)
       await until(`input ${text}`, () => screen().includes(text), screen)
