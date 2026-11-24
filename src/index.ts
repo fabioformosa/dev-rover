@@ -66,8 +66,11 @@ export default Plugin.define({
     const rover = new DevRover(ctx, statuses)
     const executions = new AbortController()
     void (async () => {
-      for await (const event of ctx.event.subscribe({ types: ["session.inbox.delivered"], signal: executions.signal })) {
-        rover.kickoffs.delivered(event.data.sessionID, event.data.inboxID)
+      // `permission.asked` is published after the native request has been added to the pending list.
+      // https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/permission.ts#L245-L263
+      for await (const event of ctx.event.subscribe({ types: ["session.inbox.delivered", "permission.asked"], signal: executions.signal })) {
+        if (event.type === "permission.asked") rover.launchPermissions.asked(event.data)
+        else rover.kickoffs.delivered(event.data.sessionID, event.data.inboxID)
       }
     })().catch((error) => {
       if (!executions.signal.aborted) console.error("[dev-rover] could not observe worker execution:", error)

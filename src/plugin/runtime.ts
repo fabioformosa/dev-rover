@@ -15,7 +15,7 @@ import { DEFAULT_REPO, type RunEvent, type RunState } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { doctor, doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
-import { PermissionGate, type ToolSource } from "./gate.ts"
+import { LaunchPermissions, PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { Notifier } from "./notify.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -53,6 +53,7 @@ export class DevRover {
   /** Settled when a detached run ends: tests wait on it, the plugin cleanup aborts what is left. */
   readonly running = new Set<Promise<void>>()
   readonly kickoffs = new SessionKickoffs()
+  readonly launchPermissions = new LaunchPermissions()
   private statuses: RunStatuses
 
   constructor(ctx: Context, statuses = new RunStatuses()) {
@@ -408,7 +409,7 @@ export class DevRover {
       signal,
       gate: new PermissionGate(this.ctx, {
         sessionID, signal, announce: (text) => notifier.say(text),
-        beforeAsk: (action) => { if (action === "run") launch?.update(undefined) },
+        ...(launch ? { launch: { permissions: this.launchPermissions, pending: () => launch.update(undefined) } } : {}),
       }),
       worker,
       router: new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { parentID: sessionID, directory: project.dir, signal }),
@@ -529,7 +530,7 @@ export class DevRover {
     lines.push("", "Every work item stops at its own merge gate, as the policy says.")
     const gate = new PermissionGate(this.ctx, {
       sessionID, signal, announce: (text) => notifier.say(text),
-      beforeAsk: () => launch?.update(undefined),
+      ...(launch ? { launch: { permissions: this.launchPermissions, pending: () => launch.update(undefined) } } : {}),
     })
     if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw new Refusal(`${container.id} not started: the launch was not confirmed`)
   }

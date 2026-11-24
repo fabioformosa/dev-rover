@@ -26,6 +26,8 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
 let beforeKickoff: ((sessionID: string) => Promise<void>) | undefined
+let beforePermission: ((taskId: string) => Promise<void>) | undefined
+let beforeNotice: ((text: string) => Promise<void>) | undefined
 const roverWithPlacementProbe = Plugin.define({
   ...devRover,
   setup(ctx) {
@@ -38,6 +40,10 @@ const roverWithPlacementProbe = Plugin.define({
       async prompt(input, options) {
         await beforeKickoff?.(input.sessionID)
         return ctx.session.prompt(input, options)
+      },
+      async synthetic(input, options) {
+        await beforeNotice?.(input.text)
+        return ctx.session.synthetic(input, options)
       },
     } })
   },
@@ -56,6 +62,9 @@ const fakeProvider = Plugin.define({
     await ctx.session.hook("http.request", (event) => {
       event.request.headers.set("x-session-id", event.sessionID)
       event.request.headers.set("x-session-directory", encodeURIComponent(ctx.location.directory))
+    })
+    await ctx.permission.hook("evaluate", async (event) => {
+      if (event.action === "dev-rover.run") await beforePermission?.(event.resources[0]!)
     })
     await ctx.tool.transform((editor) => editor.add({
       name: "fixture_edit",
@@ -612,6 +621,61 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     } finally {
       await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
     }
+  })
+
+  it("keeps preparation visible until OpenCode actually opens the launch permission", async () => {
+    const sessionID = await mainSession(fx.project, "Held permission", false)
+    const id = await planned("Held launch evaluation")
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    beforePermission = async (taskId) => {
+      if (taskId !== id) return
+      entered.resolve()
+      await release.promise
+    }
+    script = commandReport
+    const status = () => host.rpc(RunStatusRpc).snapshot({ sessionID }, { location: { directory: fx.project } })
+    try {
+      await launch(sessionID, `run ${id}`)
+      await entered.promise
+      assert.deepEqual(await host.permission.list({ sessionID }), [])
+      assert.deepEqual((await status()).status, { taskId: id, phase: "preparing" })
+    } finally {
+      beforePermission = undefined
+      release.resolve()
+      const permission = await until("the pending launch permission", async () => (await host.permission.list({ sessionID }))[0])
+      try {
+        await until("the approval to replace preparation", async () => (await status()).status === undefined)
+      } finally {
+        await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
+      }
+    }
+  })
+
+  it("keeps preparation visible until a rule denial is reported, without opening a permission", async () => {
+    const sessionID = await mainSession(fx.project, "Denied permission", false)
+    const id = await planned("Denied by launch rule")
+    await host.session.update({ sessionID, permissions: [{ action: "dev-rover.run", resource: id, effect: "deny" }] })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    beforeNotice = async (text) => {
+      if (!text.includes(`${id} not started: the launch was not confirmed`)) return
+      entered.resolve()
+      await release.promise
+    }
+    script = commandReport
+    const status = () => host.rpc(RunStatusRpc).snapshot({ sessionID }, { location: { directory: fx.project } })
+    try {
+      await launch(sessionID, `run ${id}`)
+      await entered.promise
+      assert.deepEqual(await host.permission.list({ sessionID }), [])
+      assert.deepEqual((await status()).status, { taskId: id, phase: "preparing" })
+    } finally {
+      beforeNotice = undefined
+      release.resolve()
+    }
+    await until("the reported denial to clear preparation", async () => (await status()).status === undefined)
+    assert.ok((await messages(sessionID)).some((text) => text.includes("the launch was not confirmed")))
   })
 
   it("acknowledges /dev-rover resume in chat before reporting progress in the background", async () => {
