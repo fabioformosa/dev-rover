@@ -96,6 +96,30 @@ it("applies a live event newer than the initial snapshot without rendering the o
   assert.deepEqual(labels, [undefined])
 })
 
+it("reconciles a reconnect before rendering events missed around the disconnect", async () => {
+  const labels: (string | undefined)[] = []
+  const initial = Promise.resolve({ sessionID: "owner", revision: 1 })
+  const next = Promise.withResolvers<RunStatusSnapshot>()
+  let refresh = () => {}
+  let receive = (_event: RunStatusSnapshot) => {}
+  let reads = 0
+  const stop = watchRunStatus("owner", {
+    listen(onChange, reconnect) {
+      receive = onChange
+      refresh = reconnect
+      return () => {}
+    },
+    snapshot: () => reads++ === 0 ? initial : next.promise,
+  }, (status) => labels.push(runStatusLabel(status)))
+  await initial
+  refresh()
+  receive({ sessionID: "owner", revision: 2, status: { taskId: "DR-1", phase: "checks" } })
+  next.resolve({ sessionID: "owner", revision: 3 })
+  await next.promise
+  stop()
+  assert.deepEqual(labels, [undefined, undefined])
+})
+
 it("only promotes the current review and uses an aggregate status while legs overlap", () => {
   const statuses = new RunStatuses()
   const progress = runProgress(statuses.begin("owner", "alias"))

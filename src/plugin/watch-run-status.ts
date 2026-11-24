@@ -8,6 +8,7 @@ interface StatusSource {
 export function watchRunStatus(sessionID: string, source: StatusSource, render: (status: RunStatus | undefined) => void): () => void {
   let revision = -1
   let closed = false
+  let request: Promise<RunStatusSnapshot> | undefined
   let waitingForSnapshot = true
   let pending: RunStatusSnapshot | undefined
   const receive = (snapshot: RunStatusSnapshot) => {
@@ -26,7 +27,15 @@ export function watchRunStatus(sessionID: string, source: StatusSource, render: 
     pending = undefined
     if (latest) receive(latest)
   }
-  const refresh = () => void source.snapshot().then(acceptSnapshot, () => acceptSnapshot())
+  const refresh = () => {
+    if (closed) return
+    waitingForSnapshot = true
+    const snapshot = request = source.snapshot()
+    void snapshot.then(
+      (result) => { if (request === snapshot) acceptSnapshot(result) },
+      () => { if (request === snapshot) acceptSnapshot() },
+    )
+  }
   const unsubscribe = source.listen(receive, refresh)
   refresh()
   return () => {
