@@ -98,7 +98,7 @@ it("applies a live event newer than the initial snapshot without rendering the o
 
 it("only promotes the current review and uses an aggregate status while legs overlap", () => {
   const statuses = new RunStatuses()
-  const progress = runProgress(statuses.begin("owner", "DR-1"), "DR-1")
+  const progress = runProgress(statuses.begin("owner", "alias"))
   const current = () => runStatusLabel(statuses.snapshot("owner").status)
   const reviewer = (turn: number, phase: WorkerInput["brief"]["phase"], leg: number): WorkerInput => ({
     role: "reviewer.code", model: "inherit", workspaces: [],
@@ -116,7 +116,7 @@ it("only promotes the current review and uses an aggregate status while legs ove
   progress.observe({ type: "parallel-leg", leg: 2, active: true })
   progress.kickoff(reviewer(2, "post-merge", 1))
   progress.observe({ type: "activity", activity: "checks", leg: 2 })
-  assert.equal(current(), "Running DR-1…")
+  assert.equal(current(), "Running alias…")
   progress.observe({ type: "parallel-leg", leg: 2, active: false })
   assert.equal(current(), "Review 2 in progress")
   progress.observe({ type: "stopped", reason: "fixture stop", mainRed: false })

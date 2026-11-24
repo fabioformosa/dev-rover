@@ -335,7 +335,7 @@ export class DevRover {
     launch?: RunLaunch,
   ) {
     const controller = new AbortController()
-    const progress = launch && runProgress(launch, taskId)
+    const progress = launch && runProgress(launch)
     if (launch) controller.signal.addEventListener("abort", launch.clear, { once: true })
     const worker = new SessionWorker(this.ctx, {
       mainSessionID: sessionID,
