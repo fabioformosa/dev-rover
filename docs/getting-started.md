@@ -255,7 +255,7 @@ chiamare il modello:
 
 ### 10. Un work item su più repository: le tappe
 
-Se il work item tocca più repository del catalogo, il plan te lo fa notare e scrive con te la
+Se il work item tocca più repository trovati dalla discovery, il plan te lo fa notare e scrive con te la
 **route**: le **tappe** in cui verrà sviluppato, in ordine.
 
 ```markdown
@@ -441,7 +441,7 @@ leggendo i tool del server MCP.)*
 | I check falliscono subito anche senza modifiche | comando sbagliato o main già rosso | `/dev-rover init --repo <path>`, oppure sistema main |
 | Il push su main viene rifiutato | branch protection | Imposta `vcs.merge.mode: "pull-request"` e `forge.adapter: "github"`. Un umano esegue il merge; poi usa `/dev-rover resume <ID>`. Vedi [i requisiti del preset](reference.md#branch-ci-and-pull-requests). |
 | `doctor` segnala la CI sul branch ma non parte alcuna build | La pipeline non si attiva su `push` per il pattern di `vcs.branch` | Aggiungi il filtro sul branch di lavoro. Se il team vuole monitorare la CI solo dopo il merge, imposta `policy.ci.run_on: ["main"]`. |
-| Il run si ferma all'avvio: "names repositories that are not in repos.catalog" | la route nomina un repository che il progetto non conosce | correggi la route con `/dev-rover plan <ID>`, o aggiungi il repository al catalogo |
+| Il run si ferma all'avvio: "names repositories that were not found under repos.discovery.roots" | la route nomina un repository che la discovery non ha trovato | correggi la route con `/dev-rover plan <ID>`, clona il repository, o aggiungi la sua cartella a `repos.discovery.roots` |
 | Il run si ferma all'avvio: "no release adapter is configured" | una tappa `[release]` su un repository senza logica di rilascio | configura `release` nel `repo.jsonc` di quel repository o nel progetto |
 | Il run si ferma all'avvio: "the release logic refuses" | la logica di rilascio non può pubblicare come chiesto (es. niente snapshot su main) | rilancia con altri `--release.*`, come suggerisce il messaggio |
 | Il run si ferma con "the release of … failed" | la pubblicazione non è andata | verifica cosa è stato pubblicato, poi `resume`: richiama il rilascio sullo stesso commit |

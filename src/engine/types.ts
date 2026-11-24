@@ -64,8 +64,15 @@ export interface TrackerPort {
   markers(id: string): Promise<MarkerComment[]>
 }
 
-/** The repository of a work item without a route: the one the run resolves (topology A, or `repos.resolve`). */
+/** The repository of a work item without a route: the one the run resolves (topology A, or the repository discovery found). */
 export const DEFAULT_REPO = "."
+
+/** A repository a work item may name: its canonical name (the origin slug) and the names it answers to. */
+export interface RepoRef {
+  name: string
+  /** Folder name and configured aliases: what the matcher accepts besides the canonical name. */
+  names?: string[]
+}
 
 export interface Workspace {
   /** Catalog key of the repository, or DEFAULT_REPO. */

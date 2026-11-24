@@ -102,7 +102,6 @@ writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringif
   checks: [{ id: "node", run: "node --version" }],
   vcs: { main_branch: "main" },
   policy: { reviewers: [] },
-  repos: { catalog: { app: { path: "." } } },
   release: { adapter: "skill", options: { skill: "fixture-release" }, params: { kind: "snapshot" } },
 }))
 const tracker = new LocalMdTracker({ dir: path.join(fx.project, "tasks"), prefix: "DR", templates })

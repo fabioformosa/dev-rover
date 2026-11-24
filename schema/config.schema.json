@@ -15,7 +15,25 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "discovery": {
+          "description": "How dev-rover finds the repositories on disk. Work items name the origin slug; a path is never committed.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "roots": { "description": "Directories searched, relative to the project. Default: [\".\"].", "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "depth": { "description": "Levels below each root. Default: 8.", "type": "integer", "minimum": 1, "maximum": 64 },
+            "skip": { "description": "Directory names never searched. Default: node_modules, build, dist, target, .git…", "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "exclude": { "description": "Globs of repository paths relative to the project that are not part of it.", "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "descend_into_repos": { "description": "Look inside repositories for nested clones. Default false.", "type": "boolean" },
+            "aliases": {
+              "description": "Mention -> repository name, for prose that cannot match a name: {\"the portal\": \"web-portal-ui\"}.",
+              "type": "object",
+              "additionalProperties": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "catalog": {
+          "description": "Deprecated: ignored. Repository paths come from discovery; doctor reports this key.",
           "type": "object",
           "additionalProperties": {
             "type": "object",
@@ -25,6 +43,7 @@
           }
         },
         "resolve": {
+          "description": "Deprecated: ignored, and never implemented.",
           "type": "array",
           "items": {
             "type": "object",

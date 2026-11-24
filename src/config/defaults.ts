@@ -13,6 +13,7 @@ export function defaults(): Record<string, unknown> {
     forge: { adapter: "none", options: {} },
     ci: { adapter: "none", options: {} },
     release: { adapter: "none", options: {}, params: {} },
+    repos: { discovery: { roots: ["."], depth: 8, descend_into_repos: false } },
     vcs: {
       branch: "dev-rover/{id}-{slug}",
       push_branch: true,

@@ -90,6 +90,25 @@ export interface ExploreConfig {
   target_state: LogicalState
 }
 
+/**
+ * How dev-rover finds the repositories of the project on disk. The names in work items and routes
+ * are the `origin` slugs; paths are never committed.
+ */
+export interface DiscoveryConfig {
+  /** Directories searched, relative to the project. Default: ["."]. */
+  roots?: string[]
+  /** Levels below each root. Default: 8. A safety valve, not a layout assumption. */
+  depth?: number
+  /** Directory names never searched. Default: node_modules, build, dist, target, .git… */
+  skip?: string[]
+  /** Globs of repository paths, relative to the project, that are not part of the project. */
+  exclude?: string[]
+  /** Find clones nested inside other clones. Default false: it is what keeps the walk cheap. */
+  descend_into_repos?: boolean
+  /** Explicit mention -> repository name, for prose that cannot match a name ("the portal"). */
+  aliases?: Record<string, string>
+}
+
 export type LimitRule = unknown[] | { min?: number; max?: number }
 
 /**
@@ -107,7 +126,10 @@ export interface DevRoverConfig {
   ci: PortConfig
   release: ReleaseConfig
   repos?: {
+    discovery?: DiscoveryConfig
+    /** Deprecated: paths come from discovery. Still accepted so an existing file loads; doctor reports it. */
     catalog?: Record<string, { path: string }>
+    /** Deprecated: never implemented. */
     resolve?: Array<{ from: "field" | "label" | "infer"; field?: string; prefix?: string }>
   }
   vcs: {

@@ -4,7 +4,7 @@ import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
-  PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
+  PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates } from "../../src/template/index.ts"
@@ -392,8 +392,14 @@ interface HarnessOptions {
   sessionId?: string
   /** Effective configuration per repository of a route. */
   repoConfig?: (repo: string) => DevRoverConfig
+  /** The repositories discovery found: what a route can name. */
+  repos?: Array<string | RepoRef>
   /** Offer a release preview at the gate. */
   releasePreview?: boolean
+}
+
+function repoRefs(repos: Array<string | RepoRef> | undefined): RepoRef[] {
+  return (repos ?? []).map((repo) => (typeof repo === "string" ? { name: repo } : repo))
 }
 
 export function harness(options: HarnessOptions = {}) {
@@ -412,6 +418,7 @@ export function harness(options: HarnessOptions = {}) {
   const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const deps = {
     config, tracker, git, checks, ci, gate, store, worker, sessionId, templates, release,
+    repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
     observe: (event: RunEvent) => events.push(event),
   }
@@ -430,6 +437,7 @@ export function planHarness(options: HarnessOptions = {}) {
   const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const deps: PlanDeps = {
     config, templates, tracker, gate, store,
+    repos: repoRefs(options.repos),
     sessionId: options.sessionId ?? "ses_plan",
     observe: (event: PlanEvent) => events.push(event),
   }

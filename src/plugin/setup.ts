@@ -427,11 +427,9 @@ class Wizard {
       ["jenkins", "Wait for the Jenkins multibranch job matching the pushed commit."],
     ])
     const name = view.config.ci.adapter
-    const catalog = Object.keys(view.config.repos?.catalog ?? {}).length > 0
     const option = (name: string, title: string, help: string, example: string, fallback?: string, required = false): Field => ({
       key: `ci.options.${name}`, title,
-      help: `${help}${catalog ? " This is a shared setting; per-repo values belong in each repo.jsonc." : ""}`,
-      example, fallback, implicit: fallback !== undefined, required: required && !catalog,
+      help, example, fallback, implicit: fallback !== undefined, required,
     })
     const fields: Field[] = name === "github-actions" ? [
       option("owner", "GitHub owner", "The account that owns the repository where CI runs. For github.com/acme/web-app, the owner is acme.", "acme", undefined, true),
@@ -455,7 +453,7 @@ class Wizard {
       ] },
     )
     await this.fields(view, fields)
-    if (!catalog && (name === "github-actions" || name === "jenkins")) this.resolveAdapter("ci")
+    if (name === "github-actions" || name === "jenkins") this.resolveAdapter("ci")
   }
 
   private async release() {

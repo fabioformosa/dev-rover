@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { doctor, renderDoctorReport } from "../../src/plugin/doctor.ts"
 import { openProject } from "../../src/plugin/project.ts"
-import { gitFixture } from "../support/git.ts"
+import { git, gitFixture } from "../support/git.ts"
 
 function project(policy: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const fx = gitFixture("app")
@@ -152,3 +153,60 @@ describe("doctor: skills", () => {
     assert.match(skillsLine(lines), /^✓ skills +.*security-and-hardening/)
   })
 })
+
+describe("doctor: the repositories discovery found", () => {
+  const reposLine = (lines: string[]) => lines.find((line) => line.includes("repositories  "))!
+
+  it("summarizes what discovery found, and checks only the repositories with a repo.jsonc", async () => {
+    const h = repositoryHub()
+    const { lines } = await doctor({ project: h.project, models: [], skills: [] })
+
+    assert.match(reposLine(lines), /^✓ repositories +2 found under repos: 1 with repo\.jsonc, 1 without/)
+    assert.ok(lines.some((line) => line.includes("repo billing-service") && line.includes("checks: test")))
+    assert.equal(lines.some((line) => line.includes("repo s-onboarding-service")), false)
+  })
+
+  it("warns that repos.catalog is ignored instead of failing the configuration", async () => {
+    const h = repositoryHub({ repos: { catalog: { app: { path: "." } } } })
+    const { lines, findings } = await doctor({ project: h.project, models: [], skills: [] })
+
+    assert.ok(lines.some((line) => /^⚠ config +repos\.catalog \/ repos\.resolve are ignored/.test(line)))
+    assert.ok(findings.some((finding) => finding.area === "config" && finding.action.includes("no longer used")))
+  })
+
+  it("says when no repository is under the roots", async () => {
+    const empty = project({}, { repos: { discovery: { roots: ["nowhere"] } } })
+    const { lines } = await doctor({ project: empty, models: [], skills: [] })
+
+    assert.match(reposLine(lines), /no git repository under nowhere/)
+  })
+
+  it("keeps the project root in the report, and its missing origin is only a warning when it is not alone", async () => {
+    const h = repositoryHub()
+    const { lines, findings } = await doctor({ project: h.project, models: [], skills: [] })
+
+    assert.ok(lines.some((line) => /^⚠ repository +.*no remote "origin"/.test(line)))
+    assert.equal(findings.some((finding) => finding.area === "repository" && finding.severity === "error" && finding.action.includes("project root")), false)
+  })
+})
+
+/** A project that is not a repository, with two clones under repos/: one configured, one not. */
+function repositoryHub(extra: Record<string, unknown> = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-doctor-"))
+  const billing = gitFixture("billing-service")
+  const onboarding = gitFixture("s-onboarding-service")
+  mkdirSync(path.join(dir, "repos"), { recursive: true })
+  git(dir, "clone", "--quiet", billing.origin, path.join(dir, "repos", "billing-service"))
+  git(dir, "clone", "--quiet", onboarding.origin, path.join(dir, "repos", "s-onboarding-service"))
+  mkdirSync(path.join(dir, "repos", "billing-service", ".dev-rover"), { recursive: true })
+  writeFileSync(path.join(dir, "repos", "billing-service", ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "test", run: "npm test" }] }))
+  const config: Record<string, unknown> = {
+    tracker: { adapter: "local-md" },
+    vcs: { main_branch: "main" },
+    policy: {},
+    repos: { discovery: { roots: ["repos"] }, ...(extra.repos as object ?? {}) },
+  }
+  mkdirSync(path.join(dir, ".dev-rover"))
+  writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify(config))
+  return { dir, project: openProject(dir, { userConfigPath: path.join(dir, "no-user-config.jsonc") }) }
+}

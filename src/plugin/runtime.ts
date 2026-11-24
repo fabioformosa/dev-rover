@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
@@ -210,8 +211,9 @@ export class DevRover {
           redact: (text) => redactSubstitutions(text, values),
           validate: (draft) => {
             const project = openProject(dir, { ...options, ...draft.options })
-            const repos = Object.keys(project.config.repos?.catalog ?? {})
-            for (const repo of repos.length > 0 ? repos : [DEFAULT_REPO]) {
+            // Only the repositories that took part in the setup: the root and the ones with a repo.jsonc.
+            const repos = [DEFAULT_REPO, ...project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc"))).map((hit) => hit.name)]
+            for (const repo of repos) {
               const config = project.repoConfig(repo)
               for (const port of ["ci", "release"] as const) resolveAdapter(port, config[port], { projectDir: dir, packages: project.config.adapters })
             }
@@ -303,6 +305,7 @@ export class DevRover {
   private planDeps(project: Project, sessionID: string, source?: ToolSource): PlanDeps {
     return {
       config: project.config, templates: project.templates, tracker: project.tracker, store: this.store(project), sessionId: sessionID,
+      repos: project.repos,
       gate: new PermissionGate(this.ctx, { sessionID, ...(source ? { source } : {}) }),
     }
   }
@@ -384,6 +387,7 @@ export class DevRover {
       ...(project.release ? { release: project.release } : {}),
       templates: project.templates,
       repoConfig: project.repoConfig,
+      repos: project.repos,
       store,
       sessionId: sessionID,
       signal,

@@ -24,8 +24,7 @@ before sending the report to the model.
 | [`/dev-rover resume <ID>`](#resume) | Continues a stopped run from its last checkpoint. |
 | [`/dev-rover setup`](#setup) | Creates or revises configuration interactively, then runs `doctor`. |
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
-| [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. |
-| `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
+| [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -234,8 +233,10 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
-| `repos.catalog.<name>.path` | Associate a repository name with its path. |
-| `repos.resolve[]` | Resolve repositories from a `field`, `label`, or `infer` rule, with optional `field` and `prefix`. |
+| `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |
+| `repos.discovery.skip`, `exclude`, `descend_into_repos` | Directory names never searched; globs of repository paths that are not part of the project; whether to look inside repositories for nested clones (default false). |
+| `repos.discovery.aliases` | Mention → repository name, for prose that cannot match a name: `{"the portal": "web-portal-ui"}`. |
+| `repos.catalog`, `repos.resolve` | Deprecated: ignored. `doctor` reports them; remove them. |
 | `vcs.main_branch`, `vcs.branch`, `vcs.commit_message` | Set the target branch, task branch, and commit message configuration. |
 | `vcs.push_branch` | `true` (default) publishes the task branch to `origin`. `false` keeps it local and disallows PRs and task-branch CI. Resume a local-only run on the original machine. |
 | `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |

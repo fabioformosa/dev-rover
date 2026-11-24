@@ -268,19 +268,19 @@ in order:
 2. billing-service, web-portal: display and export the currency
 ```
 
-- Format: `<repo>[, <repo>…] [release]: <what the leg delivers>`. Repository names are keys in
-  `repos.catalog`; a repository can appear in only one leg.
+- Format: `<repo>[, <repo>…] [release]: <what the leg delivers>`. Repository names are the ones
+  discovery found; a repository can appear in only one leg.
 - Without a route, the work item is one leg on the repository that run resolves (§5.3): **nothing
   changes** for people working on one repository at a time. A one-leg route with multiple
   repositories is the backend + frontend case: one gate, no board.
-- Plan validates the format and catalog before the gate; run rechecks them at startup.
+- Plan validates the format and the repository names before the gate; run rechecks them at startup.
 - A chain (library → consumer) and a rollout (the same change across N repositories) use the same
   format: a chain marks some legs `[release]`, whereas a rollout marks none.
 
 **The run, leg by leg.**
 
 ```
- FETCH ── entry check + route: format, catalog, release adapter for [release] legs,
+ FETCH ── entry check + route: format, repositories, release adapter for [release] legs,
    │      release.check (release logic fails early if it cannot proceed), freeze parameters
    ▼
  for each leg n:
@@ -603,7 +603,7 @@ they live in OpenCode's MCP/integration authentication or in environment variabl
 | File | Owner | Committed? | Contents |
 |---|---|---|---|
 | `~/.config/dev-rover/config.jsonc` | you | no | drive mode → models (suggested by `init`); your default preferences |
-| `<project>/.dev-rover/config.jsonc` | team | yes | tracker, forge, CI, states, plan, repository catalog, team policy, limits |
+| `<project>/.dev-rover/config.jsonc` | team | yes | tracker, forge, CI, states, plan, repository discovery, team policy, limits |
 | `<project>/.dev-rover/templates/*.md` | team | yes | work item templates when the team does not use the built-in ones (§5.9) |
 | `<project>/.dev-rover/config.local.jsonc` | you | no (gitignored) | your overrides for the project |
 | `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | check commands, main branch, CI job, merge rules, repository release logic |
@@ -636,31 +636,41 @@ validation. Substitutions are the same as in OpenCode: `{env:VAR}` and `{file:pa
 repository are the same: `<repo>/.dev-rover/config.jsonc` is enough and can also contain `checks`.
 
 **B. Workspace hub** (a directory from which you work on many repositories). The project's
-`config.jsonc` contains the **repository catalog** and rules for resolving which repositories a
-task touches. Each repository has its own `repo.jsonc`.
+`config.jsonc` says **where to look** for clones, not which repositories exist: discovery reads the
+disk. Each repository has its own `repo.jsonc`.
 
 ```jsonc
 // .dev-rover/config.jsonc (hub)
 "repos": {
-  "catalog": {
-    "billing-service": { "path": "../repos/billing-service" },
-    "web-portal":      { "path": "../repos/web-portal" }
-  },
-  // how to choose the repository for a task, in order
-  "resolve": [
-    { "from": "field",  "field": "components" },  // Jira component == catalog key
-    { "from": "label",  "prefix": "repo:" },      // label "repo:web-portal"
-    { "from": "infer" }                           // the LLM infers it from the text → confirm it
-  ]
+  "discovery": {
+    "roots": ["internal", "external", "../repos"],  // relative to the project
+    "exclude": ["external/partners"],                 // other teams' code, not part of this project
+    "aliases": { "the portal": "web-portal-ui" }      // prose that cannot match a name
+  }
 }
 ```
 
-In GitHub Issues the repository is implicit (it is the issue's repository), so `resolve` is unnecessary.
+- **The name of a repository is its `origin` slug**, not its folder: moving or renaming a clone does
+  not invalidate a work item, and plan and run may happen on different machines. A repository
+  without `origin` falls back to its folder name, and `doctor` reports the missing remote.
+- **Paths are never committed.** The walk stops at `.git`, so hundreds of clones cost a few
+  milliseconds; `descend_into_repos` looks inside them only when clones are nested.
+- The walk is bounded by `roots`, `depth` (default 8), `skip` (build and editor directories) and
+  `exclude`; that is where the scope of the project is expressed.
 
-A work item with a **route** (§2.4) names its own repositories, so it does not need `resolve`.
-Each repository in the route uses the effective config with **its own** `repo.jsonc`: checks,
-main branch, CI job, and release logic are repository-specific. One policy, frozen at startup,
-applies to the entire run.
+In GitHub Issues the repository is implicit (it is the issue's repository), so a single-repository
+project needs no `repos` at all.
+
+A work item with a **route** (§2.4) names its own repositories, by `origin` slug. Each repository in
+the route uses the effective config with **its own** `repo.jsonc`: checks, main branch, CI job, and
+release logic are repository-specific. One policy, frozen at startup, applies to the entire run.
+
+**Names written in a work item.** The planner submits the repository names exactly as the work item
+writes them (`mentions`); the engine resolves them against what discovery found and rewrites only
+the ones it can resolve deterministically: an exact name, a name that ends with the mentioned words
+after an organizational prefix (`onboarding-service` → `s-onboarding-service`), or a configured
+alias. A typo, an ambiguous mention or a name nobody found stops the plan with a question — never an
+implicit edit. The mapping is shown at the approval gate and recorded in the `Planned` comment.
 
 ### 5.4 How configuration layers merge
 
@@ -769,7 +779,7 @@ Everything else (review gate, maximum development turns, branch conventions…) 
   "forge": { "adapter": "bitbucket", "options": { "base_url": "https://bitbucket.acme.com" } },
   "ci":    { "adapter": "jenkins", "options": { "url": "https://jenkins.acme.com",
                                                 "token": "{env:JENKINS_TOKEN}" } },
-  "repos": { "catalog": { /* … */ }, "resolve": [ /* … */ ] },
+  "repos": { "discovery": { "roots": ["internal", "external"] } },
   "plan": {
     "templates": { "*": "templates/story.md", "bug": "builtin:bug" },
     "target_state": "ready"
@@ -1035,7 +1045,7 @@ A list, with one criterion per entry.
   which is where the criteria come from when the tracker has no dedicated field. With
   `tracker.require_acceptance_criteria: true`, every plan template must have a required one.
 - `route` marks the section with the legs (§2.4), at most one per template; it is usually also
-  `optional`. Plan validates its format and checks the repositories against `repos.catalog`.
+  `optional`. Plan validates its format and checks the repositories against what discovery found.
 - A submission is **rejected** (and the planner corrects it) if a required section is missing,
   a section is empty or contains `TBD`, a section is not in the template, or the acceptance
   criteria are not a list.
@@ -1570,7 +1580,7 @@ transitions, and tracker comments:
 | `legs: halt` / `nonstop` | one gate per leg (even with `human_review_point: never`) / one gate in the first leg only, none with `never` |
 | failed release | STOP, no retry, next leg does not start; `resume` calls `publish` again without repeating merge or push |
 | release parameters | passed through unchanged from flags or `repo.jsonc` and frozen so another machine uses the same ones |
-| invalid route, repository outside the catalog, `[release]` leg without an adapter, or `release.check` refuses | STOP at startup; nothing touched |
+| invalid route, a repository discovery did not find, `[release]` leg without an adapter, or `release.check` refuses | STOP at startup; nothing touched |
 | backend + frontend in one leg | one gate, merge and CI for both; red CI in one → fix only that repository |
 | leg board | at every leg, gate, STOP, and resume; in the `Stopped` comment |
 | resume leg 2 from another machine | leg 1 is neither repeated nor republished; only leg 2's worktrees are recreated |

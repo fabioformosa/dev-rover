@@ -9,7 +9,7 @@ import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
-  type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoWorkflow, type ReviewReport, type RouterPort,
+  type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -32,6 +32,8 @@ export interface EngineDeps {
   templates?: Templates
   /** Effective configuration of a repository of the route, with its repo.jsonc. Defaults to `config`. */
   repoConfig?: (repo: string) => DevRoverConfig
+  /** The repositories the project found on disk: what a Route can name. */
+  repos?: RepoRef[]
   /** Publishes the legs marked [release]. Required only when a route has one. */
   release?: ReleasePort
   /** Picks each assignment's model up to the drive mode. Without it every assignment gets the drive mode's own model. */
@@ -205,10 +207,18 @@ function readRoute(deps: EngineDeps, task: Task): { legs: Leg[]; problem?: strin
 function routeProblem(task: Task, legs: Leg[], deps: EngineDeps): string | undefined {
   const named = legs.flatMap((leg) => leg.repos).filter((repo) => repo !== DEFAULT_REPO)
   if (named.length === 0) return undefined
-  const catalog = deps.config.repos?.catalog ?? {}
-  const unknown = named.filter((repo) => !Object.hasOwn(catalog, repo))
+  const known = new Set((deps.repos ?? []).flatMap((repo) => [repo.name, ...(repo.names ?? [])]).map((name) => name.toLowerCase()))
+  const unknown = named.filter((repo) => !known.has(repo.toLowerCase()))
   if (unknown.length > 0) {
-    return `the route of ${task.id} names repositories that are not in repos.catalog: ${unknown.join(", ")}. Fix the route with /dev-rover plan ${task.id}, or add them to the catalog`
+    return `the route of ${task.id} names repositories that were not found under repos.discovery.roots: ${unknown.join(", ")}. Clone them or add their root in repos.discovery.roots, then plan again with /dev-rover plan ${task.id}`
+  }
+  for (const repo of named) {
+    try {
+      configFor(deps, repo)
+    } catch (error) {
+      // Ambiguous (two clones with the same name) or a path that moved since the plan: stop before any worktree.
+      return `the repository "${repo}" of ${task.id} cannot be resolved: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
   for (const [index, leg] of legs.entries()) {
     if (!leg.release) continue

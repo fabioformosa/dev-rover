@@ -115,7 +115,18 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
         `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Tracker at their folder.`))
   } else results.push(await describeAdapter("tracker", "tracker", tracker, tools))
 
-  const repos = [DEFAULT_REPO, ...Object.keys(config.repos?.catalog ?? {})]
+  if (config.repos?.catalog || config.repos?.resolve) {
+    results.push(issue("warning", "config", "config        repos.catalog / repos.resolve are ignored: repository paths come from discovery",
+      "**`repos.catalog` and `repos.resolve` are no longer used.** Remove them: dev-rover finds the repositories under `repos.discovery.roots` and names them by their `origin`, so a path is never committed."))
+  }
+  const roots = config.repos?.discovery?.roots ?? ["."]
+  const configured = project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc")))
+  const repos = [DEFAULT_REPO, ...configured.map((hit) => hit.name)]
+  const unchecked = project.discovered.length - configured.length
+  results.push(project.discovered.length > 0
+    ? ok(`repositories  ${project.discovered.length} found under ${roots.join(", ")}: ${configured.length} with repo.jsonc${unchecked > 0 ? `, ${unchecked} without (not checked: add one only to the repositories you work on)` : ""}`)
+    : issue("warning", "repository", `repositories  no git repository under ${roots.join(", ")}`,
+      `**No repository was found.** Add the directories that hold your clones to \`repos.discovery.roots\`, and make sure each has an \`origin\`.`))
   for (const repo of repos) {
     const label = repo === DEFAULT_REPO ? "repository" : `repo ${repo}`
     try {
@@ -123,12 +134,12 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
       const remote = await exec("git", ["remote", "get-url", "origin"], { cwd: dir })
       const main = project.repoConfig(repo).vcs.main_branch ?? "main"
       if (remote.code !== 0) {
-        const catalogRoot = repo === DEFAULT_REPO && repos.length > 1
-        results.push(issue(catalogRoot ? "warning" : "error", "repository", `${label.padEnd(13)} ${dir}: no remote "origin" (dev-rover merges by pushing to it)`,
-          catalogRoot
+        const rootWithoutOrigin = repo === DEFAULT_REPO && repos.length > 1
+        results.push(issue(rootWithoutOrigin ? "warning" : "error", "repository", `${label.padEnd(13)} ${dir}: no remote "origin" (dev-rover merges by pushing to it)`,
+          rootWithoutOrigin
             ? "**The project root has no `origin`.** Ignore this if only the configured child repositories receive changes; otherwise add the root's Git remote."
             : `**${label} has no Git remote named \`origin\`.** From \`${dir}\`, run \`git remote add origin <repo-url>\` with the repository's push URL.`))
-        if (catalogRoot) continue
+        if (rootWithoutOrigin) continue
       }
       const checks = project.repoConfig(repo).checks
       const line = `${label.padEnd(13)} ${dir} · main ${main} · checks: `

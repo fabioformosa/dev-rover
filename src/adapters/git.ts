@@ -4,7 +4,7 @@ import type { GitPort, MergeResult, PushResult, Workspace } from "../engine/type
 import { exec, tail } from "./exec.ts"
 
 export interface GitCliOptions {
-  /** Directory of a repository, by catalog key ("." is the project's own repository). */
+  /** Directory of a repository, by name ("." is the project's own repository). */
   repoDir(repo: string): string
   /** Where the worktrees of the tasks are created: <root>/<task>/<repository>. */
   worktreeRoot: string

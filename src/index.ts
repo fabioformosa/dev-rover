@@ -15,6 +15,11 @@ const PLAN_INPUT = {
     title: { type: "string", description: "Title of the work item." },
     sections: SECTIONS,
     amendment: { type: "string", description: "Only after a stopped run: the gap the plan closes and the decisions taken." },
+    mentions: {
+      type: "array",
+      items: { type: "string" },
+      description: "Every repository name exactly as the work item writes it, before any correction (e.g. \"onboarding-service\"). The engine resolves them against the repositories found on disk, corrects the exact ones in the written text, and asks about the ambiguous or misspelled ones.",
+    },
   },
   required: ["title", "sections"],
   additionalProperties: false,

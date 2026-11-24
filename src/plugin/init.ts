@@ -89,7 +89,7 @@ export async function initProject(dir: string): Promise<string[]> {
   return notes
 }
 
-/** The repository file of one repository of the catalog: its checks and main branch. */
+/** The repository file of one repository of the project: its checks and main branch. */
 export async function initRepo(dir: string): Promise<string[]> {
   const file = path.join(dir, ".dev-rover", "repo.jsonc")
   if (existsSync(file)) return [`${file} already exists: left as it is`]

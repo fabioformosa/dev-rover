@@ -4,12 +4,7 @@ import type { DevRoverConfig } from "../../src/config/index.ts"
 import { resumeRun, startRun } from "../../src/engine/engine.ts"
 import { harness, testConfig, testTask } from "../support/fakes.ts"
 
-const CATALOG = {
-  "billing-model": { path: "../billing-model" },
-  "billing-service": { path: "../billing-service" },
-  "web-portal": { path: "../web-portal" },
-  reporting: { path: "../reporting" },
-}
+const REPOS = ["billing-model", "billing-service", "web-portal", "reporting"]
 
 /** A library, then the service and the portal that build against it. */
 const CHAIN = "1. billing-model [release]: adds the currency to the invoice model\n2. billing-service, web-portal: show and export the currency"
@@ -18,10 +13,15 @@ const ROLLOUT = "1. billing-service: bump the logging library\n2. web-portal: bu
 
 function routeConfig(edit: (config: DevRoverConfig) => void = () => {}): DevRoverConfig {
   return testConfig((c) => {
-    c.repos = { catalog: structuredClone(CATALOG) }
     c.release = { adapter: "fake", options: {}, params: { kind: "snapshot" } }
     edit(c)
   })
+}
+
+/** The run harness of the route scenarios: the repositories discovery found. */
+function routeHarness(options: Parameters<typeof harness>[0] = {}) {
+  const { config, repos, ...rest } = options
+  return harness({ ...rest, config: config ?? routeConfig(), repos: repos ?? REPOS })
 }
 
 function routed(route: string) {
@@ -29,7 +29,7 @@ function routed(route: string) {
 }
 
 function chain(options: Parameters<typeof harness>[0] = {}) {
-  return harness({ config: routeConfig(), task: routed(CHAIN), ...options })
+  return routeHarness({ task: routed(CHAIN), ...options })
 }
 
 const repos = (workspaces: Array<{ repo: string }>) => workspaces.map((w) => w.repo)
@@ -73,21 +73,35 @@ describe("route — a chain of legs", () => {
     }])
   })
 
-  it("refuses a route naming repositories outside the catalog, touching nothing", async () => {
-    const h = harness({ config: routeConfig(), task: routed("1. billing-model: x\n2. ledger: y") })
+  it("refuses a route naming repositories discovery did not find, touching nothing", async () => {
+    const h = routeHarness({ task: routed("1. billing-model: x\n2. ledger: y") })
 
     const state = await startRun(h.deps, "ABC-1")
 
-    assert.match(state.stopReason!, /not in repos\.catalog: ledger/)
+    assert.match(state.stopReason!, /not found under repos\.discovery\.roots: ledger/)
     assert.deepEqual(h.journal, [])
   })
 
   it("refuses a malformed route", async () => {
-    const h = harness({ config: routeConfig(), task: routed("1. billing-model") })
+    const h = routeHarness({ task: routed("1. billing-model") })
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.match(state.stopReason!, /route of ABC-1 is not valid: leg 1: expected/)
+    assert.deepEqual(h.journal, [])
+  })
+
+  it("stops when a repository of the route resolves to no single path, before any worktree", async () => {
+    const h = routeHarness({
+      task: routed("1. billing-service: x"),
+      repoConfig: () => { throw new Error('repository "billing-service" is ambiguous: a/repos/billing-service, b/repos/billing-service') },
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /the repository "billing-service" of ABC-1 cannot be resolved: .*ambiguous/)
+    assert.equal(h.git.workspaces, 0)
     assert.deepEqual(h.journal, [])
   })
 
@@ -214,7 +228,7 @@ describe("route — releases", () => {
 
 describe("route — a rollout", () => {
   it("applies the change one repository at a time, publishing nothing", async () => {
-    const h = harness({ config: routeConfig(), task: routed(ROLLOUT) })
+    const h = routeHarness({ task: routed(ROLLOUT) })
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -284,7 +298,7 @@ describe("route — a leg with several repositories", () => {
   const together = "1. billing-service, web-portal: show the currency"
 
   it("merges a backend and its frontend together, behind one gate", async () => {
-    const h = harness({ config: routeConfig(), task: routed(together) })
+    const h = routeHarness({ task: routed(together) })
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -296,7 +310,7 @@ describe("route — a leg with several repositories", () => {
   })
 
   it("fixes only the repository whose CI went red", async () => {
-    const h = harness({ config: routeConfig(), task: routed(together) })
+    const h = routeHarness({ task: routed(together) })
     h.ci.queue = [{ result: "success" }, { result: "failure", url: "https://ci.test/portal" }, { result: "success" }]
 
     const state = await startRun(h.deps, "ABC-1")
@@ -311,7 +325,7 @@ describe("route — a leg with several repositories", () => {
 
 describe("route — repositories of a leg in parallel", () => {
   const together = "1. billing-service, web-portal: show the currency"
-  const parallel = (repos: number) => harness({ config: routeConfig((c) => { c.policy.parallel.repos = repos }), task: routed(together) })
+  const parallel = (repos: number) => routeHarness({ config: routeConfig((c) => { c.policy.parallel.repos = repos }), task: routed(together) })
 
   it("gives each repository its own dev session, at the same time, then one review of the whole leg", async () => {
     const h = parallel(2)
@@ -358,7 +372,7 @@ describe("route — repositories of a leg in parallel", () => {
 
     assert.equal(state.status, "stopped")
     assert.match(state.stopReason!, /dev in web-portal is blocked: the contract does not say the field name/)
-    const one = harness({ config: routeConfig(), task: routed(together) })
+    const one = routeHarness({ task: routed(together) })
     await startRun(one.deps, "ABC-1")
     assert.deepEqual(one.worker.callsOf("dev").map((call) => repos(call.workspaces)), [["billing-service", "web-portal"]])
   })
@@ -367,7 +381,7 @@ describe("route — repositories of a leg in parallel", () => {
 describe("route — legs in parallel", () => {
   /** A library, then two consumers that only need the library. */
   const FAN = "1. billing-model [release]: adds the currency\n2. billing-service (after 1): shows it\n3. web-portal (after 1): exports it"
-  const fan = (legs = 2) => harness({ config: routeConfig((c) => { c.policy.parallel.legs = legs }), task: routed(FAN) })
+  const fan = (legs = 2) => routeHarness({ config: routeConfig((c) => { c.policy.parallel.legs = legs }), task: routed(FAN) })
 
   /** Dev sessions that take a while, to see which legs overlap. */
   function timed(h: ReturnType<typeof fan>) {
@@ -402,7 +416,7 @@ describe("route — legs in parallel", () => {
   })
 
   it("keeps the chain when the route says nothing, and goes one at a time with parallel 1", async () => {
-    for (const h of [harness({ config: routeConfig((c) => { c.policy.parallel.legs = 2 }), task: routed(CHAIN) }), fan(1)]) {
+    for (const h of [routeHarness({ config: routeConfig((c) => { c.policy.parallel.legs = 2 }), task: routed(CHAIN) }), fan(1)]) {
       const overlapping = timed(h)
       const state = await startRun(h.deps, "ABC-1")
       assert.equal(state.status, "done")

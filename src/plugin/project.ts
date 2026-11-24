@@ -8,8 +8,9 @@ import type { ToolCaller } from "../adapters/invokers.ts"
 import { createCi, createForge, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
 import { loadConfig, type ConfigOverride, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
-import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, TrackerPort } from "../engine/types.ts"
+import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, RepoRef, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
+import { matchRepo, normalize, scanRepos, type RepoHit } from "../repos/index.ts"
 import { loadTemplate, loadTemplates, type Template, type Templates } from "../template/index.ts"
 
 /** Everything a phase needs about the project: configuration, templates and the adapters. */
@@ -22,6 +23,10 @@ export interface Project {
   warnings: string[]
   templates: Templates
   exploreTemplates: { container: Template; item: Template }
+  /** The repositories found under the discovery roots, as work items name them. */
+  repos: RepoRef[]
+  /** The same, with paths and remotes: doctor and setup read them. */
+  discovered: RepoHit[]
   repoDir(repo: string): string
   repoConfig(repo: string): DevRoverConfig
   tracker: TrackerPort
@@ -54,12 +59,26 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
   const base = { projectDir: dir, ...options }
   const resolved = loadConfig({ ...base, repoDir: dir })
   const config = withTrackerDefaults(resolved.config)
-  const catalog = config.repos?.catalog ?? {}
+  const discovery = config.repos?.discovery ?? {}
+  const aliases = discovery.aliases ?? {}
+  const discovered = scanRepos(dir, discovery)
+  const byName = new Map<string, RepoHit[]>()
+  for (const hit of discovered) {
+    for (const name of new Set(hit.names.map(normalize))) {
+      byName.set(name, [...(byName.get(name) ?? []), hit])
+    }
+  }
   const repoDir = (repo: string) => {
     if (repo === DEFAULT_REPO) return dir
-    const entry = catalog[repo]
-    if (!entry) throw new Error(`repository "${repo}" is not in repos.catalog`)
-    return path.resolve(dir, entry.path)
+    const key = normalize(repo)
+    const canonical = aliases[repo] ?? aliases[key]
+    const candidates = byName.get(normalize(canonical ?? repo)) ?? []
+    if (candidates.length === 1) return candidates[0]!.path
+    if (candidates.length > 1) {
+      throw new Error(`repository "${repo}" is ambiguous: ${candidates.map((hit) => hit.path).join(", ")}. Remove the extra clone, or add one of them to repos.discovery.exclude`)
+    }
+    const suggestion = closestRepos(repo, discovered, aliases)
+    throw new Error(`repository "${repo}" was not found under repos.discovery.roots (${(discovery.roots ?? ["."]).join(", ")}).${suggestion ? ` Closest: ${suggestion}.` : ""} Clone it, add its root in repos.discovery.roots, or fix the name`)
   }
   const configs = new Map<string, DevRoverConfig>()
   const repoConfig = (repo: string) => {
@@ -99,6 +118,8 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     warnings: resolved.warnings,
     templates,
     exploreTemplates,
+    repos: discovered.map((hit) => ({ name: hit.name, names: hit.names.filter((name) => normalize(name) !== normalize(hit.name)) })),
+    discovered,
     repoDir,
     repoConfig,
     tracker: createTracker(context),
@@ -111,6 +132,14 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
 }
 
 const LOGICAL_STATES = ["draft", "ready", "in_progress", "in_review", "done", "blocked"] as const
+
+/** The names closest to a mention, for the error of a repository nobody found. */
+function closestRepos(mention: string, hits: RepoHit[], aliases: Record<string, string>): string | undefined {
+  const result = matchRepo(mention, hits, { aliases })
+  if (result.status === "matched") return result.hit.target.name
+  if (result.status === "ambiguous") return result.candidates.map((hit) => hit.target.name).join(", ")
+  return result.nearest.map(({ target }) => target.name).join(", ") || undefined
+}
 
 /**
  * An unmapped state means "do not transition" for a tracker with its own workflow. In local-md the
