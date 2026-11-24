@@ -67,18 +67,23 @@ export interface SessionWorkerOptions {
   kickoffStarted?: (input: WorkerInput) => void
 }
 
-/** Match the exact kickoff that the OpenCode runner takes from the child's inbox. */
+/** Match the exact kickoff delivery, then wait for the freshly created child's primary step. */
 export class SessionKickoffs {
-  private pending = new Map<string, { id: string; started: () => void }>()
+  private pending = new Map<string, { id: string; delivered: boolean; started: () => void }>()
 
   watch(sessionID: string, id: string, started: () => void): () => void {
-    this.pending.set(sessionID, { id, started })
+    this.pending.set(sessionID, { id, delivered: false, started })
     return () => this.pending.delete(sessionID)
   }
 
   delivered(sessionID: string, id: string) {
     const kickoff = this.pending.get(sessionID)
-    if (kickoff?.id !== id) return
+    if (kickoff?.id === id) kickoff.delivered = true
+  }
+
+  stepStarted(sessionID: string) {
+    const kickoff = this.pending.get(sessionID)
+    if (!kickoff?.delivered) return
     this.pending.delete(sessionID)
     kickoff.started()
   }

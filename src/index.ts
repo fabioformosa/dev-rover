@@ -64,16 +64,17 @@ export default Plugin.define({
     })
     const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: async ({ sessionID }) => statuses.snapshot(sessionID) })
     const rover = new DevRover(ctx, statuses)
-    const executions = new AbortController()
+    const events = new AbortController()
     void (async () => {
       // `permission.asked` is published after the native request has been added to the pending list.
       // https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/permission.ts#L245-L263
-      for await (const event of ctx.event.subscribe({ types: ["session.inbox.delivered", "permission.asked"], signal: executions.signal })) {
+      for await (const event of ctx.event.subscribe({ types: ["session.inbox.delivered", "session.step.started", "permission.asked"], signal: events.signal })) {
         if (event.type === "permission.asked") rover.launchPermissions.asked(event.data)
-        else rover.kickoffs.delivered(event.data.sessionID, event.data.inboxID)
+        else if (event.type === "session.inbox.delivered") rover.kickoffs.delivered(event.data.sessionID, event.data.inboxID)
+        else rover.kickoffs.stepStarted(event.data.sessionID)
       }
     })().catch((error) => {
-      if (!executions.signal.aborted) console.error("[dev-rover] could not observe worker execution:", error)
+      if (!events.signal.aborted) console.error("[dev-rover] could not observe run status events:", error)
     })
 
     await ctx.session.hook("context", async (event) => {
@@ -149,7 +150,7 @@ export default Plugin.define({
     })
 
     return () => {
-      executions.abort()
+      events.abort()
       rover.dispose()
     }
   },

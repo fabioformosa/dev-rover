@@ -26,6 +26,7 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
 let beforeKickoff: ((sessionID: string) => Promise<void>) | undefined
+let beforeModelStep: ((sessionID: string) => Promise<void>) | undefined
 let beforePermission: ((taskId: string) => Promise<void>) | undefined
 let beforeNotice: ((text: string) => Promise<void>) | undefined
 const roverWithPlacementProbe = Plugin.define({
@@ -63,6 +64,7 @@ const fakeProvider = Plugin.define({
       event.request.headers.set("x-session-id", event.sessionID)
       event.request.headers.set("x-session-directory", encodeURIComponent(ctx.location.directory))
     })
+    await ctx.session.hook("context", ({ sessionID }) => beforeModelStep?.(sessionID))
     await ctx.permission.hook("evaluate", async (event) => {
       if (event.action === "dev-rover.run") await beforePermission?.(event.resources[0]!)
     })
@@ -495,12 +497,20 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const firstDev = Promise.withResolvers<SessionInfo>()
     const holdKickoff = Promise.withResolvers<void>()
     const holdReviewer = Promise.withResolvers<void>()
+    const delivered = Promise.withResolvers<void>()
+    const startReviewer = Promise.withResolvers<void>()
     const reviewerReady = Promise.withResolvers<SessionInfo>()
     beforeKickoff = async (id) => {
       const session = await host.session.get({ sessionID: id })
       if (!session.title?.endsWith(" · reviewer.code #1")) return
       reviewerReady.resolve(session)
       await holdKickoff.promise
+    }
+    beforeModelStep = async (id) => {
+      const session = await host.session.get({ sessionID: id })
+      if (!session.title?.endsWith(" · reviewer.code #1")) return
+      delivered.resolve()
+      await startReviewer.promise
     }
     script = async (request) => {
       const requester = String(request.headers["x-session-id"])
@@ -512,7 +522,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
         await holdDev.promise
         return { tool: { name: "fixture_edit", input: {} } }
       }
-      if (session.title?.endsWith(" · reviewer.code #1")) await holdReviewer.promise
+      if (session.title?.endsWith(" · reviewer.code #1")) return { text: REPORT, finishAfter: () => holdReviewer.promise }
       return { text: REPORT }
     }
     const command = `run ${id} --reviewers=code`
@@ -540,6 +550,10 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       assert.deepEqual(requestsOf(reviewer.id), [])
       assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
       holdKickoff.resolve()
+      await delivered.promise
+      assert.ok((await host.session.context({ sessionID: reviewer.id })).some((message: { type: string }) => message.type === "user"))
+      assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
+      startReviewer.resolve()
       await until("review execution, before the reviewer answers", async () => (await status()).status?.phase === "reviewing" || undefined, 15_000)
       holdReviewer.resolve()
 
@@ -557,8 +571,10 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     } finally {
       holdDev.resolve()
       holdKickoff.resolve()
+      startReviewer.resolve()
       holdReviewer.resolve()
       beforeKickoff = undefined
+      beforeModelStep = undefined
     }
 
     const texts = await until("the done message", async () => {
@@ -583,6 +599,41 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     await host.session.prompt({ sessionID, text: "What tools are available now?" })
     await host.session.wait({ sessionID })
     assert.ok(requestsOf(sessionID).at(-1)?.body.tools?.length)
+  })
+
+  it("keeps a coordinator-only review in preparation after delivery until its model step starts", async () => {
+    const sessionID = await mainSession()
+    const id = await planned("Coordinator execution")
+    const delivered = Promise.withResolvers<string>()
+    const start = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    let coordinatorID: string | undefined
+    beforeModelStep = async (workerID) => {
+      const session = await host.session.get({ sessionID: workerID })
+      if (session.parentID !== sessionID || !session.title?.endsWith(" · coordinator #1")) return
+      coordinatorID = workerID
+      delivered.resolve(workerID)
+      await start.promise
+    }
+    script = async (request) => {
+      const workerID = String(request.headers["x-session-id"])
+      if (workerID === sessionID) return commandReport(request)
+      if (workerID === coordinatorID) return { text: REPORT, finishAfter: () => finish.promise }
+      return { text: REPORT }
+    }
+    const status = () => host.rpc(RunStatusRpc).snapshot({ sessionID }, { location: { directory: fx.project } })
+    try {
+      await launch(sessionID, `run ${id} --yes --reviewers=none`)
+      const workerID = await delivered.promise
+      assert.ok((await host.session.context({ sessionID: workerID })).some((message: { type: string }) => message.type === "user"))
+      assert.deepEqual((await status()).status, { taskId: id, phase: "review-preparing", reviewTurn: 1 })
+      start.resolve()
+      await until("the coordinator model step", async () => (await status()).status?.phase === "coordinating")
+    } finally {
+      beforeModelStep = undefined
+      start.resolve()
+      finish.resolve()
+    }
   })
 
   it("shows the task title and effective flag values in chat before launch approval", async () => {

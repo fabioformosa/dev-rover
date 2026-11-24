@@ -27,15 +27,20 @@ it("shows the newest outstanding launch and restores the earlier one when it cle
   assert.ok(changes.every((snapshot, i) => i === 0 || snapshot.revision > changes[i - 1]!.revision))
 })
 
-it("observes only the submitted kickoff, not other deliveries to the same child", () => {
+it("waits for both the exact kickoff delivery and the child's model step", () => {
   const kickoffs = new SessionKickoffs()
   let executions = 0
   const unwatch = kickoffs.watch("reviewer", "kickoff", () => executions++)
   kickoffs.delivered("reviewer", "move")
   kickoffs.delivered("other", "kickoff")
+  kickoffs.stepStarted("reviewer")
   assert.equal(executions, 0)
   kickoffs.delivered("reviewer", "kickoff")
-  kickoffs.delivered("reviewer", "kickoff")
+  assert.equal(executions, 0)
+  kickoffs.stepStarted("other")
+  assert.equal(executions, 0)
+  kickoffs.stepStarted("reviewer")
+  kickoffs.stepStarted("reviewer")
   assert.equal(executions, 1)
   unwatch()
 })
