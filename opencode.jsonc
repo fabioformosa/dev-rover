@@ -1,4 +1,27 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["./"]
+  "plugins": ["./"],
+  "mcp": {
+    "context7": {
+      "type": "remote",
+      "url": "https://mcp.context7.com/mcp"
+    },
+    "github": {
+      "type": "remote",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers":{
+        "Authorization":"Bearer {env:GITHUB_MCP_PAT_FF}",
+        "X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions",
+        "X-MCP-Features": "issue_dependencies"
+      }
+    },
+    "playwright": {
+      "type": "local",
+      "command": [
+        "npx",
+        "@playwright/mcp@latest"
+      ],
+      "enabled": true
+    }
+  }
 }
