@@ -6,11 +6,12 @@ import { stateName, stateNames } from "./work-items.ts"
 export async function capture(
   deps: { config: DevRoverConfig; tracker: TrackerPort; gate: GatePort },
   input: string,
+  options: { title?: string } = {},
 ): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string }> {
   const description = input.trim()
   if (!description) throw new Error("capture needs a description")
-  const firstLine = description.split(/\r?\n/)[0]!.trim()
-  const title = firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
+  const title = options.title === undefined ? titleFrom(description) : titleFrom(options.title)
+  if (!title) throw new Error("capture needs a title")
   const approved = await deps.gate.approve({ action: "capture", summary: `Create one work item\n\nTitle: ${title}\n\nDescription:\n${description}` })
   if (!approved) return { status: "not-approved" }
   const created = await deps.tracker.create({ title, description })
@@ -22,4 +23,10 @@ export async function capture(
     }
   }
   return { status: "written", id: created.id, ...(created.url ? { url: created.url } : {}) }
+}
+
+/** The title of a quick capture: the first line, capped at 120 characters. */
+function titleFrom(text: string): string {
+  const firstLine = text.split(/\r?\n/)[0]!.trim()
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
 }

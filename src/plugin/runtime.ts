@@ -20,7 +20,7 @@ import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { Notifier } from "./notify.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { phaseContext } from "./prompts.ts"
+import { capturePrompt, phaseContext } from "./prompts.ts"
 import { SetupChat } from "./setup-chat.ts"
 import { setupQuestions } from "./setup-questions.ts"
 import { FULL_SETUP_OPTION, setup } from "./setup.ts"
@@ -127,10 +127,11 @@ export class DevRover {
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
       case "capture": {
+        if (command.description === undefined) return this.startCapture(sessionID, delivery)
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
         const result = await capture({ config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }) }, command.description)
         if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
-        return reply(`Created **${result.id}**${result.url ? ` (${result.url})` : ""}. It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`)
+        return reply(captureWritten(result))
       }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)
@@ -253,6 +254,20 @@ export class DevRover {
 
   // ── explore and plan: the main session's model interviews the human ─────
 
+  /**
+   * A bare capture: one agent turn in this session. The playbook travels in the prompt text, never
+   * in `session.instructions.entry`, so a plan or an explore in progress keeps its own.
+   */
+  private async startCapture(sessionID: string, delivery?: "steer" | "queue") {
+    // Fail with the usual command reply when the project cannot be used, before an agent turn starts.
+    await this.project(sessionID)
+    await this.ctx.session.prompt({
+      sessionID,
+      text: capturePrompt(),
+      ...(delivery ? { delivery } : {}),
+    })
+  }
+
   private async startPlan(sessionID: string, id: string, delivery?: "steer" | "queue") {
     const project = await this.project(sessionID)
     const brief = await startPlan(this.planDeps(project, sessionID), id)
@@ -280,6 +295,23 @@ export class DevRover {
   private async phaseSkills(phase: "explore" | "plan", directory: string): Promise<string> {
     const available = (await this.ctx.skill.list({ location: { directory } })).data.map((s) => ({ id: String(s.id), path: String(s.path), content: s.content }))
     return skillsSection(PHASE_SKILLS[phase], available)
+  }
+
+  /** The dev_rover_capture tool of a bare capture: validation, the human gate, the write. */
+  async captureTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+    try {
+      const { title, description } = captureInput(input)
+      const project = await this.project(call.sessionID)
+      const result = await capture(
+        { config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }) },
+        description,
+        { title },
+      )
+      if (result.status === "not-approved") return "The human did not approve what would be written. Ask what to change, revise the summary, and submit it again."
+      return captureWritten(result)
+    } catch (error) {
+      return describeError(error)
+    }
   }
 
   /** The dev_rover_plan tool: validation, the human gate, the write. */
@@ -603,6 +635,20 @@ type RunPreview = (lines: string[]) => string
 
 function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
+}
+
+/** The title and description the agent submits for a bare capture: both required, both non-empty. */
+function captureInput(input: unknown): { title: string; description: string } {
+  const value = input as { title?: unknown; description?: unknown } | null
+  const title = typeof value?.title === "string" ? value.title.trim() : ""
+  const description = typeof value?.description === "string" ? value.description.trim() : ""
+  if (!title || !description) throw new Error("dev_rover_capture needs a title and a description: summarise the conversation and submit both.")
+  return { title, description }
+}
+
+/** What the human reads after a capture, typed or from a bare capture: the item, and what it is not. */
+function captureWritten(result: { id: string; url?: string }): string {
+  return `Created **${result.id}**${result.url ? ` (${result.url})` : ""}. It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
 }
 
 function redactSubstitutions(report: string, values: Set<string>): string {

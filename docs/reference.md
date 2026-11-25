@@ -7,9 +7,10 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 `run` phases in a fresh session; `capture` does not bind the session to a phase.
 
 Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
-conversation; `setup` posts a startup message and asks questions through OpenCode's interactive forms
-or in chat. The remaining commands use one model reply with no tools. `run` and `resume` acknowledge
-the request in chat, then report progress as background notifications without calling the main
+conversation; a `capture` without a description starts one agent turn in the current session;
+`setup` posts a startup message and asks questions through OpenCode's interactive forms or in chat.
+The remaining commands use one model reply with no tools. `run` and `resume` acknowledge the
+request in chat, then report progress as background notifications without calling the main
 session's model again.
 
 `config` masks common credential fields and values resolved from environment variables or files
@@ -17,7 +18,7 @@ before sending the report to the model.
 
 | Command | What it does |
 |---|---|
-| [`/dev-rover capture <description>`](#capture) | Records one unplanned work item after approval, without refinement. |
+| [`/dev-rover capture [<description>]`](#capture) | Records one unplanned work item after approval, without refinement; without a description it summarises the conversation in the session. |
 | [`/dev-rover explore new [<idea>]` or `/dev-rover explore <ID>`](#explore) | Turns a new idea or a large work item, such as an epic, into draft work items. |
 | [`/dev-rover plan <ID>`](#plan) | Defines the spec for one work item and saves it in the work item’s description after you approve it. |
 | [`/dev-rover run <ID> [flags]`](#run) | Implements, checks, and reviews a planned work item, or runs eligible work items in a container. |
@@ -49,18 +50,32 @@ commands show which arguments they accept instead.
 
 ### `capture`
 
-Use `/dev-rover capture <description>` to record one change request quickly. The first line
-(up to 120 characters) becomes its title and the full text becomes its description. The rover
-shows both for approval before creating the item with the tracker's default type. It leaves the
-item in a state accepted by `plan`, but does not plan it or add requirements. If approval is
-rejected, nothing is created; run the command again with a revised description.
+Use `capture` to record one change request quickly. With a description, the first line (up to 120
+characters) becomes its title and the full text becomes its description. This form is a command
+reply, not an agent turn: the rover shows both for approval, then creates the item.
+
+Without a description, `/dev-rover capture` starts one agent turn in the current session. The
+rover reads the conversation, summarises the wishes expressed there and not yet recorded, and
+proposes one title (up to 120 characters) and one description. It leaves out its own command
+replies and run notifications, code, and anything already written into a work item in that session,
+and it adds no requirement that the conversation did not express. If the conversation holds nothing
+useful, it asks one question (“what should I record?”) before proposing anything; if it holds two
+independent wishes, it asks which one to record. One item is created, and only after you approve
+the gate that shows its exact title and description; a rejection creates nothing and the rover
+revises. This form does not bind the session to a phase and leaves the playbook of a plan or an
+explore already in progress untouched. It writes in the language of the conversation.
+
+In both forms the item gets the tracker's default type and a state accepted by `plan`. It has no
+`Planned` marker, is not refined, and cannot be run until planned. If approval is rejected, nothing
+is created: with a description, run the command again with revised text; without one, the rover
+revises the summary and proposes it again.
 
 Next, use `/dev-rover plan <ID>` in a fresh session, or `/dev-rover explore <ID>` if the work needs
 shaping or splitting.
 
 | Argument | Effect |
 |---|---|
-| `<description>` | Required text to record; quotes and text beginning with `--` are retained as part of the description. |
+| `<description>` | Optional text to record; quotes and text beginning with `--` are retained as part of the description. When omitted, the rover summarises the conversation in this session and proposes one item. |
 
 ### `explore`
 

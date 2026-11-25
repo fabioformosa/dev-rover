@@ -29,12 +29,13 @@
 
 ## 2. Capture and the three phases: explore, plan, and run
 
-`capture` quickly records one work item without binding the session. dev-rover also has three
-separate phases: launch each one independently, **in its own session**:
+`capture` quickly records one work item without binding the session: the command replies directly
+when it carries a description, and starts one agent turn in the same session when it does not.
+dev-rover also has three separate phases: launch each one independently, **in its own session**:
 
 | Phase | Command | Question | Who does the work | Result | Required? |
 |---|---|---|---|---|---|
-| **capture** | `/dev-rover capture <description>` | *What should we record for later?* | engine + human approval | one unplanned work item | no: use when quickly recording a request |
+| **capture** | `/dev-rover capture [<description>]` | *What should we record for later?* | engine + human approval; without a description, main session + human | one unplanned work item | no: use when quickly recording a request |
 | **explore** | `/dev-rover explore new [<idea>]` · `/dev-rover explore <ID>` | *What should we do, and how should we split it?* | main session + human | nothing (discarded idea), a draft work item, or a container with its draft work items and their order — `Explored` comment | no: for ideas, oversized work items, or containers |
 | **plan** | `/dev-rover plan <ID>` | *How do we implement and verify this piece?* | main session + human | the work item refined to match the template and ready to run — `Planned` comment | **yes**: run rejects a work item without `Planned` |
 | **run** | `/dev-rover run <ID>` | — | engine + fresh worker sessions | code on main, green CI, closed work item | — |
@@ -74,7 +75,28 @@ item for approval, and writes nothing if approval is denied. The resulting item 
 default type and a state accepted by plan; the response includes its ID and link when available.
 It has no Planned marker and cannot be run until planned. Capture does not interview, refine, split,
 or implement the request. The next step is `plan <ID>`, or `explore <ID>` if the scope needs shaping.
-Tests cover parsing, approval, rejection, draft creation and the missing Planned marker.
+
+A bare `/dev-rover capture` (no description) is for the wish that surfaces during the work itself,
+inside a plan or an explore conversation. It starts **one agent turn in the same session**, not a
+phase: no interview, no session binding, no pending-capture state, so a plan started there
+afterwards runs normally and a plan in progress keeps its playbook. The capture playbook lives in
+`skills/dev-rover/phases/capture.md` and travels in the prompt text, never in
+`session.instructions.entry`, which explore and plan own. The agent summarises the wishes the human
+expressed in the session and that are not recorded yet, leaving out the plugin's command replies
+and run notifications, code, and decisions already written into a work item. It writes in the
+language of the conversation, not `tracker.language`. A session with no useful conversation gets
+exactly one question (“what should I record?”); a conversation with two independent wishes gets one
+question about which to record. Splitting is `explore`.
+
+The agent proposes a title of at most 120 characters and the description, then calls the
+`dev_rover_capture` tool with `{ title, description }`. The engine opens the single existing
+`capture` gate with the exact text and writes nothing until the human approves; a rejection sends
+the agent back to revise. `capture()` still derives the title from the first line for the typed
+form and accepts the explicit title from the tool, with the same 120-character limit. The item
+keeps the tracker's default type, a state accepted by plan, and no Planned marker; the agent relays
+its ID, link when available, and the next step (`plan` or `explore`). Tests cover both parse forms,
+the explicit title in the engine, the bare flow with an approved and a rejected gate, and the
+explicit-text flow.
 
 ### The run loop
 
@@ -529,9 +551,9 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Worktree | `git worktree` via the Git adapter, under `vcs.worktrees` (default `../worktrees`) | Chosen over `ctx.worktree.create`, which creates a detached HEAD and chooses the directory itself. The Git adapter controls the branch and path and is tested with real repositories |
 | Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata })` | ✅ But OpenCode's baseline policy **allows everything** (`* * allow`): without a rule, `assert` passes without asking. The plugin registers a `permission.evaluate` hook that turns `allow` into `ask` for `dev-rover.*` actions; an explicit `deny` remains final |
 | Startup, explore, and plan gates (`dev-rover.run`, `.explore`, `.plan`) with text | `ctx.permission.assert` with the text in metadata; for run, also a message containing the text | ✅ (plan and run in plugin tests) |
-| Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
+| Capture, explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_capture`, `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, or run) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ |
-| Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore` and `plan` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
+| Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore`, `plan` and a bare `capture` open a dialogue; for the other commands the model gets only the plugin report and has no tools. |
 | Status board | `ctx.session.synthetic({ text, description: text, …, resume: false })` | No model call. The message stays in the inbox until the next wake-up, but Desktop can show it immediately as a timeline notification thanks to `description`. Run status also appears in the session **title** (`ctx.session.update`). |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
@@ -570,9 +592,10 @@ There is one slash command. The first argument is always a subcommand:
 - In natural language, “resume” or “continue” in the same session is equivalent to
   `/dev-rover resume` on the active run. *(Not yet implemented: currently the command is required.)*
 
-Consistent names elsewhere: tools `dev_rover_plan` and `dev_rover_explore`, permission actions
-`dev-rover.explore` / `dev-rover.plan` / `dev-rover.run` / `dev-rover.merge` / `dev-rover.push`,
-`[dev-rover]` markers on the tracker, and default branch `dev-rover/{id}-{slug}`.
+Consistent names elsewhere: tools `dev_rover_capture`, `dev_rover_plan` and `dev_rover_explore`, permission
+actions `dev-rover.capture` / `dev-rover.explore` / `dev-rover.plan` / `dev-rover.run` /
+`dev-rover.merge` / `dev-rover.push`, `[dev-rover]` markers on the tracker, and default branch
+`dev-rover/{id}-{slug}`.
 
 Worker sessions have the title `dev-rover · <id> · <role> #<turn>` and `metadata.devRover`
 (task, role, turn), so they are easy to find in the session list. The status board in the main
@@ -1452,7 +1475,7 @@ the original machine holds the unpublished task branch and is required for resum
 dev-rover/
   package.json                # exports "." → src/index.ts (the plugin), "./config"
   src/
-    index.ts                  # Plugin.define: /dev-rover command, dev_rover_plan/_explore tools, gate hooks
+    index.ts                  # Plugin.define: /dev-rover command, dev_rover_capture/_plan/_explore tools, gate hooks
     plugin/                   # runtime (commands, background runs), project, workers (sessions), gates, notifications, store, init, doctor
     config/                   # resolver, layering, limits, sources, schema
     command/                  # /dev-rover parsing

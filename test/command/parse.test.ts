@@ -1,10 +1,18 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { CommandError, parseCommand } from "../../src/command/parse.ts"
+import { CommandError, parseCommand, USAGE } from "../../src/command/parse.ts"
 
 it("captures the supplied text without interpreting quotes or flags", () => {
   assert.deepEqual(parseCommand('capture Add "CSV export" with --headers'), { kind: "capture", description: 'Add "CSV export" with --headers' })
-  assert.throws(() => parseCommand("capture  "), /capture needs a description/)
+})
+
+it("parses a capture without a description: the agent reads the session", () => {
+  assert.deepEqual(parseCommand("capture"), { kind: "capture" })
+  assert.deepEqual(parseCommand("capture   "), { kind: "capture" })
+})
+
+it("shows the description of capture as optional", () => {
+  assert.match(USAGE, /\/dev-rover capture \[<description>\]/)
 })
 
 it("accepts setup without arguments and supports chat answers and cancellation", () => {

@@ -84,6 +84,14 @@ export function phaseContext(phase: "explore" | "plan", brief: unknown, skills =
   ].join("\n\n")
 }
 
+/** What a bare capture receives: the playbook in the prompt text, never in the instructions entry. */
+export function capturePrompt(): string {
+  return [
+    "/dev-rover capture: summarise the wish that emerged in this conversation and record it as one work item. Follow the dev-rover capture playbook below; deliver with the dev_rover_capture tool.",
+    playbook("phases/capture.md"),
+  ].join("\n\n")
+}
+
 /** The JSON report a worker ended with: the whole message, a fenced block, or the outermost object. */
 export function extractReport(text: string): unknown {
   const trimmed = text.trim()

@@ -46,8 +46,9 @@ Markdown file in the project’s `tasks/` directory by default. For other tools,
 
 Choose how to start, then use a fresh session for each of the `explore`, `plan`, and `run` phases:
 
-- [**`capture`**](docs/reference.md#capture) (optional) quickly records one unplanned work item
-  after approval, without refining or splitting it. Plan it later, or explore it if it needs shaping.
+- [**`capture [<description>]`**](docs/reference.md#capture) (optional) quickly records one unplanned
+  work item after approval, without refining or splitting it. Without a description it summarises
+  the wish the current conversation has raised. Plan it later, or explore it if it needs shaping.
 - [**`explore`**](docs/reference.md#explore) (optional) turns an idea into a draft work item or
   breaks a large item, such as an epic, into smaller ones.
 - [**`plan`**](docs/reference.md#plan) (required) defines the spec for one work item: what to build
@@ -130,6 +131,10 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    Approve the captured item and spec, then confirm the run. If the work needs shaping or splitting
    first, use `explore` instead. To preview the result without pushing to `origin/main`, decline
    approval to merge into `main`.
+
+   Run `/dev-rover capture` with no description when the wish surfaces while you work, inside a
+   plan or an explore conversation: the rover summarises what that session has raised and records
+   one work item after you approve its title and description. It binds the session to no phase.
 
 See the [setup guide](docs/getting-started.md) for troubleshooting and integration examples.
 
