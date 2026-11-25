@@ -19,19 +19,27 @@ export class PermissionGate implements GatePort {
   private sessionID: string
   private source: ToolSource | undefined
   private announce: ((text: string) => Promise<void>) | undefined
+  private asking: ((action: GateAction, taskId?: string) => Promise<void>) | undefined
   private signal: AbortSignal | undefined
 
-  constructor(ctx: Context, options: { sessionID: string; source?: ToolSource; announce?: (text: string) => Promise<void>; signal?: AbortSignal }) {
+  constructor(ctx: Context, options: {
+    sessionID: string; source?: ToolSource; announce?: (text: string) => Promise<void>
+    /** Called before the human is asked, so the session can show that it now waits for them. */
+    asking?: (action: GateAction, taskId?: string) => Promise<void>
+    signal?: AbortSignal
+  }) {
     this.ctx = ctx
     this.sessionID = options.sessionID
     this.source = options.source
     this.announce = options.announce
+    this.asking = options.asking
     this.signal = options.signal
   }
 
   async approve(input: { action: GateAction; taskId?: string; summary: string }): Promise<boolean> {
     if (this.signal?.aborted) return false
     await this.announce?.(`**dev-rover · approval needed: ${input.action}${input.taskId ? ` ${input.taskId}` : ""}**\n\n${input.summary}`)
+    await this.asking?.(input.action, input.taskId)
     const asked = this.ctx.permission.assert({
       sessionID: this.sessionID,
       action: `dev-rover.${input.action}`,

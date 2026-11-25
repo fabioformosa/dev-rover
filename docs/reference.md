@@ -8,9 +8,14 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 
 Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
 conversation; `setup` posts a startup message and asks questions through OpenCode's interactive forms
-or in chat. The remaining commands use one model reply with no tools. `run` and `resume` acknowledge
-the request in chat, then report progress as background notifications without calling the main
-session's model again.
+or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
+one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
+the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
+for any tool), and the run answers when it stops or is done with a card that says why and what to do
+next. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there. Messages written
+during a run are answered after it. The session title shows the run's state from the session list:
+⚙️ working, 🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped
+by you, ✅ done, followed by what it does or waits for and the work item title.
 
 `config` masks common credential fields and values resolved from environment variables or files
 before sending the report to the model.
@@ -91,6 +96,10 @@ issue description in Jira or GitHub, or the description in the work item’s Mar
 Use `run` to implement, check, and review a planned work item or to run eligible work items from
 a container. Pass the work item or container ID, followed by any overrides for this run.
 
+`run` accepts only a work item whose plan was submitted: its tracker carries the
+`[dev-rover] Planned` comment that `plan` writes. An interview that ended before submitting leaves
+no comment, and the run answers in chat that the work item has not been planned.
+
 Before the native launch approval, chat shows the work item or container title and the effective
 run parameters as `--flag=value`, with their sources, including defaults.
 
@@ -117,7 +126,9 @@ redirect” becomes `dev-rover/APP-42-fix-login-redirect`. Change **Task branch 
 **Setup → Repository**, or set `vcs.branch` in `.dev-rover/config.jsonc`, for example
 `"vcs": { "branch": "feature/{id}-{slug}" }`. `{id}` is the work item ID and `{slug}` is its
 normalized title, truncated to 40 characters. Keep `{id}` so tasks with similar titles use
-different branches. `vcs.main_branch` controls the merge target separately.
+different branches. `vcs.main_branch` sets the merge target; when it is unset, dev-rover uses the
+branch `origin`'s HEAD names, so repositories on `main` and repositories still on `master` both work
+without per-repository configuration.
 
 Use `--flag=value` or `--flag value` for flags that take a value. Pass comma-separated lists as
 one argument. The defaults below apply when no configuration file sets a different value.
@@ -145,6 +156,11 @@ Use `resume` to pick up a stopped run from its last checkpoint without starting 
 one argument and no flags: the policy is saved when the run starts. Progress and approvals appear
 in the chat that issued `resume`. New workers are children of that chat; earlier workers remain
 under the chat that started them.
+
+The target branch of each repository is saved with the rest of the workflow, but a repository whose
+worktree was never created is resolved again from its remote when the run resumes: a run that
+stopped during setup can continue after the default branch is found, including on the historical
+`master`.
 
 | Argument | Effect |
 |---|---|
@@ -237,7 +253,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `repos.discovery.skip`, `exclude`, `descend_into_repos` | Directory names never searched; globs of repository paths that are not part of the project; whether to look inside repositories for nested clones (default false). |
 | `repos.discovery.aliases` | Mention → repository name, for prose that cannot match a name: `{"the portal": "web-portal-ui"}`. |
 | `repos.catalog`, `repos.resolve` | Deprecated: ignored. `doctor` reports them; remove them. |
-| `vcs.main_branch`, `vcs.branch`, `vcs.commit_message` | Set the target branch, task branch, and commit message configuration. |
+| `vcs.main_branch`, `vcs.branch`, `vcs.commit_message` | Set the target branch, task branch, and commit message configuration. When `vcs.main_branch` is unset, the target branch is the one `origin`'s HEAD names, so both the historical `master` and today's `main` work. |
 | `vcs.push_branch` | `true` (default) publishes the task branch to `origin`. `false` keeps it local and disallows PRs and task-branch CI. Resume a local-only run on the original machine. |
 | `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |

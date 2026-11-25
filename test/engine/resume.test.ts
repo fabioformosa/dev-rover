@@ -88,6 +88,45 @@ describe("resume — from the tracker", () => {
   })
 })
 
+describe("resume — the target branch", () => {
+  /** Two repositories in one leg; the run stops while setting up the second. */
+  const ROUTE = "## Summary\n\nBump the logging library.\n\n## Route\n\n1. billing-service, web-portal: bump the logging library\n"
+
+  it("re-resolves a target branch frozen before its repository got a worktree", async () => {
+    const task = testTask({ description: ROUTE })
+    const repos = ["billing-service", "web-portal"]
+    const a = harness({ task, repos, sessionId: "ses_a" })
+    a.git.failWorkspace = ["web-portal"]
+    await assert.rejects(startRun(a.deps, "ABC-1"), /web-portal: git worktree failed: web-portal is locked/)
+
+    // The remote calls its default master; the frozen "main" never got a worktree.
+    const b = harness({
+      task, repos, tracker: a.tracker, store: a.store, sessionId: "ses_b",
+      config: testConfig((config) => { delete config.vcs.main_branch }),
+    })
+    b.git.defaultBranches = { "billing-service": "master", "web-portal": "master" }
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(b.git.mainBranches["billing-service"], "master")
+    assert.equal(b.git.mainBranches["web-portal"], "master")
+  })
+
+  it("keeps the frozen target branch of a repository whose worktree already exists", async () => {
+    const a = await stoppedAtGate()
+    const b = harness({
+      tracker: a.tracker, store: a.store, sessionId: "ses_b",
+      config: testConfig((config) => { delete config.vcs.main_branch }),
+    })
+    b.git.defaultBranches = { ".": "master" }
+
+    await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(b.git.mergeBranches["."], "main")
+  })
+})
+
 describe("run — locks and entry checks from the tracker", () => {
   it("refuses a second run when the tracker shows one stopped elsewhere", async () => {
     const a = await stoppedAtGate()

@@ -8,19 +8,20 @@ import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, ty
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
-import { resumeRun, startRun, type EngineDeps } from "../engine/engine.ts"
+import { resumeRun, startRun, STOPPED_BY_HUMAN, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type RunEvent, type RunState } from "../engine/types.ts"
+import { DEFAULT_REPO, type GateAction, type RunEvent, type RunState } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { doctor, doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
-import { Notifier } from "./notify.ts"
+import { gateDetail, Notifier, ToolNotifier } from "./notify.ts"
+import { runCard } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { phaseContext } from "./prompts.ts"
+import { phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
 import { SetupChat } from "./setup-chat.ts"
 import { setupQuestions } from "./setup-questions.ts"
 import { FULL_SETUP_OPTION, setup } from "./setup.ts"
@@ -34,6 +35,8 @@ export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" 
 
 /** What a phase hands back to the human when it cannot go on: a message, never a crash. */
 class Refusal extends Error {}
+/** The human said no to the launch: nothing waits for them afterwards. */
+class NotConfirmed extends Refusal {}
 
 interface ActiveSetup {
   controller: AbortController
@@ -49,8 +52,10 @@ export class DevRover {
   private ctx: Context
   private active = new Map<string, AbortController>()
   private setups = new Map<string, ActiveSetup>()
+  /** Runs asked for with /dev-rover run|resume, waiting for the model to start their dev_rover_run call. */
+  private requests = new Map<string, RunRequest>()
   /** Settled when a detached run ends: tests wait on it, the plugin cleanup aborts what is left. */
-  readonly running = new Set<Promise<void>>()
+  readonly running = new Set<Promise<unknown>>()
 
   constructor(ctx: Context) {
     this.ctx = ctx
@@ -60,9 +65,10 @@ export class DevRover {
     const notifier = new Notifier(this.ctx, sessionID)
     const invocation = /^\s*setup\s+answer(?:\s|$)/.test(text) ? "/dev-rover setup answer" : ["/dev-rover", text.trim()].filter(Boolean).join(" ")
     let kind: Command["kind"] | undefined
+    let subject: string | undefined
     const substitutions = new Set<string>()
     const reply = (report: string, failed = false, signal?: AbortSignal) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
-      title: `dev-rover${kind ? ` ${kind}` : ""}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`,
+      title: sessionTitle(kind, subject, failed),
       summarize: kind === "init",
       ensureVisible: kind === "setup" || kind === "setup-answer" || kind === "init",
       ...(delivery ? { delivery } : {}),
@@ -71,6 +77,7 @@ export class DevRover {
     try {
       const command = parseCommand(text)
       kind = command.kind
+      subject = taskOf(command)
       await this.dispatch(sessionID, command, notifier, reply, substitutions, delivery)
     } catch (error) {
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
@@ -138,18 +145,51 @@ export class DevRover {
         return this.startExplore(sessionID, command.source, delivery)
       case "run":
       case "resume": {
-        const { task, kind } = command
-        const acknowledge = () => reply(`The ${kind} request for **${task}** is being handled in the background. Follow its progress and respond to any approval requests in this session.`)
-        const options = { overrides: kind === "run" ? command.overrides : [], onSubstitution: trackSubstitution }
-        const preview = (lines: string[]) => redactSubstitutions(lines.join("\n"), substitutions)
-        if (await this.isContainerTask(sessionID, task)) return this.launchContainer(sessionID, task, notifier, acknowledge, options, preview, kind === "run" && command.yes)
-        return this.launch(sessionID, task, notifier, acknowledge, async (deps, project) => {
-          if (kind === "resume") return resumeRun(deps, task)
-          await this.confirm(deps, project, task, preview, command.yes)
-          return startRun(deps, task)
-        }, options)
+        // The run lives in a tool call, so the session stays busy while it works: the model only starts it.
+        this.requests.set(sessionID, { command, substitutions, onSubstitution: trackSubstitution })
+        const invocation = `/dev-rover ${command.kind} ${command.task}`
+        if (!(await this.ctx.session.get({ sessionID })).title) await notifier.title(`⚙️ ${command.task} · starting`)
+        await this.ctx.session.prompt({
+          sessionID, text: invocation,
+          metadata: { [RUN_REQUEST_KEY]: { task: command.task } },
+          ...(delivery ? { delivery } : {}),
+        })
+        return
       }
     }
+  }
+
+  /**
+   * The dev_rover_run tool: the run requested in this session, start to stop or done. The session stays
+   * busy the whole time; progress goes to the tool's card, and the result is the card for the human.
+   */
+  async runTool(input: unknown, call: RunCall): Promise<{ content: string; metadata: Record<string, unknown> }> {
+    const task = typeof (input as { task?: unknown })?.task === "string" ? (input as { task: string }).task : ""
+    const request = this.requests.get(call.sessionID)
+    if (!request || request.command.task !== task) {
+      return { content: "No dev-rover run was requested in this session for that work item. The human starts one with `/dev-rover run <ID>` or `/dev-rover resume <ID>`.", metadata: {} }
+    }
+    this.requests.delete(call.sessionID)
+    const { command, substitutions, onSubstitution } = request
+    const card = new ToolNotifier(this.ctx, call.sessionID, call.progress)
+    const invocation = `/dev-rover ${command.kind} ${task}`
+    const options = { overrides: command.kind === "run" ? command.overrides : [], onSubstitution }
+    const preview = (lines: string[]) => redactSubstitutions(lines.join("\n"), substitutions)
+    const source = { messageID: call.messageID, id: call.id }
+    let report: string
+    try {
+      report = await this.isContainerTask(call.sessionID, task)
+        ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
+        : await this.launch(call.sessionID, task, card, invocation, async (deps, project) => {
+          if (command.kind === "resume") return resumeRun(deps, task)
+          await this.confirm(deps, project, task, preview, command.yes)
+          return startRun(deps, task)
+        }, options, source, call.signal)
+    } catch (error) {
+      await card.beacon(task, "waiting", "did not start")
+      report = `🟥 **DID NOT START** · ${task}\n\n${describeError(error)}`
+    }
+    return { content: redactSubstitutions(report, substitutions), metadata: { devRover: { log: card.lines } } }
   }
 
   private async launchSetup(
@@ -317,65 +357,74 @@ export class DevRover {
     }
   }
 
-  // ── run: detached from the command, reporting to the main session ──────
+  // ── run: inside the dev_rover_run tool call, reporting to its card ──────
 
+  /** Runs one work item to its stop or its end, and answers with the card for the human. */
   private async launch(
     sessionID: string,
     taskId: string,
     notifier: Notifier,
-    acknowledge: () => Promise<void>,
+    invocation: string,
     start: (deps: EngineDeps, project: Project) => Promise<RunState>,
     options: OpenOptions,
-  ) {
+    source: ToolSource,
+    turn: AbortSignal,
+  ): Promise<string> {
     const controller = new AbortController()
     const worker = new SessionWorker(this.ctx, {
       mainSessionID: sessionID,
       signal: controller.signal,
-      started: (role, turn, id) => void notifier.say(`  ${role} #${turn} working in session ${id}`),
+      started: (role, n, id) => void notifier.say(`  ${role} #${n} working in session ${id}`),
     })
     const project = await this.project(sessionID, { ...options, signal: controller.signal, skillRunner: worker })
     const key = `${project.key}/${taskId}`
     if (this.active.has(key)) throw new Refusal(`a run of ${taskId} is already going in this OpenCode: \`/dev-rover status ${taskId}\``)
     // Registered before anything else is awaited, so that a second command cannot start it twice.
     this.active.set(key, controller)
+    // Stopping the turn (Esc) stops the run at its next step, like /dev-rover stop.
+    const stopTurn = () => controller.abort()
+    turn.addEventListener("abort", stopTurn, { once: true })
     const store = this.store(project)
     let stopped = false
-    let deps: EngineDeps
-    try {
-      await checkSession(store, sessionID, "run")
-      deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true))
-      await acknowledge()
-    } catch (error) {
-      this.active.delete(key)
-      throw error
-    }
-
-    // After the chat acknowledgment, engine notices do not wake the main model.
-    const run = (async () => {
+    let deps: EngineDeps | undefined
+    const run = (async (): Promise<string> => {
       try {
-        // Otherwise OpenCode can consume early progress as more input in the acknowledgment turn.
-        await this.ctx.session.wait({ sessionID }, { signal: controller.signal }).catch(() => {})
-        if (controller.signal.aborted) {
-          await notifier.say(`■ ${taskId} did not start: stopped with /dev-rover stop.`)
-          return
-        }
+        await checkSession(store, sessionID, "run")
+        deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true), source)
+        await project.tracker.fetch(taskId).then((task) => notifier.label(taskId, task.title), () => {})
+        await notifier.beacon(taskId, "running", "starting")
         const state = await start(deps, project)
-        if (state.status === "stopped" && !stopped) await notifier.say(`■ ${taskId} did not start: ${state.stopReason}`)
+        if (state.status === "stopped" && !stopped) {
+          await notifier.beacon(taskId, "waiting", "did not start")
+          return didNotStart(taskId, state.stopReason ?? "")
+        }
+        return runCard(state, project.config.policy.legs)
       } catch (error) {
-        const crashed = (await deps.store.load(taskId))?.status === "active"
-        await notifier.say(`■ ${taskId}: ${describeError(error)}${crashed ? `\n\nThe run broke off at its last checkpoint: \`/dev-rover resume ${taskId}\` goes on from there.` : ""}`)
-        if (crashed) await notifier.title(`dev-rover · ${taskId} · broken off`)
+        const crashed = deps ? (await deps.store.load(taskId))?.status === "active" : false
+        if (crashed) {
+          await notifier.beacon(taskId, "waiting", "broken off")
+          return [`🟥 **BROKEN OFF** · ${taskId}`, "", `What happened: ${describeError(error)}`, "",
+            `To go on: the run stopped at its last checkpoint; \`/dev-rover resume ${taskId}\` goes on from there.`].join("\n")
+        }
+        if (error instanceof NotConfirmed) {
+          await notifier.beacon(taskId, "paused")
+          return `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+        }
+        await notifier.beacon(taskId, "waiting", "did not start")
+        return didNotStart(taskId, describeError(error))
       } finally {
+        turn.removeEventListener("abort", stopTurn)
         this.active.delete(key)
       }
     })()
     this.running.add(run)
     void run.finally(() => this.running.delete(run))
+    return run
   }
 
   private async engineDeps(
     project: Project, sessionID: string, store: PluginStore, signal: AbortSignal, worker: SessionWorker, notifier: Notifier,
-    observe: (event: RunEvent) => void, onStopped: () => void,
+    observe: (event: RunEvent) => void, onStopped: () => void, source: ToolSource,
   ): Promise<EngineDeps> {
     return {
       config: project.config,
@@ -391,7 +440,7 @@ export class DevRover {
       store,
       sessionId: sessionID,
       signal,
-      gate: new PermissionGate(this.ctx, { sessionID, signal, announce: (text) => notifier.say(text) }),
+      gate: new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) }),
       worker,
       router: new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { parentID: sessionID, directory: project.dir, signal }),
       observe: (event) => {
@@ -405,7 +454,10 @@ export class DevRover {
    * A run of a container: its planned work items, up to `policy.parallel.work_items` at a time, each
    * a run of its own. One confirmation for all of them; the merge gates stay per work item.
    */
-  private async launchContainer(sessionID: string, id: string, notifier: Notifier, acknowledge: () => Promise<void>, options: OpenOptions, preview: RunPreview, yes: boolean) {
+  private async launchContainer(
+    sessionID: string, id: string, notifier: Notifier, invocation: string, options: OpenOptions, preview: RunPreview, yes: boolean,
+    source: ToolSource, turn: AbortSignal,
+  ): Promise<string> {
     const controller = new AbortController()
     const project = await this.project(sessionID, {
       ...options, signal: controller.signal,
@@ -414,6 +466,8 @@ export class DevRover {
     const key = `${project.key}/${id}`
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
     this.active.set(key, controller)
+    const stopTurn = () => controller.abort()
+    turn.addEventListener("abort", stopTurn, { once: true })
     const store = this.store(project)
     let plan: ContainerPlan
     let router: ModelRouter
@@ -421,8 +475,8 @@ export class DevRover {
       await checkSession(store, sessionID, "run")
       plan = await planContainer({ config: project.config, tracker: project.tracker, store }, id)
       router = new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { parentID: sessionID, directory: project.dir, signal: controller.signal })
-      await acknowledge()
     } catch (error) {
+      turn.removeEventListener("abort", stopTurn)
       this.active.delete(key)
       throw error
     }
@@ -440,25 +494,29 @@ export class DevRover {
         mainSessionID: sessionID, signal: child.signal,
         started: (role, turn, session) => void notifier.say(`  ${taskId} ${role} #${turn} working in session ${session}`),
       })
+      const observe = notifier.observer(taskId, { title: false })
       return {
         config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
         templates: project.templates, repoConfig: project.repoConfig, store, sessionId: sessionID, signal: child.signal, worker, router,
-        gate: new PermissionGate(this.ctx, { sessionID, signal: child.signal, announce: (text) => notifier.say(text) }),
-        observe: notifier.observer(taskId, { title: false }),
+        gate: new PermissionGate(this.ctx, {
+          sessionID, source, signal: child.signal, announce: (text) => notifier.say(text),
+          asking: (action) => notifier.beacon(id, "waiting", `${taskId} ${gateDetail(action)}`),
+        }),
+        observe: (event) => {
+          observe(event)
+          if (event.type === "gate" && event.approved) void title()
+        },
       }
     }
-    const title = () => notifier.title(`dev-rover · ${id} · ${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
+    notifier.label(id, plan.container.title)
+    const title = () => notifier.beacon(id, "running", `${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
 
-    const run = (async () => {
+    const run = (async (): Promise<string> => {
       try {
-        await this.ctx.session.wait({ sessionID }, { signal: controller.signal }).catch(() => {})
-        if (controller.signal.aborted) {
-          await notifier.say(`■ ${id} did not start: stopped with /dev-rover stop.`)
-          return
-        }
-        await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, preview, yes)
+        await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, preview, yes, source)
+        await title()
         const outcome = await runContainer({
           config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal,
           observe: (event) => {
@@ -476,20 +534,37 @@ export class DevRover {
         if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
         if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
         if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
-        await notifier.say(lines.join("\n"))
-        await notifier.title(`dev-rover · ${id} · ${outcome.stopped.length > 0 ? "stopped" : outcome.left.length > 0 ? "partly done" : "done"}`)
+        const byHuman = controller.signal.aborted || (outcome.stopped.length > 0 && outcome.stopped.every((s) => s.reason === STOPPED_BY_HUMAN))
+        const label = plan.container.title
+        if (byHuman) {
+          await notifier.beacon(id, "paused")
+          return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines].join("\n")
+        }
+        if (outcome.stopped.length > 0 || outcome.left.length > 0) {
+          await notifier.beacon(id, "waiting", outcome.stopped.length > 0 ? `${outcome.stopped.length} stopped` : "partly done")
+          return [`🟥 **${outcome.stopped.length > 0 ? "STOPPED" : "PARTLY DONE"}** · ${id} · ${label}`, "", ...lines].join("\n")
+        }
+        await notifier.beacon(id, "done")
+        return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
       } catch (error) {
-        await notifier.say(`■ ${id}: ${describeError(error)}`)
+        if (error instanceof NotConfirmed) {
+          await notifier.beacon(id, "paused")
+          return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+        }
+        await notifier.beacon(id, "waiting", "did not start")
+        return didNotStart(id, describeError(error))
       } finally {
+        turn.removeEventListener("abort", stopTurn)
         this.active.delete(key)
         for (const taskId of children.keys()) this.active.delete(`${project.key}/${taskId}`)
       }
     })()
     this.running.add(run)
     void run.finally(() => this.running.delete(run))
+    return run
   }
 
-  private async confirmContainer(project: Project, plan: ContainerPlan, sessionID: string, signal: AbortSignal, notifier: Notifier, preview: RunPreview, yes: boolean) {
+  private async confirmContainer(project: Project, plan: ContainerPlan, sessionID: string, signal: AbortSignal, notifier: Notifier, preview: RunPreview, yes: boolean, source: ToolSource) {
     const { container } = plan
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${container.id} not started: ${problem}`)
@@ -506,8 +581,8 @@ export class DevRover {
     if (plan.done.length > 0) lines.push("", `Already done: ${plan.done.join(", ")}`)
     if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
     lines.push("", "Every work item stops at its own merge gate, as the policy says.")
-    const gate = new PermissionGate(this.ctx, { sessionID, signal, announce: (text) => notifier.say(text) })
-    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw new Refusal(`${container.id} not started: the launch was not confirmed`)
+    const gate = new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) })
+    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw new NotConfirmed(`${container.id} not started: the launch was not confirmed`)
   }
 
   /** Whether a run command names a container, whose work items are then run together. */
@@ -564,7 +639,7 @@ export class DevRover {
         lines.push("", `legs: ${project.config.policy.legs} (default): a human gate at every leg. To merge the legs without stopping, answer no and relaunch with --legs=nonstop.`)
       }
     }
-    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw new Refusal(`${taskId} not started: the launch was not confirmed`)
+    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw new NotConfirmed(`${taskId} not started: the launch was not confirmed`)
   }
 
   private async status(project: Project, taskId?: string): Promise<string> {
@@ -600,6 +675,30 @@ export class DevRover {
 
 type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal) => Promise<void>
 type RunPreview = (lines: string[]) => string
+
+interface RunRequest {
+  command: Extract<Command, { kind: "run" | "resume" }>
+  substitutions: Set<string>
+  onSubstitution: (value: string) => void
+}
+
+/** The dev_rover_run call: where its gates attach, how it is stopped, where its progress goes. */
+export interface RunCall extends ToolSource {
+  sessionID: string
+  signal: AbortSignal
+  progress: (update: Record<string, unknown>) => Promise<void>
+}
+
+function didNotStart(id: string, reason: string): string {
+  return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again."].join("\n")
+}
+
+/** Before a gate asks, the beacon says the run now waits for the human. */
+function waitingOn(notifier: Notifier) {
+  return async (action: GateAction, taskId?: string) => {
+    if (taskId) await notifier.beacon(taskId, "waiting", gateDetail(action))
+  }
+}
 
 function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
@@ -712,4 +811,17 @@ function describeExplore(outcome: ExploreOutcome): string {
 function describeError(error: unknown): string {
   if (error instanceof ConfigError) return `dev-rover configuration problems:\n${error.message}`
   return error instanceof Error ? error.message : String(error)
+}
+
+/** The work item a command names, so the session title says which one it is about. */
+function taskOf(command: Command): string | undefined {
+  if (!("task" in command)) return undefined
+  const task = command.task
+  return typeof task === "string" ? task : undefined
+}
+
+/** The session title: the command, the work item it names, and how it ended. */
+function sessionTitle(kind: Command["kind"] | undefined, subject: string | undefined, failed: boolean): string {
+  const command = `dev-rover${kind ? ` ${kind}` : ""}${subject ? ` ${subject}` : ""}`
+  return `${command}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`
 }

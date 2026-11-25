@@ -128,6 +128,16 @@ export class FakeTracker implements TrackerPort {
 export class FakeGit implements GitPort {
   workspaces = 0
   created: string[] = []
+  /** The target branch each workspace was created with, by repository. */
+  mainBranches: Record<string, string> = {}
+  /** The target branch each merge was prepared against, by repository. */
+  mergeBranches: Record<string, string> = {}
+  /** Default branches by repository; unlisted ones answer "main". */
+  defaultBranches: Record<string, string> = {}
+  /** Repositories whose default branch cannot be read. */
+  unreadableDefaultBranches: string[] = []
+  /** Repositories whose worktree cannot be created: the run stops during setup. */
+  failWorkspace: string[] = []
   restored: Workspace[] = []
   published = 0
   diffText = ""
@@ -145,9 +155,16 @@ export class FakeGit implements GitPort {
     this.journal = journal
   }
 
+  async defaultBranch(repo: string): Promise<string> {
+    if (this.unreadableDefaultBranches.includes(repo)) throw new Error(`git ls-remote failed: ${repo} names no default branch`)
+    return this.defaultBranches[repo] ?? "main"
+  }
+
   async createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace> {
+    if (this.failWorkspace.includes(input.repo)) throw new Error(`git worktree failed: ${input.repo} is locked`)
     this.workspaces++
     this.created.push(input.repo)
+    this.mainBranches[input.repo] = input.mainBranch
     this.journal.push("workspace")
     const path = input.repo === "." ? `/worktrees/${input.taskId}` : `/worktrees/${input.taskId}/${input.repo}`
     return { repo: input.repo, path, branch: input.branch, baseSha: "base0" }
@@ -168,7 +185,8 @@ export class FakeGit implements GitPort {
     return this.diffText
   }
 
-  async merge(): Promise<MergeResult> {
+  async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
+    this.mergeBranches[workspace.repo] = mainBranch
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }
     this.merges.push(result)
     this.journal.push(`merge:${result.kind}`)

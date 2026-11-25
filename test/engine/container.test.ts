@@ -43,7 +43,7 @@ describe("container — work items in parallel", () => {
 
     assert.deepEqual(plan.runnable.map((r) => r.task.id), ["A", "B", "C"])
     assert.deepEqual(plan.done, ["E"])
-    assert.deepEqual(plan.skipped, [{ id: "D", reason: "not planned: /dev-rover plan D" }])
+    assert.deepEqual(plan.skipped, [{ id: "D", reason: `not planned (no "[dev-rover] Planned" comment): /dev-rover plan D` }])
     await assert.rejects(planContainer(deps, "A"), /A is not a container/)
   })
 

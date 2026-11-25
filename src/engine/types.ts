@@ -90,6 +90,11 @@ export type MergeResult =
 export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected"; detail: string }
 
 export interface GitPort {
+  /**
+   * The branch the remote's HEAD names: the target branch of a repository whose configuration does
+   * not set `vcs.main_branch`, so that both the historical `master` and today's `main` work.
+   */
+  defaultBranch(repo: string): Promise<string>
   createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace>
   /** Reuses the local worktree of the branch, or recreates it from the branch on the remote (resume on another machine). */
   restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace>
