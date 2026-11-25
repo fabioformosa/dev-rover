@@ -1,0 +1,70 @@
+ÔûÂ plugin in OpenCode
+  Ô£ö moves a native child into a Git worktree without moving the parent or losing the link (4983.257ms)
+  Ô£ö keeps a repeated wake after a native worker report tool-free until the next user prompt (879.7021ms)
+  Ô£ö omits tools instead of sending an empty array on a wake after a tool turn (467.4403ms)
+  Ô£ö initializes through native setup forms, then runs doctor (2695.209ms)
+  Ô£ö cancels a native setup form without initializing the project (1499.8171ms)
+  Ô£ö can replace an invisible native form with a wizard that can be completed in chat (2637.6711ms)
+  Ô£ö reports the init result even if the model returns no text (1746.9415ms)
+  Ô£ö shows init and its summary as chat messages, with one tool-free model call (1537.1499ms)
+  Ô£ö keeps a custom session title and leaves follow-up requests unchanged (219.9042ms)
+  Ô£ö answers /dev-rover help in chat with one tool-free model call (144.8855ms)
+  Ô£ö answers /dev-rover config policy.legs in chat with one tool-free model call (140.6894ms)
+  Ô£ö answers /dev-rover status DR-404 in chat with one tool-free model call (174.157ms)
+  Ô£ö answers /dev-rover stop DR-404 in chat with one tool-free model call (155.6653ms)
+  Ô£ö answers /dev-rover plan in chat with one tool-free model call (120.2884ms)
+  Ô£ö names the work item in the session title when the session has none (170.0389ms)
+  Ô£ö shows a run that does not start in the chat, and says what the refusal rests on (795.2705ms)
+  Ô£ö does not send resolved credentials in the config report to the chat model (1106.7012ms)
+  Ô£ö shows errors from /dev-rover doctor in chat (1082.7087ms)
+  Ô£ö shows the doctor report on OpenCode skills in chat (442.1ms)
+[23:59:45.875] ERROR (#15230): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö runs a planned work item: confirmation, worker sessions, merge gate, push, done (24759.0405ms)
+[00:00:12.517] ERROR (#21479): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö asks a worker again when its turn ends on a progress note instead of the report (26877.6745ms)
+  Ô£ö shows the task title and effective flag values in chat before launch approval (2336.7169ms)
+  Ô£ö answers a resume that cannot start in the chat (1881.3069ms)
+  Ô£ö captures a work item through the command and approval gate (366.991ms)
+  Ô£ö starts /dev-rover explore as a conversation in chat (262.3898ms)
+[00:00:44.015] ERROR (#29977): watcher callback failed { error: [Error: Failed to read changes] }
+[00:00:44.028] ERROR (#29982): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö routes assignments in native children and falls back after a correctly placed router gives an invalid answer (26045.2167ms)
+  Ô£ö stops on a router placement failure instead of falling back to a worker (12129.934ms)
+  Ô£û resumes in a new chat without reparenting previous workers (15987.326ms)
+  Ô£û places release check, preview and publish children in their assigned directories (18910.0073ms)
+  Ô£ö records a release check placement failure and retries the check only on resume (2165.3699ms)
+  Ô£ö plans a work item: the model delivers with the plan tool, the engine writes after the gate (778.9886ms)
+[00:02:10.255] ERROR (#56523): watcher callback failed { error: [Error: Failed to read changes] }
+[00:02:12.433] ERROR (#57169): watcher callback failed { error: [Error: Failed to read changes] }
+[00:02:12.442] ERROR (#57173): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö runs the work items of a container together, each with its own gate (38311.5025ms)
+  Ô£ö runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration (33923.6566ms)
+Ô£û plugin in OpenCode (226037.4749ms)
+Ôä╣ tests 33
+Ôä╣ suites 1
+Ôä╣ pass 31
+Ôä╣ fail 2
+Ôä╣ cancelled 0
+Ôä╣ skipped 0
+Ôä╣ todo 0
+Ôä╣ duration_ms 241607.4504
+
+Ô£û failing tests:
+
+test at test\plugin\plugin.test.ts:765:3
+Ô£û resumes in a new chat without reparenting previous workers (15987.326ms)
+  Error: timed out waiting for the failed review placement
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:774:7)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7)
+
+test at test\plugin\plugin.test.ts:798:3
+Ô£û places release check, preview and publish children in their assigned directories (18910.0073ms)
+  Error: timed out waiting for the fixture release
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at runNextTicks (node:internal/process/task_queues:64:5)
+      at process.processTimers (node:internal/timers:538:9)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:811:21)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7)

@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
-import { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type DevRoverConfig } from "../config/index.ts"
+import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
+import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
@@ -47,15 +48,48 @@ function issue(severity: DoctorFinding["severity"], area: string, line: string, 
   return { line: `${severity === "error" ? "✗" : "⚠"} ${line}`, finding: { severity, area, action } }
 }
 
+function sentence(text: string): string {
+  return text.endsWith(".") ? text : `${text}.`
+}
+
 /** What `origin`'s HEAD names: the target branch of a repository whose configuration leaves it open. */
 async function remoteDefaultBranch(dir: string): Promise<string | undefined> {
   const head = await exec("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: dir, timeout: 30_000 })
   return head.code === 0 ? /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] : undefined
 }
 
-export function doctorFailure(detail: string, action: string): DoctorReport {
-  const check = issue("error", "config", `doctor        ${detail}`, action)
-  return { lines: [check.line], findings: check.finding ? [check.finding] : [] }
+/** The report of a doctor that could not check the project; unresolved template references are named one by one. */
+export function doctorFailure(detail: string, action: string, problems: TemplateProblem[] = []): DoctorReport {
+  const checks = problems.length > 0
+    ? problems.map(({ file, key, reason }) => issue("error", "config", `config        ${file} · ${key}: ${reason}`,
+      `**Fix \`${key}\` in \`${file}\`.** ${sentence(reason)} Choose a built-in template name (\`builtin:<name>\`) or a Markdown file under \`.dev-rover/\`, then run \`/dev-rover doctor\` again.`))
+    : [issue("error", "config", `doctor        ${detail}`, action)]
+  return { lines: checks.map(({ line }) => line), findings: checks.flatMap(({ finding }) => finding ? [finding] : []) }
+}
+
+/**
+ * The report when the project does not load. A template reference that does not resolve is named with
+ * the file and the setting key that hold it, instead of failing with the template loader's message.
+ */
+export function projectFailure(
+  dir: string,
+  error: unknown,
+  options: Pick<LoadOptions, "userConfigPath" | "onSubstitution" | "fileContents"> = {},
+): DoctorReport {
+  const message = error instanceof ConfigError ? `dev-rover configuration problems:\n${error.message}`
+    : error instanceof Error ? error.message : String(error)
+  const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
+    ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
+    : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
+  let problems: TemplateProblem[] = []
+  try {
+    // The configuration alone loads without the templates: it names the references that do not resolve.
+    const { config, sources } = loadConfig({ projectDir: dir, repoDir: dir, ...options })
+    problems = templateProblems(config, sources, dir)
+  } catch {
+    // The configuration does not load for another reason: report that error instead.
+  }
+  return doctorFailure(message, action, problems)
 }
 
 export function renderDoctorReport(report: DoctorReport): string {

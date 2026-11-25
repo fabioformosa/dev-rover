@@ -1,0 +1,36 @@
+ÔûÂ plugin in OpenCode
+  Ô£û resumes in a new chat without reparenting previous workers (36634.832ms)
+  Ô£û places release check, preview and publish children in their assigned directories (33254.1467ms)
+Ô£û plugin in OpenCode (70231.0921ms)
+[dev-rover] could not set the title of session ses_deb0c8b42ffejK5e3SrN9hRgzU: Error: statement has been finalized
+Ôä╣ Error: Test "places release check, preview and publish children in their assigned directories" at test\plugin\plugin.test.ts:798:3 generated asynchronous activity after the test ended. This activity created the error "Error: statement has been finalized" and would have caused the test to fail, but instead triggered an unhandledRejection event.
+Ôä╣ tests 2
+Ôä╣ suites 1
+Ôä╣ pass 0
+Ôä╣ fail 2
+Ôä╣ cancelled 0
+Ôä╣ skipped 0
+Ôä╣ todo 0
+Ôä╣ duration_ms 88640.6694
+
+Ô£û failing tests:
+
+test at test\plugin\plugin.test.ts:765:3
+Ô£û resumes in a new chat without reparenting previous workers (36634.832ms)
+  Error: timed out waiting for the failed review placement
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at runNextTicks (node:internal/process/task_queues:64:5)
+      at process.processTimers (node:internal/timers:538:9)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:774:7)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Promise.all (index 27)
+      at async Suite.run (node:internal/test_runner/test:1518:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3)
+
+test at test\plugin\plugin.test.ts:798:3
+Ô£û places release check, preview and publish children in their assigned directories (33254.1467ms)
+  Error: timed out waiting for the fixture release
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:811:21)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7)

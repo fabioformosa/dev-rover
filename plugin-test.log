@@ -1,0 +1,117 @@
+ÔûÂ plugin in OpenCode
+  Ô£ö moves a native child into a Git worktree without moving the parent or losing the link (15349.9177ms)
+  Ô£ö keeps a repeated wake after a native worker report tool-free until the next user prompt (4239.5604ms)
+  Ô£ö omits tools instead of sending an empty array on a wake after a tool turn (2710.43ms)
+  Ô£ö initializes through native setup forms, then runs doctor (5220.781ms)
+  Ô£ö cancels a native setup form without initializing the project (3146.9321ms)
+  Ô£ö can replace an invisible native form with a wizard that can be completed in chat (4882.6676ms)
+  Ô£ö reports the init result even if the model returns no text (4037.03ms)
+  Ô£ö shows init and its summary as chat messages, with one tool-free model call (3707.3883ms)
+  Ô£ö keeps a custom session title and leaves follow-up requests unchanged (466.8809ms)
+  Ô£ö answers /dev-rover help in chat with one tool-free model call (216.5313ms)
+  Ô£ö answers /dev-rover config policy.legs in chat with one tool-free model call (288.3848ms)
+  Ô£ö answers /dev-rover status DR-404 in chat with one tool-free model call (273.2107ms)
+  Ô£ö answers /dev-rover stop DR-404 in chat with one tool-free model call (357.6595ms)
+  Ô£ö answers /dev-rover plan in chat with one tool-free model call (186.2149ms)
+  Ô£ö names the work item in the session title when the session has none (216.4439ms)
+  Ô£ö shows a run that does not start in the chat, and says what the refusal rests on (1209.8657ms)
+  Ô£ö does not send resolved credentials in the config report to the chat model (1825.0293ms)
+  Ô£û shows errors from /dev-rover doctor in chat (1510.833ms)
+  Ô£ö shows the doctor report on OpenCode skills in chat (497.6246ms)
+[23:45:11.742] ERROR (#16512): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö runs a planned work item: confirmation, worker sessions, merge gate, push, done (30762.6172ms)
+[23:45:44.466] ERROR (#23676): watcher callback failed { error: [Error: Failed to read changes] }
+[23:45:44.469] ERROR (#23677): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö asks a worker again when its turn ends on a progress note instead of the report (32306.995ms)
+  Ô£ö shows the task title and effective flag values in chat before launch approval (3289.1544ms)
+  Ô£ö answers a resume that cannot start in the chat (1807.4467ms)
+  Ô£ö captures a work item through the command and approval gate (410.844ms)
+  Ô£ö starts /dev-rover explore as a conversation in chat (1199.1024ms)
+[23:46:38.760] ERROR (#33157): watcher callback failed { error: [Error: Failed to read changes] }
+[23:46:38.761] ERROR (#33158): watcher callback failed { error: [Error: Failed to read changes] }
+  Ô£ö routes assignments in native children and falls back after a correctly placed router gives an invalid answer (48369.8364ms)
+  Ô£û stops on a router placement failure instead of falling back to a worker (22103.0585ms)
+  Ô£û resumes in a new chat without reparenting previous workers (23510.5205ms)
+  Ô£û places release check, preview and publish children in their assigned directories (22874.5564ms)
+  Ô£ö records a release check placement failure and retries the check only on resume (7700.8922ms)
+  Ô£ö plans a work item: the model delivers with the plan tool, the engine writes after the gate (3201.15ms)
+  Ô£û runs the work items of a container together, each with its own gate (52172.6565ms)
+  Ô£û runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration
+Ô£û plugin in OpenCode (301751.6899ms)
+[dev-rover] could not set the title of session ses_deb1afea6ffeN20z6Vf18DDKy2: Error: statement has been finalized
+[dev-rover] could not set the title of session ses_deb1afea6ffeN20z6Vf18DDKy2: Error: statement has been finalized
+[dev-rover] could not set the title of session ses_deb1afea6ffeN20z6Vf18DDKy2: Error: statement has been finalized
+Ôä╣ tests 33
+Ôä╣ suites 1
+Ôä╣ pass 27
+Ôä╣ fail 4
+Ôä╣ cancelled 2
+Ôä╣ skipped 0
+Ôä╣ todo 0
+Ôä╣ duration_ms 342155.9104
+
+Ô£û failing tests:
+
+test at test\plugin\plugin.test.ts:497:3
+Ô£û shows errors from /dev-rover doctor in chat (1510.833ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /configuration problems:/. Input:
+  
+  '**dev-rover doctor**\n' +
+    '\n' +
+    '```text\n' +
+    'Ô£ù doctor        .dev-rover/config.jsonc: invalid JSONC (InvalidSymbol at offset 2)\n' +
+    '.dev-rover/config.jsonc: invalid JSONC (CloseBraceExpected at offset 9)\n' +
+    '```\n' +
+    '\n' +
+    '**What to fix**\n' +
+    '\n' +
+    '- **Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again.'
+  
+      at TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:506:12)
+      at runNextTicks (node:internal/process/task_queues:64:5)
+      at process.processImmediate (node:internal/timers:472:9)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '**dev-rover doctor**\n\n```text\nÔ£ù doctor        .dev-rover/config.jsonc: invalid JSONC (InvalidSymbol at offset 2)\n.dev-rover/config.jsonc: invalid JSONC (CloseBraceExpected at offset 9)\n```\n\n**What to fix**\n\n- **Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again.',
+    expected: /configuration problems:/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at test\plugin\plugin.test.ts:742:3
+Ô£û stops on a router placement failure instead of falling back to a worker (22103.0585ms)
+  Error: timed out waiting for a stopped router placement
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:749:7)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7)
+
+test at test\plugin\plugin.test.ts:765:3
+Ô£û resumes in a new chat without reparenting previous workers (23510.5205ms)
+  Error: timed out waiting for the failed review placement
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:774:7)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7)
+
+test at test\plugin\plugin.test.ts:798:3
+Ô£û places release check, preview and publish children in their assigned directories (22874.5564ms)
+  Error: timed out waiting for the fixture release
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:811:21)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:788:7)
+
+test at test\plugin\plugin.test.ts:893:3
+Ô£û runs the work items of a container together, each with its own gate (52172.6565ms)
+  'test did not finish before its parent and was cancelled'
+
+test at test\plugin\plugin.test.ts:930:3
+Ô£û runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration
+  'test did not finish before its parent and was cancelled'
+
+test at test\plugin\plugin.test.ts:263:1
+Ô£û plugin in OpenCode (301751.6899ms)
+  'test timed out after 300000ms'

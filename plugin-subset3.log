@@ -1,0 +1,25 @@
+ÔûÂ plugin in OpenCode
+  Ô£û resumes in a new chat without reparenting previous workers (26601.3753ms)
+Ô£û plugin in OpenCode (27504.9722ms)
+Ôä╣ tests 1
+Ôä╣ suites 1
+Ôä╣ pass 0
+Ôä╣ fail 1
+Ôä╣ cancelled 0
+Ôä╣ skipped 0
+Ôä╣ todo 0
+Ôä╣ duration_ms 43655.5375
+
+Ô£û failing tests:
+
+test at test\plugin\plugin.test.ts:765:3
+Ô£û resumes in a new chat without reparenting previous workers (26601.3753ms)
+  Error: timed out waiting for the failed review placement
+      at until (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:258:38)
+      at runNextTicks (node:internal/process/task_queues:64:5)
+      at process.processTimers (node:internal/timers:538:9)
+      at async TestContext.<anonymous> (file:///C:/repos/github/worktrees/21/dev-rover/test/plugin/plugin.test.ts:774:7)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Promise.all (index 27)
+      at async Suite.run (node:internal/test_runner/test:1518:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3)

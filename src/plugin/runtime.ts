@@ -15,7 +15,7 @@ import { checkSession } from "../engine/sessions.ts"
 import { DEFAULT_REPO, type GateAction, type RunEvent, type RunState } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
-import { doctor, doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
+import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { gateDetail, Notifier, ToolNotifier } from "./notify.ts"
@@ -117,10 +117,9 @@ export class DevRover {
         try {
           report = await this.diagnose(await this.project(sessionID, { onSubstitution: trackSubstitution }), sessionID)
         } catch (error) {
-          const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
-            ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
-            : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
-          report = doctorFailure(describeError(error), action)
+          // The project did not load: name the setting that stops it, rather than the loader's message alone.
+          const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
+          report = projectFailure(dir, error, { onSubstitution: trackSubstitution })
         }
         return reply(`**dev-rover doctor**\n\n${renderDoctorReport(report)}`)
       }

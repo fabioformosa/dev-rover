@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { doctor, renderDoctorReport } from "../../src/plugin/doctor.ts"
+import { doctor, projectFailure, renderDoctorReport } from "../../src/plugin/doctor.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { git, gitFixture } from "../support/git.ts"
 
@@ -106,6 +106,29 @@ describe("doctor: work item templates", () => {
   it("shows the fallback as any and keeps the type-specific mapping", async () => {
     const { lines } = await doctor({ project: project({}), models: [], skills: [] })
     assert.ok(lines.includes("✓ work item templates: any: builtin:work-item · bug: builtin:bug"))
+  })
+
+  it("names the file and the setting key when a template reference stops the project from loading", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-doctor-template-"))
+    mkdirSync(path.join(dir, ".dev-rover"))
+    writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      plan: { templates: { "*": "builtin:does-not-exist" } },
+    }))
+    const options = { userConfigPath: path.join(dir, "no-user-config.jsonc") }
+    let failure: unknown
+    try {
+      openProject(dir, options)
+    } catch (error) {
+      failure = error
+    }
+
+    const report = projectFailure(dir, failure, options)
+
+    assert.match(report.lines.join("\n"), /^✗ config +\.dev-rover\/config\.jsonc · plan\.templates\.\*: no built-in template "does-not-exist"$/)
+    const rendered = renderDoctorReport(report)
+    assert.match(rendered, /Fix `plan\.templates\.\*` in `\.dev-rover\/config\.jsonc`/)
+    assert.match(rendered, /no built-in template "does-not-exist"/)
   })
 })
 
