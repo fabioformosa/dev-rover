@@ -199,6 +199,40 @@ it("can select manual GitHub PRs and target-only CI in setup", async () => {
   assert.deepEqual(config.policy.ci.run_on, ["main"])
 })
 
+it("stores a quoted free-text answer without the quotes", async () => {
+  const fx = fixture(JSON.stringify({
+    tracker: { adapter: "local-md" },
+    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", workflow: "ci.yml" } },
+  }))
+  await fx.run([
+    ["dev-rover setup", ["CI"]],
+    ["ci adapter", ["Keep current"]],
+    ["GitHub owner", [undefined, undefined, undefined, undefined, "Task branch and target", "\"60m\"", "'40m'"]],
+    ["Review setup", ["Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /policy\.ci\.queue_timeout: "60m"/)
+      assert.match(preview!.question, /policy\.ci\.run_timeout: "40m"/)
+    }],
+  ])
+  assert.equal(fx.resolve().config.policy.ci.queue_timeout, "60m")
+  assert.equal(fx.resolve().config.policy.ci.run_timeout, "40m")
+  assert.match(fx.read(), /"queue_timeout": "60m"/)
+  assert.match(fx.read(), /"run_timeout": "40m"/)
+})
+
+it("strips matching typographic quotes from a free-text answer", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Target Git branch", ["“develop”"]],
+    ["Local checks", ["Keep current"]],
+    ["Review setup", ["Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /vcs\.main_branch: "develop"/)
+    }],
+  ])
+  assert.equal(fx.resolve().config.vcs.main_branch, "develop")
+  assert.match(fx.read(), /"main_branch": "develop"/)
+})
+
 it("reviews and persists a CI change before diagnosing the saved configuration", async () => {
   const fx = fixture(JSON.stringify({
     tracker: { adapter: "local-md" },

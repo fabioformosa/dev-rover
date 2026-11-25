@@ -5,6 +5,7 @@ import type { Plugin } from "@opencode/plugin"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { parseCommand, RUN_FLAGS, USAGE, type Command } from "../command/parse.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ModelRef } from "../config/index.ts"
+import { isCredentialPath } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
@@ -778,9 +779,9 @@ function configTable(project: Project, key: string | undefined, renderValue: (at
 }
 
 function redactCredentialFields(at: string, value: unknown): string {
-  return /(?:^|[._-])(?:password|token|secret|api[_-]?key|authorization|credential)s?(?:$|\.)/i.test(at)
+  return isCredentialPath(at)
     ? "[redacted]"
-    : JSON.stringify(value, (key, item) => /^(?:password|token|secret|api[_-]?key|authorization|credential)s?$/i.test(key) ? "[redacted]" : item)
+    : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
 function describePlan(outcome: PlanOutcome): string {

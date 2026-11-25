@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { ConfigError, loadConfig } from "../../src/config/index.ts"
+import { rejectedValue } from "../../src/config/validate.ts"
 
 function workspace() {
   const root = mkdtempSync(path.join(tmpdir(), "dev-rover-config-"))
@@ -318,6 +319,35 @@ describe("loadConfig — validation", () => {
       "policy.ci.queue_timeout",
       `"10m"`,
     )
+  })
+
+  it("cites the value a pattern rejected", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, policy: { ci: { queue_timeout: "60 m" } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      `policy.ci.queue_timeout: "60 m" is not a duration — expected a duration such as "90s", "10m" or "1h"`,
+    )
+  })
+
+  it("still accepts the durations the grammar allows", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, policy: { ci: { queue_timeout: "60m", run_timeout: "1h" } } })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.policy.ci.queue_timeout, "60m")
+    assert.equal(config.policy.ci.run_timeout, "1h")
+  })
+})
+
+describe("validateLayer — rejected values", () => {
+  it("quotes a short value, redacts credentials and truncates long ones", () => {
+    assert.equal(rejectedValue("policy.ci.queue_timeout", "60 m"), '"60 m"')
+    assert.equal(rejectedValue("tracker.options.token", "s3cret"), "[redacted]")
+    assert.equal(rejectedValue("release.params.api-key", "s3cret"), "[redacted]")
+    assert.equal(rejectedValue("policy.ci.queue_timeout", "x".repeat(81)), `"${"x".repeat(80)}…"`)
   })
 })
 

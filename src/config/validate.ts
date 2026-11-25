@@ -2,6 +2,8 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv"
 import configSchema from "../../schema/config.schema.json" with { type: "json" }
 import repoSchema from "../../schema/repo.schema.json" with { type: "json" }
 import type { ConfigIssue } from "./errors.ts"
+import { getPath } from "./merge.ts"
+import { isCredentialPath } from "./redact.ts"
 
 const ajv = new Ajv({ allErrors: true, allowUnionTypes: true })
 ajv.addSchema(configSchema)
@@ -16,7 +18,7 @@ export function validateLayer(kind: LayerKind, value: unknown, source: string | 
   if (validate(value)) return []
   return dedupe((validate.errors ?? []).filter(relevant).map((error) => {
     const at = dotted(error)
-    return { source: typeof source === "string" ? source : source(at), path: at || undefined, message: describe(error) }
+    return { source: typeof source === "string" ? source : source(at), path: at || undefined, message: describe(error, value, at) }
   }))
 }
 
@@ -26,7 +28,7 @@ function dotted(error: ErrorObject): string {
   return base.join(".")
 }
 
-function describe(error: ErrorObject): string {
+function describe(error: ErrorObject, value: unknown, at: string): string {
   switch (error.keyword) {
     case "additionalProperties":
       return `unknown key "${String(error.params.additionalProperty)}"`
@@ -34,21 +36,33 @@ function describe(error: ErrorObject): string {
       return `must be one of: ${(error.params.allowedValues as unknown[]).map((v) => JSON.stringify(v)).join(", ")}`
     case "propertyNames":
       return "is not an allowed key here"
-    case "pattern":
-      return FORMAT_HINTS.find(([definition]) => error.schemaPath.includes(definition))?.[1]
-        ?? `has an invalid format (expected ${error.params.pattern})`
+    case "pattern": {
+      // Name what was rejected, so the next occurrence is diagnosable on sight.
+      const rejected = rejectedValue(at, error.propertyName ?? getPath(value, at))
+      const format = FORMAT_HINTS.find(([definition]) => error.schemaPath.includes(definition))
+      return format
+        ? `${rejected} is not ${format[1]} — ${format[2]}`
+        : `${rejected} has an invalid format (expected ${error.params.pattern})`
+    }
     default:
       return error.message ?? error.keyword
   }
 }
 
+/** A rejected value as it would appear in the file: quoted, truncated past 80 characters, never a credential. */
+export function rejectedValue(at: string, value: unknown): string {
+  if (isCredentialPath(at)) return "[redacted]"
+  const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value)
+  return JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text)
+}
+
 /** Human hints for the formats defined in config.schema.json, by definition name. */
-const FORMAT_HINTS: Array<[string, string]> = [
-  ["/modelRef/", `expected "provider/model", "provider/model#variant" or "inherit"`],
-  ["/layerModel/", `expected "provider/model#effort" with the model ID of the provider, e.g. "github-copilot/claude-haiku-4.5#low"`],
-  ["/duration/", `expected a duration such as "90s", "10m" or "1h"`],
-  ["/adapterName/", "expected lowercase letters, digits and dashes"],
-  ["/paramName/", "expected lowercase letters, digits, dashes and underscores"],
+const FORMAT_HINTS: Array<[definition: string, noun: string, hint: string]> = [
+  ["/modelRef/", "a model reference", `expected "provider/model", "provider/model#variant" or "inherit"`],
+  ["/layerModel/", "a layer model", `expected "provider/model#effort" with the model ID of the provider, e.g. "github-copilot/claude-haiku-4.5#low"`],
+  ["/duration/", "a duration", `expected a duration such as "90s", "10m" or "1h"`],
+  ["/adapterName/", "an adapter name", "expected lowercase letters, digits and dashes"],
+  ["/paramName/", "a parameter name", "expected lowercase letters, digits, dashes and underscores"],
 ]
 
 /** propertyNames reports both the name failure and the wrapper; keep the precise one. */
