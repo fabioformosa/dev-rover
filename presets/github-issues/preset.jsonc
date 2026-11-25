@@ -9,6 +9,11 @@
     "server": "github",
     "owner": null,
     "repo": null,
+    "capture": {
+      "fields": [
+        { "key": "assignee", "prompt": "Assignee (GitHub login)" }
+      ]
+    },
     "state_labels": {
       "draft": "status:draft",
       "ready": "status:ready",

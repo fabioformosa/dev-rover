@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
+import { captureFields, type CaptureField } from "../config/capture-fields.ts"
+import { isPlainObject } from "../config/jsonc.ts"
 import { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type DevRoverConfig } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
@@ -114,6 +116,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
       : issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
         `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Tracker at their folder.`))
   } else results.push(await describeAdapter("tracker", "tracker", tracker, tools))
+  results.push(describeCaptureFields(tracker))
 
   if (config.repos?.catalog || config.repos?.resolve) {
     results.push(issue("warning", "config", "config        repos.catalog / repos.resolve are ignored: repository paths come from discovery",
@@ -223,6 +226,46 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     }
   }
   return { lines: results.map(({ line }) => line), findings: results.flatMap(({ finding }) => finding ? [finding] : []) }
+}
+
+/** The placement fields `capture` will ask, and for an operation adapter the ones no argument writes. */
+function describeCaptureFields(tracker: ResolvedAdapter): DoctorCheck {
+  let fields: CaptureField[]
+  try {
+    fields = captureFields(tracker.options, tracker.name)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    return issue("error", "tracker", `capture fields  ${detail}`,
+      `**The capture fields of \`${tracker.name}\` are invalid.** Fix \`tracker.options.capture.fields\` in its preset or in the project configuration.`)
+  }
+  if (fields.length === 0) return ok("capture fields: none")
+  const line = `capture fields (${tracker.name}): ${fields.map((field) => field.key).join(", ")}`
+  // A script adapter validates its own keys when it loads; an operation adapter writes templates.
+  if (tracker.base !== "mcp" && tracker.base !== "command") return ok(line)
+  const unused = fields.filter((field) => !citesField(tracker.options.operations, field.key))
+  if (unused.length === 0) return ok(line)
+  const keys = unused.map((field) => `"${field.key}"`).join(", ")
+  return issue("warning", "tracker", `${line} — no create argument cites: ${unused.map((field) => field.key).join(", ")}`,
+    `**The \`${tracker.name}\` preset asks ${keys} but its \`create\` operation never writes them.** Add \`{${unused[0]!.key}}\` to \`options.operations.create.args\`, or remove the field from \`capture.fields\`.`)
+}
+
+/** Whether an argument of the `create` operation cites the field: `{key}`, or an expression using it. */
+function citesField(operations: unknown, key: string): boolean {
+  if (!isPlainObject(operations) || !isPlainObject(operations.create)) return false
+  const create = operations.create
+  const steps = Array.isArray(create.steps) ? create.steps : [create]
+  const needle = `{${key}}`
+  // An `{= expression }` cites the scope entry as `key` or `$key`.
+  const expression = new RegExp(`(^|[^A-Za-z0-9_])${key}(?![A-Za-z0-9_])`)
+  let found = false
+  const walk = (value: unknown) => {
+    if (found) return
+    if (typeof value === "string") found = value.includes(needle) || (value.includes("{=") && expression.test(value))
+    else if (Array.isArray(value)) value.forEach(walk)
+    else if (isPlainObject(value)) Object.values(value).forEach(walk)
+  }
+  for (const step of steps) if (isPlainObject(step)) walk(step.args)
+  return found
 }
 
 /** The models of every layer mapped, checked against what OpenCode offers, and the default drive mode. */

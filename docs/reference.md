@@ -55,6 +55,36 @@ shows both for approval before creating the item with the tracker's default type
 item in a state accepted by `plan`, but does not plan it or add requirements. If approval is
 rejected, nothing is created; run the command again with a revised description.
 
+A tracker preset can declare **placement fields** under `tracker.options.capture.fields`: the
+fields that decide where the item belongs, such as its parent, sprint, or assignee. When fields are
+declared, `capture` shows one native form with one question per field, in declaration order, before
+the approval. The approval summary lists title, description, and every answered field, and refusing
+it creates nothing. Dismissing the form creates nothing either: the reply says capture was not
+approved, which is not an error. An answer that is empty for a `required` field, is not one of a
+field's `values`, or does not match its `pattern` is asked again, that field only, with the reason
+in the question. The answers reach the tracker’s `create` under their own keys; an optional field
+left empty is not sent at all. The preset decides where each answer lands.
+
+A field declaration has only these properties:
+
+| Property | Purpose |
+|---|---|
+| `key` | A lowercase identifier (`^[a-z][a-z0-9_]*$`), unique in the list: the name the answer reaches `create` under. `title`, `description`, `type`, and `options` are reserved. |
+| `prompt` | The question shown in the form; required and non-empty. |
+| `required` | A boolean; when `true`, an empty answer is asked again. Optional fields may be left empty. |
+| `values` | A non-empty list of strings: the only accepted answers. Without it the field is free text. |
+| `pattern` | A regular expression the answer must match, such as an issue-key format. |
+
+The project configuration can replace a preset's list: arrays replace rather than merge, so set
+`tracker.options.capture.fields` to the exact list you want. `/dev-rover doctor` prints the declared
+keys (`capture fields (jira): parent, assignee, sprint`, or `capture fields: none`) and, for an
+operation adapter, warns when no `create` argument cites a declared key.
+
+A tracker whose preset declares no fields asks no questions: `capture` behaves exactly as before.
+When `create` reports that part of the placement did not happen although the item exists (for
+example, Jira created the issue but could not assign the sprint), `capture` prints each warning
+under the created ID and does not retry, since a retry would duplicate the item.
+
 Next, use `/dev-rover plan <ID>` in a fresh session, or `/dev-rover explore <ID>` if the work needs
 shaping or splitting.
 
@@ -358,6 +388,9 @@ sets it up for you. To set or change its options, use the project’s `.dev-rove
 All three options are optional; the example shows their defaults. `dir` is relative to the project
 unless you give an absolute path.
 
+`local-md` declares no `capture.fields`: Markdown work items have no sprint or assignee to place
+them. A non-empty list is a configuration error at load; leave the key out to use `capture`.
+
 ### Jira Cloud (`jira`)
 
 To use Jira Cloud for work items, add this to your project’s `.dev-rover/config.jsonc`:
@@ -379,6 +412,13 @@ To use Jira Cloud for work items, add this to your project’s `.dev-rover/confi
 - Map the rover’s states to your Jira status names with `tracker.states`. Jira transitions are
   selected by destination status, not transition name. Set `tracker.hierarchy.container_types`
   for the issue types that hold child work items.
+- `capture.fields` declares `parent` (an issue key such as `APP-42`), `assignee` (account ID, email,
+  or display name), and `sprint` (a sprint name or `active`), asked in that order. The answers are
+  sent to `createJiraIssue` as `parent`, `assignee`, and `assignToSprint`; the sprint travels by
+  name, so no board ID or lookup is needed. Override the list in the project configuration to ask
+  fewer fields or to use per-project sprint names; arrays replace, they do not merge. If Jira
+  creates the issue but cannot assign the sprint, `capture` reports “sprint not assigned” and does
+  not retry.
 
 ### GitHub Issues (`github-issues`)
 
@@ -407,6 +447,9 @@ To use GitHub Issues and map the rover’s `ready` state to your own label, add 
   Transitions to `done` close the issue.
 - Use `tracker.states` with matching `state_labels` keys for custom state names; `done` must
   remain `done`.
+- `capture.fields` declares `assignee` (a GitHub login), sent as `assignees` when the issue is
+  created. Any other declared key is a configuration error at load, because the GitHub Issues
+  adapter consumes only `assignee`; remove it from the list or leave the preset’s.
 
 ### Jenkins (`jenkins`)
 

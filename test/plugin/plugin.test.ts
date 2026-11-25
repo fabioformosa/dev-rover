@@ -65,7 +65,10 @@ const fakeProvider = Plugin.define({
 })
 
 /** An issue tracker behind tools of a "fake-tracker" namespace, as an MCP server's tools appear in OpenCode. */
-const issues = new Map<string, { title: string; status: string; description: string; comments: string[] }>()
+const issues = new Map<string, { title: string; status: string; description: string; comments: string[]; assignee?: string }>()
+/** Answers of the capture form, one entry per form; when unset the real native form is used. */
+let captureForms: string[][][] | undefined
+let capturedIssues = 0
 const ANY = { type: "object", additionalProperties: true } as const
 const fakeTrackerServer = Plugin.define({
   id: "fake-tracker-server",
@@ -80,6 +83,31 @@ const fakeTrackerServer = Plugin.define({
       tool("set_status", ({ key, status }) => void (issues.get(key!)!.status = status!))
       tool("add_comment", ({ key, body }) => void issues.get(key!)!.comments.push(body!))
       tool("list_comments", ({ key }) => ({ comments: issues.get(key!)!.comments }))
+      tool("create_issue", ({ title, body, assignee }) => {
+        const key = `FT-${++capturedIssues}`
+        issues.set(key, { title: title!, status: "Draft", description: body ?? "", comments: [], ...(assignee ? { assignee } : {}) })
+        return { key, status: "Draft", warnings: ["sprint not assigned"] }
+      })
+    })
+  },
+})
+
+/** Stands in for the native question form: a test scripts its answers, everything else gets the real one. */
+const fakeQuestion = Plugin.define({
+  id: "fake-question",
+  async setup(ctx) {
+    await ctx.tool.transform((editor) => {
+      const real = editor.get("question") ?? editor.list().find((tool) => tool.name === "question")
+      if (!real) return
+      editor.remove(real.id)
+      editor.add({
+        name: "question", description: "The native question form, scripted by a test.", input: ANY, options: { codemode: false },
+        async execute(input, call) {
+          if (!captureForms) return real.execute(input as never, call as never)
+          const answers = captureForms.shift() ?? []
+          return { content: JSON.stringify({ answers }), output: { answers } } as never
+        },
+      })
     })
   },
 })
@@ -128,7 +156,7 @@ before(async () => {
         policies: [{ action: "provider.use", resource: "*", effect: "deny" }, { action: "provider.use", resource: "fake", effect: "allow" }],
       }),
     },
-    plugins: [fakeProvider, fakeTrackerServer, roverWithPlacementProbe],
+    plugins: [fakeProvider, fakeTrackerServer, fakeQuestion, roverWithPlacementProbe],
   })
 })
 
@@ -600,6 +628,53 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.equal(item.description.trim(), "Export invoices as CSV")
     assert.equal((await tracker.markers(id)).some((marker) => marker.marker === "Planned"), false)
     assert.ok(answered.includes("dev-rover.capture"))
+  })
+
+  it("asks the declared capture fields in the native form, then creates with the answer and prints the warning", async () => {
+    const other = gitFixture("capture-app")
+    fixtureRoots.push(other.root)
+    mkdirSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues"), { recursive: true })
+    writeFileSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues", "preset.jsonc"), JSON.stringify({
+      port: "tracker",
+      extends: "mcp",
+      options: {
+        server: "fake-tracker",
+        capture: { fields: [{ key: "assignee", prompt: "Assignee (login)" }] },
+        operations: {
+          fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
+          create: {
+            tool: "create_issue", args: { title: "{title}", body: "{description}", assignee: "{assignee}" },
+            map: { id: "key", status: "status", warnings: "warnings" },
+          },
+          transition: { tool: "set_status", args: { key: "{id}", status: "{state}" } },
+          comment: { tool: "add_comment", args: { key: "{id}", body: "{body}" } },
+          comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
+        },
+      },
+    }))
+    writeFileSync(path.join(other.project, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "capture-issues", states: { draft: "Draft" } },
+      checks: [{ id: "node", run: "node --version" }],
+      vcs: { main_branch: "main" },
+      policy: { reviewers: [] },
+    }))
+    const sessionID = await mainSession(other.project)
+    script = commandReport
+    captureForms = [[["octocat"]]]
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
+      const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+      const id = /FT-\d+/.exec(reply)?.[0]
+      assert.ok(id, reply)
+      assert.match(reply, /Created \*\*FT-\d+\*\*/)
+      assert.match(reply, /⚠ sprint not assigned/)
+      assert.equal(issues.get(id!)!.assignee, "octocat")
+      assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
+      assert.equal(issues.get(id!)!.status, "Draft")
+      assert.ok(answered.includes("dev-rover.capture"))
+    } finally {
+      captureForms = undefined
+    }
   })
 
   it("starts /dev-rover explore as a conversation in chat", async () => {

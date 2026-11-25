@@ -6,6 +6,7 @@ import { describe, it } from "node:test"
 import type { Clock } from "../../src/adapters/ci-ops.ts"
 import type { ToolCaller } from "../../src/adapters/invokers.ts"
 import { createCi, createTracker, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
+import { captureFields } from "../../src/config/capture-fields.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
 
@@ -155,6 +156,52 @@ describe("preset jira", () => {
 
   it("needs the site and the project from the configuration", () => {
     assert.throws(() => resolveAdapter("tracker", { adapter: "jira", options: {} }, { projectDir: ".", packages: [] }), /needs options\.cloudId, options\.project/)
+  })
+
+  it("declares parent, assignee and sprint for capture, and the project config replaces the list", () => {
+    const resolve = (capture?: unknown) => resolveAdapter("tracker", {
+      adapter: "jira",
+      options: { cloudId: CLOUD, project: "MOSS", ...(capture === undefined ? {} : { capture }) },
+    }, { projectDir: ".", packages: [] })
+
+    assert.deepEqual(captureFields(resolve().options, "jira").map((field) => field.key), ["parent", "assignee", "sprint"])
+    assert.deepEqual(captureFields(resolve({ fields: [{ key: "sprint", prompt: "Sprint" }] }).options, "jira").map((field) => field.key), ["sprint"])
+  })
+
+  it("places a created issue with parent, assignee and the sprint by name, and reports a failed assignment", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Draft" } }, sprintAssignment: { assigned: false } } },
+    })
+
+    const created = await jira(caller).create({
+      title: "Export", description: "## Summary\n\nX.", parent: "MOSS-2789", assignee: "joe@acme.test", sprint: "Sprint 7",
+    })
+
+    assert.deepEqual(created, { id: "MOSS-3000", status: "Draft", warnings: ["sprint not assigned"] })
+    assert.deepEqual(calls[0]!.args, {
+      cloudId: CLOUD, projectKey: "MOSS", summary: "Export", issueType: "Story", description: "## Summary\n\nX.",
+      parent: "MOSS-2789", assignee: "joe@acme.test", assignToSprint: "Sprint 7",
+    })
+  })
+
+  it("does not warn when the sprint was assigned, and omits the answers nobody gave", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3001", fields: { status: { name: "Draft" } }, sprintAssignment: { assigned: true } } },
+    })
+
+    assert.deepEqual(await jira(caller).create({ title: "Export", description: "X" }), { id: "MOSS-3001", status: "Draft" })
+    assert.equal("parent" in calls[0]!.args, false)
+    assert.equal("assignee" in calls[0]!.args, false)
+    assert.equal("assignToSprint" in calls[0]!.args, false)
+  })
+
+  it("reports a failed sprint assignment that the response places beside the issue data", async () => {
+    const { caller } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3002", fields: { status: { name: "Draft" } } }, sprintAssignment: { assigned: false } },
+    })
+
+    assert.deepEqual(await jira(caller).create({ title: "Export", description: "X", sprint: "Sprint 7" }),
+      { id: "MOSS-3002", status: "Draft", warnings: ["sprint not assigned"] })
   })
 })
 
@@ -313,6 +360,29 @@ describe("preset github-issues", () => {
     assert.equal(calls[0]!.args.parent_issue_number, 12)
     assert.match(String(calls[1]!.args.body), /dev-rover-data/)
     assert.deepEqual(calls[2]!.args, { owner: "acme", repo: "app", method: "add", type: "blocking", issue_number: 12, related_issue_number: 20 })
+  })
+
+  it("declares assignee for capture and sends it as assignees", async () => {
+    const resolved = resolveAdapter("tracker", { adapter: "github-issues", options: { owner: "acme", repo: "app" } }, { projectDir: ".", packages: [] })
+    assert.deepEqual(captureFields(resolved.options, "github-issues").map((field) => field.key), ["assignee"])
+    const { port, calls } = tracker({ issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" } })
+
+    await port.create({ title: "A", description: "B", assignee: "octocat" })
+
+    assert.deepEqual(calls[0]!.args.assignees, ["octocat"])
+    assert.equal("assignees" in calls[0]!.args, true)
+  })
+
+  it("rejects at load a capture field it does not consume, and local-md rejects any capture field", () => {
+    assert.throws(
+      () => tracker({}, { capture: { fields: [{ key: "sprint", prompt: "Sprint" }] } }),
+      /tracker adapter "github-issues": capture field "sprint" is not supported: GitHub Issues consumes only assignee/,
+    )
+    const local = context((c) => {
+      c.tracker.adapter = "local-md"
+      c.tracker.options = { capture: { fields: [{ key: "assignee", prompt: "Assignee" }] } }
+    }, recorder({}).caller)
+    assert.throws(() => createTracker(local), /tracker adapter "local-md": options\.capture\.fields is not supported/)
   })
 
   it("refuses cross-repository dependencies instead of using the wrong issue number", async () => {

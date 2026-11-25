@@ -3,7 +3,7 @@ import { defaults } from "../../src/config/defaults.ts"
 import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
-  CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
+  CheckResult, CiPort, CiResult, ChecksPort, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
@@ -49,7 +49,9 @@ export class FakeTracker implements TrackerPort {
   comments: Array<{ id: string; marker: Marker; body: string; data?: Record<string, unknown> }> = []
   transitions: string[] = []
   moves: Array<{ id: string; state: string }> = []
-  created: Array<{ id: string; type?: string; title: string; description: string; parent?: string }> = []
+  created: Array<CreateInput & { id: string }> = []
+  /** Warnings returned by the next `create` calls, in order. */
+  createWarnings: string[][] = []
   updates: Array<{ id: string; title: string; description: string; parent?: string }> = []
   links: Array<[string, string]> = []
   journal: Journal
@@ -73,12 +75,13 @@ export class FakeTracker implements TrackerPort {
     return [...this.items.values()].filter((task) => task.parent === id).map((task) => structuredClone(task))
   }
 
-  async create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }> {
+  async create(input: CreateInput): Promise<{ id: string; status: string; url?: string; warnings?: string[] }> {
     const id = `NEW-${++this.next}`
     this.created.push({ id, ...input })
     this.items.set(id, { id, title: input.title, status: "Backlog", description: input.description, acceptanceCriteria: [], ...(input.type ? { type: input.type } : {}), ...(input.parent ? { parent: input.parent } : {}) })
     this.journal.push(`create:${id}`)
-    return { id, status: "Backlog", url: `https://tracker.test/${id}` }
+    const warnings = this.createWarnings.shift() ?? []
+    return { id, status: "Backlog", url: `https://tracker.test/${id}`, ...(warnings.length > 0 ? { warnings } : {}) }
   }
 
   async update(id: string, input: { title: string; description: string; parent?: string }): Promise<void> {

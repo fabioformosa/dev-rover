@@ -15,6 +15,7 @@ import { checkSession } from "../engine/sessions.ts"
 import { DEFAULT_REPO, type RunEvent, type RunState } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
+import { captureQuestions } from "./capture-questions.ts"
 import { doctor, doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
@@ -128,9 +129,18 @@ export class DevRover {
       }
       case "capture": {
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-        const result = await capture({ config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }) }, command.description)
+        const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
+        const main = await this.ctx.session.get({ sessionID })
+        const ask = await captureQuestions(this.ctx, sessionID, main.agent ?? "build")
+        const result = await capture({
+          config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }),
+          trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
+        }, command.description)
         if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
-        return reply(`Created **${result.id}**${result.url ? ` (${result.url})` : ""}. It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`)
+        const created = `Created **${result.id}**${result.url ? ` (${result.url})` : ""}.`
+        const next = `It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
+        const warnings = result.warnings?.length ? `\n\n${result.warnings.map((warning) => `⚠ ${warning}`).join("\n")}\n\n` : " "
+        return reply(`${created}${warnings}${next}`)
       }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)

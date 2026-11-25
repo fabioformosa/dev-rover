@@ -1,4 +1,4 @@
-import type { Marker, Task, TrackerPort } from "../engine/types.ts"
+import type { CreateInput, CreatedItem, Marker, Task, TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, templateFor } from "../template/index.ts"
 import type { ScriptContext } from "./registry.ts"
 import { parseMarker, withData } from "./tracker-ops.ts"
@@ -18,6 +18,9 @@ type Issue = {
 
 /** Required MCP tools, checked by doctor without calling GitHub. */
 export const GITHUB_ISSUES_TOOLS = ["issue_read", "issue_write", "add_issue_comment", "issue_dependency_read", "issue_dependency_write"] as const
+
+/** The capture fields this adapter consumes: any other key would be asked and then dropped. */
+export const GITHUB_ISSUES_CAPTURE_FIELDS = ["assignee"] as const
 
 /** A script preset because paginated dependencies must also be read for every child. */
 export default function githubIssues(options: Record<string, unknown>, context: ScriptContext): TrackerPort {
@@ -103,11 +106,12 @@ export default function githubIssues(options: Record<string, unknown>, context: 
       }
       return Promise.all(children.map(async (child) => task(await read(String(child.number)))))
     },
-    async create(input) {
+    async create(input: CreateInput): Promise<CreatedItem> {
       const result = await call("issue_write", {
         method: "create", title: input.title, body: input.description,
         ...(input.type ? { type: input.type } : {}),
         ...(input.parent ? { parent_issue_number: number(input.parent) } : {}),
+        ...(input.assignee ? { assignees: [input.assignee] } : {}),
       }) as Issue
       // issue_write returns a global database ID, not the repository-local issue number.
       const url = result.url ?? result.html_url

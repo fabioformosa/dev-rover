@@ -102,6 +102,50 @@ describe("doctor: adapters", () => {
   })
 })
 
+describe("doctor: capture fields", () => {
+  const captureLine = (lines: string[]) => lines.find((line) => line.includes("capture fields"))!
+
+  it("says a tracker declares no placement field", async () => {
+    const { lines } = await doctor({ project: project({}), models: [], skills: [] })
+    assert.equal(captureLine(lines), "✓ capture fields: none")
+  })
+
+  it("lists the fields a preset declares, in declaration order", async () => {
+    const p = project({}, { tracker: { adapter: "jira", options: { cloudId: "acme.atlassian.net", project: "APP" } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+    assert.equal(captureLine(lines), "✓ capture fields (jira): parent, assignee, sprint")
+  })
+
+  it("warns when an operation adapter declares a key none of its create arguments writes", async () => {
+    const p = project({}, { tracker: { adapter: "mcp", options: {
+      server: "issues",
+      capture: { fields: [{ key: "parent", prompt: "Parent" }, { key: "sprint", prompt: "Sprint" }] },
+      operations: {
+        create: { tool: "create_issue", args: { parent: "{parent}" } },
+        fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" },
+      },
+    } } })
+    const { lines, findings } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.match(captureLine(lines), /^⚠ capture fields \(mcp\): parent, sprint — no create argument cites: sprint$/)
+    assert.ok(findings.some((finding) => finding.area === "tracker" && finding.severity === "warning" && finding.action.includes("`{sprint}`")))
+  })
+
+  it("accepts an expression argument that cites the declared key", async () => {
+    const p = project({}, { tracker: { adapter: "mcp", options: {
+      server: "issues",
+      capture: { fields: [{ key: "sprint", prompt: "Sprint" }] },
+      operations: {
+        create: { tool: "create_issue", args: { sprint: "{= $sprint }" } },
+        fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" },
+      },
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.equal(captureLine(lines), "✓ capture fields (mcp): sprint")
+  })
+})
+
 describe("doctor: work item templates", () => {
   it("shows the fallback as any and keeps the type-specific mapping", async () => {
     const { lines } = await doctor({ project: project({}), models: [], skills: [] })

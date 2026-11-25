@@ -47,12 +47,32 @@ export interface MarkerComment {
   url?: string
 }
 
+/**
+ * What a tracker's `create` receives. Besides the values the engine builds, it carries one answer
+ * per capture field the preset declares, under the field's own key (`sprint`, `assignee`…).
+ */
+export interface CreateInput {
+  type?: string
+  title: string
+  description: string
+  parent?: string
+  [key: string]: string | undefined
+}
+
+/** A created work item. Warnings report a placement that did not happen although the item exists. */
+export interface CreatedItem {
+  id: string
+  status: string
+  url?: string
+  warnings?: string[]
+}
+
 export interface TrackerPort {
   fetch(id: string): Promise<Task>
   /** The work items whose parent is `id`. */
   children(id: string): Promise<Task[]>
   /** Creates a work item in the tracker's initial state. `description` is markdown. */
-  create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }>
+  create(input: CreateInput): Promise<CreatedItem>
   /** Replaces title and description, and the parent when given. `description` is markdown. */
   update(id: string, input: { title: string; description: string; parent?: string }): Promise<void>
   /** `from` must be done before `to` can be developed. */

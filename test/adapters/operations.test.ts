@@ -132,6 +132,36 @@ describe("generic tracker", () => {
     assert.equal(withData("x"), "x")
   })
 
+  it("carries the capture answers into create under their own key and omits the ones with no answer", async () => {
+    const tools = invoker(() => ({ id: "NEW-1", status: "Draft" }))
+    const tracker = new OperationTracker({
+      adapter: "fake",
+      options: { operations: { ...OPERATIONS, create: { tool: "create_issue", args: { title: "{title}", description: "{description}", assignee: "{assignee}", parent: "{parent}" } } } },
+      invoker: tools,
+      templates,
+    })
+
+    const created = await tracker.create({ title: "A", description: "B", parent: "ABC-1" })
+
+    assert.deepEqual(created, { id: "NEW-1", status: "Draft" })
+    assert.deepEqual(tools.calls[0]!.args, { title: "A", description: "B", parent: "ABC-1" })
+    assert.equal("assignee" in tools.calls[0]!.args, false, "an unanswered key is absent, not empty")
+  })
+
+  it("returns the warnings of a creation that already happened", async () => {
+    const tools = invoker(() => ({ id: "NEW-1", status: "Draft", warnings: ["sprint not assigned"] }))
+    const tracker = new OperationTracker({
+      adapter: "fake",
+      options: { operations: { ...OPERATIONS, create: { tool: "create_issue" } } },
+      invoker: tools,
+      templates,
+    })
+
+    assert.deepEqual(await tracker.create({ title: "A", description: "B" }), {
+      id: "NEW-1", status: "Draft", warnings: ["sprint not assigned"],
+    })
+  })
+
   it("carries a run from ready to done with the engine, and needs the operations it uses", async () => {
     const tools = fakeTrackerTools([testTask({ status: "Ready", description })])
     const tracker = new OperationTracker({ adapter: "fake", options: { operations: OPERATIONS }, invoker: tools, templates })
