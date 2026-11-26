@@ -13,7 +13,14 @@ import { exec } from "./exec.ts"
 export async function contentFingerprint(dir: string, signal?: AbortSignal): Promise<string> {
   const git = async (args: string[], env: Record<string, string> = {}) => {
     const result = await exec("git", args, { cwd: dir, env: { GIT_TERMINAL_PROMPT: "0", ...env }, timeout: 5 * 60_000, ...(signal ? { signal } : {}) })
-    if (result.code !== 0) throw new Error(`git ${args[0]} failed in ${dir}: ${(result.stderr || result.stdout).trim().split(/\r?\n/).slice(-3).join(" ")}`)
+    if (result.code !== 0) {
+      // A killed command leaves the part of its output it managed to write: reporting that as the
+      // reason would point at the wrong thing (a stop looked like a broken index).
+      const why = result.killed === "timeout" ? "timed out"
+        : result.killed === "aborted" ? "the run was stopped"
+          : (result.stderr || result.stdout).trim().split(/\r?\n/).slice(-3).join(" ")
+      throw new Error(`git ${args[0]} failed in ${dir}: ${why}`)
+    }
     return result.stdout.trim()
   }
   const index = path.resolve(dir, await git(["rev-parse", "--git-path", "index"]))

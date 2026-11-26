@@ -456,8 +456,12 @@ class Run {
     try {
       await this[this.s.step]()
     } catch (error) {
-      if (!(error instanceof WorkerPlacementError)) throw error
-      await this.stop(error.message, this.s.phase === "post-merge")
+      // A step killed by the human's stop surfaces as a failure of the command it interrupted
+      // (git reports a killed command as an error). That is a clean stop, not a crash: report it
+      // as one, so that the run is not left "broken off" with a resume to ask for.
+      if (this.deps.signal?.aborted) await this.stop(STOPPED_BY_HUMAN)
+      else if (error instanceof WorkerPlacementError) await this.stop(error.message, this.s.phase === "post-merge")
+      else throw error
     }
     await this.deps.store.save(this.state)
   }
@@ -1028,21 +1032,42 @@ class Run {
    */
   private async checkOnce(repo: string, checks: DevRoverConfig["checks"]): Promise<CheckResult[]> {
     const workspace = this.workspace(repo)
-    const before = await this.deps.git.fingerprint(workspace)
+    const before = await this.fingerprint(workspace, "the checks run without reusing an earlier result")
     const reused = new Map<string, CheckResult>()
-    for (const check of checks) {
-      const green = this.ledger.green(repo, check.run, before)
-      if (green) reused.set(check.id, { id: check.id, ok: true, blocking: check.blocking ?? true, reused: true, ...(green.tail ? { tail: green.tail } : {}) })
+    if (before !== undefined) {
+      for (const check of checks) {
+        const green = this.ledger.green(repo, check.run, before)
+        if (green) reused.set(check.id, { id: check.id, ok: true, blocking: check.blocking ?? true, reused: true, ...(green.tail ? { tail: green.tail } : {}) })
+      }
     }
     const pending = checks.filter((check) => !reused.has(check.id))
     const ran = pending.length > 0 ? await this.deps.checks.run(workspace, pending) : []
-    if (ran.some((result) => result.ok) && (await this.deps.git.fingerprint(workspace)) === before) {
-      for (const result of ran) {
-        const check = pending.find((c) => c.id === result.id)
-        if (result.ok && check) this.ledger.record(repo, check.run, before)
+    if (before !== undefined && ran.some((result) => result.ok)) {
+      const after = await this.fingerprint(workspace, "their result is not recorded")
+      if (after === before) {
+        for (const result of ran) {
+          const check = pending.find((c) => c.id === result.id)
+          if (result.ok && check) this.ledger.record(repo, check.run, before)
+        }
       }
     }
     return checks.map((check) => reused.get(check.id) ?? ran.find((result) => result.id === check.id)!).filter(Boolean)
+  }
+
+  /**
+   * The content fingerprint of a workspace, or undefined when git cannot take it. The fingerprint
+   * only saves a check already green on the same content: without it every check runs and nothing
+   * is recorded, so a repository git cannot read does not break the run off on its own. A stop that
+   * killed the command is not a git problem and is left to the caller.
+   */
+  private async fingerprint(workspace: Workspace, effect: string): Promise<string | undefined> {
+    try {
+      return await this.deps.git.fingerprint(workspace)
+    } catch (error) {
+      if (this.deps.signal?.aborted) throw error
+      this.emit({ type: "warning", message: `could not fingerprint ${workspace.path} (${error instanceof Error ? error.message : String(error)}): ${effect}` })
+      return undefined
+    }
   }
 
   /**

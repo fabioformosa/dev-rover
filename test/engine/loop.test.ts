@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
+import { RunLockedError, resumeRun, startRun, STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -638,5 +638,35 @@ describe("loop — checks never repeated on the same content", () => {
     assert.equal(state.status, "done")
     assert.equal(h.checks.calls, 2)
     assert.equal(state.greens?.["."], undefined)
+  })
+})
+
+describe("loop — a git that answers badly does not break the run off", () => {
+  it("stops cleanly, on the checkpoint, when the human stopped the run during a step", async () => {
+    const controller = new AbortController()
+    const h = harness()
+    h.git.fingerprint = async () => {
+      controller.abort()
+      throw new Error("git rev-parse failed in /worktrees/ABC-1: the run was stopped")
+    }
+
+    const state = await startRun({ ...h.deps, signal: controller.signal }, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(state.stopReason, STOPPED_BY_HUMAN)
+    assert.equal((await h.store.load("ABC-1"))?.status, "stopped", "the checkpoint says stopped, so no resume is asked for")
+  })
+
+  it("runs the checks when the content fingerprint cannot be taken", async () => {
+    const h = harness()
+    h.git.fingerprint = async () => {
+      throw new Error("git rev-parse failed in /worktrees/ABC-1: not a git repository")
+    }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.ok(h.checks.calls > 0, "the checks ran anyway")
+    assert.ok(h.events.some((event) => event.type === "warning"), "the human is told the fingerprint was skipped")
   })
 })

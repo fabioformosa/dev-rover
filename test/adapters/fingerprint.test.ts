@@ -41,4 +41,12 @@ describe("content fingerprint", () => {
     writeFileSync(path.join(project, "node_modules", "x.js"), "")
     assert.equal(await contentFingerprint(project), before)
   })
+
+  it("says the run was stopped when the stop killed git, not that git failed on the index", async () => {
+    const { project } = gitFixture("app")
+    const controller = new AbortController()
+    controller.abort()
+
+    await assert.rejects(contentFingerprint(project, controller.signal), /the run was stopped/)
+  })
 })
