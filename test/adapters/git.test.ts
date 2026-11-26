@@ -123,6 +123,25 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     await assert.rejects(cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "a..b", mainBranch: "main" }), /not a valid branch name/)
   })
 
+  it("refuses a main branch git would read as an option, chosen by the remote or by the config", async () => {
+    const { fx, cli, workspace } = setup()
+    // A ref may begin with "-": a remote can publish it and name it HEAD, and the next fetch of it
+    // would hand the payload to git as an option (--upload-pack runs a command).
+    git(fx.project, "push", "--quiet", "origin", "HEAD:refs/heads/--upload-pack=payload")
+    git(fx.origin, "symbolic-ref", "HEAD", "refs/heads/--upload-pack=payload")
+
+    await assert.rejects(cli.defaultBranch("."), /is not a valid main branch name/)
+
+    await assert.rejects(
+      cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "--upload-pack=payload" }),
+      /is not a valid main branch name/,
+    )
+
+    const ws = await workspace()
+    await assert.rejects(cli.merge(ws, "--upload-pack=payload"), /is not a valid main branch name/)
+    await assert.rejects(cli.restoreWorkspace(ws, "--upload-pack=payload", "0".repeat(40)), /is not a valid main branch name/)
+  })
+
   it("publishes what the stop must record, though the run is already stopped", async () => {
     const fx = gitFixture()
     const stopped = new AbortController()
