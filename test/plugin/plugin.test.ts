@@ -386,6 +386,11 @@ describe("plugin in OpenCode", { timeout: 600_000 }, () => {
 
     await command("setup answer #2")
     await assistantSays(sessionID, /Review setup[\s\S]+#1 · Save and run doctor/)
+    // A question is recorded as the command that shows it. A bare `/dev-rover setup answer` would read to
+    // the model rendering the reply as an incomplete command, and it would answer that instead of the question.
+    const recorded = (await history(sessionID)).filter((message) => message.type === "user").map((message) => message.text ?? "")
+    assert.equal(recorded.filter((text) => /^\/dev-rover setup answer\s*$/.test(text)).length, 0, `a question was recorded as an answer command with no value: ${recorded.join(" · ")}`)
+    assert.equal(recorded.at(-1), "/dev-rover setup chat")
     assert.equal(existsSync(file), false)
     await command("setup answer #1")
     await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)

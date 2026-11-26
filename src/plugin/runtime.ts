@@ -224,12 +224,12 @@ export class DevRover {
     const post = (label: string, report: string) => notifier.reply(label, redactSubstitutions(report, values), {
       title: "dev-rover setup", summarize: false, ensureVisible: true, signal: controller.signal, ...(delivery ? { delivery } : {}),
     })
-    let firstQuestion = true
-    const chat = mode === "chat" ? new SetupChat((report) => {
-      const label = firstQuestion ? "/dev-rover setup chat" : "/dev-rover setup answer"
-      firstQuestion = false
-      return post(label, report)
-    }, controller.signal) : undefined
+    // A question is recorded as the command that shows it, `/dev-rover setup chat`: it repeats the current
+    // question. The human's answer stays out of the transcript, so a free-text value (a token, a path) is
+    // not written there. Recording the question as `/dev-rover setup answer` instead left a command with
+    // no value in the transcript, and a model rendering the reply could read that as the human's own
+    // incomplete command and answer it, hiding the question.
+    const chat = mode === "chat" ? new SetupChat((report) => post("/dev-rover setup chat", report), controller.signal) : undefined
     const active: ActiveSetup = { controller, ...(chat ? { chat } : {}) }
     this.setups.set(sessionID, active)
     const run = (async () => {
