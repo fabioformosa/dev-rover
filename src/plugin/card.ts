@@ -7,42 +7,59 @@ import { beaconLabel } from "./notify.ts"
 /**
  * The card a run ends its turn with: whoever opens the session reads, in the first line, whether the
  * run is done, paused or waits for them, and under it why and the one thing to do next.
+ *
+ * Every label is its own markdown block: a single newline is a soft break, so a chat would join
+ * "Where", "What happened" and "What to do" into one paragraph.
  */
 export function runCard(state: RunState, legs: LegsPolicy): string {
   const { taskId: id } = state
   const label = beaconLabel(state.task.title)
   const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
-  const board = state.route.length > 1 ? ["", routeBoard(state, legs)] : []
+  const board = state.route.length > 1 ? routeBoard(state, legs) : ""
   const details = `Details: \`/dev-rover status ${id}\`.`
 
   if (state.status === "done") {
-    return [
-      `✅ **DONE** · ${id} · ${label}`, "",
+    return blocks(
+      `✅ **DONE** · ${id} · ${label}`,
       `${id} is done: ${state.task.title}.`,
-      ...(prs.length ? [`Pull requests: ${prs.join(", ")}`] : []),
-      ...board, "", "Next: nothing, the work item is closed.",
-    ].join("\n")
+      prs.length ? `**Pull requests** — ${prs.join(", ")}` : "",
+      board,
+      "**Next** — nothing: the work item is closed.",
+    )
   }
 
   const reason = state.stopReason ?? "the run stopped"
   if (reason === STOPPED_BY_HUMAN) {
-    return [
-      `⏸️ **PAUSED** · ${id} · ${label}`, "",
+    return blocks(
+      `⏸️ **PAUSED** · ${id} · ${label}`,
       `${id} stopped on your request: nothing waits, the work stays where it is.`,
-      `Where: ${where(state)}.`, ...board, "",
-      `To go on: \`/dev-rover resume ${id}\`.`, details,
-    ].join("\n")
+      `**Where** — ${period(where(state))}`,
+      board,
+      `**To go on** — \`/dev-rover resume ${id}\`.`,
+      details,
+    )
   }
 
   const next = nextStep(state, reason)
-  return [
-    `🟥 **${next.kind}** · ${id} · ${label}`, "",
-    `Where: ${where(state)}.`,
-    `What happened: ${id} stopped: ${reason}`,
-    ...(prs.length ? [`Pull requests: ${prs.join(", ")}`] : []),
-    ...board, "",
-    `What to do: ${next.action}`, details,
-  ].join("\n")
+  return blocks(
+    `🟥 **${next.kind}** · ${id} · ${label}`,
+    `**Where** — ${period(where(state))}`,
+    `**What happened** — ${id} stopped: ${period(reason)}`,
+    prs.length ? `**Pull requests** — ${prs.join(", ")}` : "",
+    board,
+    `**What to do** — ${period(next.action)}`,
+    details,
+  )
+}
+
+/** Blocks of markdown, separated by a blank line; empty ones dropped. */
+function blocks(...pieces: Array<string | false>): string {
+  return pieces.filter((piece): piece is string => Boolean(piece)).join("\n\n")
+}
+
+/** A sentence ends with one full stop, whether or not the text it quotes already has one. */
+function period(text: string): string {
+  return /[.!?`]$/.test(text) ? text : `${text}.`
 }
 
 function where(state: RunState): string {

@@ -411,8 +411,8 @@ export class DevRover {
         const crashed = deps ? (await deps.store.load(taskId))?.status === "active" : false
         if (crashed) {
           await notifier.beacon(taskId, "waiting", "broken off")
-          return [`🟥 **BROKEN OFF** · ${taskId}`, "", `What happened: ${describeError(error)}`, "",
-            `To go on: the run stopped at its last checkpoint; \`/dev-rover resume ${taskId}\` goes on from there.`].join("\n")
+          return [`🟥 **BROKEN OFF** · ${taskId}`, "", `**What happened** — ${describeError(error)}`, "",
+            `**To go on** — the run stopped at its last checkpoint; \`/dev-rover resume ${taskId}\` goes on from there.`].join("\n")
         }
         if (error instanceof NotConfirmed) {
           await notifier.beacon(taskId, "paused")
