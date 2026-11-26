@@ -1,0 +1,62 @@
+import type { LegsPolicy } from "../config/index.ts"
+import { routeBoard } from "../engine/board.ts"
+import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
+import type { RunState } from "../engine/types.ts"
+import { beaconLabel } from "./notify.ts"
+
+/**
+ * The card a run ends its turn with: whoever opens the session reads, in the first line, whether the
+ * run is done, paused or waits for them, and under it why and the one thing to do next.
+ */
+export function runCard(state: RunState, legs: LegsPolicy): string {
+  const { taskId: id } = state
+  const label = beaconLabel(state.task.title)
+  const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
+  const board = state.route.length > 1 ? ["", routeBoard(state, legs)] : []
+  const details = `Details: \`/dev-rover status ${id}\`.`
+
+  if (state.status === "done") {
+    return [
+      `✅ **DONE** · ${id} · ${label}`, "",
+      `${id} is done: ${state.task.title}.`,
+      ...(prs.length ? [`Pull requests: ${prs.join(", ")}`] : []),
+      ...board, "", "Next: nothing, the work item is closed.",
+    ].join("\n")
+  }
+
+  const reason = state.stopReason ?? "the run stopped"
+  if (reason === STOPPED_BY_HUMAN) {
+    return [
+      `⏸️ **PAUSED** · ${id} · ${label}`, "",
+      `${id} stopped on your request: nothing waits, the work stays where it is.`,
+      `Where: ${where(state)}.`, ...board, "",
+      `To go on: \`/dev-rover resume ${id}\`.`, details,
+    ].join("\n")
+  }
+
+  const next = nextStep(state, reason)
+  return [
+    `🟥 **${next.kind}** · ${id} · ${label}`, "",
+    `Where: ${where(state)}.`,
+    `What happened: ${id} stopped: ${reason}`,
+    ...(prs.length ? [`Pull requests: ${prs.join(", ")}`] : []),
+    ...board, "",
+    `What to do: ${next.action}`, details,
+  ].join("\n")
+}
+
+function where(state: RunState): string {
+  const leg = state.route.length > 1 ? `leg ${state.leg + 1} of ${state.route.length}, ` : ""
+  const turn = state.fixTurns ? `fix ${state.fixTurns}` : `dev turn ${state.devTurn}`
+  return `${leg}${state.step}, ${turn}${state.phase === "post-merge" ? ", after the merge" : ""}`
+}
+
+/** What kind of wait this is, and the one action that unblocks it. */
+function nextStep(state: RunState, reason: string): { kind: string; action: string } {
+  const resume = `\`/dev-rover resume ${state.taskId}\``
+  if (state.mainRed) return { kind: "RED MAIN", action: `main is red after the merge: fix it first (this run's change or a fix on top), then ${resume}.` }
+  if (/manual pull request merge/.test(reason)) return { kind: "ACTION", action: `merge the pull request on the forge, then ${resume}.` }
+  if (/not approved by the human/.test(reason)) return { kind: "DECISION", action: `${resume} to be asked again; to change the work item first, \`/dev-rover plan ${state.taskId}\` in a new session.` }
+  if (/\/dev-rover plan /.test(reason) || /plan changed/.test(reason)) return { kind: "ANALYSIS GAP", action: `refine the work item with \`/dev-rover plan ${state.taskId}\` in a new session, then ${resume} here.` }
+  return { kind: "ACTION", action: `sort out the cause above, then ${resume}.` }
+}

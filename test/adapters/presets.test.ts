@@ -306,10 +306,23 @@ describe("preset github-actions", () => {
 })
 
 describe("preset github-issues", () => {
+  /**
+   * The GitHub MCP server wraps issue_read payloads in an object that also carries the method name
+   * (`{ issue }`, `{ comments }`, `{ sub_issues }`, `{ parent }`), so the fakes wrap them too.
+   */
+  function wrapRead(method: unknown, value: unknown) {
+    if (method === "get") return { method, issue: value }
+    if (method === "get_comments") return { method, comments: value }
+    if (method === "get_sub_issues") return { method, sub_issues: value }
+    if (method === "get_parent") return { method, parent: value ?? null }
+    return { method, payload: value }
+  }
   function tracker(answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>, options: Record<string, unknown> = {}) {
     const read = answers.issue_read
     const recorded = recorder({ ...answers, ...(read ? { issue_read: (args: Record<string, unknown>) =>
-      args.method === "get_parent" ? { parent: null } : typeof read === "function" ? read(args) : read } : {}) })
+      args.method === "get_parent"
+        ? wrapRead("get_parent", null)
+        : wrapRead(args.method, typeof read === "function" ? read(args) : read) } : {}) })
     const ctx = context((c) => {
       c.tracker.adapter = "github-issues"
       c.tracker.options = { owner: "acme", repo: "app", ...options }
@@ -352,8 +365,13 @@ describe("preset github-issues", () => {
     assert.deepEqual((await port.markers("12")).map((m) => m.marker), ["Planned"])
   })
 
+  it("names the operation when a payload drifts from the MCP contract", async () => {
+    const { port } = tracker({ issue_read: (args: Record<string, unknown>) => args.method === "get" ? issue : { comments: [] } })
+    await assert.rejects(port.markers("12"), /issue_read#get_comments did not return a list in "comments"/)
+  })
+
   it("creates, comments and links issues using numeric IDs", async () => {
-    const { port, calls } = tracker({ issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" }, add_issue_comment: {}, issue_dependency_write: {} })
+    const { port, calls } = tracker({ issue_write: { method: "create", issue: { id: "1234567", url: "https://github.com/acme/app/issues/20" } }, add_issue_comment: {}, issue_dependency_write: {} })
     assert.deepEqual(await port.create({ title: "A", description: "B", parent: "12" }), { id: "20", status: "draft", url: "https://github.com/acme/app/issues/20" })
     await port.comment("20", "Planned", "**[dev-rover] Planned**", { seq: 1 })
     await port.link("12", "20", "blocks")

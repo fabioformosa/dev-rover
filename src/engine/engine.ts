@@ -58,7 +58,8 @@ export class RunLockedError extends Error {
 const MAX_CHECK_FIXES = 2
 /** Merge attempts when main keeps moving between merge and push. */
 const MAX_MERGE_ATTEMPTS = 3
-const STOPPED_BY_HUMAN = "stopped with /dev-rover stop"
+/** The stop reason of a run the human stopped: everything stays in place, nothing waits for an answer. */
+export const STOPPED_BY_HUMAN = "stopped with /dev-rover stop"
 
 export async function startRun(deps: EngineDeps, taskId: string): Promise<RunState> {
   await checkSession(deps.store, deps.sessionId, "run")
@@ -81,9 +82,12 @@ export async function startRun(deps: EngineDeps, taskId: string): Promise<RunSta
     ?? entryProblem(task, deps.config, markers)
     ?? route.problem
     ?? routeProblem(task, route.legs, deps)
-    ?? configureWorkflows(state, deps)
-    ?? (await blockerProblem(task, deps))
   if (refusal) return { ...state, status: "stopped", stopReason: refusal }
+  const mains = await resolveMainBranches(state, deps)
+  const workflow = mains.problem ?? configureWorkflows(state, deps, mains.branches)
+  if (workflow) return { ...state, status: "stopped", stopReason: workflow }
+  const blocked = await blockerProblem(task, deps)
+  if (blocked) return { ...state, status: "stopped", stopReason: blocked }
   try {
     const releaseProblem = await releaseCheckProblem(state, deps)
     if (releaseProblem) return { ...state, status: "stopped", stopReason: releaseProblem }
@@ -128,7 +132,8 @@ export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunSt
   }
   if (state.status === "done") return state
   if (state.invalidatedPullRequests) throw new Error(`the plan of ${taskId} changed after a pull request was prepared: do not merge the old plan; handle the amendment manually`)
-  const problem = configureWorkflows(state, { ...deps, config })
+  const resumedMains = await resolveMainBranches(state, { ...deps, config })
+  const problem = resumedMains.problem ?? configureWorkflows(state, { ...deps, config }, resumedMains.branches)
   if (problem) throw new Error(problem)
   if (!(local && (!latest || latest.checkpoint.seq === local.seq))) await restoreWorkspaces({ ...deps, config }, state)
 
@@ -176,7 +181,7 @@ function entryProblem(task: Task, config: DevRoverConfig, markers: MarkerComment
   }
   // A run starts only on a work item that went through the plan: its "Planned" comment is the evidence.
   if (lastIndexOf(markers, "Planned") === -1) {
-    return `${task.id} has not been planned: run /dev-rover plan ${task.id} in a separate session first`
+    return `${task.id} has not been planned: its tracker carries no "[dev-rover] Planned" comment, and only a submitted plan writes one. Run /dev-rover plan ${task.id} in a separate session and submit the plan`
   }
   if (config.tracker.require_acceptance_criteria && task.acceptanceCriteria.length === 0) {
     return `${task.id} has no acceptance criteria: refine it with /dev-rover plan ${task.id}`
@@ -247,7 +252,8 @@ async function releaseCheckProblem(state: RunState, deps: EngineDeps): Promise<s
   for (const [index, leg] of state.route.entries()) {
     if (!leg.release) continue
     for (const repo of leg.repos) {
-      const problem = await check({ taskId: state.taskId, repo, leg: index + 1, mainBranch: mainBranchOf(deps, repo), params: state.releaseParams[repo] ?? {} })
+      const mainBranch = state.workflows?.[repo]?.mainBranch ?? mainBranchOf(deps, repo)
+      const problem = await check({ taskId: state.taskId, repo, leg: index + 1, mainBranch, params: state.releaseParams[repo] ?? {} })
       if (problem) problems.push(`${repo}: ${problem}`)
     }
   }
@@ -267,7 +273,38 @@ async function restoreWorkspaces(deps: EngineDeps, state: RunState) {
   }
 }
 
-function configureWorkflows(state: RunState, deps: EngineDeps): string | undefined {
+/**
+ * The branch each repository integrates into. A frozen workflow lines up with the worktree already
+ * created for that repository; an explicit `vcs.main_branch` wins next; otherwise the remote's HEAD
+ * decides, so a route that spans repositories on `main` and on the historical `master` needs no
+ * per-repository configuration. A frozen branch with no worktree behind it is re-resolved: a run
+ * stopped before setup must not repeat a target branch the remote does not have.
+ */
+async function resolveMainBranches(state: RunState, deps: EngineDeps): Promise<{ branches: Record<string, string>; problem?: string }> {
+  const branches: Record<string, string> = {}
+  const unknown: string[] = []
+  for (const repo of new Set(state.route.flatMap((leg) => leg.repos))) {
+    const worked = state.legs.some((leg) => leg.repos[repo]?.workspace !== undefined)
+    const fixed = (worked ? state.workflows?.[repo]?.mainBranch : undefined) ?? configFor(deps, repo).vcs.main_branch
+    if (fixed) branches[repo] = fixed
+    else unknown.push(repo)
+  }
+  // One remote query per repository, at the same time: a route can span many.
+  const answered = await Promise.allSettled(unknown.map(async (repo) => [repo, await deps.git.defaultBranch(repo)] as const))
+  for (const [index, outcome] of answered.entries()) {
+    if (outcome.status === "fulfilled") {
+      branches[outcome.value[0]] = outcome.value[1]
+      continue
+    }
+    const repo = unknown[index]!
+    const where = repo === DEFAULT_REPO ? "the project" : `${repo}'s .dev-rover/repo.jsonc`
+    const detail = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
+    return { branches, problem: `the target branch of ${repo} cannot be read, and vcs.main_branch is not set: ${detail}. Set "vcs": { "main_branch": "..." } in ${where}` }
+  }
+  return { branches }
+}
+
+function configureWorkflows(state: RunState, deps: EngineDeps, mains: Record<string, string> = {}): string | undefined {
   const workflows = (state.workflows ??= {})
   for (const repo of new Set(state.route.flatMap((leg) => leg.repos))) {
     const config = configFor(deps, repo)
@@ -286,9 +323,12 @@ function configureWorkflows(state: RunState, deps: EngineDeps): string | undefin
       }
     }
     workflows[repo] ??= {
-      pushBranch: vcs.push_branch, mergeMode: vcs.merge.mode, mainBranch: mainBranchOf(deps, repo),
+      pushBranch: vcs.push_branch, mergeMode: vcs.merge.mode, mainBranch: mainBranchOf(deps, repo, mains),
       ciAdapter: config.ci.adapter, ciTargets: [...run_on],
     }
+    // A branch re-resolved because no worktree was ever made for this repository replaces the frozen one.
+    const branch = mains[repo]
+    if (branch) workflows[repo]!.mainBranch = branch
   }
 }
 
@@ -296,8 +336,8 @@ function configFor(deps: EngineDeps, repo: string): DevRoverConfig {
   return (repo !== DEFAULT_REPO ? deps.repoConfig?.(repo) : undefined) ?? deps.config
 }
 
-function mainBranchOf(deps: EngineDeps, repo: string): string {
-  return configFor(deps, repo).vcs.main_branch ?? "main"
+function mainBranchOf(deps: EngineDeps, repo: string, mains: Record<string, string> = {}): string {
+  return mains[repo] ?? configFor(deps, repo).vcs.main_branch ?? "main"
 }
 
 function newLeg(status: LegProgress["status"]): LegProgress {
@@ -442,7 +482,9 @@ class Run {
     this.state.route = fresh.legs
     this.state.legs = fresh.legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
     this.state.releaseParams = { ...releaseParams(this.deps, fresh.legs), ...this.state.releaseParams }
-    const workflow = configureWorkflows(this.state, this.deps)
+    const amended = await resolveMainBranches(this.state, this.deps)
+    if (amended.problem) return this.stop(amended.problem)
+    const workflow = configureWorkflows(this.state, this.deps, amended.branches)
     if (workflow) return this.stop(workflow)
 
     for (const index of live) {
@@ -533,12 +575,18 @@ class Run {
   private async setup() {
     for (const repo of this.leg.repos) {
       const progress = this.repo(repo)
-      progress.workspace ??= await this.deps.git.createWorkspace({
+      const input = {
         taskId: this.state.taskId,
         repo,
         branch: branchName(this.config.vcs.branch, this.state.task),
         mainBranch: this.mainBranch(repo),
-      })
+      }
+      try {
+        progress.workspace ??= await this.deps.git.createWorkspace(input)
+      } catch (error) {
+        // A git failure names no repository by itself, and a route can span many.
+        throw new Error(`${repo === DEFAULT_REPO ? "the project" : repo}: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
     this.progress.status = "active"
     this.s.step = "dev"

@@ -237,10 +237,14 @@ function history(sessionID: string): Promise<Array<{ type: string; text?: string
   return host.session.context({ sessionID })
 }
 
-/** Stand in for the model's verbatim rendering of the plugin's report. */
+/** Stand in for the model: render the plugin's report verbatim, or start the run it asks for. */
 function commandReport(request: LlmRequest): LlmAnswer | undefined {
   for (const message of request.body.messages ?? []) {
     if (message.role !== "system" || typeof message.content !== "string") continue
+    if (message.content.includes("This is a dev-rover run request.")) {
+      const input = JSON.parse(message.content.slice(message.content.lastIndexOf("{"))) as { task: string }
+      return { tool: { name: "dev_rover_run", input } }
+    }
     if (!message.content.includes("This is a dev-rover command reply.")) continue
     const { report } = JSON.parse(message.content.split("\n").at(-1)!) as { report: string }
     return { text: report }
@@ -263,11 +267,15 @@ async function assistantSays(sessionID: string, text: RegExp) {
     .find((message) => text.test(message)), 120_000)
 }
 
-/** Include only pending notices with a description: Desktop uses that field to display them. */
+/** Include only pending notices with a description: Desktop uses that field to display them. The log of a run is in its tool result. */
 async function messages(sessionID: string): Promise<string[]> {
   const context = await history(sessionID)
   const inbox = await pendingNotices(sessionID)
-  return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
+  const logs = context.flatMap((m) => (m.content ?? []).flatMap((part) => {
+    const log = (part as { state?: { metadata?: { devRover?: { log?: string[] } } } }).state?.metadata?.devRover?.log
+    return Array.isArray(log) ? log : []
+  }))
+  return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
 async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = 120_000): Promise<T> {
@@ -318,6 +326,28 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
     await host.session.prompt({ sessionID: parentID, text: "Please help with something else" })
     await host.session.wait({ sessionID: parentID })
     assert.ok(requestsOf(parentID).at(-1)?.body.tools?.length)
+  })
+
+  it("omits tools instead of sending an empty array on a wake after a tool turn", async () => {
+    const parentID = await mainSession()
+    let answered = false
+    script = (request) => {
+      if (answered || request.body.messages?.at(-1)?.role === "tool") return { text: "Tool turn over" }
+      answered = true
+      return { tool: { name: "dev_rover_plan", input: { title: "Fixture", sections: {} } } }
+    }
+    await host.session.prompt({ sessionID: parentID, text: "Use a tool, then stop" })
+    await host.session.wait({ sessionID: parentID })
+    assert.ok(JSON.stringify(requestsOf(parentID).at(-1)?.body.messages).includes("\"tool\""), "the session now has tool history")
+
+    script = () => ({ text: "Wake handled" })
+    const child = await host.session.create({ parentID, title: "Fixture worker", metadata: { devRover: { role: "dev" } } })
+    await host.session.prompt({ sessionID: child.id, text: "Report on the fixture" })
+    await assistantSays(parentID, /Wake handled/)
+    await host.session.wait({ sessionID: parentID })
+
+    const wake = requestsOf(parentID).at(-1)!.body
+    assert.equal(Object.hasOwn(wake, "tools"), false, "an empty tools array is rejected by strict providers")
   })
 
   it("initializes through native setup forms, then runs doctor", async () => {
@@ -448,6 +478,30 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
     })
   }
 
+  it("names the work item in the session title when the session has none", async () => {
+    const sessionID = await mainSession(fx.project, null)
+    script = commandReport
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "status DR-404" })
+
+    assert.match(await chatReply(sessionID, "/dev-rover status DR-404"), /knows no run of DR-404/)
+    assert.equal((await host.session.get({ sessionID })).title, "dev-rover status DR-404")
+  })
+
+  it("shows a run that does not start in the chat, and says what the refusal rests on", async () => {
+    const { id } = await tracker.create({ title: "Never planned", description: WORK_ITEM })
+    await tracker.transition(id, "ready")
+    const sessionID = await mainSession(fx.project, null)
+    script = commandReport
+
+    await launch(sessionID, `run ${id}`)
+
+    const didNotStart = await assistantSays(sessionID, /did not start: .*has not been planned/)
+    assert.match(didNotStart, /no "\[dev-rover\] Planned" comment/)
+    assert.deepEqual((await pendingNotices(sessionID)).filter((notice) => /did not start/.test(notice.payload.description ?? "")), [])
+    assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · did not start · Never planned`)
+  })
+
   it("does not send resolved credentials in the config report to the chat model", async () => {
     const directory = mkdtempSync(path.join(root, "private-config-"))
     mkdirSync(path.join(directory, ".dev-rover"))
@@ -518,8 +572,9 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
 
     try {
       await launch(sessionID, command)
-      assert.match(await chatReply(sessionID, `/dev-rover ${command}`), /run request .* is being handled in the background/)
       const approval = await gate("run")
+      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · launch confirmation · Say hello`)
+      assert.equal((await host.session.active())[sessionID]?.type, "running", "the session stays busy while the run works")
       assert.deepEqual(await childrenOf(sessionID), [])
       await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
 
@@ -529,10 +584,11 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
       assert.notEqual(worktree, fx.project)
       assert.match(git(worktree, "branch", "--show-current"), /^dev-rover\//)
       assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
-      assert.ok((await messages(sessionID)).some((text) => text.includes(`${id} · development`)))
+      assert.equal((await host.session.get({ sessionID })).title, `⚙️ ${id} · development #1 · Say hello`)
       holdDev.resolve()
 
       const merge = await gate("merge")
+      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
       assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
       assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
       assert.equal(existsSync(path.join(fx.project, "greeting.txt")), false)
@@ -557,16 +613,46 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
     await host.session.wait({ sessionID })
     const mainRequests = requestsOf(sessionID)
-    assert.ok(mainRequests.some((r) => JSON.stringify(r.body.messages).includes("<subagent sessionID=")), "OpenCode delivered a native child completion")
-    assert.ok(mainRequests.every((r) => (r.body.tools?.length ?? 0) === 0))
+    assert.deepEqual(mainRequests[0]!.body.tools?.map((t) => t.function?.name), ["dev_rover_run"], "the run request offers only the run tool")
+    assert.ok(mainRequests.slice(1).every((r) => (r.body.tools?.length ?? 0) === 0))
+    assert.match(await assistantSays(sessionID, new RegExp(`✅ \\*\\*DONE\\*\\* · ${id}`)), /is done/)
     assert.equal(path.normalize((await host.session.get({ sessionID })).location.directory), fx.project)
     assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*"), "")
-    assert.equal((await host.session.get({ sessionID })).title, `dev-rover · ${id} · done`)
+    assert.equal((await host.session.get({ sessionID })).title, `✅ ${id} · Say hello`)
     await host.session.command({ sessionID, name: "dev-rover", text: `status ${id}` })
     assert.match(await assistantSays(sessionID, new RegExp(`\\*\\*${id}\\*\\* Say hello — done`)), /done/)
     await host.session.prompt({ sessionID, text: "What tools are available now?" })
     await host.session.wait({ sessionID })
     assert.ok(requestsOf(sessionID).at(-1)?.body.tools?.length)
+  })
+
+  it("asks a worker again when its turn ends on a progress note instead of the report", async () => {
+    const id = await planned("Say hello")
+    const sessionID = await mainSession(fx.project, "main")
+    const asked = new Map<string, number>()
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      if (request.body.messages?.some((message) => message.role === "tool")) return { text: REPORT }
+      const session = await host.session.get({ sessionID: requester })
+      if (session.title?.includes(" · coordinator #")) {
+        const count = (asked.get(requester) ?? 0) + 1
+        asked.set(requester, count)
+        // A turn that ends while its background command still runs: prose, no report.
+        if (count === 1) return { text: "Reviewing the change now; the test suite is still running in the background." }
+      }
+      return { text: REPORT }
+    }
+
+    await launch(sessionID, `run ${id}`)
+    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)))
+
+    const coordinator = (await childrenOf(sessionID)).find((child) => child.title?.includes("coordinator #"))
+    assert.ok(coordinator, "the coordinator ran")
+    const requests = requestsOf(coordinator.id)
+    assert.equal(requests.length, 2, "the engine asked again in the same session")
+    assert.match(JSON.stringify(requests[1]!.body.messages), /not the JSON report/)
+    assert.doesNotMatch(JSON.stringify(requests[0]!.body.messages), /not the JSON report/)
   })
 
   it("shows the task title and effective flag values in chat before launch approval", async () => {
@@ -586,34 +672,33 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
 
     await launch(sessionID, `run ${id} --max-dev-turns=2 --release.bump=minor`)
     const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], 120_000)
-    try {
-      assert.equal(permission.action, "dev-rover.run")
-      assert.deepEqual(permission.resources, [id])
-      const preview = (await pendingNotices(sessionID)).find((notice) => notice.payload.description?.includes("approval needed: run"))?.payload.description
-      assert.ok(preview, "launch preview is already in chat when approval is requested")
-      assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
-      assert.match(preview, /Effective run parameters/)
-      assert.match(preview, /--max-dev-turns=2\s+flag --max-dev-turns/)
-      assert.match(preview, /--review-gate=must-fix\s+default/)
-      assert.match(preview, /--reviewers=none\s+\.dev-rover[/\\]config\.jsonc/)
-      assert.match(preview, /--release\.kind=snapshot\s+\.dev-rover[/\\]config\.jsonc/)
-      assert.match(preview, /--release\.bump=minor\s+flag --release\.bump/)
-      assert.match(preview, /--release\.token=\[redacted\]/)
-      assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
-      assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
-      assert.equal((await localTracker.fetch(id)).status, "ready")
-    } finally {
-      await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
-    }
+    assert.equal(permission.action, "dev-rover.run")
+    assert.deepEqual(permission.resources, [id])
+    assert.equal((permission as { source?: { type: string } }).source?.type, "tool", "the approval belongs to the run's tool call")
+    await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
+    const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), 120_000)
+    assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
+    assert.match(preview, /Effective run parameters/)
+    assert.match(preview, /--max-dev-turns=2\s+flag --max-dev-turns/)
+    assert.match(preview, /--review-gate=must-fix\s+default/)
+    assert.match(preview, /--reviewers=none\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.match(preview, /--release\.kind=snapshot\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.match(preview, /--release\.bump=minor\s+flag --release\.bump/)
+    assert.match(preview, /--release\.token=\[redacted\]/)
+    assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
+    assert.match(await assistantSays(sessionID, /NOT STARTED/), /launch was not confirmed/)
+    assert.equal((await localTracker.fetch(id)).status, "ready")
   })
 
-  it("acknowledges /dev-rover resume in chat before reporting progress in the background", async () => {
+  it("answers a resume that cannot start in the chat", async () => {
     const sessionID = await mainSession()
     script = commandReport
 
     await launch(sessionID, "resume DR-404")
 
-    assert.match(await chatReply(sessionID, "/dev-rover resume DR-404"), /resume request .* is being handled in the background/)
+    // A pending inbox notice is folded away in Desktop: the reason has to reach the transcript.
+    assert.match(await assistantSays(sessionID, /■ DR-404 did not start: no work item DR-404/), /DID NOT START/)
   })
 
   it("captures a work item through the command and approval gate", async () => {
@@ -777,7 +862,6 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
 
     const resumedID = await mainSession()
     await launch(resumedID, `resume ${id}`)
-    await assistantSays(resumedID, /resume request .* is being handled in the background/)
     await until("the resumed run to finish", async () => (await messages(resumedID)).find((text) => text.includes(`${id} is done`)), 120_000)
     const resumed = await childrenOf(resumedID)
     assert.equal(resumed.length, 1)
@@ -895,8 +979,7 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
 
     await launch(sessionID, `run ${epic.id} --parallel-work-items=2`)
 
-    assert.match(await chatReply(sessionID, `/dev-rover run ${epic.id} --parallel-work-items=2`), /run request .* is being handled in the background/)
-    await until("the container to finish", async () => ((await host.session.get({ sessionID })).title === `dev-rover · ${epic.id} · done` ? true : undefined))
+    await until("the container to finish", async () => ((await host.session.get({ sessionID })).title === `✅ ${epic.id} · Greetings` ? true : undefined))
     for (const id of ids) assert.equal((await tracker.fetch(id)).status, "done")
     const children = await childrenOf(sessionID)
     assert.equal(children.length, 4)
@@ -906,8 +989,11 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
       const dirs = workers.map((child) => effectiveDirectory(requestsOf(child.id)[0]!))
       assert.ok(dirs[0] !== fx.project && dirs[0] === dirs[1])
     }
-    assert.ok(requestsOf(sessionID).every((request) => !request.body.tools?.length))
-    const texts = await messages(sessionID)
+    assert.ok(requestsOf(sessionID).slice(1).every((request) => !request.body.tools?.length))
+    const texts = await until("the container summary in chat", async () => {
+      const all = await messages(sessionID)
+      return all.some((t) => t.includes(`2 of 2 work items done`)) ? all : undefined
+    })
     assert.ok(texts.some((t) => t.includes(`2 of 2 work items done`)), texts.join("\n"))
     const preview = texts.find((t) => t.includes("up to 2 at a time"))
     assert.ok(preview, texts.join("\n"))
@@ -940,12 +1026,12 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
       policy: { reviewers: [] },
     }))
     issues.set("FT-1", { title: "Say hello", status: "Ready", description: WORK_ITEM, comments: ["**[dev-rover] Planned**"] })
-    script = () => ({ text: REPORT })
+    script = (request) => commandReport(request) ?? { text: REPORT }
     const sessionID = await mainSession(other.project)
 
     await launch(sessionID, "run FT-1")
 
-    await until("the run to finish", async () => ((await host.session.get({ sessionID })).title === "dev-rover · FT-1 · done" ? true : undefined))
+    await until("the run to finish", async () => ((await host.session.get({ sessionID })).title === "✅ FT-1 · Say hello" ? true : undefined))
     assert.equal(issues.get("FT-1")!.status, "Done")
     const markers = issues.get("FT-1")!.comments.map((c) => /\*\*\[dev-rover\] ([^*]+)\*\*/.exec(c)?.[1])
     assert.deepEqual(markers, ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])

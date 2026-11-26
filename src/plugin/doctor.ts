@@ -49,6 +49,12 @@ function issue(severity: DoctorFinding["severity"], area: string, line: string, 
   return { line: `${severity === "error" ? "✗" : "⚠"} ${line}`, finding: { severity, area, action } }
 }
 
+/** What `origin`'s HEAD names: the target branch of a repository whose configuration leaves it open. */
+async function remoteDefaultBranch(dir: string): Promise<string | undefined> {
+  const head = await exec("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: dir, timeout: 30_000 })
+  return head.code === 0 ? /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] : undefined
+}
+
 export function doctorFailure(detail: string, action: string): DoctorReport {
   const check = issue("error", "config", `doctor        ${detail}`, action)
   return { lines: [check.line], findings: check.finding ? [check.finding] : [] }
@@ -135,7 +141,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     try {
       const dir = project.repoDir(repo)
       const remote = await exec("git", ["remote", "get-url", "origin"], { cwd: dir })
-      const main = project.repoConfig(repo).vcs.main_branch ?? "main"
+      const main = project.repoConfig(repo).vcs.main_branch ?? (remote.code === 0 ? await remoteDefaultBranch(dir) : undefined) ?? "main"
       if (remote.code !== 0) {
         const rootWithoutOrigin = repo === DEFAULT_REPO && repos.length > 1
         results.push(issue(rootWithoutOrigin ? "warning" : "error", "repository", `${label.padEnd(13)} ${dir}: no remote "origin" (dev-rover merges by pushing to it)`,

@@ -328,7 +328,7 @@ describe("plan and run — separate phases, separate sessions", () => {
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "stopped")
-    assert.match(state.stopReason!, /has not been planned: run \/dev-rover plan ABC-1 in a separate session/)
+    assert.match(state.stopReason!, /has not been planned: its tracker carries no "\[dev-rover\] Planned" comment[\s\S]*\/dev-rover plan ABC-1 in a separate session/)
     assert.equal(h.git.workspaces, 0)
     assert.deepEqual(h.tracker.transitions, [])
   })

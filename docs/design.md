@@ -395,7 +395,7 @@ orchestrates individual runs (`src/engine/container.ts`):
   a summary of what finished, stopped, or did not start (and why). `/dev-rover resume <CONTAINER>`
   picks up from there.
 - `/dev-rover stop <CONTAINER>` stops all of them; `stop <child>` stops only that run.
-- The session title shows `n of m done` and which children are in progress.
+- The session title beacon (§ below on worker sessions) shows `n of m done` and which children are in progress.
 
 **(a) Repositories in a leg.** With `repos > 1` and a multi-repository leg, the development turn
 splits into one session per repository (up to N at once), each with its own worktree, the full
@@ -506,7 +506,8 @@ target branch, and reviewed SHA. A forge does not receive a merge operation.
   LLM does substantive work: it interviews the human and submits the result to a plugin tool.
   The engine still validates and writes the result (§2.1, §2.2).
 - **LLM workers.** A fresh session for every phase or turn. Workers get a compact brief and
-  return a JSON report that the engine validates. A malformed report counts as BLOCKED.
+  return a JSON report that the engine validates. A turn that ends without one is asked again in the
+  same session, up to twice; only then does the malformed report stop the run.
 - **Ports and adapters.** The core knows only the abstract operations. Integrations are
   interchangeable modules (§6).
 
@@ -519,7 +520,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 
 | dev-rover feature | V2 API | Result |
 |---|---|---|
-| `/dev-rover` command with subcommands (see below) | `ctx.command.transform` | ✅ The caller **awaits** the executor: the run starts in the background and the command returns immediately |
+| `/dev-rover` command with subcommands (see below) | `ctx.command.transform` | ✅ The caller **awaits** the executor. `run` and `resume` only post the request: the next model turn is given a single tool, `dev_rover_run`, and the run lives inside that call, so the session is busy until it stops or is done |
 | Worker sessions | `ctx.session.create({ parentID, model, permissions, metadata })` → child `move` if needed → `wait` for the move → `get` to verify placement → `prompt` → `wait` → `context` | ✅ Fresh native children of the invoking session. The parent never moves; native child navigation works even when the child's directory differs. |
 | Model and effort per tier (drive mode) | `model: { providerID, id, variant }` when creating the session | ✅ The variant reaches the provider request (e.g. `reasoning_effort: "high"`) |
 | Context injected into the worker | `ctx.session.instructions.entry.put` | ✅ Role playbook, role skills (§10), and brief, in `skills/dev-rover/roles/` |
@@ -532,7 +533,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, or run) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ |
 | Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore` and `plan` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
-| Status board | `ctx.session.synthetic({ text, description: text, …, resume: false })` | No model call. The message stays in the inbox until the next wake-up, but Desktop can show it immediately as a timeline notification thanks to `description`. Run status also appears in the session **title** (`ctx.session.update`). |
+| Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open; chat notices (`ctx.session.synthetic`) would only reach the session after the call, all at once, so a run does not post them. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
 | Models and skills | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` also returns each skill's **content** | ✅ |
@@ -576,8 +577,20 @@ Consistent names elsewhere: tools `dev_rover_plan` and `dev_rover_explore`, perm
 
 Worker sessions have the title `dev-rover · <id> · <role> #<turn>` and `metadata.devRover`
 (task, role, turn), so they are easy to find in the session list. The status board in the main
-session includes their IDs, and the main session's title shows the current run state
-(`dev-rover · ABC-12 · review #1`).
+session includes their IDs, and the main session's title is a **beacon**: from the session list
+it says whether the run works, waits for the human, or is over, without opening the session.
+
+| Icon | State | Title |
+|---|---|---|
+| ⚙️ | the run works | `⚙️ ABC-12 · review #1 · Fix login redirect` |
+| 🟥 | it waits for the human: a gate, a manual pull request, a stop (red main, broken off, a problem to solve) | `🟥 ABC-12 · merge approval · Fix login redirect` |
+| ⏸️ | the human stopped it (`/dev-rover stop`, a launch answered no); nothing waits | `⏸️ ABC-12 · Fix login redirect` |
+| ✅ | done | `✅ ABC-12 · Fix login redirect` |
+
+The last part is the work item title in at most six words; the middle part, only while the run
+works or waits, says what it is doing or waiting for. Only 🟥 is red, and the kind of wait is in
+the words, not in more icons. The gate sets 🟥 before it asks, so a session idle on an approval
+never looks finished.
 
 ---
 
@@ -664,6 +677,9 @@ project needs no `repos` at all.
 A work item with a **route** (§2.4) names its own repositories, by `origin` slug. Each repository in
 the route uses the effective config with **its own** `repo.jsonc`: checks, main branch, CI job, and
 release logic are repository-specific. One policy, frozen at startup, applies to the entire run.
+When neither configuration names `vcs.main_branch`, the target branch is the one `origin`'s HEAD
+names — `main`, the historical `master`, or any other — resolved once and frozen with the workflow,
+so a route that spans both conventions needs no per-repository configuration.
 
 **Names written in a work item.** The planner submits the repository names exactly as the work item
 writes them (`mentions`); the engine resolves them against what discovery found and rewrites only
@@ -1312,7 +1328,9 @@ The drive mode is a **model and effort profile**, independent of autonomy (which
 ## 9. Token optimization techniques
 
 1. **Orchestration in code.** The engine counts turns, chooses the next step, and enforces gates.
-   Engine progress notices use synthetic messages with `resume: false` and do not wake the model.
+   Engine progress notices use synthetic messages with `resume: false` and do not wake the model;
+   a terminal failure (the run did not start, stopped or broke off) is answered as a chat reply
+   instead, because a folded inbox notice hides the reason from the human.
    OpenCode's native child-completion reports can wake the parent and incur extra model calls.
    The session `context` hook strips tools from those turns using the native report metadata;
    those turns can display results but cannot run the engine or approve gates. Explicit

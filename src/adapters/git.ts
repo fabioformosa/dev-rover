@@ -55,6 +55,28 @@ export class GitCli implements GitPort {
     return this.locked(input.repo, () => this.create(input))
   }
 
+  /**
+   * Asks the remote which branch its HEAD points to, without touching the local repository: the
+   * default is not always `main` (older repositories still call it `master`), and a run must not
+   * guess it. When the remote's HEAD names nothing usable, the two historical names decide: `main`
+   * or `master`, whichever exists alone.
+   */
+  async defaultBranch(repo: string): Promise<string> {
+    const repoDir = this.options.repoDir(repo)
+    await this.requireRemote(repoDir)
+    // One round trip answers both questions: what HEAD names, and whether main and master exist.
+    const result = await this.run(repoDir, ["ls-remote", "--symref", this.remote, "HEAD", "refs/heads/main", "refs/heads/master"])
+    if (result.code !== 0) throw new GitError("ls-remote", tail(result.stderr || result.stdout, 3))
+    const named = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(result.stdout)?.[1]
+    const exists = (branch: string) => new RegExp(`^[0-9a-f]+\\trefs/heads/${branch}$`, "m").test(result.stdout)
+    if (named && (!["main", "master"].includes(named) || exists(named))) return named
+    const known = ["main", "master"].filter(exists)
+    if (known.length === 1) return known[0]!
+    throw new GitError("ls-remote", known.length === 0
+      ? `${this.remote} names no default branch, and has neither main nor master for ${repoDir}: set vcs.main_branch`
+      : `${this.remote} has both main and master for ${repoDir} and its HEAD names neither: set vcs.main_branch`)
+  }
+
   async restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace> {
     return this.locked(workspace.repo, () => integratedSha === undefined
       ? this.restore(workspace)
@@ -65,7 +87,7 @@ export class GitCli implements GitPort {
     return this.locked(workspace.repo, async () => {
       if (workspace.branch === mainBranch) throw new GitError("push", "the task branch must differ from the target branch")
       if (!(await this.owns(workspace.path, this.options.repoDir(workspace.repo), workspace.branch))) {
-        throw new GitError("push", `expected task branch ${workspace.branch} in ${workspace.path}`)
+        throw new GitError("push", `expected task branch ${workspace.branch} in ${workspace.path}: ${await this.currentBranch(workspace.path)}`)
       }
       await this.commitPending(workspace)
       const sha = await this.git(workspace.path, ["rev-parse", "HEAD"])
@@ -264,9 +286,21 @@ export class GitCli implements GitPort {
 
   /** A task id can be any text, and a team can configure the branch name: git must accept it as a branch. */
   private async checkBranch(repoDir: string, branch: string) {
-    if (branch.startsWith("-") || (await this.run(repoDir, ["check-ref-format", "--branch", branch])).code !== 0) {
-      throw new GitError("branch", `"${branch}" is not a valid branch name: change vcs.branch or the work item id`)
+    const refused = () => new GitError("branch", `"${branch}" is not a valid branch name: change vcs.branch or the work item id`)
+    if (branch.startsWith("-")) throw refused()
+    const checked = await this.run(repoDir, ["check-ref-format", "--branch", branch])
+    if (checked.code === 0) return
+    // A check that never answered says nothing about the name: a stopped, timed-out or broken git
+    // must not be reported as an invalid branch, or the run hides its real cause behind the wrong message.
+    if (checked.killed) {
+      throw new GitError("branch", `the branch name "${branch}" could not be verified in ${repoDir}: git ${checked.killed === "timeout" ? "timed out" : "was stopped before it answered"}`)
     }
+    const why = tail(checked.stderr || checked.stdout, 3)
+    // git names the refusal itself ("is not a valid branch name"); anything else is about the folder.
+    if (why && !/is not a valid branch name/i.test(why)) {
+      throw new GitError("branch", `the branch name "${branch}" could not be verified in ${repoDir}: ${why}`)
+    }
+    throw refused()
   }
 
   private remoteRef(branch: string): string {
@@ -280,7 +314,23 @@ export class GitCli implements GitPort {
   /** Fetches the published branch; false when the remote does not have it. */
   private async fetchBranch(repoDir: string, branch: string): Promise<boolean> {
     const fetched = await this.run(repoDir, ["fetch", "--quiet", this.remote, `+refs/heads/${branch}:${this.remoteRef(branch)}`])
-    return fetched.code === 0
+    if (fetched.code === 0) return true
+    const why = tail(fetched.stderr || fetched.stdout, 3)
+    // "No such ref" is an answer about the branch; a stop, a timeout or a transport error is an
+    // answer about the repository, and must not be read as "this branch does not exist".
+    if (fetched.killed || !/could ?n[o']t find remote ref/i.test(why)) {
+      throw new GitError("fetch", fetched.killed ? `git ${fetched.killed === "timeout" ? "timed out" : "was stopped before it answered"}` : why)
+    }
+    return false
+  }
+
+  /** What the folder holds, said so that a wrong branch and an unreadable repository read differently. */
+  private async currentBranch(dir: string): Promise<string> {
+    const result = await this.run(dir, ["branch", "--show-current"])
+    if (result.killed) return `git ${result.killed === "timeout" ? "timed out" : "was stopped before it answered"}`
+    if (result.code !== 0) return `git could not read it: ${tail(result.stderr || result.stdout, 3) || `exit ${result.code}`}`
+    const branch = result.stdout.trim()
+    return branch ? `the worktree is on ${branch}` : "the worktree is on no branch"
   }
 
   /** Whatever a worker left uncommitted becomes a commit, so that nothing is lost on merge or resume. */
@@ -301,11 +351,15 @@ export class GitCli implements GitPort {
   }
 
   private run(cwd: string, args: string[]) {
+    // The signal stops the run, and kills a command that hangs: a command started after the stop is
+    // the stop's own bookkeeping (publishing the branch, recording the marker), and must still run,
+    // or the tracker never learns what happened.
+    const signal = this.options.signal
     return exec("git", args, {
       cwd,
       env: UNATTENDED,
       timeout: this.options.timeout ?? 10 * 60_000,
-      ...(this.options.signal ? { signal: this.options.signal } : {}),
+      ...(signal && !signal.aborted ? { signal } : {}),
     })
   }
 

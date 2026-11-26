@@ -57,7 +57,7 @@ export async function planContainer(deps: Pick<ContainerDeps, "config" | "tracke
     }
     const markers = await deps.tracker.markers(child.id)
     if (lastIndexOf(markers, "Planned") === -1) {
-      plan.skipped.push({ id: child.id, reason: `not planned: /dev-rover plan ${child.id}` })
+      plan.skipped.push({ id: child.id, reason: `not planned (no "[dev-rover] Planned" comment): /dev-rover plan ${child.id}` })
       continue
     }
     const onTracker = runStatus(markers)

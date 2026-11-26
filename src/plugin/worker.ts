@@ -3,7 +3,7 @@ import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
 import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
 import { placeChild } from "./child-session.ts"
-import { extractReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
+import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
 import { ROLE_SKILLS, skillsSection } from "./skills.ts"
 
 type Context = Pick<Plugin.Context, "session" | "skill">
@@ -44,6 +44,15 @@ export function releaserPermissions(operation: SkillRun["operation"]): Rule[] {
 /** What a stopped run's worker answers: the engine sees the stop and records it. */
 const STOPPED = { status: "BLOCKED", summary: "the run was stopped", blocker: "stopped with /dev-rover stop" }
 
+/**
+ * A model can end its turn on a progress note instead of the report, typically while a command it
+ * started in the background is still running. The turn is not over for the engine: ask again in the
+ * same session, so the context and the work done so far are kept.
+ */
+const REPORT_NUDGE = "Your last message is not the JSON report the engine waits for. Stop any background work, finish the turn and answer with the JSON report only: one object with \"status\" (\"DONE\" or \"BLOCKED\") and \"summary\"; a review also carries \"verdict\" and \"findings\"."
+/** Two more chances, then the malformed report stops the run as before. */
+const MAX_NUDGES = 2
+
 /** Whether a session is a dev-rover worker, from the metadata it was created with. */
 export async function isWorkerSession(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
   try {
@@ -76,6 +85,8 @@ interface Turn {
   timeout: number
   label: string
   turn: number
+  /** What the turn must end with. While the last message is not it, the nudge is sent and the turn waits again. */
+  settle?: { ok: (text: string) => boolean; nudge: string }
 }
 
 type TurnResult = { text: string } | { stopped: true } | { timedOut: true; sessionID: string }
@@ -108,6 +119,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       timeout,
       label: role,
       turn: brief.turn,
+      settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
     })
     if ("stopped" in result) return STOPPED
     if ("timedOut" in result) {
@@ -164,7 +176,15 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       await this.ctx.session.wait({ sessionID: session.id })
       if (signal?.aborted) return { stopped: true }
       if (timedOut) return { timedOut: true, sessionID: session.id }
-      return { text: lastAssistantText(await this.ctx.session.context({ sessionID: session.id })) }
+      let text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
+      for (let nudge = 0; turn.settle && !turn.settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
+        await this.ctx.session.prompt({ sessionID: session.id, text: turn.settle.nudge })
+        await this.ctx.session.wait({ sessionID: session.id })
+        if (signal?.aborted) return { stopped: true }
+        if (timedOut) return { timedOut: true, sessionID: session.id }
+        text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
+      }
+      return { text }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener("abort", stop)

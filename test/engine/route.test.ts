@@ -24,6 +24,14 @@ function routeHarness(options: Parameters<typeof harness>[0] = {}) {
   return harness({ ...rest, config: config ?? routeConfig(), repos: repos ?? REPOS })
 }
 
+/** The remote decides the target branch: a project spanning `main` and the historical `master`. */
+function routedByRemote(edit: (config: DevRoverConfig) => void = () => {}): DevRoverConfig {
+  return routeConfig((config) => {
+    delete config.vcs.main_branch
+    edit(config)
+  })
+}
+
 function routed(route: string) {
   return testTask({ description: `## Summary\n\nShow the currency of every invoice.\n\n## Route\n\n${route}\n` })
 }
@@ -71,6 +79,41 @@ describe("route — a chain of legs", () => {
       sha: h.git.pushLog[0]!.sha,
       artifacts: [{ name: "billing-model", version: "1.0.0-SNAPSHOT" }],
     }])
+  })
+
+  it("targets the branch each remote calls its default, main or master alike", async () => {
+    const h = chain({ config: routedByRemote() })
+    h.git.defaultBranches = { "billing-model": "master" }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.git.mainBranches["billing-model"], "master")
+    assert.equal(h.git.mainBranches["billing-service"], "main")
+  })
+
+  it("keeps an explicit target branch over the remote's default", async () => {
+    const h = routeHarness({
+      task: routed(ROLLOUT),
+      repoConfig: () => routeConfig((config) => { config.vcs.main_branch = "trunk" }),
+    })
+    h.git.defaultBranches = { "billing-service": "master" }
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.git.mainBranches["billing-service"], "trunk")
+  })
+
+  it("stops before creating worktrees when no default branch can be read", async () => {
+    const h = chain({ config: routedByRemote() })
+    h.git.unreadableDefaultBranches = ["billing-model"]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason ?? "", /billing-model.*vcs\.main_branch/)
+    assert.deepEqual(h.git.created, [])
+    assert.deepEqual(h.tracker.transitions, [])
   })
 
   it("refuses a route naming repositories discovery did not find, touching nothing", async () => {
