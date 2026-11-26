@@ -24,6 +24,17 @@ describe("run card", () => {
     assert.match(card, /What to do: `\/dev-rover resume ABC-1` to be asked again/)
   })
 
+  it("shows the action the worker gave, then the resume", () => {
+    const card = runCard(state({ stopReason: "check-fixer is blocked: the suite times out", stopAction: "raise the wait timeouts of test/plugin/plugin.test.ts" }), "halt")
+    assert.match(card, /What to do: raise the wait timeouts of test\/plugin\/plugin\.test\.ts\. Then `\/dev-rover resume ABC-1`\./)
+  })
+
+  it("names a concrete step even when a blocked worker gave no action", () => {
+    const card = runCard(state({ stopReason: "check-fixer is blocked: the suite times out" }), "halt")
+    assert.match(card, /What to do: provide what the worker named above/)
+    assert.doesNotMatch(card, /sort out the cause above/)
+  })
+
   it("names a red main first", () => {
     assert.match(runCard(state({ stopReason: "CI failed on main", mainRed: true }), "halt"), /^🟥 \*\*RED MAIN\*\*/)
   })

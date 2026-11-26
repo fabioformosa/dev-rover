@@ -29,4 +29,5 @@ Your **last message is only this JSON**:
 }
 ```
 
-Report `"status": "BLOCKED"` with a `blocker` when a decision only a human can take is missing.
+Report `"status": "BLOCKED"` with a `blocker` and an `action` (the one step the human must take,
+shown to them verbatim) when a decision only a human can take is missing.

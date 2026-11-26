@@ -43,12 +43,17 @@ export interface CheckConfig {
   blocking?: boolean
 }
 
-export interface PolicyConfig {
+/** The rules of a run: gates, attempts, parallelism, CI. Formerly `policy`. */
+export interface RunSettings {
   human_review_point: HumanReviewPoint
   legs: LegsPolicy
   review_gate: ReviewGate
   reviewers: ReviewerKind[]
   max_dev_turns: number
+  /** Check-fixer attempts on red local checks before the run stops. */
+  max_check_fixes: number
+  /** off: no local checks before the push nor after the merge; CI, if any, is the only verification. */
+  local_checks: "on" | "off"
   /** How much runs at the same time; 1 everywhere is one thing after the other. */
   parallel: {
     /** Work items of a container developed together, following their "blocks". */
@@ -145,7 +150,7 @@ export interface DevRoverConfig {
   checks: CheckConfig[]
   explore: ExploreConfig
   plan: PlanConfig
-  policy: PolicyConfig
+  run: RunSettings
   limits: Record<string, LimitRule>
   drive_mode: DriveModeConfig
   /** After failed turns a role climbs the layers, never above the drive mode of the run. */

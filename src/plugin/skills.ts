@@ -24,7 +24,7 @@ export const PHASE_SKILLS: Record<"explore" | "plan", string[]> = {
 
 /** The skills the phases and the roles of a run with this configuration put in context. */
 export function requiredSkills(config: DevRoverConfig): string[] {
-  const roles: WorkerRole[] = ["dev", "check-fixer", "coordinator", ...config.policy.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)]
+  const roles: WorkerRole[] = ["dev", "check-fixer", "coordinator", ...config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)]
   if (config.ci.adapter !== "none") roles.push("ci-fixer")
   return [...new Set([...PHASE_SKILLS.explore, ...PHASE_SKILLS.plan, ...roles.flatMap((role) => ROLE_SKILLS[role])])]
 }

@@ -13,12 +13,12 @@ function epic(parallel: number, edit: (tracker: FakeTracker) => void = () => {})
     testTask({ id: "C", parent: "EPIC", title: "Report", blockedBy: ["A", "B"] }),
   ], [])
   edit(tracker)
-  const h = harness({ tracker, config: testConfig((c) => { c.policy.parallel.work_items = parallel }) })
+  const h = harness({ tracker, config: testConfig((c) => { c.run.parallel.work_items = parallel }) })
   let inFlight = 0
   const overlap: string[] = []
   const developing: string[] = []
   h.worker.run = async (input: WorkerInput) => {
-    h.worker.calls.push(structuredClone(input))
+    h.worker.calls.push(structuredClone({ ...input, ledger: undefined }))
     if (input.role !== "dev") return input.role === "coordinator" || input.role.startsWith("reviewer") ? { status: "DONE", summary: "ok", verdict: "GO", findings: [] } : done()
     inFlight++
     developing.push(input.brief.task.id)

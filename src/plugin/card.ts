@@ -54,9 +54,17 @@ function where(state: RunState): string {
 /** What kind of wait this is, and the one action that unblocks it. */
 function nextStep(state: RunState, reason: string): { kind: string; action: string } {
   const resume = `\`/dev-rover resume ${state.taskId}\``
+  // The worker that stopped knows what it needs: its words beat any guess of ours.
+  const own = state.stopAction?.trim()
+  if (own) return { kind: "ACTION", action: `${withoutTrailingDot(own)}. Then ${resume}.` }
   if (state.mainRed) return { kind: "RED MAIN", action: `main is red after the merge: fix it first (this run's change or a fix on top), then ${resume}.` }
   if (/manual pull request merge/.test(reason)) return { kind: "ACTION", action: `merge the pull request on the forge, then ${resume}.` }
   if (/not approved by the human/.test(reason)) return { kind: "DECISION", action: `${resume} to be asked again; to change the work item first, \`/dev-rover plan ${state.taskId}\` in a new session.` }
   if (/\/dev-rover plan /.test(reason) || /plan changed/.test(reason)) return { kind: "ANALYSIS GAP", action: `refine the work item with \`/dev-rover plan ${state.taskId}\` in a new session, then ${resume} here.` }
-  return { kind: "ACTION", action: `sort out the cause above, then ${resume}.` }
+  if (/ is blocked: /.test(reason)) return { kind: "ACTION", action: `provide what the worker named above (or change the work item with \`/dev-rover plan ${state.taskId}\` in a new session), then ${resume}.` }
+  return { kind: "ACTION", action: `clear the cause named above, then ${resume}.` }
+}
+
+function withoutTrailingDot(text: string): string {
+  return text.replace(/\.+$/, "")
 }

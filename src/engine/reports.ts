@@ -10,7 +10,13 @@ export function parseWorkReport(raw: unknown): WorkReport {
   if (value.status !== "DONE" && value.status !== "BLOCKED") throw new MalformedReportError("status must be DONE or BLOCKED")
   if (typeof value.summary !== "string") throw new MalformedReportError("summary must be a string")
   if (value.blocker !== undefined && typeof value.blocker !== "string") throw new MalformedReportError("blocker must be a string")
-  return { status: value.status, summary: value.summary, ...(value.blocker ? { blocker: value.blocker } : {}) }
+  if (value.action !== undefined && typeof value.action !== "string") throw new MalformedReportError("action must be a string")
+  return {
+    status: value.status,
+    summary: value.summary,
+    ...(value.blocker ? { blocker: value.blocker } : {}),
+    ...(value.action ? { action: value.action } : {}),
+  }
 }
 
 export function parseReviewReport(raw: unknown): ReviewReport {

@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
 import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
+import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
 import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
 import { ROLE_SKILLS, skillsSection } from "./skills.ts"
@@ -49,7 +50,7 @@ const STOPPED = { status: "BLOCKED", summary: "the run was stopped", blocker: "s
  * started in the background is still running. The turn is not over for the engine: ask again in the
  * same session, so the context and the work done so far are kept.
  */
-const REPORT_NUDGE = "Your last message is not the JSON report the engine waits for. Stop any background work, finish the turn and answer with the JSON report only: one object with \"status\" (\"DONE\" or \"BLOCKED\") and \"summary\"; a review also carries \"verdict\" and \"findings\"."
+const REPORT_NUDGE = "Your last message is not the JSON report the engine waits for. Stop any background work, finish the turn and answer with the JSON report only: one object with \"status\" (\"DONE\" or \"BLOCKED\") and \"summary\"; a BLOCKED report also carries \"blocker\" (why) and \"action\" (the one step the human must take); a review also carries \"verdict\" and \"findings\"."
 /** Two more chances, then the malformed report stops the run as before. */
 const MAX_NUDGES = 2
 
@@ -71,6 +72,8 @@ export interface SessionWorkerOptions {
   turnTimeout?: number
   /** Called with the id of every worker session, for the status board. */
   started?: (role: string, turn: number, sessionID: string) => void
+  /** Answers the checks a worker runs again on unchanged content, and records the ones it runs green. */
+  replay?: CheckReplay
 }
 
 interface Turn {
@@ -87,6 +90,8 @@ interface Turn {
   turn: number
   /** What the turn must end with. While the last message is not it, the nudge is sent and the turn waits again. */
   settle?: { ok: (text: string) => boolean; nudge: string }
+  /** The run's checks, for the time of the turn: see CheckReplay. */
+  checks?: Omit<WorkerChecks, "directory">
 }
 
 type TurnResult = { text: string } | { stopped: true } | { timedOut: true; sessionID: string }
@@ -120,6 +125,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       label: role,
       turn: brief.turn,
       settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
+      ...(input.ledger ? { checks: { ledger: input.ledger, workspaces } } : {}),
     })
     if ("stopped" in result) return STOPPED
     if ("timedOut" in result) {
@@ -159,6 +165,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       permissions: turn.permissions,
     })
     this.options.started?.(turn.label, turn.turn, session.id)
+    const unwatch = turn.checks && this.options.replay ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory }) : undefined
     const stop = () => void this.ctx.session.interrupt({ sessionID: session.id, resume: false }).catch(() => {})
     let timedOut = false
     const timer = setTimeout(() => {
@@ -188,6 +195,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener("abort", stop)
+      unwatch?.()
     }
   }
 

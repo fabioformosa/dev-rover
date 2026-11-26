@@ -21,6 +21,12 @@ import { commitFile, git, gitFixture } from "../support/git.ts"
 const REPORT = JSON.stringify({ status: "DONE", summary: "nothing left to change", verdict: "GO", findings: [] })
 const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## Acceptance criteria\n\n- hello\n\n## Tasks\n\n- [ ] hello\n\n## Testability\n\n**Steps**\n1. hello"
 const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]: publish a fixture artifact\n\n## Tasks")
+/**
+ * How long a test waits for one thing to happen. `npm test` runs the test files in parallel, so a step
+ * that takes seconds alone can take tens; and the run log reaches the session only when the
+ * dev_rover_run call ends, so a wait on it lasts the whole run.
+ */
+const WAIT_TIMEOUT = 60_000
 
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
@@ -99,11 +105,10 @@ git(fx.project, "push", "--quiet", "origin", "HEAD:main")
 mkdirSync(path.join(fx.project, ".dev-rover"))
 writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringify({
   tracker: { adapter: "local-md" },
-  checks: [{ id: "node", run: "node --version" }],
-  vcs: { main_branch: "main" },
-  policy: { reviewers: [] },
+  run: { reviewers: [] },
   release: { adapter: "skill", options: { skill: "fixture-release" }, params: { kind: "snapshot" } },
 }))
+writeFileSync(path.join(fx.project, ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
 const tracker = new LocalMdTracker({ dir: path.join(fx.project, "tasks"), prefix: "DR", templates })
 
 let host: Awaited<ReturnType<typeof OpenCode.create>>
@@ -141,7 +146,7 @@ afterEach(async () => {
       await until("the fixture run to settle", async () => (await messages(sessionID))
         .find((text) => text.includes(`${id} stopped`) || text.includes(`${id} did not start`) ||
           text.includes("launch was not confirmed") || text.includes(`${id} is done`) ||
-          text.includes(`**${id}**:`)), 15_000)
+          text.includes(`**${id}**:`)), WAIT_TIMEOUT)
     }
     await host.session.wait({ sessionID })
   }
@@ -236,7 +241,7 @@ async function assistantSays(sessionID: string, text: RegExp) {
   return until(String(text), async () => (await history(sessionID))
     .filter((message) => message.type === "assistant")
     .map((message) => message.content?.map((part) => part.text ?? "").join("") ?? "")
-    .find((message) => text.test(message)), 15_000)
+    .find((message) => text.test(message)), WAIT_TIMEOUT)
 }
 
 /** Include only pending notices with a description: Desktop uses that field to display them. The log of a run is in its tool result. */
@@ -260,7 +265,7 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
   }
 }
 
-describe("plugin in OpenCode", { timeout: 300_000 }, () => {
+describe("plugin in OpenCode", { timeout: 600_000 }, () => {
   it("moves a native child into a Git worktree without moving the parent or losing the link", async () => {
     const worktree = path.join(fx.root, "native-child-worktree")
     git(fx.project, "worktree", "add", "--quiet", "--detach", worktree)
@@ -347,7 +352,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
 
     await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
     assert.match(readFileSync(file, "utf8"), /"dir": "work-items"/)
-    assert.match(readFileSync(file, "utf8"), /"run": "npm test"/)
+    assert.doesNotMatch(readFileSync(file, "utf8"), /"checks"/)
     assert.match(readFileSync(path.join(directory, ".gitignore"), "utf8"), /\.dev-rover\/config\.local\.jsonc/)
     const requests = llm.requests.filter((request) => request.headers["x-session-id"] === sessionID)
     assert.equal(requests.length, 2)
@@ -374,7 +379,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
 
     await command("setup")
     await assistantSays(sessionID, /setup started/)
-    await until("setup form", async () => (await host.session.form.list({ sessionID }))[0], 15_000)
+    await until("setup form", async () => (await host.session.form.list({ sessionID }))[0], WAIT_TIMEOUT)
     await command("setup chat")
     await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
@@ -413,7 +418,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.equal(requests[0]!.body.tools?.length ?? 0, 0)
     const input = JSON.stringify(requests[0]!.body.messages)
     assert.match(input, /wrote [^"]*config\.jsonc/)
-    assert.match(input, /checks found: test \(npm test\)/)
+    assert.match(input, /checks derived from the build files at every run \(not written\): test \(npm test\)/)
   })
 
   it("keeps a custom session title and leaves follow-up requests unchanged", async () => {
@@ -431,7 +436,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
 
   for (const [text, expected] of [
     ["help", /Usage:/],
-    ["config policy.legs", /policy\.legs\s+"halt"\s+default/],
+    ["config run.legs", /run\.legs\s+"halt"\s+default/],
     ["status DR-404", /knows no run of DR-404/],
     ["stop DR-404", /No run of DR-404 is active/],
     ["plan", /plan needs a task id/],
@@ -540,7 +545,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     }
     const command = `run ${id} --reviewers=code`
     const gate = (action: string) => until(`the ${action} gate`, async () =>
-      (await host.permission.list({ sessionID }) as readonly PermissionRequest[]).find((request) => request.action === `dev-rover.${action}` && request.resources.includes(id)), 15_000)
+      (await host.permission.list({ sessionID }) as readonly PermissionRequest[]).find((request) => request.action === `dev-rover.${action}` && request.resources.includes(id)), WAIT_TIMEOUT)
 
     try {
       await launch(sessionID, command)
@@ -550,7 +555,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       assert.deepEqual(await childrenOf(sessionID), [])
       await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
 
-      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), 15_000)
+      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), WAIT_TIMEOUT)
       const worktree = path.normalize(dev.location.directory)
       assert.equal(dev.parentID, sessionID)
       assert.notEqual(worktree, fx.project)
@@ -598,6 +603,33 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.ok(requestsOf(sessionID).at(-1)?.body.tools?.length)
   })
 
+  it("answers a check a worker runs again on unchanged content, without running it", async () => {
+    const id = await planned("Say hello twice")
+    const sessionID = await mainSession(fx.project, "main")
+    const toolResults = (requester: string) => (requestsOf(requester).at(-1)?.body.messages ?? []).filter((m) => m.role === "tool").map((m) => String(m.content))
+    let dev: string | undefined
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      const session = await host.session.get({ sessionID: requester })
+      const done = request.body.messages?.filter((m) => m.role === "tool").length ?? 0
+      // The repository's instructions say "run the checks before finishing": the dev worker runs the check twice.
+      if (session.title?.includes(" · dev #") && done < 2) {
+        dev = requester
+        return { tool: { name: "shell", input: { command: "node --version" } } }
+      }
+      return { text: REPORT }
+    }
+
+    await launch(sessionID, `run ${id} --reviewers=none`)
+    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)))
+
+    assert.ok(dev, "the dev worker ran")
+    const [first, second] = toolResults(dev)
+    assert.match(first!, /v\d+\./, "the first run went through")
+    assert.match(second!, /already passed on exactly the content of this worktree[\s\S]+v\d+\./, "the second one was answered")
+  })
+
   it("asks a worker again when its turn ends on a progress note instead of the report", async () => {
     const id = await planned("Say hello")
     const sessionID = await mainSession(fx.project, "main")
@@ -633,7 +665,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     writeFileSync(path.join(directory, ".dev-rover", "release.txt"), "fake-release-credential")
     writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
       tracker: { adapter: "local-md", options: { dir: "tasks" } },
-      policy: { max_dev_turns: 4, reviewers: [] },
+      run: { max_dev_turns: 4, reviewers: [] },
       release: { params: { kind: "snapshot", token: "fake-inline-token", custom: "{file:release.txt}" } },
     }))
     const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
@@ -643,12 +675,16 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     script = commandReport
 
     await launch(sessionID, `run ${id} --max-dev-turns=2 --release.bump=minor`)
-    const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    // No build file states the checks of this project: the launch asks for them first.
+    const form = await until("the checks question", async () => (await host.session.form.list({ sessionID }))[0], WAIT_TIMEOUT)
+    assert.deepEqual(form.fields.map((field: { title: string }) => field.title), ["Local checks", "Keep the answer"])
+    await host.session.form.reply({ sessionID, formID: form.id, answer: { q0: "node --version", q1: "This run only" } })
+    const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     assert.equal(permission.action, "dev-rover.run")
     assert.deepEqual(permission.resources, [id])
     assert.equal((permission as { source?: { type: string } }).source?.type, "tool", "the approval belongs to the run's tool call")
     await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
-    const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), 15_000)
+    const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), WAIT_TIMEOUT)
     assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
     assert.match(preview, /Effective run parameters/)
     assert.match(preview, /--max-dev-turns=2\s+flag --max-dev-turns/)
@@ -658,6 +694,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     assert.match(preview, /--release\.bump=minor\s+flag --release\.bump/)
     assert.match(preview, /--release\.token=\[redacted\]/)
     assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.match(preview, /Checks of the project: node --version \(answered now, this run only\)/)
     assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
     assert.match(await assistantSays(sessionID, /NOT STARTED/), /launch was not confirmed/)
     assert.equal((await localTracker.fetch(id)).status, "ready")
@@ -747,8 +784,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     try {
       await launch(sessionID, `run ${id} --drive-mode=cruise`)
       await until("a stopped router placement", async () => (await messages(sessionID))
-        .find((text) => text.includes(`${id} stopped: could not place router`) && text.includes("not linked")), 15_000)
-      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), 15_000)
+        .find((text) => text.includes(`${id} stopped: could not place router`) && text.includes("not linked")), WAIT_TIMEOUT)
+      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), WAIT_TIMEOUT)
       assert.equal((await tracker.fetch(id)).status, "blocked")
       const children = await childrenOf(sessionID)
       assert.equal(children.length, 1)
@@ -772,8 +809,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     try {
       await launch(sessionID, `run ${id}`)
       await until("the failed review placement", async () => (await messages(sessionID))
-        .find((text) => text.includes(`${id} stopped: could not place coordinator`) && text.includes(`is at ${fx.project}`)), 15_000)
-      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), 15_000)
+        .find((text) => text.includes(`${id} stopped: could not place coordinator`) && text.includes(`is at ${fx.project}`)), WAIT_TIMEOUT)
+      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), WAIT_TIMEOUT)
     } finally {
       placementFault = undefined
     }
@@ -787,7 +824,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
 
     const resumedID = await mainSession()
     await launch(resumedID, `resume ${id}`)
-    await until("the resumed run to finish", async () => (await messages(resumedID)).find((text) => text.includes(`${id} is done`)), 15_000)
+    await until("the resumed run to finish", async () => (await messages(resumedID)).find((text) => text.includes(`${id} is done`)), WAIT_TIMEOUT)
     const resumed = await childrenOf(resumedID)
     assert.equal(resumed.length, 1)
     assert.match(resumed[0]!.title ?? "", / · coordinator #1$/)
@@ -809,12 +846,12 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     }
     await launch(sessionID, `run ${id}`)
     const release = await until("the fixture release", async () => (await messages(sessionID))
-      .find((text) => text.includes("release of app: published — fixture snapshot")), 15_000)
+      .find((text) => text.includes("release of app: published — fixture snapshot")), WAIT_TIMEOUT)
     assert.ok(release)
     const texts = await until("the released run to finish", async () => {
       const all = await messages(sessionID)
       return all.some((text) => text.includes(`${id} is done`)) ? all : undefined
-    }, 15_000)
+    }, WAIT_TIMEOUT)
     assert.ok(texts.some((text) => text.includes("approval needed: merge") && text.includes("fixture snapshot v0.0.1")))
     const children = await childrenOf(sessionID)
     const worker = children.find((child) => child.title?.endsWith(" · dev #1"))
@@ -839,8 +876,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     try {
       await launch(sessionID, `run ${id}`)
       await until("the release check placement stop", async () => (await messages(sessionID))
-        .find((text) => text.includes(`${id} stopped: could not place releaser check`)), 15_000)
-      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), 15_000)
+        .find((text) => text.includes(`${id} stopped: could not place releaser check`)), WAIT_TIMEOUT)
+      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), WAIT_TIMEOUT)
       const children = await childrenOf(sessionID)
       assert.deepEqual(children.map((child) => child.title), [`dev-rover · ${id} · release check app`])
       assert.deepEqual(requestsOf(children[0]!.id), [])
@@ -852,7 +889,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     script = (request) => commandReport(request) ?? { text: '{"ok":false,"reason":"fixture release not permitted"}' }
     await launch(resumedID, `resume ${id}`)
     await until("the retried preflight refusal", async () => (await messages(resumedID))
-      .find((text) => text.includes(`${id} stopped:`) && text.includes("fixture release not permitted")), 15_000)
+      .find((text) => text.includes(`${id} stopped:`) && text.includes("fixture release not permitted")), WAIT_TIMEOUT)
     const children = await childrenOf(resumedID)
     assert.deepEqual(children.map((child) => child.title), [`dev-rover · ${id} · release check app`])
     assert.equal(effectiveDirectory(requestsOf(children[0]!.id)[0]!), fx.project)
@@ -946,10 +983,9 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     }))
     writeFileSync(path.join(other.project, ".dev-rover", "config.jsonc"), JSON.stringify({
       tracker: { adapter: "fake-issues", states: { ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done", blocked: "Blocked" } },
-      checks: [{ id: "node", run: "node --version" }],
-      vcs: { main_branch: "main" },
-      policy: { reviewers: [] },
+      run: { reviewers: [] },
     }))
+    writeFileSync(path.join(other.project, ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
     issues.set("FT-1", { title: "Say hello", status: "Ready", description: WORK_ITEM, comments: ["**[dev-rover] Planned**"] })
     script = (request) => commandReport(request) ?? { text: REPORT }
     const sessionID = await mainSession(other.project)

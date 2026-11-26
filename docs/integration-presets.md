@@ -58,14 +58,15 @@ below are specific to each integration.
 CI monitoring is optional. When enabled, dev-rover monitors the pushed task branch before merging
 and the target branch after merging by default. See [branch CI and pull requests](reference.md#branch-ci-and-pull-requests)
 for pipeline triggers and the target-only opt-out. For both presets you can set separate limits for waiting for a run
-to start and for a running job to finish, or choose a different job or workflow for each repository
-in a multi-repo project. See the [CI workflow settings](reference.md#workflow-configuration)
+to start and for a running job to finish. Several pipelines can be monitored per repository: CI is
+green only when all of them are. See the [CI workflow settings](reference.md#workflow-configuration)
 and the individual configuration examples below.
 
 ### Jenkins
 
-- Choose a Jenkins multibranch job by its full path, including any folders, and the Jenkins MCP
-  server configured in OpenCode (`jenkins` by default).
+- Choose the Jenkins multibranch jobs by their full paths, including any folders, or as rules with
+  `{repo}` for every repository, and the Jenkins MCP server configured in OpenCode (`jenkins` by
+  default). With `search_if_no_match`, a job off the rule is found by the repository’s `origin`.
 - Set how often dev-rover polls Jenkins (every 60 seconds by default).
 - The job must build the pushed branch and log `Obtained Jenkinsfile from <sha>` so dev-rover
   can match the build to the pushed commit. A newer build for a different commit does not count.
@@ -74,12 +75,12 @@ and the individual configuration examples below.
 
 ### GitHub Actions
 
-- Choose the repository owner, repository, and one workflow to monitor. Choose the official
-  GitHub MCP server configured in OpenCode (`github` by default) and enable its Actions tools.
+- The owner and repository come from `origin`. By default every workflow the push triggers is
+  monitored; list workflow files to monitor only those. Choose the official GitHub MCP server
+  configured in OpenCode (`github` by default) and enable its Actions tools.
 - Set how often dev-rover polls GitHub (every 30 seconds by default).
-- The workflow must run on `push` for the monitored branches. dev-rover checks the latest 100 runs
-  returned for that workflow and branch and looks for the exact pushed commit. If several workflows
-  must pass, monitor one aggregate workflow or use a [custom adapter](reference.md#writing-an-extension).
+- The workflows must run on `push` for the monitored branches. dev-rover checks the latest 100 runs
+  returned for the branch and looks for the exact pushed commit.
 
 [Configure GitHub Actions in the reference](reference.md#github-actions-github-actions).
 

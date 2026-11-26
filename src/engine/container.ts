@@ -99,13 +99,13 @@ function order(items: ContainerPlan["runnable"]): ContainerPlan["runnable"] {
 }
 
 /**
- * Develops the work items of a container: up to `policy.parallel.work_items` runs at the same time,
+ * Develops the work items of a container: up to `run.parallel.work_items` runs at the same time,
  * each a normal run with its own worktrees, gates and checkpoint. A work item starts only when the
  * ones that block it are done. A stopped run does not stop the others, but no new run starts after
  * it: its work items may need what it was doing.
  */
 export async function runContainer(deps: ContainerDeps, plan: ContainerPlan): Promise<ContainerOutcome> {
-  const limit = Math.max(1, deps.config.policy.parallel?.work_items ?? 1)
+  const limit = Math.max(1, deps.config.run.parallel?.work_items ?? 1)
   const done = new Set(plan.done)
   const outcome: ContainerOutcome = { done: [], stopped: [], left: [] }
   const pending = [...plan.runnable]

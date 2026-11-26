@@ -10,7 +10,8 @@ import { git, gitFixture } from "../support/git.ts"
 function project(policy: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const fx = gitFixture("app")
   mkdirSync(path.join(fx.project, ".dev-rover"))
-  writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringify({ tracker: { adapter: "local-md" }, vcs: { main_branch: "main" }, policy, ...extra }))
+  writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringify({ tracker: { adapter: "local-md" }, run: policy, ...extra }))
+  writeFileSync(path.join(fx.project, ".dev-rover", "repo.jsonc"), JSON.stringify({ vcs: { main_branch: "main" } }))
   return openProject(fx.project, { userConfigPath: path.join(fx.root, "no-user-config.jsonc") })
 }
 
@@ -27,7 +28,7 @@ describe("doctor: adapters", () => {
     const summary = markdown.split("**What to fix**")[1]!
     assert.ok(markdown.startsWith("```text"))
     assert.match(summary, /server `issues` is unavailable[\s\S]+`\/mcps`/)
-    assert.match(summary, /has no local checks[\s\S]+Setup|has no local checks[\s\S]+setup/)
+    assert.match(summary, /has no local checks\.\*\* No build file states them[\s\S]+repo\.jsonc/)
     assert.match(summary, /recommended skills are missing[\s\S]+npx skills add/i)
     assert.ok(summary.indexOf("server `issues`") < summary.indexOf("has no local checks"))
     assert.doesNotMatch(markdown, /X-MCP-Toolsets|X-MCP-Features/)
@@ -70,7 +71,7 @@ describe("doctor: adapters", () => {
 
   it("explains how to enable missing GitHub Actions tools on the configured MCP server", async () => {
     const p = project({}, {
-      ci: { adapter: "github-actions", options: { server: "github-ci", owner: "acme", repo: "app", workflow: "ci.yml" } },
+      ci: { adapter: "github-actions", options: { server: "github-ci", owner: "acme", repo: "app", pipelines: ["ci.yml"] } },
     })
     const report = await doctor({
       project: p, models: [], skills: [], tools: async (server) => server === "github-ci" ? ["issue_read"] : [],
@@ -93,7 +94,7 @@ describe("doctor: adapters", () => {
 
   it("reports that local-only task branches cannot be monitored or used for pull requests", async () => {
     for (const [vcs, ci, message] of [
-      [{ push_branch: false }, { adapter: "github-actions", options: { owner: "acme", repo: "app", workflow: "ci.yml" } }, /branch CI requires vcs\.push_branch/],
+      [{ push_branch: false }, { adapter: "github-actions", options: { owner: "acme", repo: "app", pipelines: ["ci.yml"] } }, /branch CI requires vcs\.push_branch/],
       [{ push_branch: false, merge: { mode: "pull-request" } }, { adapter: "none" }, /pull requests require vcs\.push_branch/],
     ] as const) {
       const report = await doctor({ project: project({}, { vcs, ci }), models: [], skills: [] })
@@ -161,7 +162,7 @@ describe("doctor: the repositories discovery found", () => {
     const h = repositoryHub()
     const { lines } = await doctor({ project: h.project, models: [], skills: [] })
 
-    assert.match(reposLine(lines), /^✓ repositories +2 found under repos: 1 with repo\.jsonc, 1 without/)
+    assert.match(reposLine(lines), /^✓ repositories +2 found under repos: 1 with their own settings, 1 with derived settings only/)
     assert.ok(lines.some((line) => line.includes("repo billing-service") && line.includes("checks: test")))
     assert.equal(lines.some((line) => line.includes("repo s-onboarding-service")), false)
   })
@@ -202,11 +203,24 @@ function repositoryHub(extra: Record<string, unknown> = {}) {
   writeFileSync(path.join(dir, "repos", "billing-service", ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "test", run: "npm test" }] }))
   const config: Record<string, unknown> = {
     tracker: { adapter: "local-md" },
-    vcs: { main_branch: "main" },
-    policy: {},
+    run: {},
     repos: { discovery: { roots: ["repos"] }, ...(extra.repos as object ?? {}) },
   }
   mkdirSync(path.join(dir, ".dev-rover"))
   writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify(config))
   return { dir, project: openProject(dir, { userConfigPath: path.join(dir, "no-user-config.jsonc") }) }
 }
+
+describe("doctor: pre-push hooks", () => {
+  it("reports a pre-push hook that repeats a check, and what only the hook covers", async () => {
+    const first = project({})
+    writeFileSync(path.join(first.dir, ".dev-rover", "repo.jsonc"), JSON.stringify({ vcs: { main_branch: "main" }, checks: [{ id: "test", run: "npm test" }] }))
+    writeFileSync(path.join(first.dir, ".git", "hooks", "pre-push"), "#!/bin/sh\nnpm run test\ngitleaks protect\n")
+    const p = openProject(first.dir, { userConfigPath: path.join(first.dir, "no-user-config.jsonc") })
+
+    const report = await doctor({ project: p, models: [], skills: [], tools: async () => [] })
+
+    assert.ok(report.lines.some((line) => /^⚠ repository +pre-push hook \.git\/hooks\/pre-push repeats test: they run twice before every push/.test(line)), report.lines.join("\n"))
+    assert.match(renderDoctorReport(report), /repeats `npm run test` \(check test\)[\s\S]+never bypasses[\s\S]+`gitleaks protect`/)
+  })
+})

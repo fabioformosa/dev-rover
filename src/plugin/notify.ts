@@ -225,7 +225,7 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
       return `  model for ${event.role}: ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${event.session ? ` · router session ${event.session}` : ""}`
     case "checks": {
       const where = event.repo === "." ? "" : ` in ${event.repo}`
-      return `  checks${where}: ${event.results.map((r) => `${r.id} ${r.ok ? "✓" : r.blocking ? "✗" : "✗ (not blocking)"}`).join(" · ") || "none configured"}`
+      return `  checks${where}: ${event.results.map((r) => `${r.id} ${r.ok ? (r.reused ? "✓ (unchanged, not run again)" : "✓") : r.blocking ? "✗" : "✗ (not blocking)"}`).join(" · ") || "none configured"}`
     }
     case "gate":
       return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
@@ -244,7 +244,7 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
     case "warning":
       return `  ⚠ ${event.message}`
     case "stopped":
-      return `■ ${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}\n\nResume with \`/dev-rover resume ${taskId}\`.`
+      return `■ ${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}${event.action ? `\n\nNext: ${event.action}` : ""}\n\nResume with \`/dev-rover resume ${taskId}\`.`
     case "done":
       return `✓ ${taskId} is done.`
     case "resumed":
