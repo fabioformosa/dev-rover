@@ -198,11 +198,16 @@ task (using the wrapper when available), Maven's `verify`, or an explicit Makefi
 It can't infer team-specific tasks, subprojects, flags, or external prerequisites. Keep the detected
 commands if they fit; otherwise enter the commands your team already uses.
 
-Setup previews the updated files and writes only after **Save and run doctor**. Dismissing a form
-or discarding the draft leaves files unchanged. Setup preserves unrelated JSONC settings and doesn't
-edit `config.local.jsonc`, `repo.jsonc`, or `opencode.jsonc`. If a local or repository override
-controls a setting, setup tells you where to edit it. Advanced adapter mappings, per-repository
-configuration and MCP authentication are still configured separately.
+Setup previews the updated files and writes only after **Save and run doctor**. The save never
+refuses a value: a setting that cannot be used — for example a template that does not exist — is
+written exactly as typed and listed afterwards under **Saved, with problems**, with the file that
+sets it, the setting key and the reason, above the doctor report. The Templates section offers the
+built-in names and the Markdown files under `.dev-rover/` as choices, and warns about typed text that
+resolves to nothing. Dismissing a form or discarding the draft leaves files unchanged. Setup
+preserves unrelated JSONC settings and doesn't edit `config.local.jsonc`, `repo.jsonc`, or
+`opencode.jsonc`. If a local or repository override controls a setting, setup tells you where to
+edit it. Advanced adapter mappings, per-repository configuration and MCP authentication are still
+configured separately.
 
 ### `doctor`
 
