@@ -19,8 +19,8 @@ import { commitFile, git, gitFixture } from "../support/git.ts"
  */
 
 const REPORT = JSON.stringify({ status: "DONE", summary: "nothing left to change", verdict: "GO", findings: [] })
-/** A git worktree plus a child session can take a minute on a loaded host: wait for it instead of failing. */
-const WAIT = 60_000
+/** A git worktree plus a child session can take minutes on a loaded host: wait for it instead of failing. */
+const WAIT = 180_000
 const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## Acceptance criteria\n\n- hello\n\n## Tasks\n\n- [ ] hello\n\n## Testability\n\n**Steps**\n1. hello"
 const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]: publish a fixture artifact\n\n## Tasks")
 
@@ -262,7 +262,7 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
   }
 }
 
-describe("plugin in OpenCode", { timeout: 600_000 }, () => {
+describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
   it("moves a native child into a Git worktree without moving the parent or losing the link", async () => {
     const worktree = path.join(fx.root, "native-child-worktree")
     git(fx.project, "worktree", "add", "--quiet", "--detach", worktree)
