@@ -82,3 +82,26 @@ describe("project — resolving a repository name", () => {
     assert.equal(h.project.repoDir("the portal"), path.join(h.dir, "repos", "s-onboarding-service"))
   })
 })
+
+describe("project — tracker states", () => {
+  function projectWith(tracker: Record<string, unknown>) {
+    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-states-"))
+    mkdirSync(path.join(dir, ".dev-rover"))
+    writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({ tracker }))
+    return openProject(dir, { userConfigPath: path.join(dir, "no-user-config.jsonc") })
+  }
+
+  it("keeps the logical name for GitHub Issues, so a run can move an issue between labels", () => {
+    const project = projectWith({ adapter: "github-issues", options: { owner: "acme", repo: "app" } })
+
+    assert.deepEqual(project.config.tracker.states, {
+      draft: "draft", ready: "ready", in_progress: "in_progress", in_review: "in_review", done: "done", blocked: "blocked",
+    })
+  })
+
+  it("leaves a tracker with its own workflow unmapped, so a state it does not name is not touched", () => {
+    const project = projectWith({ adapter: "jira", options: { cloudId: "acme.atlassian.net", project: "ABC" }, states: { ready: "Ready for Development" } })
+
+    assert.deepEqual(project.config.tracker.states, { ready: "Ready for Development" })
+  })
+})
