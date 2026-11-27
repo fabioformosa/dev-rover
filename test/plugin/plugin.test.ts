@@ -23,10 +23,11 @@ const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## A
 const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]: publish a fixture artifact\n\n## Tasks")
 /**
  * How long a test waits for one thing to happen. `npm test` runs the test files in parallel, so a step
- * that takes seconds alone can take tens; and the run log reaches the session only when the
- * dev_rover_run call ends, so a wait on it lasts the whole run.
+ * that takes seconds alone can take tens, and a git worktree plus a child session takes 30-100 s here;
+ * the run log reaches the session only when the dev_rover_run call ends, so a wait on it lasts the
+ * whole run.
  */
-const WAIT_TIMEOUT = 60_000
+const WAIT_TIMEOUT = 180_000
 
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
@@ -255,7 +256,7 @@ async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
-async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = 120_000): Promise<T> {
+async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
   const deadline = Date.now() + timeout
   for (;;) {
     const value = await probe()
@@ -265,7 +266,11 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
   }
 }
 
-describe("plugin in OpenCode", { timeout: 600_000 }, () => {
+/**
+ * The file alone runs in about five minutes on this host, and every step of it slows down further when
+ * `npm test` runs the other files beside it: the suite gets 40 minutes instead of the default ten.
+ */
+describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
   it("moves a native child into a Git worktree without moving the parent or losing the link", async () => {
     const worktree = path.join(fx.root, "native-child-worktree")
     git(fx.project, "worktree", "add", "--quiet", "--detach", worktree)
