@@ -399,6 +399,11 @@ function sameRepos(a: Leg, b: Leg | undefined): boolean {
 
 class Run {
   private mergeApproved = false
+  /**
+   * The task branches already carry the rendered subject: a checkpoint written before new
+   * development does not rewrite their history again, and `publish` stays a fast-forward.
+   */
+  private shaped = false
   /** The layer of the last development turn: the reviews of that change never go below it. */
   private devLayer: DriveLayer | undefined
   private deps: EngineDeps
@@ -601,18 +606,20 @@ class Run {
    * The settings a human answered at launch and chose to keep: committed in the repository's
    * .dev-rover/repo.jsonc on the task branch, so they are reviewed and merged with the work.
    */
-  private async pinAnswers(repo: string) {
+  private async pinAnswers(repo: string): Promise<boolean> {
     const pin = this.state.pin?.[repo]
-    if (!pin) return
+    if (!pin) return false
     const values = { ...(pin.checks ? { checks: pin.checks } : {}), ...(pin.pipelines ? { "ci.options.pipelines": pin.pipelines } : {}) }
     await this.deps.git.commitFile(this.workspace(repo), ".dev-rover/repo.jsonc", (current) => pinRepoSettings(current, values),
       `chore(${this.state.taskId}): pin the dev-rover settings of this repository`)
     delete this.state.pin![repo]
     if (Object.keys(this.state.pin!).length === 0) delete this.state.pin
     await this.deps.store.save(this.state)
+    return true
   }
 
   private async setup() {
+    let pinned = false
     for (const repo of this.leg.repos) {
       const progress = this.repo(repo)
       const input = {
@@ -623,7 +630,7 @@ class Run {
       }
       try {
         progress.workspace ??= await this.deps.git.createWorkspace(input)
-        await this.pinAnswers(repo)
+        pinned = (await this.pinAnswers(repo)) || pinned
       } catch (error) {
         // A git failure names no repository by itself, and a route can span many.
         throw new Error(`${repo === DEFAULT_REPO ? "the project" : repo}: ${error instanceof Error ? error.message : String(error)}`)
@@ -631,6 +638,9 @@ class Run {
     }
     this.progress.status = "active"
     this.s.step = "dev"
+    // A branch nobody has committed to yet is already shaped: the Started checkpoint need not
+    // rewrite it, and the first real rewrite happens before the review report is published.
+    this.shaped = !pinned
     await this.transition("in_progress")
     this.emit({ type: "leg", leg: this.at + 1, status: "started" })
     const { id, title } = this.state.task
@@ -644,6 +654,7 @@ class Run {
   }
 
   private async dev() {
+    this.shaped = false
     const role: WorkerRole = this.s.phase === "post-merge" ? "ci-fixer" : "dev"
     const repos = this.developmentRepos()
     const width = Math.max(1, this.config.run.parallel?.repos ?? 1)
@@ -662,6 +673,7 @@ class Run {
    * none; a repository with nothing to address waits.
    */
   private async devInParallel(repos: string[], width: number) {
+    this.shaped = false
     const findings = new Map(repos.map((repo) => [repo, this.s.changeRequest.filter((finding) => {
       const named = repos.filter((r) => namesRepo(finding, r))
       return named.length === 0 || named.includes(repo)
@@ -729,8 +741,11 @@ class Run {
     // pushed SHA named by CI cannot be rewritten later without a force-push.
     for (const repo of repos) {
       if (this.repo(repo).pullRequest) continue
+      // Already shaped for this content: a checkpoint rewrote the history and nothing since.
+      if (this.shaped) continue
       await this.deps.git.reword(this.workspace(repo), this.commitMessage(repo))
     }
+    this.shaped = true
     const heads = new Map<string, string>()
     for (const repo of repos) {
       if (this.repo(repo).pullRequest) continue
@@ -1307,6 +1322,12 @@ class Run {
       for (const [repo, progress] of Object.entries(this.progress.repos)) {
         if (progress.workspace && !progress.mergedSha && !progress.prHeadSha && this.workflow(repo).pushBranch) {
           try {
+            // A checkpoint published before the merge must carry the team's message too: the branch
+            // CI and the merge wait on the SHA this push sends, and it cannot change afterwards.
+            if (!this.shaped) {
+              await this.deps.git.reword(progress.workspace, this.commitMessage(repo))
+              this.shaped = true
+            }
             await this.deps.git.publish(progress.workspace, this.mainBranch(repo))
           } catch (error) {
             // Work in progress may not pass the hook yet: the checkpoint is written all the same,

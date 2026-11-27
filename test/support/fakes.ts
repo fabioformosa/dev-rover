@@ -185,6 +185,8 @@ export class FakeGit implements GitPort {
   publishLog: Array<{ repo: string; sha: string }> = []
 
   async reword(workspace: Workspace, message: string): Promise<string> {
+    // Idempotent, as the port promises: the same message on an unchanged branch keeps the same head.
+    if (this.rewords.at(-1)?.message === message) return this.taskHead
     const head = `reworded${this.rewords.length + 1}`
     this.taskHead = head
     this.rewords.push({ repo: workspace.repo, message, head })

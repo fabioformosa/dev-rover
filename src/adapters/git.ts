@@ -418,15 +418,24 @@ export class GitCli implements GitPort {
     return rewritten
   }
 
-  /** `base..HEAD` oldest first, with the parents each commit had. */
+  /**
+   * `base..HEAD` oldest first, with the parents each commit had. One `git log` carries every field
+   * of every commit: a rewrite of N commits then costs one process, not two per commit.
+   */
   private async branchCommits(cwd: string, range: string): Promise<Array<{ sha: string; parents: string[]; tree: string; message: string; author: Identity; committer: Identity }>> {
-    const listed = await this.git(cwd, ["rev-list", "--topo-order", "--reverse", "--parents", range])
-    const lines = listed.split("\n").filter(Boolean)
-    return Promise.all(lines.map(async (line) => {
-      const [sha, ...parents] = line.split(" ")
-      const details = await this.commitDetails(cwd, sha!)
-      return { sha: sha!, parents, ...details }
-    }))
+    const fields = ["%H", "%P", "%T", "%an", "%ae", "%aI", "%cn", "%ce", "%cI", "%B"]
+    const listed = await this.git(cwd, ["log", "--topo-order", "--reverse", `--format=${fields.join("%x1f")}%x1e`, range])
+    return listed.split("\x1e").map((record) => record.replace(/^\r?\n/, "")).filter(Boolean).map((record) => {
+      const [sha, parents, tree, authorName, authorEmail, authorDate, committerName, committerEmail, committerDate, ...body] = record.split("\x1f")
+      return {
+        sha: sha!,
+        parents: parents ? parents.split(" ").filter(Boolean) : [],
+        tree: tree!,
+        message: body.join("\x1f").replace(/(?:\r?\n)+$/, ""),
+        author: { name: authorName!, email: authorEmail!, date: authorDate! },
+        committer: { name: committerName!, email: committerEmail!, date: committerDate! },
+      }
+    })
   }
 
   /** The commits of the range that are the branch's own: not merge commits, and not on main. */
@@ -435,18 +444,6 @@ export class GitCli implements GitPort {
     if (mergedFrom.length === 0) return new Set(commits.filter((commit) => commit.parents.length <= 1).map((commit) => commit.sha))
     const listed = await this.git(cwd, ["rev-list", "--no-merges", range, "--not", ...mergedFrom])
     return new Set(listed.split("\n").filter(Boolean))
-  }
-
-  private async commitDetails(cwd: string, sha: string) {
-    const format = "%T%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI"
-    const [tree, authorName, authorEmail, authorDate, committerName, committerEmail, committerDate] = (await this.git(cwd, ["show", "-s", `--format=${format}`, sha])).split("\x1f")
-    const message = (await this.git(cwd, ["show", "-s", "--format=%B", sha], false)).replace(/(?:\r?\n)+$/, "")
-    return {
-      tree: tree!,
-      message,
-      author: { name: authorName!, email: authorEmail!, date: authorDate! },
-      committer: { name: committerName!, email: committerEmail!, date: committerDate! },
-    }
   }
 
   /** A commit with exactly the tree, parents, message and identities of another; only its SHA differs. */
