@@ -59,12 +59,11 @@
       }
     },
     "vcs": { "$ref": "#/definitions/vcs" },
-    "checks": { "$ref": "#/definitions/checks" },
     "explore": { "$ref": "#/definitions/explore" },
     "plan": { "$ref": "#/definitions/plan" },
-    "policy": { "$ref": "#/definitions/policy" },
+    "run": { "$ref": "#/definitions/run" },
     "limits": {
-      "description": "Project-only. Allowed values for policy keys, by dotted path (e.g. \"policy.human_review_point\", \"release.params.kind\").",
+      "description": "Project-only. Allowed values for run and other keys, by dotted path (e.g. \"run.human_review_point\", \"release.params.kind\").",
       "type": "object",
       "propertyNames": { "pattern": "^[a-z0-9_-]+(\\.[a-z0-9_-]+)*$" },
       "additionalProperties": {
@@ -181,7 +180,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "main_branch": { "type": "string", "minLength": 1, "description": "The branch a task merges into. When unset, the branch origin's HEAD names: main, master, or whatever the team uses." },
         "branch": { "type": "string", "minLength": 1 },
         "push_branch": { "type": "boolean", "description": "Publish the task branch to origin. False is incompatible with branch CI and pull requests." },
         "commit_message": { "type": "string", "minLength": 1 },
@@ -264,7 +262,8 @@
       }
     },
     "drive": { "enum": ["manual", "eco", "cruise", "expedition"] },
-    "policy": {
+    "run": {
+      "description": "The rules of a run: gates, attempts, parallelism, CI. Formerly policy: /dev-rover setup migrates it.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -276,6 +275,8 @@
         "review_gate": { "enum": ["must-fix", "all", "none"] },
         "reviewers": { "type": "array", "items": { "enum": ["code", "security", "test"] }, "uniqueItems": true },
         "max_dev_turns": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "max_check_fixes": { "description": "Check-fixer attempts on red local checks before the run stops. Default 3.", "type": "integer", "minimum": 0, "maximum": 10 },
+        "local_checks": { "description": "off: no local checks before the push nor after the merge; CI, if any, is the only verification. Flag: --local-checks.", "enum": ["on", "off"] },
         "parallel": {
           "description": "How much runs at the same time; 1 is one after the other.",
           "type": "object",

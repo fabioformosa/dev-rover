@@ -6,9 +6,12 @@ import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type DevRoverConfig } from "../config/index.ts"
+import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
+import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
+import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
+import { hubRepoFile } from "../config/load.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
 import { routerModel } from "./router.ts"
@@ -49,15 +52,48 @@ function issue(severity: DoctorFinding["severity"], area: string, line: string, 
   return { line: `${severity === "error" ? "✗" : "⚠"} ${line}`, finding: { severity, area, action } }
 }
 
+function sentence(text: string): string {
+  return text.endsWith(".") ? text : `${text}.`
+}
+
 /** What `origin`'s HEAD names: the target branch of a repository whose configuration leaves it open. */
 async function remoteDefaultBranch(dir: string): Promise<string | undefined> {
   const head = await exec("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: dir, timeout: 30_000 })
   return head.code === 0 ? /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] : undefined
 }
 
-export function doctorFailure(detail: string, action: string): DoctorReport {
-  const check = issue("error", "config", `doctor        ${detail}`, action)
-  return { lines: [check.line], findings: check.finding ? [check.finding] : [] }
+/** The report of a doctor that could not check the project; unresolved template references are named one by one. */
+export function doctorFailure(detail: string, action: string, problems: TemplateProblem[] = []): DoctorReport {
+  const checks = problems.length > 0
+    ? problems.map(({ file, key, reason }) => issue("error", "config", `config        ${file} · ${key}: ${reason}`,
+      `**Fix \`${key}\` in \`${file}\`.** ${sentence(reason)} Choose a built-in template name (\`builtin:<name>\`) or a Markdown file under \`.dev-rover/\`, then run \`/dev-rover doctor\` again.`))
+    : [issue("error", "config", `doctor        ${detail}`, action)]
+  return { lines: checks.map(({ line }) => line), findings: checks.flatMap(({ finding }) => finding ? [finding] : []) }
+}
+
+/**
+ * The report when the project does not load. A template reference that does not resolve is named with
+ * the file and the setting key that hold it, instead of failing with the template loader's message.
+ */
+export function projectFailure(
+  dir: string,
+  error: unknown,
+  options: Pick<LoadOptions, "userConfigPath" | "onSubstitution" | "fileContents"> = {},
+): DoctorReport {
+  const message = error instanceof ConfigError ? `dev-rover configuration problems:\n${error.message}`
+    : error instanceof Error ? error.message : String(error)
+  const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
+    ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
+    : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
+  let problems: TemplateProblem[] = []
+  try {
+    // The configuration alone loads without the templates: it names the references that do not resolve.
+    const { config, sources } = loadConfig({ projectDir: dir, repoDir: dir, ...options })
+    problems = templateProblems(config, sources, dir)
+  } catch {
+    // The configuration does not load for another reason: report that error instead.
+  }
+  return doctorFailure(message, action, problems)
 }
 
 export function renderDoctorReport(report: DoctorReport): string {
@@ -129,11 +165,11 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
       "**`repos.catalog` and `repos.resolve` are no longer used.** Remove them: dev-rover finds the repositories under `repos.discovery.roots` and names them by their `origin`, so a path is never committed."))
   }
   const roots = config.repos?.discovery?.roots ?? ["."]
-  const configured = project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc")))
+  const configured = project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc")) || existsSync(hubRepoFile(project.dir, hit.name)))
   const repos = [DEFAULT_REPO, ...configured.map((hit) => hit.name)]
   const unchecked = project.discovered.length - configured.length
   results.push(project.discovered.length > 0
-    ? ok(`repositories  ${project.discovered.length} found under ${roots.join(", ")}: ${configured.length} with repo.jsonc${unchecked > 0 ? `, ${unchecked} without (not checked: add one only to the repositories you work on)` : ""}`)
+    ? ok(`repositories  ${project.discovered.length} found under ${roots.join(", ")}: ${configured.length} with their own settings${unchecked > 0 ? `, ${unchecked} with derived settings only (checked when a run uses them)` : ""}`)
     : issue("warning", "repository", `repositories  no git repository under ${roots.join(", ")}`,
       `**No repository was found.** Add the directories that hold your clones to \`repos.discovery.roots\`, and make sure each has an \`origin\`.`))
   for (const repo of repos) {
@@ -151,11 +187,23 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
         if (rootWithoutOrigin) continue
       }
       const checks = project.repoConfig(repo).checks
+      const from = project.repoSources(repo).checks
       const line = `${label.padEnd(13)} ${dir} · main ${main} · checks: `
       if (checks.length) {
-        if (remote.code === 0) results.push(ok(`${line}${checks.map((c) => c.id).join(", ")}`))
-      } else results.push(issue("warning", "repository", `${line}none (nothing verifies the work: add "checks")`,
-        `**${label} has no local checks.** ${repo === DEFAULT_REPO ? "Open `/dev-rover setup` → Repository and accept the detected commands or enter the command your team uses." : `Add the commands that verify a change to \`${dir}/.dev-rover/repo.jsonc\` under \`checks\`.`}`))
+        if (remote.code === 0) results.push(ok(`${line}${checks.map((c) => c.id).join(", ")}${from && from !== "default" ? ` (${from})` : ""}`))
+      } else if (from && from !== "default") {
+        results.push(ok(`${line}none, as ${from} says`))
+      } else results.push(issue("warning", "repository", `${line}none found in the build files (a run will ask for them)`,
+        `**${label} has no local checks.** No build file states them: set the commands that verify a change in \`${path.join(dir, ".dev-rover", "repo.jsonc")}\` under \`checks\`, or \`[]\` if the repository has none.`))
+      const hook = await prePushHook(dir)
+      if (hook) {
+        const overlap = compareHook(hook, checks)
+        const repeated = describeOverlap(label, hook, overlap)
+        if (repeated) {
+          results.push(issue("warning", "repository", `${label.padEnd(13)} pre-push hook ${hook.file} repeats ${overlap.repeated.map((r) => r.check).join(", ")}: they run twice before every push`,
+            `**${repeated}** To run them once, remove them from the hook or from the checks; or keep both if the time is acceptable.`))
+        } else results.push(ok(`${label.padEnd(13)} pre-push hook ${hook.file}: repeats no check${overlap.hookOnly.length ? ` (only in the hook: ${overlap.hookOnly.join(", ")})` : ""}`))
+      }
     } catch (error) {
       results.push(issue("error", "repository", `${label.padEnd(13)} ${String(error)}`,
         `**Couldn't check ${label}.** Verify its path and configuration from the error above, and make sure Git is installed.`))
@@ -190,7 +238,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
         }
         results.push(ok(`${label}: manual pull request merge (${effective.forge.adapter})`))
       }
-      if (effective.ci.adapter !== "none" && effective.policy.ci.run_on.includes("branch")) {
+      if (effective.ci.adapter !== "none" && effective.run.ci.run_on.includes("branch")) {
         results.push(ok(`${label}: branch CI expects push runs matching vcs.branch "${effective.vcs.branch}" (pipeline trigger not verified)`))
       }
     } catch (error) {

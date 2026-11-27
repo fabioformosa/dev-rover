@@ -108,9 +108,9 @@ You’ll need Node.js 24+, a working model in OpenCode, and a Git repo with an `
    Choose the first option, **Full setup: all options (Recommended)**, to go through every
    section. To skip the questions and accept the detected defaults, choose **Review and save**,
    then **Save and run doctor**.
-   [`setup`](docs/reference.md#setup) proposes local checks from the build files—for example,
-   `./gradlew check` (`gradlew.bat check` on Windows). You only need to enter a command if
-   none is detected or your team uses something different. After you confirm, the
+   You don't enter test or build commands: each run reads them from the repository's build
+   files—for example, `./gradlew check` (`gradlew.bat check` on Windows)—and its main branch
+   from `origin`. Pin different ones in `.dev-rover/repo.jsonc` only if needed. After you confirm, the
    [`doctor`](docs/reference.md#doctor) report ends with what to fix and how. Run setup again
    to change one section or work through warnings.
 
@@ -168,10 +168,11 @@ Here, a **project** is a grouping of one or more repositories that share setting
 - **Shared project settings:** [`/dev-rover setup`](docs/reference.md#setup) creates or updates
   `.dev-rover/config.jsonc`. Commit it to share the settings that apply across the whole project:
   its issue tracker, work item templates, approval policy, and limits.
-- **Repository settings:** `<repo>/.dev-rover/repo.jsonc` holds settings that vary by repository.
-  For example, a backend and a frontend can share one issue tracker and approval policy, but use
-  different test commands, target branches, and CI jobs. If the project is a single repository,
-  `.dev-rover/config.jsonc` is usually enough.
+- **Repository settings:** checks and the main branch are read from each repository (its build
+  files and `origin`), so most repositories need no file. `<repo>/.dev-rover/repo.jsonc` holds only
+  the exceptions—for example, test commands the build files don't state, or a required pull
+  request. For a repository your team doesn't own, the project can keep them in
+  `.dev-rover/repos/<repo>.jsonc`.
 - **Your preferences:** use `~/.config/dev-rover/config.jsonc` for defaults across projects, such as
   your model choices, and `.dev-rover/config.local.jsonc` as your personal local project config.
 

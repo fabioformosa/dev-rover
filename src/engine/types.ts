@@ -1,4 +1,5 @@
-import type { CheckConfig, Drive, DriveLayer, LogicalState, PolicyConfig } from "../config/index.ts"
+import type { CheckConfig, Drive, DriveLayer, LogicalState, RunSettings } from "../config/index.ts"
+import type { GreenLedger, Greens } from "./ledger.ts"
 import type { ModelRef } from "../config/index.ts"
 import type { Leg } from "../template/index.ts"
 
@@ -107,7 +108,17 @@ export type MergeResult =
   | { kind: "fast-forward" | "merge-commit"; sha: string }
   | { kind: "conflict"; files: string[] }
 
-export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected"; detail: string }
+export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected" | "hook"; detail: string }
+
+/** The repository's pre-push hook refused a push: its output is in the message. Never bypassed. */
+export class HookRejected extends Error {
+  readonly detail: string
+  constructor(detail: string) {
+    super(`the pre-push hook refused the push: ${detail}`)
+    this.name = "HookRejected"
+    this.detail = detail
+  }
+}
 
 export interface GitPort {
   /**
@@ -129,6 +140,13 @@ export interface GitPort {
   merge(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult>
   push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult>
   cleanup(workspace: Workspace, what: string[]): Promise<void>
+  /**
+   * Rewrites one file of the task branch and commits only it, when `update` changes it. `update`
+   * receives the current text, undefined when the file does not exist.
+   */
+  commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void>
+  /** The content a check sees in the workspace, committed or not: equal fingerprints, equal results. */
+  fingerprint(workspace: Workspace): Promise<string>
 }
 
 export interface CheckResult {
@@ -140,6 +158,8 @@ export interface CheckResult {
   logPath?: string
   /** Set by the engine when the work item spans several repositories. */
   repo?: string
+  /** Not run: it already passed on exactly this content. */
+  reused?: true
 }
 
 export interface ChecksPort {
@@ -154,7 +174,8 @@ export interface CiResult {
 
 export interface CiPort {
   /** Finds the run for exactly this commit of the repository and waits for it. No model is involved while waiting. */
-  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean }): Promise<CiResult>
+  /** `pipelines`: the ones resolved at launch; without it, the adapter's own configuration. */
+  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean; pipelines?: string[] }): Promise<CiResult>
 }
 
 export interface PullRequest {
@@ -251,6 +272,8 @@ export interface WorkerInput {
   model: ModelRef | "inherit"
   workspaces: Workspace[]
   brief: Brief
+  /** The checks already green: a worker that runs one again on the same content gets the result instead. */
+  ledger?: GreenLedger
 }
 
 export interface WorkerPort {
@@ -337,6 +360,8 @@ export interface WorkReport {
   status: "DONE" | "BLOCKED"
   summary: string
   blocker?: string
+  /** What the human must do to unblock the run, said to them: the card shows it instead of a guess. */
+  action?: string
 }
 
 export interface ReviewReport extends WorkReport {
@@ -372,6 +397,8 @@ export interface LegRun {
   devTurn: number
   fixTurns: number
   mergeAttempts: number
+  /** Check-fixer attempts on a push the pre-push hook refused. */
+  hookFixes?: number
   changeRequest: Finding[]
   integrity: Finding[]
 }
@@ -387,6 +414,8 @@ export interface RunState {
   /** Fix turns used after a red CI on main, in the current leg. */
   fixTurns: number
   mergeAttempts: number
+  /** Check-fixer attempts on a push the pre-push hook refused. */
+  hookFixes?: number
   /** Checkpoints written to the tracker. A local copy is current only while it matches the tracker's latest. */
   seq: number
   /** The legs of the work item, frozen at the start; one leg on DEFAULT_REPO when it has no route. */
@@ -400,15 +429,36 @@ export interface RunState {
   releaseCheckPending?: true
   /** Frozen workflow choices; optional for older checkpoints. */
   workflows?: Record<string, RepoWorkflow>
+  /** Repository settings a human gave at launch, because the repository states none: frozen for the run. */
+  answers?: Record<string, RepoAnswers>
+  /** Answers to commit in the repository's .dev-rover/repo.jsonc on the task branch, until they are. */
+  pin?: Record<string, RepoAnswers>
+  /** The checks that passed, on which content: not run again on the same one. */
+  greens?: Greens
   changeRequest: Finding[]
   integrity: Finding[]
   stopReason?: string
+  /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
+  stopAction?: string
   invalidatedPullRequests?: true
   /** True when the run stopped with main red: the one stop that leaves something broken. */
   mainRed?: boolean
 }
 
-/** The part of the run state each run marker carries on the tracker, with the policy and the drive mode frozen at the start. */
+/** What a human said at launch about a repository that states nothing by itself. */
+export interface RepoAnswers {
+  /** [] when the repository has no checks. */
+  checks?: CheckConfig[]
+  /** The CI pipelines to wait for, when the project's rule does not name them. */
+  pipelines?: string[]
+}
+
+/** What a launch adds to a new run, beyond the work item and the configuration. */
+export interface LaunchInput {
+  answers?: Record<string, RepoAnswers>
+  pin?: Record<string, RepoAnswers>
+}
+
 export interface RepoWorkflow {
   pushBranch: boolean
   mergeMode: "local-merge" | "local-push" | "pull-request"
@@ -417,7 +467,7 @@ export interface RepoWorkflow {
   ciTargets: Array<"branch" | "main">
 }
 
-export type Checkpoint = { v: 1; policy: PolicyConfig; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "mainRed">
+export type Checkpoint = { v: 1; policy: RunSettings; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "stopAction" | "mainRed">
 
 export type RunEvent =
   | { type: "step"; step: Step; turn: number; phase: Phase; leg: number }
@@ -437,7 +487,7 @@ export type RunEvent =
   | { type: "board"; text: string }
   | { type: "resumed"; from: "local" | "tracker"; step: Step }
   | { type: "warning"; message: string }
-  | { type: "stopped"; reason: string; mainRed: boolean }
+  | { type: "stopped"; reason: string; mainRed: boolean; action?: string }
   | { type: "done" }
 
 export type PlanEvent =

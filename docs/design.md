@@ -1,12 +1,22 @@
 # dev-rover — design draft
 
-> Status: draft 0.6 — targeting **OpenCode V2**. The plugin runs in OpenCode with real Git,
+> Status: draft 0.7 — targeting **OpenCode V2**. The plugin runs in OpenCode with real Git,
 > shell checks, and the [integration presets](integration-presets.md). See §2.6 for branch CI,
 > manual pull-request merges, and local-only task branches. Other sections retain earlier design
 > notes; see the [reference](reference.md) for current configuration.
 >
+> New in 0.7: **repository settings are derived, not written**
+> (§5.3). The project file holds only project settings; `checks` and `vcs.main_branch` leave it.
+> Each repository setting comes from the repository's `repo.jsonc`, what the repository itself
+> shows (build files, `origin`), or a project rule; a value found by a search or given by a human
+> is saved only after confirmation. `policy` becomes `run` (§11). CI waits for several
+> **pipelines** per SHA (§6.4). Checks are not repeated on unchanged content, whoever launches them
+> inside a run (§7); pre-push hooks are never bypassed: a refusal is a red check. `/dev-rover setup`
+> gains a **Migrate** mode for incompatible changes (§5.11). Still to do: GitHub's `required`
+> pipelines (§6.4) and the questions of a container run (§5.3).
+>
 > New in 0.6: a work item can span multiple repositories and be delivered in **legs** along a
-> **route**, with a human gate at every leg or only the first (`policy.legs`: `halt` | `nonstop`).
+> **route**, with a human gate at every leg or only the first (`run.legs`: `halt` | `nonstop`).
 > The main session and tracker show a summary of the legs (§2.4). Intermediate releases use
 > external logic through the `release` port, with parameters passed through unchanged
 > (`--release.<name>=<value>`, §5.10, §6.5).
@@ -86,13 +96,15 @@ Tests cover parsing, approval, rejection, draft creation and the missing Planned
    │             entry check: session not used by another phase, no open run (here or on the
    │             tracker), not a container, allowed state, "Planned" comment, AC present,
    │             no open blockers — otherwise STOP with instructions on what to do
+   │             repository settings of the route resolved (§5.3); missing ones asked here
    ▼
  1 SETUP         worktree + branch from up-to-date origin/<main>; tracker → in_progress
    ▼
- 2 DEV (turn n)  dev session: TDD, incremental implementation, targeted tests
+ 2 DEV (turn n)  dev session: TDD, incremental implementation, only the tests that cover the change
    ▼
- 3 CHECKS        compile · test · lint · static analysis — full, impact-based gate
-   │             red → check-fixer (internal budget) → still red → back to DEV or STOP
+ 3 CHECKS        every check of the repository, full (§7); skipped if already green on this content
+   │             red → check-fixer (up to run.max_check_fixes) → still red → STOP
+   │             run.local_checks: off skips this step
    ▼
  4 REVIEW (n)    selected reviewers in parallel (code / security / test) → coordinator
    ├── review gate blocks  &&  n < max_dev_turns ──▶ 2 DEV (n+1)
@@ -101,12 +113,14 @@ Tests cover parsing, approval, rejection, draft creation and the missing Planned
  5 [GATE before-merge]
    ▼
  6 MERGE         fetch; fast-forward or merge commit onto <main> (local) | merge the PR
+   │             a merge commit changes the content: the checks run again on it
    ▼
  7 [GATE before-push]   (local-merge mode only)
    ▼
  8 PUSH          push <main> to origin (never force); "Merged" comment
    ▼
- 9 CI            deterministic wait tied to the SHA — zero tokens while waiting
+ 9 CI            deterministic wait tied to the SHA, for every pipeline of the repository (§6.4)
+   │             — zero tokens while waiting
    ├── green ──▶ 10
    ├── red  &&  fixes left ──▶ FIX (ci-fixer) → CHECKS → REVIEW the delta → [gate] → PUSH → 9
    └── red  &&  budget exhausted ──▶ STOP (report red main first)
@@ -254,7 +268,7 @@ not separate work items.
 | **leg** | a group of repositories merged together: one review, one gate, and merge and CI for every repository before moving on |
 | **route** | the work item's legs, in order. Plan writes it as a section of the work item |
 | **`[release]`** | the leg must be **published** (not just merged) before later legs: the run calls external release logic (§6.5) |
-| **`policy.legs`** | `halt` (default): a human gate at every leg · `nonstop`: one gate at the first leg, with approval covering the entire route |
+| **`run.legs`** | `halt` (default): a human gate at every leg · `nonstop`: one gate at the first leg, with approval covering the entire route |
 | **leg board** | a summary of each leg's progress, in the main session and on the tracker |
 
 **The route in the work item.** The `builtin:work-item` template has an optional `Route` section
@@ -306,7 +320,7 @@ in order:
 - **Not atomic.** Repositories in a leg are pushed one at a time. If the second push fails, the
   first is already on main. The checkpoint records that, so resume picks up from the second.
 
-**Stopping at legs: `policy.legs`.** `human_review_point` determines *when* the gate occurs in a
+**Stopping at legs: `run.legs`.** `human_review_point` determines *when* the gate occurs in a
 leg (before merge or push); `legs` determines *which legs* have a gate:
 
 | `legs` \ `human_review_point` | `before-merge` / `before-push` | `never` |
@@ -319,8 +333,8 @@ leg (before merge or push); `legs` determines *which legs* have a gate:
 - With one leg, `legs` has no effect: `human_review_point` applies as usual.
 - In a `[release]` leg, if the release logic offers `preview`, the gate also shows what will be
   published (version, changelog). One approval covers both merge and release for the leg.
-- Set it like any policy: team config, `config.local`, or `--legs=halt|nonstop`, subject to the
-  team's `limits` (e.g. `"policy.legs": ["halt"]`). The **startup confirmation** for a multi-leg
+- Set it like any run setting: team config, `config.local`, or `--legs=halt|nonstop`, subject to the
+  team's `limits` (e.g. `"run.legs": ["halt"]`). The **startup confirmation** for a multi-leg
   work item shows the route and the `legs` value and its source first. If the value comes only
   from the default, the confirmation explicitly asks the user to choose. Plan does not write
   `legs` into the work item: where to pause is a run decision, not a requirement.
@@ -354,12 +368,12 @@ and continuing with the others (currently a STOP like any other); a single PR sp
 ### 2.5 Parallelism
 
 There are three independent levels, each with its own concurrency setting. **1 = sequential**,
-the default. Set it like any policy (config, `config.local`, or flags `--parallel-work-items=<n>`,
+the default. Set it like any run setting (config, `config.local`, or flags `--parallel-work-items=<n>`,
 `--parallel-legs=<n>`, `--parallel-repos=<n>`). The team can cap it with `limits` (e.g.
-`"policy.parallel.work_items": { "max": 3 }`).
+`"run.parallel.work_items": { "max": 3 }`).
 
 ```jsonc
-"policy": {
+"run": {
   "parallel": {
     "work_items": 1,   // (c) work items in a container developed together, respecting "blocks" links
     "legs": 1,         // (b) route legs that do not depend on one another
@@ -386,7 +400,7 @@ orchestrates individual runs (`src/engine/container.ts`):
 
 - Reads the children and explains why it skips any that are already `done`, unplanned, containers,
   running elsewhere, or blocked by open work items **outside** the container.
-- Asks for **one confirmation** for the whole batch (list, order, concurrency, policy); each work
+- Asks for **one confirmation** for the whole batch (list, order, concurrency, run settings); each work
   item keeps its own merge gates.
 - Starts up to N runs, and starts a child only when its blockers inside the container are `done`.
 - Runs each child normally, with its own worktree, markers, checkpoint, and gates. A previously
@@ -440,12 +454,12 @@ new SHA. A green result for an older SHA does not allow the new head to merge. I
 run starts before `queue_timeout`, dev-rover stops and points to the
 pipeline trigger and branch filters; it does not skip the gate or treat a missing run as a
 code failure. Post-merge CI checks the exact commit on the target branch separately. Here and
-in `policy.ci.run_on`, `main` means the configured target branch (`vcs.main_branch`).
+in `run.ci.run_on`, `main` means the configured target branch (`vcs.main_branch`).
 
 | Workflow setting | Behavior |
 |---|---|
-| `policy.ci.run_on: ["branch", "main"]` | Default for an enabled CI adapter: require green task-branch CI before merge and also monitor the target branch after merge. |
-| `policy.ci.run_on: ["main"]` | Explicit opt-out of task-branch monitoring: local checks still run before merge, but dev-rover monitors remote CI only after merge on the target branch. This does not disable any checks enforced by the forge. |
+| `run.ci.run_on: ["branch", "main"]` | Default for an enabled CI adapter: require green task-branch CI before merge and also monitor the target branch after merge. |
+| `run.ci.run_on: ["main"]` | Explicit opt-out of task-branch monitoring: local checks still run before merge, but dev-rover monitors remote CI only after merge on the target branch. This does not disable any checks enforced by the forge. |
 | `vcs.merge.mode: "local-merge"` | Merge locally and push the target branch, which must allow direct pushes. This works with either a published task branch or a local-only one. The deprecated `local-push` value remains supported. |
 | `vcs.merge.mode: "pull-request"` | Publish the task branch and use a forge preset that can open or find a PR from that branch to the configured target. Keep the PR URL in the run status and checkpoint. Never bypass the PR by pushing directly to the target. |
 | `vcs.push_branch: false` | Never push the task branch, including at checkpoints. Incompatible with branch CI and PR mode; use target-branch-only CI or no CI. Resume a stopped local-only run on its original machine. |
@@ -455,6 +469,13 @@ settings, identifies the repository and branch pattern that need a trigger, and 
 or invalid forge preset. It does not verify the pipeline's trigger. The pipeline must also run on updates to
 the target branch if post-merge CI is enabled. In multi-repository workflows these requirements
 apply to each participating repository with the corresponding workflow enabled.
+
+**Several pipelines.** A push can start more than one pipeline (GitHub workflows, several Jenkins
+jobs). dev-rover waits for every pipeline of the repository on that SHA (`ci.options.pipelines`,
+§6.4): CI is green only when all are green, and the ci-fixer receives the logs of the red ones. A
+Jenkins **multibranch** job covers both phases with one entry: it creates a sub-job per branch,
+and dev-rover adds the branch to the path, so `Platform/billing-service` serves the task branch
+before merge and `master` after it. Its branch discovery must include the `vcs.branch` pattern.
 
 **Capability map.** These changes can be scoped and verified independently:
 
@@ -605,7 +626,7 @@ with a different owner and rate of change:
 |---|---|---|---|
 | **Connection** | Jira site, GitHub owner/repo, Jenkins URL, credentials | whoever sets up the environment | almost never |
 | **Mapping** | tracker states, work item templates, CI job, build/test commands, branch name | team and repository owner | rarely |
-| **Policy** | human-review-point, review-gate, max-dev-turns, reviewers | team, with per-run overrides | sometimes |
+| **Run rules** (`run.*`) | human-review-point, review-gate, max-dev-turns, reviewers, local checks | team, with per-run overrides | sometimes |
 | **Models** | drive mode → maximum model/effort | each user (depends on their subscription) | often |
 
 Each type lives in a file controlled by its owner. Credentials **never go in dev-rover files**:
@@ -616,11 +637,12 @@ they live in OpenCode's MCP/integration authentication or in environment variabl
 | File | Owner | Committed? | Contents |
 |---|---|---|---|
 | `~/.config/dev-rover/config.jsonc` | you | no | drive mode → models (suggested by `init`); your default preferences |
-| `<project>/.dev-rover/config.jsonc` | team | yes | tracker, forge, CI, states, plan, repository discovery, team policy, limits |
+| `<project>/.dev-rover/config.jsonc` | team | yes | project settings only: tracker, forge, CI and release connection, the rules that find each repository's pipelines, states, explore/plan/run, repository discovery, limits |
 | `<project>/.dev-rover/templates/*.md` | team | yes | work item templates when the team does not use the built-in ones (§5.9) |
 | `<project>/.dev-rover/config.local.jsonc` | you | no (gitignored) | your overrides for the project |
-| `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | check commands, main branch, CI job, merge rules, repository release logic |
-| command flags | you, for one run | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never` |
+| `<project>/.dev-rover/repos/<repo>.jsonc` | team | yes, in the project | exceptions for a repository the team does not own (same schema as `repo.jsonc`); written by the plugin after confirmation |
+| `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | exceptions only: checks that cannot be derived, main branch, pipelines, stricter merge rules, a repository-specific release; usually absent (§5.3) |
+| command flags | you, for one run | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never --local-checks=off` |
 
 `opencode.json` contains **only** OpenCode settings: plugin loading, MCP servers (Jira, Jenkins…),
 and permissions. dev-rover does not duplicate these settings; an adapter refers to an MCP server
@@ -646,11 +668,14 @@ validation. Substitutions are the same as in OpenCode: `{env:VAR}` and `{file:pa
 ### 5.3 Two layouts
 
 **A. Single repository** (the most common case: GitHub Issues + Actions). The project and
-repository are the same: `<repo>/.dev-rover/config.jsonc` is enough and can also contain `checks`.
+repository are the same directory: `.dev-rover/config.jsonc` holds the project settings and, only
+when something cannot be derived, `.dev-rover/repo.jsonc` sits next to it. The tracker's
+`owner`/`repo` are still written in the project file, even when they match `origin`: the tracker
+is a project setting, and `setup` proposes them from `origin`.
 
 **B. Workspace hub** (a directory from which you work on many repositories). The project's
 `config.jsonc` says **where to look** for clones, not which repositories exist: discovery reads the
-disk. Each repository has its own `repo.jsonc`.
+disk. A repository needs no file of its own (see below).
 
 ```jsonc
 // .dev-rover/config.jsonc (hub)
@@ -675,11 +700,46 @@ In GitHub Issues the repository is implicit (it is the issue's repository), so a
 project needs no `repos` at all.
 
 A work item with a **route** (§2.4) names its own repositories, by `origin` slug. Each repository in
-the route uses the effective config with **its own** `repo.jsonc`: checks, main branch, CI job, and
-release logic are repository-specific. One policy, frozen at startup, applies to the entire run.
-When neither configuration names `vcs.main_branch`, the target branch is the one `origin`'s HEAD
-names — `main`, the historical `master`, or any other — resolved once and frozen with the workflow,
-so a route that spans both conventions needs no per-repository configuration.
+the route has its own repository settings: checks, main branch, pipelines, merge mode, release.
+One set of run settings, frozen at startup, applies to the entire run.
+
+**Repository settings: derived, not written.** A project can span hundreds of repositories, often
+owned by other teams, so a repository must work without any file of its own. Each repository
+setting is resolved, for each repository **of the route** (the ones the run changes), in this order:
+
+```
+flag  >  <repo>/.dev-rover/repo.jsonc  >  <project>/.dev-rover/repos/<repo>.jsonc
+      >  derived from the repository  >  project rule  >  dev-rover default
+```
+
+| Setting | Derived from | Written only when |
+|---|---|---|
+| `vcs.main_branch` | `origin/HEAD` | the clone has no `origin/HEAD` |
+| `forge` | the host of `origin` | self-hosted forges differ within one project |
+| `checks` | the build files: `package.json` scripts, Gradle wrapper, Maven, Makefile `test` (§7) | the checks are not standard, too heavy, or the repository has none (`[]`) |
+| `ci.options.pipelines` | a project rule with `{repo}`, then a search (§6.4) | neither finds the pipeline |
+| `vcs.merge.mode` | — (project default) | the repository has branch protection: it can only tighten |
+| `vcs.push_branch` | — (project default) | practically never |
+| `release` | the project's release logic; the route decides *whether* a repository is published (`[release]`) | the repository publishes differently from the others |
+
+- **Derived values are visible.** The startup confirmation, the `Started` comment and
+  `/dev-rover config` show the source of each one (`detected: package.json`, `detected:
+  origin/HEAD`, `project rule: Platform/{repo}`). They are resolved at startup and frozen with the
+  run, so resume uses the same ones.
+- **What is saved, and when.** A value derived for free at every run is never saved: saving it
+  would freeze something the repository already states (a new npm script, a renamed branch). A
+  value found by a **search** (a Jenkins job outside the project rule) or given by a **human** (the
+  checks of a repository without build files, including "none") is costly to obtain again: the
+  plugin proposes to save it and writes it only after confirmation. The proposal offers two places:
+  the repository's own `repo.jsonc`, committed on the task branch so it is reviewed and merged with
+  the work, or `<project>/.dev-rover/repos/<repo>.jsonc` for a repository the team does not own.
+- **Only repositories the run changes.** A repository read only for context (another service's API,
+  a library) needs no settings: nothing is resolved, asked or written for it.
+- **Answers are frozen with the run** (`answers` in the checkpoint), so a resume does not ask again;
+  the ones to commit wait in `pin` until the task branch has them. *(To do: the run of a container
+  does not ask yet; its work items need their checks set beforehand.)*
+- `repo.jsonc` is created only by `/dev-rover init --repo <path>`, by `setup` → Migrate (§5.11), or
+  by the confirmation above. Never silently.
 
 **Names written in a work item.** The planner submits the repository names exactly as the work item
 writes them (`mentions`); the engine resolves them against what discovery found and rewrites only
@@ -697,10 +757,14 @@ dev-rover defaults
   < ~/.config/dev-rover/config.jsonc           (user)
   < <project>/.dev-rover/config.jsonc           (team)
   < <project>/.dev-rover/config.local.jsonc     (user overrides for the project)
+  < derived from the repository                (main branch, forge, checks, pipelines; §5.3)
+  < <project>/.dev-rover/repos/<repo>.jsonc     (team exceptions for a repository it does not own)
   < <repo>/.dev-rover/repo.jsonc                (repository-specific keys only)
   < command flags                              (run)
 ```
 
+- The two repository files accept only repository keys (`schema/repo.schema.json`); the project
+  file no longer accepts `checks` or `vcs.main_branch`.
 - Objects merge by key; **arrays and scalars replace earlier values**; `null` clears a value.
 - Adapter `options` merge only when the adapter is the same. If a layer changes `adapter`, the
   inherited options are discarded.
@@ -709,9 +773,10 @@ dev-rover defaults
 
 ```jsonc
 "limits": {
-  "policy.human_review_point": ["before-merge", "before-push"],   // "never" is not allowed in this project
-  "drive_mode.default": ["manual", "eco", "cruise"],              // no expedition
-  "policy.max_dev_turns": { "max": 3 }                           // numeric limits are supported too
+  "run.human_review_point": ["before-merge", "before-push"],   // "never" is not allowed in this project
+  "drive_mode.default": ["manual", "eco", "cruise"],           // no expedition
+  "run.max_dev_turns": { "max": 3 },                           // numeric limits are supported too
+  "run.local_checks": ["on"]                                   // nobody may skip the local checks
 }
 ```
 
@@ -753,7 +818,8 @@ dev-rover's fixed vocabulary. Each adapter knows how to translate “move to sta
 
 ### 5.6 Complete examples
 
-**Scenario A — single repository, GitHub Issues + GitHub Actions.** One committed file:
+**Scenario A — single repository, GitHub Issues + GitHub Actions.** One committed file, and no
+repository settings at all:
 
 ```jsonc
 // my-app/.dev-rover/config.jsonc
@@ -761,20 +827,18 @@ dev-rover's fixed vocabulary. Each adapter knows how to translate “move to sta
    "$schema": "https://dev-rover.ai/config.schema.json",
   "tracker": {
     "adapter": "github-issues",
+    "options": { "owner": "acme", "repo": "my-app" },          // proposed by setup from origin
     "states": { "in_progress": "label:status/in-progress", "in_review": "label:status/review", "done": "close" }
   },
   "forge": { "adapter": "github" },
-  "ci":    { "adapter": "github-actions", "options": { "workflow": "ci.yml" } },
-  "checks": [
-    { "id": "build", "run": "npm run build" },
-    { "id": "test",  "run": "npm test", "targeted": "npm test -- {files}" },
-    { "id": "lint",  "run": "npm run lint" }
-  ],
-  "policy": { "human_review_point": "before-merge" }
+  "ci":    { "adapter": "github-actions" },                     // every workflow the push triggers
+  "run":   { "human_review_point": "before-merge" }
 }
 ```
 
-Everything else (review gate, maximum development turns, branch conventions…) uses the defaults.
+The checks come from `package.json` (`build`, `typecheck`, `lint`, `test`), the main branch from
+`origin/HEAD`. Everything else (review gate, maximum development turns, branch conventions…) uses
+the defaults.
 
 **Scenario B — workspace hub, Jira + Jenkins + multiple repositories.**
 
@@ -794,7 +858,9 @@ Everything else (review gate, maximum development turns, branch conventions…) 
   },
   "forge": { "adapter": "bitbucket", "options": { "base_url": "https://bitbucket.acme.com" } },
   "ci":    { "adapter": "jenkins", "options": { "url": "https://jenkins.acme.com",
-                                                "token": "{env:JENKINS_TOKEN}" } },
+                                                "token": "{env:JENKINS_TOKEN}",
+                                                "pipelines": ["Platform/{repo}"],   // multibranch jobs
+                                                "search_if_no_match": true } },
   "repos": { "discovery": { "roots": ["internal", "external"] } },
   "plan": {
     "templates": { "*": "templates/story.md", "bug": "builtin:bug" },
@@ -807,34 +873,42 @@ Everything else (review gate, maximum development turns, branch conventions…) 
     "cleanup": ["worktree", "local-branch", "remote-branch"],
     "worktrees": "../worktrees"           // default: <worktrees>/<task>/<repository>
   },
-  "policy": {
+  "run": {
     "human_review_point": "before-merge",
     "review_gate": "must-fix",
     "reviewers": ["code", "security", "test"],
     "max_dev_turns": 3,
+    "max_check_fixes": 3,
+    "local_checks": "on",
     "ci": { "run_on": ["branch", "main"], "on_red_main": "fix-forward", "max_fix_turns": 3,
             "queue_timeout": "10m", "run_timeout": "60m" }
   },
-  "limits": { "policy.human_review_point": ["before-merge", "before-push"] }
+  "limits": { "run.human_review_point": ["before-merge", "before-push"] }
 }
 ```
+
+Most repositories of this hub have no file: Gradle and npm checks come from their build files, the
+main branch from `origin/HEAD`, the Jenkins job from `Platform/{repo}`. Only the exceptions do:
 
 ```jsonc
 // billing-service/.dev-rover/repo.jsonc   (repository owner, in the repository)
 {
    "$schema": "https://dev-rover.ai/repo.schema.json",
-  "checks": [
+  "checks": [                                                // `gradlew check` would also run slow integration tests
     { "id": "compile", "run": "./gradlew compileJava compileTestJava" },
     { "id": "test",    "run": "./gradlew test", "targeted": "./gradlew test --tests \"{pattern}\"" },
-    { "id": "lint",    "run": "./gradlew spotlessCheck" },
-    { "id": "sonar",   "run": "./gradlew sonar -Dsonar.qualitygate.wait=true",
-      "when": "before-merge", "blocking": true }
+    { "id": "sonar",   "run": "./gradlew sonar -Dsonar.qualitygate.wait=true" }
   ],
-  "ci": { "options": { "job": "Team/billing-service" } },   // merges with the team's CI options
-  "vcs": {
-    "main_branch": "master",
-    "merge": { "mode": "pull-request" }                      // this repository has branch protection
-  }
+  "ci": { "options": { "pipelines": ["Billing Team/billing-service", "Sonar/billing-service"] } },
+  "vcs": { "merge": { "mode": "pull-request" } }             // this repository has branch protection
+}
+```
+
+```jsonc
+// hub/.dev-rover/repos/legacy-gateway.jsonc   (team, for a repository of another team)
+{
+   "$schema": "https://dev-rover.ai/repo.schema.json",
+  "checks": []                                               // answered "none" at a run confirmation
 }
 ```
 
@@ -856,22 +930,30 @@ Everything else (review gate, maximum development turns, branch conventions…) 
 
 | Command | What it does |
 |---|---|
-| `/dev-rover setup` | Repeatable wizard: review all configuration, a single section, or `doctor` warnings. Starts from `init` defaults if config is missing. Asks for details based on the selected tracker, CI, and release options, and suggests checks and models. Previews changes, saves on confirmation, and runs `doctor`. Does not edit `opencode.json(c)` or overrides. |
+| `/dev-rover setup` | Repeatable wizard: review all configuration, a single section, or `doctor` warnings. Starts from `init` defaults if config is missing. Asks for details based on the selected tracker, CI, and release options (the tracker's `owner`/`repo` proposed from `origin`), and suggests models. It does not write repository settings into the project. Previews changes, saves on confirmation, and runs `doctor`. Does not edit `opencode.json(c)` or overrides. **Migrate** mode: §5.11. |
 | `/dev-rover init` | Generates starter configuration without asking questions or overwriting existing configuration files. |
-| `/dev-rover init --repo <path>` | For a single repository's `repo.jsonc` only: discovers checks and the CI job, asks for confirmation, and writes the file. |
-| `/dev-rover doctor` | Validates the schema and checks adapter prerequisites (MCP servers present and authenticated, CLIs installed, environment variables). Reads a task to test the tracker and checks that local check commands are executable, CI is reachable, and models (`ctx.model.list`), skills, agents, and plan templates are available. |
-| `/dev-rover config [key]` | Shows the effective config and the **source** of each value. |
-| `/dev-rover run <id>` | Resolves and validates the config, posts the task title and effective flag values with their sources in chat, asks for native confirmation, and freezes the config for the run. |
+| `/dev-rover init --repo <path>` | For a single repository's `repo.jsonc` only, when the owner wants one: pins the derived checks as a starting point to edit; the main branch stays derived from `origin`. |
+| `/dev-rover doctor` | Validates the schema and checks adapter prerequisites (MCP servers present and authenticated, CLIs installed, environment variables). Reads a task to test the tracker and checks that local check commands are executable, CI is reachable, and models (`ctx.model.list`), skills, agents, and plan templates are available. Reports keys that need **Migrate**, repositories without checks, and pre-push hooks that repeat a check (§7). |
+| `/dev-rover config [key]` | Shows the effective config and the **source** of each value, including derived ones (`detected: …`, `project rule: …`). |
+| `/dev-rover run <id>` | Resolves and validates the config, resolves the repository settings of the route and asks for the missing ones (offering to save them, §5.3), posts the task title and effective flag values with their sources in chat, asks for native confirmation, and freezes the config for the run. |
 
 Example `/dev-rover config` output during a run started with `--drive-mode=cruise`:
 
 ```
 drive_mode.default         "cruise"       flag --drive-mode
 drive_mode.eco             "github-copilot/claude-haiku-5.5#low"   ~/.config/dev-rover/config.jsonc
-policy.human_review_point  before-merge   .dev-rover/config.jsonc   [limit: before-merge|before-push]
-policy.review_gate         must-fix       default
-policy.max_dev_turns       3              default
+run.human_review_point     before-merge   .dev-rover/config.jsonc   [limit: before-merge|before-push]
+run.review_gate            must-fix       default
+run.max_dev_turns          3              default
+                                          for billing-service:
+checks                     [compile, test, sonar]   billing-service/.dev-rover/repo.jsonc
+vcs.main_branch            "master"       detected: origin/HEAD
+ci.options.pipelines       ["Billing Team/billing-service", "Sonar/billing-service"]   billing-service/.dev-rover/repo.jsonc
 vcs.merge.mode             pull-request   billing-service/.dev-rover/repo.jsonc
+                                          for web-portal:
+checks                     [build, lint, test]   detected: package.json
+vcs.main_branch            "main"         detected: origin/HEAD
+ci.options.pipelines       ["Platform/web-portal"]   project rule: Platform/{repo}
 ```
 
 For the workflow from a dev-rover user's perspective, see [getting-started.md](getting-started.md).
@@ -894,16 +976,16 @@ the Atlassian MCP server) and **`jenkins`** (multibranch CI, via the Jenkins MCP
   "states": { "ready": "Ready for Development", "in_progress": "In Progress", "in_review": "Developer review", "done": "Ready to Test" },
   "hierarchy": { "container_types": ["Epic"] }
 },
-"ci": { "adapter": "jenkins" }
-// <repo>/.dev-rover/repo.jsonc
-"ci": { "options": { "job": "Platform And Billing/admin-ui" } }
+"ci": { "adapter": "jenkins", "options": { "pipelines": ["Platform And Billing/{repo}"], "search_if_no_match": true } }
+// <repo>/.dev-rover/repo.jsonc, only when the job does not follow the rule
+"ci": { "options": { "pipelines": ["Platform And Billing/admin-ui"] } }
 ```
 
 - **jira**: reads with `getJiraIssue` (Markdown), finds children with JQL `parent = <id>`, uses
   the transition that leads to the target state (from `listJiraIssueTransitions`), adds `Blocks`
   links with `createJiraIssueLink`, and reads the last 100 comments in Markdown. Descriptions with
   panels, media, or mentions come back as HTML and do not match the template; plan rewrites them.
-- **jenkins**: the branch build is `<job>/<branch>`. The SHA comes from the log (`Obtained Jenkinsfile
+- **jenkins**: each entry of `pipelines` is a multibranch job; the branch build is `<job>/<branch>`. The SHA comes from the log (`Obtained Jenkinsfile
   from <sha>`) because the build does not report it. Only a build of that SHA counts. If a newer
   build starts for a different commit, the wait times out (`queue_timeout`) rather than taking the
   wrong build. Failed build logs are filtered to the relevant lines.
@@ -991,8 +1073,8 @@ expression, applied to each element of a list). Expressions use **JSONata**.
   Comments without a `**[dev-rover] …**` marker are ignored.
 - **CI**: dev-rover waits without a model. It calls `find` every `poll` seconds (default 30)
   until the run for **that** SHA appears (a run without `sha` counts only if it is the sole run).
-  The policy's `queue_timeout` and `run_timeout` apply. On failure it reads `logs`. CI options
-  merge with those from each repository's `repo.jsonc` (e.g. the job).
+  The `run.ci` `queue_timeout` and `run_timeout` apply to each pipeline. On failure it reads `logs`. CI options
+  merge with those of the repository settings (e.g. its `pipelines`).
 - **command**: only simple words (`{id}`) go on the command line. The entire scope arrives as
   JSON on stdin (or as the text specified by `stdin`), and the response comes from stdout. A value
   with spaces or shell characters is rejected rather than interpolated.
@@ -1085,7 +1167,7 @@ state. The resolver rejects an inconsistent chain: `explore.target_state` outsid
 
 ```jsonc
 // <project>/.dev-rover/config.jsonc (team)
-"policy": { "legs": "halt" },                  // default; "nonstop" = one gate, at the first leg
+"run": { "legs": "halt" },                  // default; "nonstop" = one gate, at the first leg
 "release": {
   "adapter": "command",                        // mcp | command | script | none (default)
   "options": { "publish": { "run": "./scripts/release.sh" } },
@@ -1106,6 +1188,13 @@ state. The resolver rejects an inconsistent chain: `explore.target_state` outsid
 /dev-rover run ABC-12 --legs=nonstop --release.kind=release --release.bump=patch
 ```
 
+**Who decides what.** *How* a repository is published (a skill, a command, an MCP job) is usually
+one mechanism per team: it lives in the project, and a repository overrides it only when it
+publishes differently. *Whether* a repository is published is decided by the route (`[release]`),
+not by configuration. *How this time* (`params`) belongs to the run or the project, within
+`limits`. A repository that the team's release logic cannot publish is found by `release.check`
+at startup, only for the repositories of a `[release]` leg: nothing has to be configured beforehand.
+
 **Why release logic is external.** Snapshots, releases, tags, changelogs, registries: each
 technology has its own concepts and steps (Gradle `-SNAPSHOT` published by the main pipeline, npm
 dist tags, a Jenkins job triggered by a tag, a release skill with a changelog…). The workflow
@@ -1118,12 +1207,37 @@ handles **how** (§6.5) and is configured like the other ports, per project or r
   values. Values from `--release.<name>=<value>` arrive as strings.
 - They follow the same layering as any other key (default < user < team < local < repo < flag),
   with their sources in the startup confirmation table, and are subject to team `limits`.
-- They are **frozen** for each repository at startup, like the policy. `resume` takes no flags,
+- They are **frozen** for each repository at startup, like the run settings. `resume` takes no flags,
   and another machine uses the same parameters.
 - Release logic receives them unchanged in `check`, `preview`, and `publish`.
 - A release preset can declare a parameter schema (`params.schema.json`). The resolver then
   validates parameters, and the startup confirmation asks for any missing required ones.
   Without a schema, parameters pass through unchecked.
+
+### 5.11 Migrations: `/dev-rover setup` → Migrate
+
+A change to the configuration without backward compatibility comes with a **migration**, so the
+team never edits old keys by hand. The loader and `doctor` refuse an old key with its migration
+named ("`policy` is now `run`: run `/dev-rover setup` → Migrate"); old keys are never silently
+accepted.
+
+- **Each migration is a step in code** that recognizes its old shape and rewrites it. Running it
+  again changes nothing, so no `version` field is needed in the files.
+- **It edits, it does not rewrite**: changes go through `jsonc-parser`, so comments and layout stay.
+- **Scope**: the project's `config.jsonc` and `config.local.jsonc`, the hub's `repos/*.jsonc`,
+  and the `repo.jsonc` of the repositories discovery finds, one repository at a time.
+- **Preview first**: the changes of every file, then one confirmation per file; nothing is written
+  without it. Setup offers Migrate before anything else, because the loader cannot read the old
+  keys.
+
+| Old | New |
+|---|---|
+| `policy.*`, and `limits["policy.*"]` | `run.*`, and `limits["run.*"]` |
+| `checks` in the project | removed when they equal the derived ones; otherwise moved to `.dev-rover/repo.jsonc` (single repository) or to the repository the human names |
+| `vcs.main_branch` in the project | removed when it equals `origin/HEAD`; otherwise moved as above |
+| `ci.options.job`, `ci.options.workflow` | `ci.options.pipelines: [<value>]` |
+| `vcs.merge.mode: "local-push"` | `"local-merge"` |
+| `repos.catalog`, `repos.resolve` | removed (already ignored) |
 
 ---
 
@@ -1211,6 +1325,31 @@ that can open or reuse a PR from a published task branch to the configured targe
 
 `gitlab-ci`, `azure-pipelines`, and others are presets.
 
+**Pipelines.** Every CI preset reads `options.pipelines`: the pipelines of a repository that must
+be green on a SHA. The wait succeeds only when **all** of them are green; a red one fails it, and
+its logs go to the ci-fixer. In the project the entries are **rules** with `{repo}` (the
+repository name from `origin`) and `{owner}`; a repository's settings replace the list with literal
+values. All pipelines are assumed to start on the pushed SHA.
+
+| Preset | `pipelines` | Without the key |
+|---|---|---|
+| `github-actions` | `"triggered"`: every run started by the push of that SHA, complete once all have finished and one more look finds no new one · a list of workflow files · *(to do)* `"required"`: the checks the target branch's protection requires | `triggered` |
+| `jenkins` | a list of multibranch jobs or rules (`"Platform/{repo}"`), plus `search_if_no_match` | required: Jenkins cannot list the builds started by a SHA |
+
+**Branch protection** is a set of forge rules on a branch (usually main): no direct push, a PR with
+N approvals, named checks green before merge. dev-rover would read it for two things: `required`
+above, and choosing `pull-request` when direct pushes are refused. *(To do: the GitHub MCP server
+offers no tool that reads it; the rulesets API — `GET /repos/{owner}/{repo}/rules/branches/{branch}`,
+readable with read access — through `gh api` is the likely way.)*
+
+**Finding a Jenkins job.** For each repository of the route, in order: the repository settings;
+each rule of the project, kept if the job exists (`get_item`); with `search_if_no_match`, a search
+(`query_items`) whose candidates are kept only if their configuration points to the same `origin`
+(`get_item_config`): the candidates whose name holds the repository's name first, and only a single
+match counts. A job found by the search, or given by the human when the search finds nothing, is
+offered for saving at the run's start (§5.3). The preset declares these as the optional operations
+`exists`, `candidates` and `source`, so another CI can offer the same.
+
 ### 6.5 The `release` port
 
 Publishes the repositories in a `[release]` leg for later legs to use. This is the only
@@ -1255,19 +1394,95 @@ technology-specific point: the core knows when to call it and what to get, not h
 
 ### 6.6 The `checks` port
 
-There is no adapter: this is a list of commands in `repo.jsonc` (or `config.jsonc` in scenario A),
-each with `id`, `run`, `targeted?`, `when` (`always` | `before-merge`), and `blocking`. See §7.
+There is no adapter: this is a list of commands from the repository settings (§5.3), derived from
+the build files unless `repo.jsonc` names them, each with `id`, `run`, `targeted?`, `when`
+(`always` | `before-merge`), and `blocking`. `[]` means the repository has no checks. See §7.
 
 ---
 
-## 7. Build, tests, and quality gates: discover once, then use the saved commands
+## 7. Build, tests, and quality gates: derive, run once, never repeat on the same content
 
-1. `setup` suggests local checks based on `package.json`, Gradle, Maven, and explicit Makefile
-   targets. These are suggestions: the team may use different modules, tasks, and flags, or have
-   requirements specific to its CI pipeline, which is not currently interpreted. The wizard saves
-   the checks only after confirmation; `init --repo` generates a starter file for one repository.
-2. At runtime, dev-rover **never guesses**: it uses the configured commands. If there are none,
-   `doctor` flags this because no local checks will verify the work.
+**Where the commands come from.**
+
+1. `repo.jsonc` (or the hub's `repos/<repo>.jsonc`), when it names `checks`.
+2. Otherwise, **derived** from the build files at startup, deterministically, and shown with their
+   source: `package.json` scripts (`build`, `typecheck`, `lint`, `test`), the Gradle wrapper
+   (`gradlew check`), Maven (`mvn -q verify`), a Makefile `test` target. A repository's own entry
+   point already holds its specific tasks and flags, so this is right far more often than a
+   profile per stack would be.
+3. Nothing found: the startup confirmation asks for the commands; "none" is a valid answer. The
+   answer is offered for saving (§5.3), so the question comes once per repository.
+
+**Who runs what, and when.**
+
+| Phase | Who | What runs |
+|---|---|---|
+| Development | dev worker | only the tests that validate the change (`targeted` when the repository has one) |
+| Before the push | engine | every check, full; red → check-fixer, up to `run.max_check_fixes` (default 3), then STOP |
+| Push + branch CI | engine waits | every pipeline (§6.4); red → ci-fixer, then back to the step above |
+| Gate | human | approval, as `run.human_review_point` says |
+| Merge on main | engine | every check again, only if the merge changed the content (a merge commit) |
+| Push main + main CI | engine waits | every pipeline of main |
+
+- The **check-fixer** is a separate, cheaper worker (§9.7): it receives only the failing checks,
+  with the tail and the path of their logs, fixes them, reruns the failing command and commits.
+- `run.local_checks: "off"` (flag `--local-checks=off`) skips the checks before the push and after
+  the merge; CI, if enabled, is then the only verification. The confirmation says so explicitly when
+  CI is `none` too. The team can forbid it with `limits: { "run.local_checks": ["on"] }`.
+
+**Never twice on the same content.** A repository's agent instructions or skills often say "run
+all the tests before finishing", and the gate runs them again right after. A **registry of green
+runs** removes the repetition:
+
+- **Key**: repository + normalized command (spacing; `npm run test` ≡ `npm test`, `npm t`,
+  `npm run-script x` ≡ `npm run x`) + a fingerprint of the content: the tree of every tracked and
+  untracked, non-ignored file (`git add --all` then `git write-tree` on a copy of the worktree's
+  index, so the real index is untouched and only changed files are hashed again), plus, on a route,
+  what the earlier legs delivered (§2.4): a new upstream artifact makes every green stale. Ignored
+  files (`node_modules`, build outputs) do not count; a lockfile counts when it is committed, as it
+  should be.
+- **Behaviour**: the same key already green → the command does not run; its result is reused with
+  the tail of its log, and the run log shows `✓ (unchanged, not run again)`. **Red results are never
+  reused**: a failure is always run again, so a flaky test can be retried. A green whose run changed
+  the files (a formatter) is not recorded: it passed on another content.
+- **Scope**: the engine's gate and checks after merge, and the `shell` calls of the sessions
+  dev-rover opens (dev, check-fixer, ci-fixer) whose command is one of the repository's checks, run
+  from the repository root — including those a repository skill or `AGENTS.md` asks for. A
+  fast-forward merge does not change the content, so its checks are reused. Commands run outside
+  dev-rover (your terminal, IDE, other sessions) are not touched. A different command
+  (`npm run test:all`) or another directory is not the same key: it runs.
+- **Interception** *(verified, spike s4, OpenCode V2 plugin API)*: `ctx.tool.hook("execute.before")`
+  receives every tool call of every session with its `sessionID`, `tool` and `input`, and both are
+  writable. Changing `tool` to a plugin tool (`dev_rover_replay`) runs that tool instead: no shell is
+  spawned, and the model sees its answer as the result of its own `shell` call. Throwing there
+  blocks the call with an error the model reads; `execute.after` sees the result
+  (`output.exitCode`, `output.output`) and can replace it; `ctx.shell.hook("create.before")` can
+  rewrite the command and cwd, but has no session. dev-rover uses `execute.before` on the `shell`
+  calls of its worker sessions only: an exact registry hit is rerouted to the replay tool; anything
+  else runs. `execute.after` records a green command run by a worker, when the fingerprint before
+  and after the command is the same (a `lint --fix` that changed files records nothing).
+  OpenCode sets the plugin up once per location: a worker's calls reach the instance of its
+  worktree, so the sessions being watched are kept in one registry per process (`sharedReplay`).
+- The registry lives in the run state (`greens`), so it survives resume.
+- The dev and check-fixer briefs say that the full gate belongs to dev-rover and runs right after
+  them; from the repository's instructions they take only *how* to run a single test.
+
+**Pre-push hooks are never bypassed.** A hook (`core.hooksPath`, `.husky/pre-push`,
+`.git/hooks/pre-push`) is the developer's rule: dev-rover pushes without `--no-verify`. A push the
+hook refuses counts as a red check (`pre-push hook`, with the hook's output): the check-fixer gets
+it, within `run.max_check_fixes`, then the checks, the review and the human gate run again on the
+fixed content, since it changed after the approval. git does not name the hook: a failed
+`push --porcelain` that printed no `To <remote>` line, in a repository with a pre-push hook, is the
+hook's refusal. A checkpoint (§12) whose task branch the hook refuses is written anyway, with a
+note: work in progress need not pass the hook; the merge must. `doctor` and the startup
+confirmation compare the hook's commands with the gate (Husky's `.husky/_` shim is followed to
+`.husky/pre-push`; loaders, `set`, `exit` and control flow are skipped):
+
+| Command in the hook | Gate check | Report |
+|---|---|---|
+| `npm test` | `test: npm test` | repeated: runs twice before every push |
+| `gitleaks protect` | — | only in the hook: not covered by dev-rover |
+| — | `typecheck` | only in the gate |
 
 Sonar: there is no official SonarLint CLI. The options are `sonar-scanner` (or the Gradle/Maven
 plugin) with `qualitygate.wait`, or the SonarQube MCP server. The core treats it like any other check.
@@ -1349,8 +1564,9 @@ The drive mode is a **model and effort profile**, independent of autonomy (which
 5. **Tools restricted by role** via `deny` rules in worker session permissions. Verified:
    denied tools are not even offered to the model. The reviewer has no `edit`, the check-fixer
    has no `webfetch`, and so on.
-6. **Impact-based verification and evidence reuse**, tied to the SHA or diff hash
-   (RUN / REUSED / SKIPPED). Run targeted tests during iteration, and the full gate only at the end.
+6. **Impact-based verification and evidence reuse**: targeted tests during development, the full
+   gate once before the push, and a registry of green runs keyed by content, so the same command is
+   never repeated on unchanged content by anyone in the run (§7).
 7. **Quality gate handoff**: the expensive model stops after implementation. The cheaper
    `check-fixer` handles the compile/lint/test loop.
 8. **Logs on disk**: the model gets the path and tail.
@@ -1401,6 +1617,9 @@ the `roles/reviewer.md` playbook and the skill for their area. No worker session
 
 ## 11. Run loop parameters
 
+All under `run` in the configuration (formerly `policy`, §5.11); the flags keep their names
+(`--max-dev-turns`, `--local-checks`…).
+
 | Parameter | Values | Meaning |
 |---|---|---|
 | `human_review_point` | `never` | no pause: starting the run counts as approval (recorded on the tracker) |
@@ -1413,9 +1632,11 @@ the `roles/reviewer.md` playbook and the skill for their area. No worker session
 | | `none` | advisory review: nothing blocks except the integrity guard |
 | `reviewers` | subset of `code`, `security`, `test` | `[]` = no independent reviewer, just the coordinator |
 | `max_dev_turns` | int (3) | turn 1 = development; 2..N = review-driven rework |
+| `max_check_fixes` | int (3) | check-fixer attempts on red local checks before STOP |
+| `local_checks` | `on` (default) · `off` | `off` skips the local checks before the push and after the merge (§7) |
 | `ci.max_fix_turns` | int (3) | separate budget for red CI (circuit breaker) |
 
-The drive mode (`drive_mode.default`, `--drive-mode`) is not policy: it is the model profile (§8).
+The drive mode (`drive_mode.default`, `--drive-mode`) is not a run setting: it is the model profile (§8).
 
 Human gates use `ctx.permission.assert` with `dev-rover.merge` / `dev-rover.push` actions.
 This lets you also express `human_review_point` as OpenCode permission rules, and “always allow”
@@ -1439,7 +1660,7 @@ the original machine holds the unpublished task branch and is required for resum
 - **Every run marker carries the checkpoint** in its `data`: sequence number (`seq`), state,
   step to resume from, phase, counters, change request, the **frozen route** with the current
   leg, and, for each repository, worktree and branch, merge and push SHAs, green CI, and
-  publication. It also carries release parameters and the **policy frozen** at startup.
+  publication. It also carries release parameters and the **run settings frozen** at startup.
   The engine updates state *before* writing the marker, so resuming from a marker never repeats
   the step that wrote it.
 - **Before checkpoints, publish task branches when enabled** so another machine can recreate the
@@ -1494,16 +1715,16 @@ dev-rover/
 
 | # | Topic | Proposed default | Configurable |
 |---|---|---|---|
-| 1 | Branch CI before merge | required by default when CI is enabled; the repository must run CI on pushes matching its task branch pattern (§2.6) | `policy.ci.run_on: ["branch","main"]`; explicitly use `["main"]` for post-merge monitoring only |
+| 1 | Branch CI before merge | required by default when CI is enabled; the repository must run CI on pushes matching its task branch pattern (§2.6) | `run.ci.run_on: ["branch","main"]`; explicitly use `["main"]` for post-merge monitoring only |
 | 2 | Direct merge vs. PR | `local-merge`; a protected repository selects `pull-request` and a PR-capable forge preset (§2.6) | `vcs.merge.mode` (repositories can only tighten the rule), `forge.adapter` |
-| 3 | Red main | `fix-forward`, with review of the fix's delta and the same human gate | `policy.ci.on_red_main: fix-forward\|revert\|stop` |
+| 3 | Red main | `fix-forward`, with review of the fix's delta and the same human gate | `run.ci.on_red_main: fix-forward\|revert\|stop` |
 | 4 | Main moves between review and merge | fetch and create a merge commit; check the result; conflicts trigger an extra development turn and re-review of the delta | — |
 | 5 | Definition of Ready | plan completed (`Planned` comment), not a container, state in `entry_states`, acceptance criteria present, and no open blockers; otherwise STOP with instructions on what to do | `tracker.entry_states`, `require_acceptance_criteria`, `plan.*`, `tracker.hierarchy` |
 | 6 | Resume, idempotency, locking | always on; tracker checkpoint, local cache (§12) | — |
 | 7 | Preflight | `/dev-rover doctor` runs automatically at startup (quick version) | — |
 | 8 | Guardrails | workers restricted to their worktree; deny force-push, `reset --hard`, and pushes to main from outside the engine | OpenCode permissions |
 | 9 | Conventions | `dev-rover/{id}-{slug}` branch, Conventional Commits with ID | `vcs.branch`, `vcs.commit_message` |
-| 10 | Multi-repository | one work item spanning multiple repositories is developed in legs along the route written by plan; without a route, one repository only (§2.4) | `policy.legs`, `release.*` |
+| 10 | Multi-repository | one work item spanning multiple repositories is developed in legs along the route written by plan; without a route, one repository only (§2.4) | `run.legs`, `release.*` |
 | 11 | Task selection | by ID only | v2: “next ready” query, including within containers following `blocks` links |
 | 12 | Startup confirmation | always; skip only with explicit `--yes` | flag |
 | 13 | Model escalation | on; one tier after a failed turn, never above the run's drive mode | `escalation` |
@@ -1517,6 +1738,11 @@ dev-rover/
 | 21 | Legs or separate work items | legs when the parts only make sense together (library + consumer, backend + frontend, the same change across N repositories); separate work items when each has its own value and acceptance criteria (explore, §2.1) | — |
 | 22 | Snapshot or release for intermediate legs | decided by release logic, not the workflow: dev-rover passes the parameters through (`--release.kind=…`) | `release.params.*`, `limits` |
 | 23 | Failed release | STOP, never retried automatically; explicit `resume` calls it again on the same SHA | — |
+| 24 | Repository settings | derived from the repository (build files, `origin`) or from project rules; a file only for exceptions (§5.3) | `repo.jsonc`, `<project>/.dev-rover/repos/<repo>.jsonc` |
+| 25 | Saving a value | only a value found by a search or given by a human, after confirmation; never a derived one | — |
+| 26 | Repeated checks | a green run is not repeated on the same content, whoever launches it inside the run; reds always rerun (§7) | `run.local_checks` |
+| 27 | Pre-push hooks | never bypassed; repetitions with the gate reported | — |
+| 28 | Incompatible configuration changes | refused with the migration named; `setup` → Migrate rewrites them (§5.11) | — |
 
 ---
 
@@ -1591,7 +1817,7 @@ transitions, and tracker comments:
 | plan a work item | update, transition to `target_state`, `Planned` comment, in that order |
 | plan a container | rejected with a suggestion to use `explore` |
 | plan does not match the template or is not approved | nothing written; the planner can resubmit |
-| resume from another machine | from the latest tracker checkpoint, worktree recreated, policy frozen, gate requested again |
+| resume from another machine | from the latest tracker checkpoint, worktree recreated, run settings frozen, gate requested again |
 | stale local cache | another machine advanced the run; the tracker wins |
 | re-plan after a STOP | `Plan amendment`; `resume` runs a DEV turn for the amendment without using the rework budget |
 | library → consumer route | leg 1: merge, green CI, `publish` on the pushed SHA; leg 2 starts afterward with artifacts in the brief; `Leg done` between the two; `done` only at the end |

@@ -2,32 +2,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import path from "node:path"
 import { exec } from "../adapters/exec.ts"
 import { DRIVE_LAYERS, type CheckConfig, type DriveLayer } from "../config/index.ts"
+import { deriveChecks } from "../config/derive.ts"
+import { REPO_SCHEMA } from "../config/pin.ts"
 
 export const CONFIG_SCHEMA = "https://dev-rover.ai/config.schema.json"
-export const REPO_SCHEMA = "https://dev-rover.ai/repo.schema.json"
+export { REPO_SCHEMA } from "../config/pin.ts"
 
 /** Conventional checks suggested from files in the repository root. Never runs the build. */
 export function detectChecks(dir: string): CheckConfig[] {
-  const checks: CheckConfig[] = []
-  const packageFile = path.join(dir, "package.json")
-  if (existsSync(packageFile)) {
-    const scripts = (JSON.parse(readFileSync(packageFile, "utf8")) as { scripts?: Record<string, string> }).scripts ?? {}
-    checks.push(...["build", "typecheck", "lint", "test"].filter((name) => scripts[name]).map((name) => ({ id: name, run: name === "test" ? "npm test" : `npm run ${name}` })))
-  }
-  const wrapper = process.platform === "win32" ? "gradlew.bat" : "gradlew"
-  const gradlew = process.platform === "win32" ? wrapper : `./${wrapper}`
-  const gradleProject = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].some((file) => existsSync(path.join(dir, file)))
-  if (existsSync(path.join(dir, wrapper))) {
-    checks.push({ id: "gradle-check", run: `${gradlew} check` })
-  } else if (gradleProject) {
-    checks.push({ id: "gradle-check", run: "gradle check" })
-  }
-  if (existsSync(path.join(dir, "pom.xml"))) checks.push({ id: "verify", run: "mvn -q verify" })
-  const makefile = path.join(dir, "Makefile")
-  if (existsSync(makefile) && /^test[ \t]*:(?!=)/m.test(readFileSync(makefile, "utf8"))) {
-    checks.push({ id: checks.some(({ id }) => id === "test") ? "make-test" : "test", run: "make test" })
-  }
-  return checks
+  return deriveChecks(dir).checks
 }
 
 export async function detectMainBranch(dir: string): Promise<string | undefined> {
@@ -37,16 +20,14 @@ export async function detectMainBranch(dir: string): Promise<string | undefined>
   return current.code === 0 && current.stdout.trim() ? current.stdout.trim() : undefined
 }
 
-export async function projectScaffold(dir: string) {
-  const checks = detectChecks(dir)
-  const main = await detectMainBranch(dir)
+/** Project settings only: the checks and the main branch are read from the repository at every run. */
+export async function projectScaffold(_dir: string) {
   return {
     $schema: CONFIG_SCHEMA,
     tracker: { adapter: "local-md", options: { dir: "tasks", prefix: "DR" } },
     ci: { adapter: "none" },
-    vcs: { ...(main ? { main_branch: main } : {}), worktrees: "../worktrees" },
-    checks,
-    policy: { human_review_point: "before-merge" },
+    vcs: { worktrees: "../worktrees" },
+    run: { human_review_point: "before-merge" },
   }
 }
 
@@ -63,8 +44,8 @@ export function ignoreLocalConfig(contents: string): string {
 }
 
 /**
- * A starting configuration for a project without one: work items as markdown files, no CI, the
- * checks found in the build files. Existing files are never overwritten.
+ * A starting configuration for a project without one: work items as markdown files, no CI. The
+ * checks are not written: a run derives them from the build files. Existing files are never overwritten.
  */
 export async function initProject(dir: string): Promise<string[]> {
   const notes: string[] = []
@@ -76,8 +57,10 @@ export async function initProject(dir: string): Promise<string[]> {
     mkdirSync(path.dirname(file), { recursive: true })
     writeFileSync(file, projectConfigText(config))
     notes.push(`wrote ${file}`)
-    notes.push(config.checks.length > 0 ? `checks found: ${config.checks.map((c) => `${c.id} (${c.run})`).join(", ")}` : "no checks found in the build files: add them to \"checks\"")
-    if (!config.vcs.main_branch) notes.push("main branch not found: set vcs.main_branch")
+    const checks = detectChecks(dir)
+    notes.push(checks.length > 0
+      ? `checks derived from the build files at every run (not written): ${checks.map((c) => `${c.id} (${c.run})`).join(", ")}`
+      : "no checks found in the build files: a run asks for them, or set \"checks\" in .dev-rover/repo.jsonc")
   }
   const ignore = path.join(dir, ".gitignore")
   const ignored = existsSync(ignore) ? readFileSync(ignore, "utf8") : ""
@@ -89,14 +72,16 @@ export async function initProject(dir: string): Promise<string[]> {
   return notes
 }
 
-/** The repository file of one repository of the project: its checks and main branch. */
+/**
+ * The repository file of one repository, for an owner who wants to pin its checks: the derived
+ * ones as a starting point to edit. The main branch stays derived from origin.
+ */
 export async function initRepo(dir: string): Promise<string[]> {
   const file = path.join(dir, ".dev-rover", "repo.jsonc")
   if (existsSync(file)) return [`${file} already exists: left as it is`]
   if (!existsSync(dir)) return [`${dir} does not exist`]
   const checks = detectChecks(dir)
-  const main = await detectMainBranch(dir)
-  const repo = { $schema: REPO_SCHEMA, ...(main ? { vcs: { main_branch: main } } : {}), checks }
+  const repo = { $schema: REPO_SCHEMA, checks }
   mkdirSync(path.dirname(file), { recursive: true })
   writeFileSync(file, `// dev-rover facts of this repository, committed with it.\n${JSON.stringify(repo, null, 2)}\n`)
   return [`wrote ${file}`, checks.length > 0 ? `checks found: ${checks.map((c) => c.id).join(", ")}` : "no checks found: add them to \"checks\""]

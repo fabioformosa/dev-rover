@@ -19,16 +19,18 @@ export function runStatus(markers: MarkerComment[]): TrackerRunStatus {
   return latestCheckpoint(markers)?.checkpoint.status ?? "none"
 }
 
-export function toCheckpoint(state: RunState, config: Pick<DevRoverConfig, "policy" | "drive_mode">): Checkpoint {
-  const { task: _task, taskId: _id, stopReason: _reason, mainRed: _red, ...progress } = state
-  return { v: 1, ...structuredClone(progress), policy: structuredClone(config.policy), drive_mode: config.drive_mode.default }
+export function toCheckpoint(state: RunState, config: Pick<DevRoverConfig, "run" | "drive_mode">): Checkpoint {
+  const { task: _task, taskId: _id, stopReason: _reason, stopAction: _action, mainRed: _red, ...progress } = state
+  // The frozen run settings keep their old name in the checkpoint, so runs stopped before the rename resume.
+  return { v: 1, ...structuredClone(progress), policy: structuredClone(config.run), drive_mode: config.drive_mode.default }
 }
 
-/** The configuration a resumed run goes on with: the policy and the drive mode it started with. */
+/** The configuration a resumed run goes on with: the run settings and the drive mode it started with. */
 export function frozenConfig(config: DevRoverConfig, checkpoint: Checkpoint): DevRoverConfig {
   return {
     ...config,
-    policy: checkpoint.policy,
+    // A checkpoint written before a setting existed takes it from the current configuration.
+    run: { ...config.run, ...checkpoint.policy },
     ...(checkpoint.drive_mode ? { drive_mode: { ...config.drive_mode, default: checkpoint.drive_mode } } : {}),
   }
 }

@@ -38,4 +38,5 @@ Your **last message is only this JSON**:
 ```
 
 `verdict` is `NO-GO` when there is at least one MUST-FIX. Report `"status": "BLOCKED"` with a
-`blocker` only when you cannot review at all (for example the worktree is missing).
+`blocker` and an `action` (the one step the human must take, shown to them verbatim) only when you
+cannot review at all (for example the worktree is missing).

@@ -7,12 +7,30 @@ const ajv = new Ajv({ allErrors: true, allowUnionTypes: true })
 ajv.addSchema(configSchema)
 const validateConfig = ajv.getSchema(configSchema.$id) as ValidateFunction
 const validateRepo = ajv.compile(repoSchema)
+const validateEffective = ajv.compile(effectiveSchema())
 
-export type LayerKind = "config" | "repo"
+/**
+ * The merged configuration also holds the repository settings, which no project, user or local
+ * file may set: the config schema plus `checks` and `vcs.main_branch`.
+ */
+function effectiveSchema() {
+  const schema = structuredClone(configSchema) as unknown as {
+    $id: string
+    properties: Record<string, unknown>
+    definitions: { vcs: { properties: Record<string, unknown> } }
+  }
+  schema.$id = "https://dev-rover.ai/effective.schema.json"
+  schema.properties.checks = { $ref: "#/definitions/checks" }
+  schema.definitions.vcs.properties.main_branch = (repoSchema.properties.vcs.properties as Record<string, unknown>).main_branch
+  return schema
+}
+
+/** config: a user, project or local file; repo: a repository file; effective: the merged result. */
+export type LayerKind = "config" | "repo" | "effective"
 
 /** Validates one layer (or the merged result) and returns readable issues. */
 export function validateLayer(kind: LayerKind, value: unknown, source: string | ((path: string) => string)): ConfigIssue[] {
-  const validate = kind === "repo" ? validateRepo : validateConfig
+  const validate = kind === "repo" ? validateRepo : kind === "effective" ? validateEffective : validateConfig
   if (validate(value)) return []
   return dedupe((validate.errors ?? []).filter(relevant).map((error) => {
     const at = dotted(error)

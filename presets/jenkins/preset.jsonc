@@ -1,10 +1,13 @@
 // Jenkins multibranch pipelines through the Jenkins MCP server, as OpenCode connects it.
-// The job is the repository's: set it in its repo.jsonc (or in the project for a single repository):
-//   "ci": { "adapter": "jenkins", "options": { "job": "Platform And Billing/admin-ui" } }
-// The build of the branch is <job>/<branch>; its commit is read from the build log
-// ("Obtained Jenkinsfile from <sha>"), because the build itself does not report it.
-// dev-rover waits for the build of exactly the pushed commit; a newer build of another commit
-// does not count.
+// pipelines: the multibranch jobs of a repository, or rules for every repository of the project,
+// where {repo} and {owner} stand for the repository's origin:
+//   "ci": { "adapter": "jenkins", "options": { "pipelines": ["Platform/{repo}"] } }
+// A repository whose jobs do not follow the rule names them in its repo.jsonc:
+//   "ci": { "options": { "pipelines": ["Platform And Billing/admin-ui", "Sonar/admin-ui"] } }
+// The build of the branch is <job>/<branch>, so one job serves the task branch and main; its
+// commit is read from the build log ("Obtained Jenkinsfile from <sha>"), because the build itself
+// does not report it. dev-rover waits for the build of exactly the pushed commit on every job; a
+// newer build of another commit does not count.
 {
   "$schema": "https://dev-rover.ai/preset.schema.json",
   "port": "ci",
@@ -12,8 +15,10 @@
   "description": "Jenkins multibranch pipelines via the Jenkins MCP server",
   "options": {
     "server": "jenkins",
-    // Folder/repository of the multibranch job: required.
-    "job": null,
+    // Folder/repository of each multibranch job, or a rule with {repo}: required.
+    "pipelines": null,
+    // When the job of a rule does not exist, look for the multibranch job that builds the repository's origin.
+    "search_if_no_match": false,
     // Seconds between two looks at the build.
     "poll": 60,
     "operations": {
@@ -21,12 +26,12 @@
         "steps": [
           {
             "tool": "get_build",
-            "args": { "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }" },
+            "args": { "fullname": "{= pipeline & '/' & $replace(branch, '/', '%2F') }" },
             "as": "build"
           },
           {
             "tool": "get_build_console_output",
-            "args": { "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }", "number": "{build.number}", "pattern": "Obtained Jenkinsfile from" },
+            "args": { "fullname": "{= pipeline & '/' & $replace(branch, '/', '%2F') }", "number": "{build.number}", "pattern": "Obtained Jenkinsfile from" },
             "as": "log"
           }
         ],
@@ -41,15 +46,29 @@
       },
       "status": {
         "tool": "get_build",
-        "args": { "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }", "number": "{run.id}" },
+        "args": { "fullname": "{= pipeline & '/' & $replace(branch, '/', '%2F') }", "number": "{run.id}" },
         "map": { "status": "building ? 'running' : 'completed'", "result": "result", "url": "url" }
       },
       "logs": {
         "tool": "get_build_console_output",
         "args": {
-          "fullname": "{= options.job & '/' & $replace(branch, '/', '%2F') }", "number": "{run.id}",
+          "fullname": "{= pipeline & '/' & $replace(branch, '/', '%2F') }", "number": "{run.id}",
           "pattern": "(?i)error|fail|exception|BUILD|Finished:", "limit": 200
         },
+        "select": "$exists(result) ? result : $"
+      },
+      // For search_if_no_match: whether a job exists, the multibranch jobs, and the configuration
+      // of one, which names the repository it builds.
+      "exists": { "tool": "get_item", "args": { "fullname": "{pipeline}" } },
+      "candidates": {
+        "tool": "query_items",
+        "args": { "class_pattern": "WorkflowMultiBranchProject" },
+        "select": "$exists(result) ? result : $",
+        "map": { "name": "fullName ? fullName : fullname" }
+      },
+      "source": {
+        "tool": "get_item_config",
+        "args": { "fullname": "{pipeline}" },
         "select": "$exists(result) ? result : $"
       }
     }

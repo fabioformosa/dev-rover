@@ -76,7 +76,7 @@ describe("init: drive modes", () => {
   it("only shows the proposal when the user configuration exists without drive modes", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-init-"))
     const user = path.join(dir, "config.jsonc")
-    const content = `{ "policy": { "review_gate": "all" } }`
+    const content = `{ "run": { "review_gate": "all" } }`
     writeFileSync(user, content)
 
     const [note] = initDriveModes(user, { eco: "p/a#low", cruise: "p/a#medium", expedition: "p/a#high" })
