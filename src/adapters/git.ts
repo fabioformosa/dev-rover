@@ -54,6 +54,8 @@ function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
 export class GitCli implements GitPort {
   private options: GitCliOptions
   private remote: string
+  /** The common directory of each repository asked so far: it does not move during a run. */
+  private commonDirs = new Map<string, string>()
 
   constructor(options: GitCliOptions) {
     this.options = options
@@ -312,11 +314,15 @@ export class GitCli implements GitPort {
   /** The folder is a worktree of this very repository, at its root, and (when given) on the branch. */
   private async owns(dir: string, repoDir: string, branch?: string): Promise<boolean> {
     if (!existsSync(dir)) return false
-    const top = await this.run(dir, ["rev-parse", "--show-toplevel"])
-    if (top.code !== 0 || !samePath(top.stdout.trim(), dir)) return false
-    const [mine, theirs] = await Promise.all([this.commonDir(dir), this.commonDir(repoDir)])
-    if (!mine || !theirs || !samePath(mine, theirs)) return false
-    return branch === undefined || (await this.run(dir, ["branch", "--show-current"])).stdout.trim() === branch
+    // One `rev-parse` answers the three questions: the root, the repository it belongs to, the branch.
+    const args = ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir"]
+    if (branch !== undefined) args.push("--abbrev-ref", "HEAD")
+    const probe = await this.run(dir, args)
+    if (probe.code !== 0) return false
+    const [top, mine, current] = probe.stdout.trim().split(/\r?\n/)
+    const theirs = await this.commonDir(repoDir)
+    if (!top || !mine || !theirs || !samePath(top, dir) || !samePath(mine, theirs)) return false
+    return branch === undefined || current === branch
   }
 
   private async requireOwned(workspace: Workspace) {
@@ -326,8 +332,14 @@ export class GitCli implements GitPort {
   }
 
   private async commonDir(dir: string): Promise<string | undefined> {
+    const cached = this.commonDirs.get(dir)
+    if (cached !== undefined) return cached
     const result = await this.run(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
-    return result.code === 0 ? result.stdout.trim() : undefined
+    if (result.code !== 0) return undefined
+    const common = result.stdout.trim()
+    // The common directory of a repository does not move during a run: ask once.
+    if (common) this.commonDirs.set(dir, common)
+    return common || undefined
   }
 
   /** A task id can be any text, and a team can configure the branch name: git must accept it as a branch. */
