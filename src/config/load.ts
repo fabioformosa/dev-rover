@@ -1,17 +1,21 @@
 import { homedir } from "node:os"
 import path from "node:path"
 import { defaults } from "./defaults.ts"
+import { deriveChecks, derivedSource } from "./derive.ts"
 import { ConfigError, type ConfigIssue } from "./errors.ts"
 import { readLayer, type ReadContext } from "./jsonc.ts"
 import { getPath, mergeLayer, setPath } from "./merge.ts"
+import { legacyIssues } from "./migrate.ts"
 import type { ConfigOverride, DevRoverConfig, LimitRule, Sources } from "./types.ts"
 import { validateLayer } from "./validate.ts"
 
 export interface LoadOptions {
   /** Directory holding .dev-rover/config.jsonc (the team's configuration). */
   projectDir: string
-  /** Repository the task works on; its .dev-rover/repo.jsonc is the highest file layer. */
+  /** Repository the task works on: its checks are derived from it, and its .dev-rover/repo.jsonc is the highest file layer. */
   repoDir?: string
+  /** Its name, as work items write it: the project's .dev-rover/repos/<name>.jsonc holds the team's exceptions for it. */
+  repoName?: string
   /** Defaults to $XDG_CONFIG_HOME/dev-rover/config.jsonc or ~/.config/dev-rover/config.jsonc. */
   userConfigPath?: string
   /** Values for a single run, e.g. parsed command flags. Highest precedence. */
@@ -30,6 +34,8 @@ export interface ResolvedConfig {
 }
 
 const MERGE_MODE_RANK = { "local-merge": 0, "local-push": 0, "pull-request": 1 } as const
+/** A repository name that is a plain file name: never a path out of .dev-rover/repos. */
+const SAFE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 
 export function loadConfig(options: LoadOptions): ResolvedConfig {
   const env = options.env ?? process.env
@@ -42,8 +48,10 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
   const user = readValidated(userPath, label(userPath), "config", context, options.fileContents?.get(userPath))
   const project = readValidated(projectFile, label(projectFile), "config", context, options.fileContents?.get(projectFile))
   const local = readValidated(localFile, label(localFile), "config", context)
+  const hubFile = options.repoName && SAFE_NAME.test(options.repoName) ? hubRepoFile(options.projectDir, options.repoName) : undefined
+  const hub = hubFile ? readValidated(hubFile, label(hubFile), "repo", context, options.fileContents?.get(hubFile)) : undefined
   const repoFile = options.repoDir ? path.join(options.repoDir, ".dev-rover", "repo.jsonc") : undefined
-  const repo = repoFile ? readValidated(repoFile, label(repoFile), "repo", context) : undefined
+  const repo = repoFile ? readValidated(repoFile, label(repoFile), "repo", context, options.fileContents?.get(repoFile)) : undefined
 
   if (!project && !context.issues.some((issue) => issue.source === label(projectFile))) {
     context.issues.push({ source: label(projectFile), message: "dev-rover is not configured for this project: run /dev-rover setup" })
@@ -61,9 +69,14 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
   if (user) mergeLayer(merged, user, label(userPath), sources)
   if (project) mergeLayer(merged, project, label(projectFile), sources)
   if (local) mergeLayer(merged, local, label(localFile), sources)
-  if (repo && repoFile) {
-    checkMergeModeTightening(merged, repo, label(repoFile), sources, context.issues)
-    mergeLayer(merged, repo, label(repoFile), sources)
+  if (options.repoDir) {
+    const derived = deriveChecks(options.repoDir)
+    if (derived.checks.length > 0) mergeLayer(merged, { checks: derived.checks }, derivedSource(derived.from), sources)
+  }
+  for (const [layer, file] of [[hub, hubFile], [repo, repoFile]] as const) {
+    if (!layer || !file) continue
+    checkMergeModeTightening(merged, layer, label(file), sources, context.issues)
+    mergeLayer(merged, layer, label(file), sources)
   }
   for (const override of options.overrides ?? []) setPath(merged, override.path, override.value, override.source, sources)
   if (getPath(merged, "vcs.merge.mode") === "local-push") {
@@ -74,7 +87,7 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
   normalize(merged)
 
   const issues = [
-    ...validateLayer("config", merged, (at) => sourceOf(sources, at)),
+    ...validateLayer("effective", merged, (at) => sourceOf(sources, at)),
     ...context.issues,
   ]
   if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(projectFile)))
@@ -86,6 +99,12 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
 function readValidated(file: string, source: string, kind: "config" | "repo", context: ReadContext, contents?: string) {
   const layer = readLayer(file, source, context, contents)
   if (!layer) return undefined
+  // An old shape gets the name of its migration, not the schema's "unknown key".
+  const legacy = legacyIssues(layer, kind, source)
+  if (legacy.length > 0) {
+    context.issues.push(...legacy)
+    return undefined
+  }
   const issues = validateLayer(kind, layer, source)
   context.issues.push(...issues)
   return issues.length === 0 ? layer : undefined
@@ -182,6 +201,11 @@ function sourceOf(sources: Sources, at: string): string {
   }
   const descendant = Object.keys(sources).find((key) => key.startsWith(`${at}.`))
   return descendant ? sources[descendant]! : "default"
+}
+
+/** The team's exceptions for a repository it does not own, kept in the project. */
+export function hubRepoFile(projectDir: string, repoName: string): string {
+  return path.join(projectDir, ".dev-rover", "repos", `${repoName}.jsonc`)
 }
 
 export function defaultUserConfigPath(env: Record<string, string | undefined> = process.env): string {

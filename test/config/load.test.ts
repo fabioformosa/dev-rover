@@ -45,15 +45,15 @@ describe("loadConfig — layers", () => {
 
     const { config, sources } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.review_gate, "must-fix")
-    assert.equal(config.policy.max_dev_turns, 3)
-    assert.equal(config.policy.human_review_point, "before-merge")
-    assert.deepEqual(config.policy.reviewers, ["code", "security", "test"])
+    assert.equal(config.run.review_gate, "must-fix")
+    assert.equal(config.run.max_dev_turns, 3)
+    assert.equal(config.run.human_review_point, "before-merge")
+    assert.deepEqual(config.run.reviewers, ["code", "security", "test"])
     assert.equal(config.ci.adapter, "none")
-    assert.deepEqual(config.policy.ci.run_on, ["branch", "main"])
+    assert.deepEqual(config.run.ci.run_on, ["branch", "main"])
     assert.equal(config.vcs.push_branch, true)
     assert.equal(config.vcs.merge.mode, "local-merge")
-    assert.equal(sources["policy.review_gate"], "default")
+    assert.equal(sources["run.review_gate"], "default")
     assert.equal(sources["tracker.adapter"], ".dev-rover/config.jsonc")
   })
 
@@ -71,48 +71,48 @@ describe("loadConfig — layers", () => {
 
   it("lets the local file override the project", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { review_gate: "all" } })
-    ws.local({ policy: { review_gate: "none" } })
+    ws.project({ ...minimalProject, run: { review_gate: "all" } })
+    ws.local({ run: { review_gate: "none" } })
 
     const { config, sources } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.review_gate, "none")
-    assert.equal(sources["policy.review_gate"], ".dev-rover/config.local.jsonc")
+    assert.equal(config.run.review_gate, "none")
+    assert.equal(sources["run.review_gate"], ".dev-rover/config.local.jsonc")
   })
 
   it("lets command flags override every file", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { max_dev_turns: 2 } })
+    ws.project({ ...minimalProject, run: { max_dev_turns: 2 } })
 
     const { config, sources } = loadConfig({
       projectDir: ws.projectDir,
       userConfigPath: ws.userConfigPath,
-      overrides: [{ path: "policy.max_dev_turns", value: 5, source: "flag --max-dev-turns" }],
+      overrides: [{ path: "run.max_dev_turns", value: 5, source: "flag --max-dev-turns" }],
     })
 
-    assert.equal(config.policy.max_dev_turns, 5)
-    assert.equal(sources["policy.max_dev_turns"], "flag --max-dev-turns")
+    assert.equal(config.run.max_dev_turns, 5)
+    assert.equal(sources["run.max_dev_turns"], "flag --max-dev-turns")
   })
 
   it("merges objects key by key across layers", () => {
     const ws = workspace()
-    ws.user({ policy: { review_gate: "all" } })
-    ws.project({ ...minimalProject, policy: { max_dev_turns: 4 } })
+    ws.user({ run: { review_gate: "all" } })
+    ws.project({ ...minimalProject, run: { max_dev_turns: 4 } })
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.review_gate, "all")
-    assert.equal(config.policy.max_dev_turns, 4)
+    assert.equal(config.run.review_gate, "all")
+    assert.equal(config.run.max_dev_turns, 4)
   })
 
   it("replaces arrays instead of concatenating them", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { reviewers: ["code", "security", "test"] } })
-    ws.local({ policy: { reviewers: ["security"] } })
+    ws.project({ ...minimalProject, run: { reviewers: ["code", "security", "test"] } })
+    ws.local({ run: { reviewers: ["security"] } })
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.deepEqual(config.policy.reviewers, ["security"])
+    assert.deepEqual(config.run.reviewers, ["security"])
   })
 
   it("removes an inherited value when a higher layer sets it to null", () => {
@@ -166,12 +166,12 @@ describe("loadConfig — file format", () => {
       // the team's tracker
       "tracker": { "adapter": "local-md", },
       /* block comment */
-      "policy": { "max_dev_turns": 2, },
+      "run": { "max_dev_turns": 2, },
     }`)
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.max_dev_turns, 2)
+    assert.equal(config.run.max_dev_turns, 2)
   })
 
   it("substitutes {env:VAR} from the environment", () => {
@@ -222,22 +222,34 @@ describe("loadConfig — file format", () => {
 describe("loadConfig — validation", () => {
   it("rejects an invalid value, naming the file and the key", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { review_gate: "maybe" } })
+    ws.project({ ...minimalProject, run: { review_gate: "maybe" } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
       ".dev-rover/config.jsonc",
-      "policy.review_gate",
+      "run.review_gate",
+    )
+  })
+
+  it("refuses the old policy key, naming the migration instead of an unknown key", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, policy: { max_dev_turns: 2 }, limits: { "policy.legs": ["halt"] } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "`policy` is now `run`",
+      "limits on `policy.*` keys are now on `run.*`",
+      "/dev-rover setup",
     )
   })
 
   it("rejects unknown keys", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { max_turns: 3 } })
+    ws.project({ ...minimalProject, run: { max_turns: 3 } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "policy",
+      "run",
       "max_turns",
     )
   })
@@ -253,7 +265,7 @@ describe("loadConfig — validation", () => {
 
   it("requires a tracker adapter", () => {
     const ws = workspace()
-    ws.project({ policy: { max_dev_turns: 2 } })
+    ws.project({ run: { max_dev_turns: 2 } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
@@ -271,9 +283,9 @@ describe("loadConfig — validation", () => {
     assert.deepEqual(config.drive_mode, { default: "eco" })
   })
 
-  it("rejects the old policy.drive and drive_modes keys", () => {
+  it("rejects the old run.drive and drive_modes keys", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { drive: "eco" }, drive_modes: {} })
+    ws.project({ ...minimalProject, run: { drive: "eco" }, drive_modes: {} })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
@@ -312,48 +324,49 @@ describe("loadConfig — validation", () => {
 
   it("explains the expected duration format", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { ci: { queue_timeout: "ten minutes" } } })
+    ws.project({ ...minimalProject, run: { ci: { queue_timeout: "ten minutes" } } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "policy.ci.queue_timeout",
+      "run.ci.queue_timeout",
       `"10m"`,
     )
   })
 
   it("cites the value a pattern rejected", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { ci: { queue_timeout: "60 m" } } })
+    ws.project({ ...minimalProject, run: { ci: { queue_timeout: "60 m" } } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      `policy.ci.queue_timeout: "60 m" is not a duration — expected a duration such as "90s", "10m" or "1h"`,
+      `run.ci.queue_timeout: "60 m" is not a duration — expected a duration such as "90s", "10m" or "1h"`,
     )
   })
 
   it("still accepts the durations the grammar allows", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { ci: { queue_timeout: "60m", run_timeout: "1h" } } })
+    ws.project({ ...minimalProject, run: { ci: { queue_timeout: "60m", run_timeout: "1h" } } })
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.ci.queue_timeout, "60m")
-    assert.equal(config.policy.ci.run_timeout, "1h")
+    assert.equal(config.run.ci.queue_timeout, "60m")
+    assert.equal(config.run.ci.run_timeout, "1h")
   })
 })
 
 describe("validateLayer — rejected values", () => {
   it("quotes a short value, redacts credentials and truncates long ones", () => {
-    assert.equal(rejectedValue("policy.ci.queue_timeout", "60 m"), '"60 m"')
+    assert.equal(rejectedValue("run.ci.queue_timeout", "60 m"), '"60 m"')
     assert.equal(rejectedValue("tracker.options.token", "s3cret"), "[redacted]")
     assert.equal(rejectedValue("release.params.api-key", "s3cret"), "[redacted]")
-    assert.equal(rejectedValue("policy.ci.queue_timeout", "x".repeat(81)), `"${"x".repeat(80)}…"`)
+    assert.equal(rejectedValue("run.ci.queue_timeout", "x".repeat(81)), `"${"x".repeat(80)}…"`)
   })
 
   it("cites a value rejected inside an array", () => {
-    const issues = validateLayer("config", {
+    const issues = validateLayer("effective", {
       tracker: { adapter: "local-md" },
       checks: [{ id: "Integration Tests", run: "npm test" }],
+      vcs: { main_branch: "main" },
     }, "config.jsonc")
 
     const issue = issues.find(({ path }) => path === "checks.0.id")
@@ -365,15 +378,15 @@ describe("validateLayer — rejected values", () => {
 describe("loadConfig — team limits", () => {
   it("rejects a flag outside the values the team allows", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, limits: { "policy.human_review_point": ["before-merge", "before-push"] } })
+    ws.project({ ...minimalProject, limits: { "run.human_review_point": ["before-merge", "before-push"] } })
 
     expectConfigError(
       () => loadConfig({
         projectDir: ws.projectDir,
         userConfigPath: ws.userConfigPath,
-        overrides: [{ path: "policy.human_review_point", value: "never", source: "flag --human-review-point" }],
+        overrides: [{ path: "run.human_review_point", value: "never", source: "flag --human-review-point" }],
       }),
-      "policy.human_review_point",
+      "run.human_review_point",
       "never",
       "flag --human-review-point",
       "before-merge, before-push",
@@ -382,12 +395,12 @@ describe("loadConfig — team limits", () => {
 
   it("rejects a local value above a numeric maximum", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, limits: { "policy.max_dev_turns": { max: 3 } } })
-    ws.local({ policy: { max_dev_turns: 5 } })
+    ws.project({ ...minimalProject, limits: { "run.max_dev_turns": { max: 3 } } })
+    ws.local({ run: { max_dev_turns: 5 } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "policy.max_dev_turns",
+      "run.max_dev_turns",
       ".dev-rover/config.local.jsonc",
       "at most 3",
     )
@@ -395,18 +408,18 @@ describe("loadConfig — team limits", () => {
 
   it("accepts values inside the limits", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, limits: { "policy.human_review_point": ["before-merge", "before-push"] } })
-    ws.local({ policy: { human_review_point: "before-push" } })
+    ws.project({ ...minimalProject, limits: { "run.human_review_point": ["before-merge", "before-push"] } })
+    ws.local({ run: { human_review_point: "before-push" } })
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.human_review_point, "before-push")
+    assert.equal(config.run.human_review_point, "before-push")
   })
 
   it("accepts limits only from the project file", () => {
     const ws = workspace()
     ws.project(minimalProject)
-    ws.local({ limits: { "policy.max_dev_turns": { max: 9 } } })
+    ws.local({ limits: { "run.max_dev_turns": { max: 9 } } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
@@ -534,24 +547,24 @@ describe("loadConfig — repository layer", () => {
     const ws = workspace()
     const repoDir = path.join(ws.root, "repos", "billing")
     ws.project({ ...minimalProject, ci: { adapter: "jenkins", options: { url: "https://jenkins.acme.com" } } })
-    ws.repo(repoDir, { ci: { options: { job: "Team/billing" } } })
+    ws.repo(repoDir, { ci: { options: { pipelines: ["Team/billing"] } } })
 
     const { config } = loadConfig({ projectDir: ws.projectDir, repoDir, userConfigPath: ws.userConfigPath })
 
     assert.equal(config.ci.adapter, "jenkins")
-    assert.deepEqual(config.ci.options, { url: "https://jenkins.acme.com", job: "Team/billing" })
+    assert.deepEqual(config.ci.options, { url: "https://jenkins.acme.com", pipelines: ["Team/billing"] })
   })
 
-  it("rejects policy keys in the repository file", () => {
+  it("rejects run keys in the repository file", () => {
     const ws = workspace()
     const repoDir = path.join(ws.root, "repos", "billing")
     ws.project(minimalProject)
-    ws.repo(repoDir, { policy: { human_review_point: "never" } })
+    ws.repo(repoDir, { run: { human_review_point: "never" } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, repoDir, userConfigPath: ws.userConfigPath }),
       "repo.jsonc",
-      "policy",
+      "run",
     )
   })
 
@@ -590,6 +603,72 @@ describe("loadConfig — repository layer", () => {
   })
 })
 
+describe("loadConfig — repository settings derived from the repository", () => {
+  it("derives the checks from the build files, naming where they come from", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "web")
+    ws.project(minimalProject)
+    ws.file(path.join(repoDir, "package.json"), { scripts: { lint: "eslint .", test: "node --test" } })
+
+    const { config, sources } = loadConfig({ projectDir: ws.projectDir, repoDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.checks, [{ id: "lint", run: "npm run lint" }, { id: "test", run: "npm test" }])
+    assert.equal(sources.checks, "detected: package.json")
+  })
+
+  it("lets the repository file replace the derived checks, [] meaning it has none", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "web")
+    ws.project(minimalProject)
+    ws.file(path.join(repoDir, "package.json"), { scripts: { test: "node --test" } })
+    ws.repo(repoDir, { checks: [] })
+
+    const { config, sources } = loadConfig({ projectDir: ws.projectDir, repoDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.checks, [])
+    assert.equal(sources.checks, path.join(repoDir, ".dev-rover", "repo.jsonc"))
+  })
+
+  it("reads the team's exceptions for a repository from the project, below the repository's own file", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "legacy-gateway")
+    ws.project(minimalProject)
+    ws.file(path.join(ws.projectDir, ".dev-rover", "repos", "legacy-gateway.jsonc"), { checks: [], vcs: { main_branch: "develop", merge: { mode: "pull-request" } } })
+    ws.repo(repoDir, { vcs: { main_branch: "trunk" } })
+
+    const { config, sources } = loadConfig({ projectDir: ws.projectDir, repoDir, repoName: "legacy-gateway", userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.checks, [])
+    assert.equal(sources.checks, ".dev-rover/repos/legacy-gateway.jsonc")
+    assert.equal(config.vcs.merge.mode, "pull-request")
+    assert.equal(config.vcs.main_branch, "trunk")
+  })
+
+  it("never reads a repository name that would leave .dev-rover/repos", () => {
+    const ws = workspace()
+    ws.project(minimalProject)
+    ws.file(path.join(ws.projectDir, ".dev-rover", "evil.jsonc"), { checks: [{ id: "x", run: "x" }] })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, repoDir: ws.projectDir, repoName: "../evil", userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.checks, [])
+  })
+
+  it("refuses checks and vcs.main_branch in the project, user and local files, naming the migration", () => {
+    for (const layer of ["project", "user", "local"] as const) {
+      const ws = workspace()
+      ws.project(layer === "project" ? { ...minimalProject, checks: [], vcs: { main_branch: "main" } } : minimalProject)
+      if (layer !== "project") ws[layer]({ checks: [] })
+
+      expectConfigError(
+        () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+        "`checks` and `vcs.main_branch` are repository settings",
+        "/dev-rover setup",
+      )
+    }
+  })
+})
+
 describe("loadConfig — legs and releases", () => {
   it("halts at every leg and releases nothing by default", () => {
     const ws = workspace()
@@ -597,7 +676,7 @@ describe("loadConfig — legs and releases", () => {
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
 
-    assert.equal(config.policy.legs, "halt")
+    assert.equal(config.run.legs, "halt")
     assert.deepEqual(config.release, { adapter: "none", options: {}, params: {} })
   })
 
@@ -634,11 +713,11 @@ describe("loadConfig — legs and releases", () => {
 
   it("rejects an unknown legs policy and a badly named release parameter", () => {
     const ws = workspace()
-    ws.project({ ...minimalProject, policy: { legs: "pause" }, release: { params: { "Kind!": "x" } } })
+    ws.project({ ...minimalProject, run: { legs: "pause" }, release: { params: { "Kind!": "x" } } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "policy.legs",
+      "run.legs",
       "release.params.Kind!",
     )
   })

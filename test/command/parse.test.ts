@@ -48,20 +48,27 @@ describe("parseCommand — run", () => {
       yes: false,
       overrides: [
         { path: "drive_mode.default", value: "eco", source: "flag --drive-mode" },
-        { path: "policy.human_review_point", value: "never", source: "flag --human-review-point" },
-        { path: "policy.review_gate", value: "all", source: "flag --review-gate" },
+        { path: "run.human_review_point", value: "never", source: "flag --human-review-point" },
+        { path: "run.review_gate", value: "all", source: "flag --review-gate" },
       ],
     })
   })
 
   it("parses integer flags as numbers", () => {
-    const command = parseCommand("run ABC-12 --max-dev-turns=2 --max-fix-turns 1")
+    const command = parseCommand("run ABC-12 --max-dev-turns=2 --max-fix-turns 1 --max-check-fixes=0")
 
     assert.equal(command.kind, "run")
     assert.deepEqual(command.kind === "run" && command.overrides, [
-      { path: "policy.max_dev_turns", value: 2, source: "flag --max-dev-turns" },
-      { path: "policy.ci.max_fix_turns", value: 1, source: "flag --max-fix-turns" },
+      { path: "run.max_dev_turns", value: 2, source: "flag --max-dev-turns" },
+      { path: "run.ci.max_fix_turns", value: 1, source: "flag --max-fix-turns" },
+      { path: "run.max_check_fixes", value: 0, source: "flag --max-check-fixes" },
     ])
+  })
+
+  it("turns --local-checks into run.local_checks", () => {
+    const command = parseCommand("run ABC-12 --local-checks=off")
+
+    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "run.local_checks", value: "off", source: "flag --local-checks" }])
   })
 
   it("parses the reviewer list, with none meaning no independent reviewer", () => {
@@ -114,7 +121,7 @@ describe("parseCommand — run", () => {
   it("turns --legs into the legs policy", () => {
     const command = parseCommand("run ABC-12 --legs=nonstop")
 
-    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "policy.legs", value: "nonstop", source: "flag --legs" }])
+    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "run.legs", value: "nonstop", source: "flag --legs" }])
   })
 
   it("hands release parameters over as strings, whatever their name", () => {

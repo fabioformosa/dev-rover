@@ -23,4 +23,7 @@ Your **last message is only this JSON**:
 { "status": "DONE", "summary": "the cause and the fix" }
 ```
 
-or `{ "status": "BLOCKED", "summary": "…", "blocker": "…" }`.
+or `{ "status": "BLOCKED", "summary": "…", "blocker": "…", "action": "the one step the human must take, without the resume command" }`.
+
+`action` is shown verbatim to the human in the card that ends the turn: one concrete step, never a
+diagnosis or "see the log".

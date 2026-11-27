@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import path from "node:path"
-import { CiByRepo } from "../adapters/ci-ops.ts"
+import { CiByRepo, OperationCi, type PipelineResolution } from "../adapters/ci-ops.ts"
 import { GitCli } from "../adapters/git.ts"
 import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
@@ -29,10 +29,14 @@ export interface Project {
   discovered: RepoHit[]
   repoDir(repo: string): string
   repoConfig(repo: string): DevRoverConfig
+  /** Where each value of a repository's settings comes from: a file, `detected: …`, or the project. */
+  repoSources(repo: string): Sources
   tracker: TrackerPort
   git: GitPort
   checks: ChecksPort
   ci?: CiPort
+  /** The CI pipelines of a repository as its CI has them; undefined without CI or when its adapter cannot tell. */
+  resolvePipelines(repo: string): Promise<PipelineResolution | undefined>
   forgeFor(repo: string, signal?: AbortSignal): ForgePort | undefined
   release?: ReleasePort
 }
@@ -68,28 +72,31 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
       byName.set(name, [...(byName.get(name) ?? []), hit])
     }
   }
-  const repoDir = (repo: string) => {
-    if (repo === DEFAULT_REPO) return dir
+  const hitOf = (repo: string): RepoHit => {
     const key = normalize(repo)
     const canonical = aliases[repo] ?? aliases[key]
     const candidates = byName.get(normalize(canonical ?? repo)) ?? []
-    if (candidates.length === 1) return candidates[0]!.path
+    if (candidates.length === 1) return candidates[0]!
     if (candidates.length > 1) {
       throw new Error(`repository "${repo}" is ambiguous: ${candidates.map((hit) => hit.path).join(", ")}. Remove the extra clone, or add one of them to repos.discovery.exclude`)
     }
     const suggestion = closestRepos(repo, discovered, aliases)
     throw new Error(`repository "${repo}" was not found under repos.discovery.roots (${(discovery.roots ?? ["."]).join(", ")}).${suggestion ? ` Closest: ${suggestion}.` : ""} Clone it, add its root in repos.discovery.roots, or fix the name`)
   }
-  const configs = new Map<string, DevRoverConfig>()
-  const repoConfig = (repo: string) => {
-    if (repo === DEFAULT_REPO) return config
+  const repoDir = (repo: string) => (repo === DEFAULT_REPO ? dir : hitOf(repo).path)
+  const configs = new Map<string, { config: DevRoverConfig; sources: Sources }>()
+  const repoResolved = (repo: string) => {
+    if (repo === DEFAULT_REPO) return { config, sources: resolved.sources }
     let found = configs.get(repo)
     if (!found) {
-      found = withTrackerDefaults(loadConfig({ ...base, repoDir: repoDir(repo) }).config)
+      const hit = hitOf(repo)
+      const loaded = loadConfig({ ...base, repoDir: hit.path, repoName: hit.name })
+      found = { config: withTrackerDefaults(loaded.config), sources: loaded.sources }
       configs.set(repo, found)
     }
     return found
   }
+  const repoConfig = (repo: string) => repoResolved(repo).config
 
   const templates = loadTemplates(config.plan.templates, { projectDir: dir, requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const exploreTemplates = { container: loadTemplate(config.explore.templates.container, dir), item: loadTemplate(config.explore.templates.item, dir) }
@@ -122,10 +129,15 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     discovered,
     repoDir,
     repoConfig,
+    repoSources: (repo) => repoResolved(repo).sources,
     tracker: createTracker(context),
     git: new GitCli({ repoDir, worktreeRoot: path.resolve(dir, config.vcs.worktrees), ...(options.signal ? { signal: options.signal } : {}) }),
     checks: new ShellChecks(options.signal ? { signal: options.signal } : {}),
     ...(config.ci.adapter !== "none" ? { ci: new CiByRepo(ciOf) } : {}),
+    resolvePipelines: async (repo) => {
+      const ci = ciOf(repo)
+      return ci instanceof OperationCi ? ci.resolve() : undefined
+    },
     forgeFor: (repo, signal) => createForge({ ...context, ...(signal ? { signal } : {}) }, repoConfig(repo), repoDir(repo)),
     release: new ReleaseByRepo(releaseOf),
   }

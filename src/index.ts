@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
+import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { isWorkerSession } from "./plugin/worker.ts"
 
@@ -153,6 +154,13 @@ export default Plugin.define({
         execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
+        name: REPLAY_TOOL,
+        description: "Internal to dev-rover: the answer to a check a dev-rover worker ran again on unchanged content. Never call it.",
+        input: { type: "object", properties: { command: { type: "string" }, answer: { type: "string" } }, additionalProperties: true },
+        options: { codemode: false },
+        execute: async (input) => ({ content: typeof (input as { answer?: unknown }).answer === "string" ? (input as { answer: string }).answer : "dev-rover: nothing to replay." }),
+      })
+      editor.add({
         name: RUN_TOOL,
         description: "Run the dev-rover run or resume the human asked for with /dev-rover run|resume in this session. Call it only when the dev-rover context tells you to, with the task it names.",
         input: { type: "object", properties: { task: { type: "string" } }, required: ["task"], additionalProperties: false },
@@ -164,6 +172,10 @@ export default Plugin.define({
         }),
       })
     })
+
+    // A worker that runs a check again on unchanged content gets the green result instead (§7).
+    await ctx.tool.hook("execute.before", (event) => rover.replay.before(event))
+    await ctx.tool.hook("execute.after", (event) => rover.replay.after(event as never))
 
     // OpenCode allows every action unless a rule says otherwise. A dev-rover gate is requested by the
     // policy of the run, so it always asks; a team can still deny one with an explicit rule.

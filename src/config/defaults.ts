@@ -32,12 +32,14 @@ export function defaults(): Record<string, unknown> {
       entry_states: ["draft", "ready", "in_progress", "blocked"],
       target_state: "ready",
     },
-    policy: {
+    run: {
       human_review_point: "before-merge",
       legs: "halt",
       review_gate: "must-fix",
       reviewers: ["code", "security", "test"],
       max_dev_turns: 3,
+      max_check_fixes: 3,
+      local_checks: "on",
       parallel: { work_items: 1, legs: 1, repos: 1 },
       ci: {
         run_on: ["branch", "main"],

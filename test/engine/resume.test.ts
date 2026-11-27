@@ -46,7 +46,7 @@ describe("resume — from the tracker", () => {
 
   it("keeps the policy frozen at the start, whatever the other machine's configuration says", async () => {
     const a = await stoppedAtGate()
-    const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.policy.human_review_point = "never" }), sessionId: "ses_b" })
+    const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.run.human_review_point = "never" }), sessionId: "ses_b" })
 
     await resumeRun(b.deps, "ABC-1")
 

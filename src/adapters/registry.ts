@@ -6,7 +6,8 @@ import type { DevRoverConfig, PortConfig } from "../config/index.ts"
 import { isPlainObject, readLayer } from "../config/jsonc.ts"
 import type { CiPort, ForgePort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import type { Templates } from "../template/index.ts"
-import { OperationCi } from "./ci-ops.ts"
+import { originOf, ownerOf, slugOf } from "../repos/index.ts"
+import { OperationCi, type RepoIdentity } from "./ci-ops.ts"
 import { shell } from "./exec.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
 import { LocalMdTracker } from "./local-md.ts"
@@ -168,8 +169,8 @@ export function createCi(context: AdapterContext, repoConfig: DevRoverConfig, re
       return lazyPort<CiPort>(resolved, context, ["waitFor"])
     default:
       return new OperationCi({
-        adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir),
-        queueTimeout: repoConfig.policy.ci.queue_timeout, runTimeout: repoConfig.policy.ci.run_timeout,
+        adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir), identity: identityOf(repoDir),
+        queueTimeout: repoConfig.run.ci.queue_timeout, runTimeout: repoConfig.run.ci.run_timeout,
         ...(clock ? { clock } : {}), ...(context.signal ? { signal: context.signal } : {}),
       })
   }
@@ -199,6 +200,15 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
   const module = resolved.options.module
   if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
   return lazyPort<ForgePort>({ ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } }, scoped, ["open", "read"])
+}
+
+/** The owner and name the `origin` of a repository gives: `{owner}` and `{repo}` of a pipeline rule. */
+function identityOf(repoDir: string): RepoIdentity {
+  const origin = originOf(repoDir)
+  if (!origin) return {}
+  const owner = ownerOf(origin)
+  const repo = slugOf(origin)
+  return { ...(owner ? { owner } : {}), ...(repo ? { repo } : {}) }
 }
 
 function invokerFor(resolved: ResolvedAdapter, context: AdapterContext, cwd: string): Invoker {
