@@ -26,6 +26,7 @@ export type Marker =
   | "Planned"
   | "Plan amendment"
   | "Started"
+  | "Reviews"
   | "Change request"
   | "Review report"
   | "Merge ready"
@@ -36,8 +37,8 @@ export type Marker =
   | "Closed"
 
 export const MARKERS: readonly Marker[] = [
-  "Explored", "Planned", "Plan amendment", "Started", "Change request", "Review report", "Merge ready", "Merged",
-  "Post-merge fix", "Leg done", "Stopped", "Closed",
+  "Explored", "Planned", "Plan amendment", "Started", "Reviews", "Change request", "Review report", "Merge ready",
+  "Merged", "Post-merge fix", "Leg done", "Stopped", "Closed",
 ]
 
 export interface MarkerComment {
@@ -430,6 +431,20 @@ export interface LegRun {
   hookFixes?: number
   changeRequest: Finding[]
   integrity: Finding[]
+  /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
+  reviews?: ReviewRound
+}
+
+/**
+ * The independent reviewers' reports on one content, keyed by that content. Kept in the run state
+ * (and so in every checkpoint) from the moment each reviewer answers, so a run stopped or resumed
+ * never asks a reviewer again what it has already reviewed. The coordinator is never reused: on the
+ * same reviews it can still change its verdict, and its turn is the cheap one.
+ */
+export interface ReviewRound {
+  /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
+  content: string
+  reports: Array<{ role: WorkerRole; report: ReviewReport }>
 }
 
 export interface RunState {
@@ -466,6 +481,8 @@ export interface RunState {
   greens?: Greens
   changeRequest: Finding[]
   integrity: Finding[]
+  /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
+  reviews?: ReviewRound
   stopReason?: string
   /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
   stopAction?: string

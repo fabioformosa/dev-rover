@@ -17,7 +17,7 @@ describe("loop — happy path", () => {
     assert.equal(h.git.pushes.length, 1)
     assert.deepEqual(h.ci.calls, h.git.pushes)
     assert.equal(h.git.cleanups.length, 1)
-    assert.deepEqual(h.tracker.written(), ["Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual(h.tracker.written(), ["Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
   })
 
   it("keeps reviewers independent and gives all their reports to the coordinator", async () => {
@@ -70,6 +70,7 @@ describe("loop — review and rework", () => {
     assert.equal(state.devTurn, 3)
     assert.equal(h.worker.callsOf("dev").length, 3)
     assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(h.worker.callsOf("reviewer.code").length, 3, "a development turn that changes the content is reviewed again")
     assert.equal(h.tracker.written().filter((m) => m === "Change request").length, 2)
   })
 

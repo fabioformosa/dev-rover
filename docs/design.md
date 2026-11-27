@@ -107,6 +107,8 @@ Tests cover parsing, approval, rejection, draft creation and the missing Planned
    │             run.local_checks: off skips this step
    ▼
  4 REVIEW (n)    selected reviewers in parallel (code / security / test) → coordinator
+   │             each verdict recorded on the work item ("Reviews") as soon as the reviewer answers,
+   │             so a resume reuses the reports already given for that content
    ├── review gate blocks  &&  n < max_dev_turns ──▶ 2 DEV (n+1)
    ├── review gate blocks  &&  n = max_dev_turns ──▶ STOP (blocked)
    ▼ GO
@@ -1655,7 +1657,7 @@ a NOTE-LARGE that needs an unresolved decision leads to STOP with a question, no
 the original machine holds the unpublished task branch and is required for resume.
 
 - **Markers.** Explore and plan write `Explored`, `Planned`, and `Plan amendment`. Run writes
-  `Started` (at each leg), `Review report`, `Change request`, `Merge ready`, `Merged`,
+  `Started` (at each leg), `Reviews`, `Review report`, `Change request`, `Merge ready`, `Merged`,
   `Post-merge fix`, `Leg done`, `Stopped`, and `Closed`. **Only the engine** writes markers.
 - **Every run marker carries the checkpoint** in its `data`: sequence number (`seq`), state,
   step to resume from, phase, counters, change request, the **frozen route** with the current
@@ -1663,6 +1665,11 @@ the original machine holds the unpublished task branch and is required for resum
   publication. It also carries release parameters and the **run settings frozen** at startup.
   The engine updates state *before* writing the marker, so resuming from a marker never repeats
   the step that wrote it.
+- **The reviewers' work is never repeated.** Each reviewer's report is kept in the run state as it
+  arrives, keyed by the fingerprints of the content it reviewed, and written to the work item with
+  the `Reviews` marker. A resume reuses the reports of that same content: only the reviewers that
+  have not answered yet are asked, then the coordinator. A development turn, a check-fixer fix or a
+  plan amendment changes the content, and so starts a new review.
 - **Before checkpoints, publish task branches when enabled** so another machine can recreate the
   worktrees. Dev-rover stops publishing a branch once it prepares its PR. Merge is idempotent:
   if main already contains the branch,

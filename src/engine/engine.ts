@@ -11,7 +11,7 @@ import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
-  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewTally, type RouterPort,
+  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type ReviewTally, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -511,6 +511,8 @@ class Run {
         source: "plan-amendment",
       }]
       run.step = "dev"
+      // The requirement changed: what the reviewers said of the old one no longer stands.
+      delete run.reviews
       for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
       this.emit({ type: "rework", name: `dev #${run.devTurn}`, turn: run.devTurn, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
     }
@@ -707,9 +709,14 @@ class Run {
   private async review() {
     await this.transition("in_review")
     const roles = this.config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)
-    const reports = await Promise.all(roles.map((role) => this.work(role, this.brief(role), "review")))
+    const round = await this.reviewRound()
+    const known = round.reports.length
+    const reports = await Promise.all(roles.map((role) => this.reviewOf(round, role)))
     if (this.state.status !== "active") return
     const reviews = roles.map((role, index) => ({ role, report: reports[index] as ReviewReport }))
+    // The reviewers' own verdicts go on the work item before the coordinator merges them, so a
+    // resume finds them there, whatever stopped the run next.
+    if (round.reports.length > known) await this.comment("Reviews", reviewersReport(reviews), "the reviewers reported")
     const verdict = (await this.work("coordinator", { ...this.brief("coordinator"), reviews }, "review")) as ReviewReport | undefined
     if (!verdict) return
     const blocked = [...reviews.map((r) => r.report), verdict].find((report) => report.status === "BLOCKED")
@@ -725,6 +732,43 @@ class Run {
       return
     }
     await this.requestRework(actionable, "the review still requires changes", () => this.comment("Review report", report, `review ${describeTally(tally)}`))
+  }
+
+  /** The review of the content the reviewers have in front of them: a new content starts a new round. */
+  private async reviewRound(): Promise<ReviewRound> {
+    const content = await this.reviewContent()
+    // Without a fingerprint there is no way to tell one content from another: nothing is reused.
+    if (!content) {
+      delete this.s.reviews
+      return { content: "unknown", reports: [] }
+    }
+    if (this.s.reviews?.content !== content) this.s.reviews = { content, reports: [] }
+    return this.s.reviews
+  }
+
+  /** A reviewer's report on this content, reused when the round already holds it: a resume never asks again. */
+  private async reviewOf(round: ReviewRound, role: WorkerRole): Promise<ReviewReport | undefined> {
+    const answered = round.reports.find((entry) => entry.role === role)
+    if (answered) return answered.report
+    const report = (await this.work(role, this.brief(role), "review")) as ReviewReport | undefined
+    // A blocked reviewer is asked again on resume: the human may have removed the obstacle.
+    if (!report || report.status !== "DONE") return report
+    round.reports.push({ role, report })
+    await this.deps.store.save(this.state)
+    return report
+  }
+
+  /** What the reviewers see: the fingerprints of the repositories of the turn, or undefined when git cannot take them. */
+  private async reviewContent(): Promise<string | undefined> {
+    const repos = this.developmentRepos()
+    if (repos.length === 0) return "none"
+    const parts: string[] = []
+    for (const repo of repos) {
+      const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
+      if (!fingerprint) return undefined
+      parts.push(`${repo}:${fingerprint}`)
+    }
+    return parts.join("|")
   }
 
   private async merge() {
@@ -969,6 +1013,7 @@ class Run {
     this.s.mergeAttempts = 0
     this.s.changeRequest = []
     this.s.integrity = []
+    delete this.s.reviews
     this.s.step = "setup"
     await this.comment("Leg done", `Leg ${finished + 1} of ${this.state.route.length} of ${this.state.task.id} is on main.\n\n${this.board()}`, `leg ${finished + 1} is done`)
   }
@@ -1495,6 +1540,13 @@ function reviewReport(verdict: ReviewReport, integrity: Finding[], actionable: F
   const lines = [`Verdict: ${actionable.length === 0 ? "GO" : "changes requested"}`, "", verdict.summary]
   if (all.length > 0) lines.push("", ...all.map((f) => `- ${describeFinding(f)}`))
   return lines.join("\n")
+}
+
+/** The independent reviewers' own verdicts, one line each: the record a resume reads before the coordinator. */
+function reviewersReport(reviews: Array<{ role: WorkerRole; report: ReviewReport }>): string {
+  return reviews.map(({ role, report }) => (report.status === "DONE"
+    ? `- ${role}: ${describeTally(tallyOf(report.findings, report.verdict))}`
+    : `- ${role}: BLOCKED — ${report.blocker ?? report.summary}`)).join("\n")
 }
 
 function branchName(template: string, task: Task): string {

@@ -172,7 +172,7 @@ describe("generic tracker", () => {
 
     assert.equal(state.status, "done")
     assert.equal((await tracker.fetch("ABC-1")).status, "Done")
-    assert.deepEqual((await tracker.markers("ABC-1")).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual((await tracker.markers("ABC-1")).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     await assert.rejects(tracker.children("ABC-1"), /has no "children" operation/)
     assert.throws(() => new OperationTracker({ adapter: "fake", options: { operations: { fetch: OPERATIONS.fetch } }, invoker: tools, templates }), /operations\.transition is missing/)
   })

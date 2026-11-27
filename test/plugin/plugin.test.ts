@@ -619,7 +619,7 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes("approval needed: run")))
-    assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
     await host.session.wait({ sessionID })
@@ -1074,7 +1074,7 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
     await until("the run to finish", async () => ((await host.session.get({ sessionID })).title === "✅ FT-1 · Say hello" ? true : undefined))
     assert.equal(issues.get("FT-1")!.status, "Done")
     const markers = issues.get("FT-1")!.comments.map((c) => /\*\*\[dev-rover\] ([^*]+)\*\*/.exec(c)?.[1])
-    assert.deepEqual(markers, ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual(markers, ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"], "no independent reviewer, so no Reviews marker")
     assert.match(issues.get("FT-1")!.comments[1]!, /```dev-rover-data\n\{/)
 
     script = commandReport
