@@ -11,35 +11,51 @@ _Nessun file .dev-rover: dev-rover propone tracker Markdown, CI spenta, release 
 ### Explore container template
 
 ```text
-When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover. Use “Type your own answer”. Example: builtin:initiative or templates/initiative.md.
-Current: "builtin:initiative" (default).
+When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover. Choose one of the templates that exist, or type a value with “Type your own answer”.
+Current: builtin:initiative
 ```
 
-- `Keep current: "builtin:initiative"` — Current value: "builtin:initiative".
+- `Keep current: builtin:initiative` — Current value: builtin:initiative.
+- `builtin:bug` — Built-in template shipped with dev-rover.
+- `builtin:draft` — Built-in template shipped with dev-rover.
+- `builtin:initiative` — Built-in template shipped with dev-rover.
+- `builtin:work-item` — Built-in template shipped with dev-rover.
 
 ### Explore draft template
 
 ```text
-Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover. Use “Type your own answer”. Example: builtin:draft or templates/draft.md.
-Current: "builtin:draft" (default).
+Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover. Choose one of the templates that exist, or type a value with “Type your own answer”.
+Current: builtin:draft
 ```
 
-- `Keep current: "builtin:draft"` — Current value: "builtin:draft".
+- `Keep current: builtin:draft` — Current value: builtin:draft.
+- `builtin:bug` — Built-in template shipped with dev-rover.
+- `builtin:draft` — Built-in template shipped with dev-rover.
+- `builtin:initiative` — Built-in template shipped with dev-rover.
+- `builtin:work-item` — Built-in template shipped with dev-rover.
 
 ### Default plan template
 
 ```text
-Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template. Use “Type your own answer”. Example: builtin:work-item or templates/story.md.
-Current: "builtin:work-item" (default).
+Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template. Choose one of the templates that exist, or type a value with “Type your own answer”.
+Current: builtin:work-item
 ```
 
-- `Keep current: "builtin:work-item"` — Current value: "builtin:work-item".
+- `Keep current: builtin:work-item` — Current value: builtin:work-item.
+- `builtin:bug` — Built-in template shipped with dev-rover.
+- `builtin:draft` — Built-in template shipped with dev-rover.
+- `builtin:initiative` — Built-in template shipped with dev-rover.
+- `builtin:work-item` — Built-in template shipped with dev-rover.
 
 ### Bug plan template
 
 ```text
-A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug. Use “Type your own answer”. Example: builtin:bug or templates/bug.md.
-Current: "builtin:bug" (default).
+A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug. Choose one of the templates that exist, or type a value with “Type your own answer”.
+Current: builtin:bug
 ```
 
-- `Keep current: "builtin:bug"` — Current value: "builtin:bug".
+- `Keep current: builtin:bug` — Current value: builtin:bug.
+- `builtin:bug` — Built-in template shipped with dev-rover.
+- `builtin:draft` — Built-in template shipped with dev-rover.
+- `builtin:initiative` — Built-in template shipped with dev-rover.
+- `builtin:work-item` — Built-in template shipped with dev-rover.

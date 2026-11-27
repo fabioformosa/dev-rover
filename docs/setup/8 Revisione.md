@@ -30,7 +30,7 @@ Create <user-config>
 Local and repository overrides are not edited.
 ```
 
-- `Save and run doctor` — Validate the configuration, save the draft, then check integrations.
+- `Save and run doctor` — Save the draft, then check integrations. Problems are reported afterwards, never blocking the save.
 - `Edit another section` — Keep the draft and return to the section menu.
 - `Discard draft` — Exit without saving any part of this draft.
 
