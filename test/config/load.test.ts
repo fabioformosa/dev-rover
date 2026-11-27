@@ -242,6 +242,29 @@ describe("loadConfig — validation", () => {
     )
   })
 
+  it("rejects a commit message template with an unknown placeholder, naming the allowed ones", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, vcs: { commit_message: "{type}({foo}): {summary}" } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "vcs.commit_message",
+      "{foo}",
+      "{id}",
+      "{type}",
+      "{summary}",
+    )
+  })
+
+  it("accepts the default commit message template", () => {
+    const ws = workspace()
+    ws.project(minimalProject)
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.vcs.commit_message, "{type}({id}): {summary}")
+  })
+
   it("rejects unknown keys", () => {
     const ws = workspace()
     ws.project({ ...minimalProject, run: { max_turns: 3 } })

@@ -1,6 +1,7 @@
 import { homedir } from "node:os"
 import path from "node:path"
 import { defaults } from "./defaults.ts"
+import { commitMessageProblem } from "./commit-message.ts"
 import { deriveChecks, derivedSource } from "./derive.ts"
 import { ConfigError, type ConfigIssue } from "./errors.ts"
 import { readLayer, type ReadContext } from "./jsonc.ts"
@@ -137,6 +138,10 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
   const issues: ConfigIssue[] = []
   if (!config.tracker?.adapter) {
     issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover setup" })
+  }
+  const commitProblem = commitMessageProblem(config.vcs.commit_message)
+  if (commitProblem) {
+    issues.push({ source: sourceOf(sources, "vcs.commit_message"), path: "vcs.commit_message", message: commitProblem })
   }
   const target = config.plan.target_state
   if (!config.tracker.entry_states.includes(target)) {

@@ -333,6 +333,79 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
   })
 })
 
+describe("git adapter — reword", { concurrency: true }, () => {
+  const message = "[DR-1] Story: export the invoices"
+
+  it("gives every commit of the branch the message, with the original in the body and every tree unchanged", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    const before = [
+      commitFile(ws.path, "a.txt", "a\n", "first: add a"),
+      commitFile(ws.path, "b.txt", "b\n", "second: add b\n\nWhy b exists."),
+      commitFile(ws.path, "c.txt", "c\n", "third: add c"),
+    ]
+    const trees = before.map((sha) => git(ws.path, "rev-parse", `${sha}^{tree}`))
+
+    const head = await cli.reword(ws, message)
+
+    const commits = git(ws.path, "rev-list", "--reverse", `${ws.baseSha}..HEAD`).split("\n")
+    assert.equal(commits.length, 3)
+    assert.equal(head, commits.at(-1))
+    assert.deepEqual(commits.map((sha) => git(ws.path, "show", "-s", "--format=%s", sha)), [message, message, message])
+    const bodies = commits.map((sha) => git(ws.path, "show", "-s", "--format=%B", sha))
+    assert.ok(bodies[0]!.startsWith(`${message}\n\nfirst: add a`))
+    assert.ok(bodies[1]!.startsWith(`${message}\n\nsecond: add b\n\nWhy b exists.`))
+    assert.ok(bodies[2]!.startsWith(`${message}\n\nthird: add c`))
+    assert.deepEqual(commits.map((sha) => git(ws.path, "rev-parse", `${sha}^{tree}`)), trees)
+    assert.equal(git(ws.path, "status", "--porcelain"), "")
+  })
+
+  it("leaves the commits before the base and the merge commit as they are", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    commitFile(ws.path, "a.txt", "a\n", "first")
+    await cli.reword(ws, message)
+    fx.pushToMain("b.txt", "b\n")
+    const merged = await cli.merge(ws, "main")
+    assert.equal(merged.kind, "merge-commit")
+    const mergeSha = (merged as { sha: string }).sha
+    commitFile(ws.path, "c.txt", "c\n", "unshaped fix")
+
+    const head = await cli.reword(ws, message)
+
+    assert.notEqual(head, mergeSha)
+    assert.equal(git(ws.path, "rev-parse", `${head}^`), mergeSha)
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", mergeSha), `Merge ${ws.branch}`)
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", ws.baseSha), "init")
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", head), message)
+    assert.ok(git(ws.path, "show", "-s", "--format=%B", head).startsWith(`${message}\n\nunshaped fix`))
+  })
+
+  it("rewords again without changing a sha on an unchanged branch", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    commitFile(ws.path, "a.txt", "a\n", "first")
+
+    const first = await cli.reword(ws, message)
+    const second = await cli.reword(ws, message)
+
+    assert.equal(second, first)
+    assert.equal(git(ws.path, "rev-parse", "HEAD"), first)
+  })
+
+  it("commits pending work before rewording, so nothing escapes the rewrite", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    writeFileSync(path.join(ws.path, "a.txt"), "a\n")
+
+    const head = await cli.reword(ws, message)
+
+    assert.equal(git(ws.path, "status", "--porcelain"), "")
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", head), message)
+    assert.match(git(ws.path, "show", "-s", "--format=%B", head), /dev-rover: work in progress on dev-rover\/DR-1-x/)
+  })
+})
+
 describe("git adapter — cleanup", () => {
   it("removes the worktree and both branches", async () => {
     const { fx, cli, workspace } = setup()

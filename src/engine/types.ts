@@ -111,6 +111,12 @@ export interface GitPort {
   restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace>
   /** Pushes the task branch (never the target branch) and returns the exact pushed SHA. */
   publish(workspace: Workspace, mainBranch?: string): Promise<string>
+  /**
+   * Commits pending work, then gives every commit of `base..HEAD` the same subject: `message`,
+   * with the original message kept in the body below a blank line. Merge commits and commits main
+   * already holds keep their message. Idempotent: an unchanged branch keeps every SHA.
+   */
+  reword(workspace: Workspace, message: string): Promise<string>
   /** Unified diff of the workspace (committed and uncommitted) against `fromSha`. */
   diff(workspace: Workspace, fromSha: string): Promise<string>
   /**
