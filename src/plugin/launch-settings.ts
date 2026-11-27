@@ -38,6 +38,13 @@ const IN_REPOSITORY = "In the repository"
 const IN_PROJECT = "In the project"
 const THIS_RUN = "This run only"
 
+/**
+ * How long the launch may spend asking the CI which pipelines each repository has. The answer is
+ * only needed to ask the human for the ones the rule missed: a CI that does not answer must not hold
+ * the launch confirmation, which is where the human is waiting.
+ */
+const PIPELINE_LOOKUP_BUDGET_MS = 30_000
+
 export function emptyAnswers(): LaunchAnswers {
   return { answers: {}, pin: {}, hubWrites: [], lines: [] }
 }
@@ -55,20 +62,42 @@ export function missingChecks(project: Project, repos: string[]): MissingSetting
 }
 
 /** The repositories of the run whose pipelines were found off the rule, or not at all. */
-export async function pipelineGaps(project: Project, repos: string[]): Promise<PipelineGap[]> {
+export async function pipelineGaps(project: Project, repos: string[], options: { signal?: AbortSignal; budgetMs?: number } = {}): Promise<PipelineGap[]> {
   const gaps: PipelineGap[] = []
+  const deadline = Date.now() + (options.budgetMs ?? PIPELINE_LOOKUP_BUDGET_MS)
   for (const settings of described(project, repos)) {
+    if (options.signal?.aborted) break
+    const left = deadline - Date.now()
+    if (left <= 0) break
     let resolution: PipelineResolution | undefined
     try {
       const config = project.repoConfig(settings.repo)
       if (config.ci.adapter === "none" || config.run.ci.run_on.length === 0) continue
-      resolution = await project.resolvePipelines(settings.repo)
+      resolution = await within(project.resolvePipelines(settings.repo), left)
     } catch {
       continue // the CI of that repository is reported by the run, with its own reason
     }
     if (resolution && (resolution.searched.length > 0 || resolution.missing.length > 0)) gaps.push({ ...settings, resolution })
   }
   return gaps
+}
+
+/**
+ * The answer of a lookup, or undefined when it takes longer than `ms`: a lookup that is not back in
+ * time is left out, and its promise (which keeps running) cannot surface an error afterwards.
+ */
+async function within<T>(lookup: Promise<T>, ms: number): Promise<T | undefined> {
+  lookup.catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expiry = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([lookup, expiry])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 function described(project: Project, repos: string[]): MissingSettings[] {

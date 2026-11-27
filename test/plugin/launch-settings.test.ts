@@ -97,6 +97,36 @@ describe("launch: repository settings nothing states", () => {
     assert.deepEqual(gaps.map((gap) => gap.repo), ["billing"])
   })
 
+  it("does not wait for a CI lookup that never answers: the launch confirmation still comes", async () => {
+    const p = {
+      ...project({ slow: { checks: [] }, web: { checks: [] } }),
+      repoConfig: () => ({ checks: [], ci: { adapter: "jenkins" }, run: { ci: { run_on: ["branch"] } } }),
+      resolvePipelines: (repo: string) => repo === "slow"
+        ? new Promise<never>(() => {})
+        : Promise.resolve({ pipelines: ["Platform/web"], searched: [], missing: [] }),
+    } as unknown as Project
+
+    const started = Date.now()
+    const gaps = await pipelineGaps(p, ["slow", "web"], { budgetMs: 20 })
+
+    assert.deepEqual(gaps, [])
+    assert.ok(Date.now() - started < 2_000, "the lookup was left out instead of holding the launch")
+  })
+
+  it("stops asking the CI when the launch is stopped", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const asked: string[] = []
+    const p = {
+      ...project({ web: { checks: [] } }),
+      repoConfig: () => ({ checks: [], ci: { adapter: "jenkins" }, run: { ci: { run_on: ["branch"] } } }),
+      resolvePipelines: async (repo: string) => (asked.push(repo), { pipelines: [], searched: ["Platform/web"], missing: [] }),
+    } as unknown as Project
+
+    assert.deepEqual(await pipelineGaps(p, ["web"], { signal: controller.signal }), [])
+    assert.deepEqual(asked, [])
+  })
+
   it("uses the pipelines a search found, and keeps them with the checks of the same repository", async () => {
     const hub = mkdtempSync(path.join(tmpdir(), "dev-rover-launch-"))
     const { asked, ask } = answering([[NO_CHECKS], ["In the project"]], [[USE_FOUND], ["In the project"]])

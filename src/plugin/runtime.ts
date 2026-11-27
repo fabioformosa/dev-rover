@@ -21,7 +21,7 @@ import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from ".
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
-import { askChecks, askPipelines, missingChecks, pipelineGaps, type LaunchAnswers } from "./launch-settings.ts"
+import { askChecks, askPipelines, emptyAnswers, missingChecks, pipelineGaps, type LaunchAnswers } from "./launch-settings.ts"
 import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
 import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -37,10 +37,18 @@ import { SessionWorker } from "./worker.ts"
 
 export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
+/**
+ * How long an aborted run may take to unwind before its lock is released anyway. A run whose turn is
+ * gone can hang in a session update that never returns: the lock it holds must not outlive the turn.
+ */
+const STOP_GRACE_MS = 15_000
+
 /** What a phase hands back to the human when it cannot go on: a message, never a crash. */
 class Refusal extends Error {}
 /** The human said no to the launch: nothing waits for them afterwards. */
 class NotConfirmed extends Refusal {}
+/** The human stopped the turn before the launch was confirmed: not a refusal, and not their "no". */
+class Stopped extends Refusal {}
 
 interface ActiveSetup {
   controller: AbortController
@@ -198,7 +206,7 @@ export class DevRover {
         ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
         : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
           if (command.kind === "resume") return resumeRun(deps, task)
-          const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID)
+          const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID, card)
           return startRun(deps, task, launch)
         }, options, source, call.signal)
     } catch (error) {
@@ -377,6 +385,23 @@ export class DevRover {
 
   // ── run: inside the dev_rover_run tool call, reporting to its card ──────
 
+  /**
+   * The stop of a run's turn: abort it, then release its lock even if it cannot unwind. A run whose
+   * turn is gone can wait forever on a session update that never returns, and a lock that outlives
+   * the turn refuses every following `/dev-rover run` of the work item while `/dev-rover status`
+   * knows nothing about it: nothing was ever written, so there is nothing to resume either.
+   */
+  private stopWith(key: string, controller: AbortController, also: () => void = () => {}): () => void {
+    return () => {
+      controller.abort()
+      const timer = setTimeout(() => {
+        also()
+        if (this.active.get(key) === controller) this.active.delete(key)
+      }, STOP_GRACE_MS)
+      timer.unref()
+    }
+  }
+
   /** Runs one work item to its stop or its end, and answers with the card for the human. */
   private async launch(
     sessionID: string,
@@ -403,8 +428,10 @@ export class DevRover {
     // Registered before anything else is awaited, so that a second command cannot start it twice.
     this.active.set(key, controller)
     // Stopping the turn (Esc) stops the run at its next step, like /dev-rover stop.
-    const stopTurn = () => controller.abort()
+    const stopTurn = this.stopWith(key, controller)
     turn.addEventListener("abort", stopTurn, { once: true })
+    // The turn may already be aborted: a stop that arrived while the project was opening.
+    if (turn.aborted) stopTurn()
     const store = this.store(project)
     let stopped = false
     let deps: EngineDeps | undefined
@@ -441,9 +468,16 @@ export class DevRover {
           return [`🟥 **BROKEN OFF** · ${taskId}`, "", `**What happened** — ${describeError(error)}`, "",
             `**To go on** — the run stopped at its last checkpoint; \`/dev-rover resume ${taskId}\` goes on from there.`].join("\n")
         }
-        if (error instanceof NotConfirmed) {
+        if (error instanceof Stopped || error instanceof NotConfirmed) {
+          const stopped = error instanceof Stopped
           await notifier.beacon(taskId, "paused")
-          return `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+          return stopped
+            ? `⏸️ **PAUSED** · ${taskId}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+            : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+        }
+        if (controller.signal.aborted) {
+          await notifier.beacon(taskId, "paused")
+          return `⏸️ **PAUSED** · ${taskId}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
         }
         await notifier.beacon(taskId, "waiting", "did not start")
         return didNotStart(taskId, describeError(error))
@@ -501,8 +535,13 @@ export class DevRover {
     const key = `${project.key}/${id}`
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
     this.active.set(key, controller)
-    const stopTurn = () => controller.abort()
+    // The work items of the container are aborted with it (see below): their locks go with the turn.
+    const stopTurn = this.stopWith(key, controller, () => {
+      for (const taskId of children.keys()) this.active.delete(`${project.key}/${taskId}`)
+    })
     turn.addEventListener("abort", stopTurn, { once: true })
+    // The turn may already be aborted: a stop that arrived while the project was opening.
+    if (turn.aborted) stopTurn()
     const store = this.store(project)
     let plan: ContainerPlan
     let router: ModelRouter
@@ -586,9 +625,16 @@ export class DevRover {
         await notifier.beacon(id, "done")
         return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
       } catch (error) {
-        if (error instanceof NotConfirmed) {
+        if (error instanceof Stopped || error instanceof NotConfirmed) {
+          const stopped = error instanceof Stopped
           await notifier.beacon(id, "paused")
-          return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+          return stopped
+            ? `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+            : `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+        }
+        if (controller.signal.aborted) {
+          await notifier.beacon(id, "paused")
+          return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
         }
         await notifier.beacon(id, "waiting", "did not start")
         return didNotStart(id, describeError(error))
@@ -621,7 +667,7 @@ export class DevRover {
     if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
     lines.push("", "Every work item stops at its own merge gate, as the policy says.")
     const gate = new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) })
-    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw new NotConfirmed(`${container.id} not started: the launch was not confirmed`)
+    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw this.unstarted(signal, `${container.id} not started: the launch was not confirmed`)
   }
 
   /** Whether a run command names a container, whose work items are then run together. */
@@ -664,22 +710,43 @@ export class DevRover {
    * The launch confirmation: the work item as read, the route, and the effective run parameters.
    * First, the repository settings nothing states are asked; their answers go to the run.
    */
-  private async confirm(deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean, sessionID: string): Promise<LaunchInput> {
+  private async confirm(deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean, sessionID: string, notifier?: Notifier): Promise<LaunchInput> {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
+    // Everything the launch does before the confirmation runs in this tool call: the card says what
+    // it is, so a slow CI or an unanswered question never looks like a run spinning on nothing.
+    const whileDoing = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
+      notifier?.activity(`${taskId}/launch`, what)
+      try {
+        return await work()
+      } finally {
+        notifier?.activity(`${taskId}/launch`, undefined)
+      }
+    }
     const task = await project.tracker.fetch(taskId)
     const route = routeOf(templateFor(project.templates, task.type), task.description)
     const repos = route && route.legs.length > 0 ? route.legs.flatMap((leg) => leg.repos) : [DEFAULT_REPO]
     const missing = missingChecks(project, repos)
-    const gaps = await pipelineGaps(project, repos)
+    const gaps = await whileDoing("checking the CI pipelines of the route",
+      () => pipelineGaps(project, repos, { ...(deps.signal ? { signal: deps.signal } : {}) }))
     let answers: LaunchAnswers | undefined
     if (missing.length > 0 || gaps.length > 0) {
       const main = await this.ctx.session.get({ sessionID })
       const ask = setupQuestions(this.ctx, sessionID, main.agent ?? "build", deps.signal ?? new AbortController().signal)
-      answers = await askChecks(missing, project.dir, ask)
-      if (!answers) throw new NotConfirmed(`${taskId} not started: the checks of ${missing.map((m) => m.label).join(", ")} were not given`)
-      answers = await askPipelines(gaps, project.dir, ask, answers)
-      if (!answers) throw new NotConfirmed(`${taskId} not started: the CI pipelines of ${gaps.map((g) => g.label).join(", ")} were not given`)
+      let into = emptyAnswers()
+      if (missing.length > 0) {
+        const asked = await whileDoing(`waiting for your answer: the local checks of ${missing.map((m) => m.label).join(", ")}`,
+          () => askChecks(missing, project.dir, ask))
+        if (!asked) throw this.unstarted(deps.signal, `${taskId} not started: the checks of ${missing.map((m) => m.label).join(", ")} were not given`)
+        into = asked
+      }
+      if (gaps.length > 0) {
+        const asked = await whileDoing(`waiting for your answer: the CI pipelines of ${gaps.map((g) => g.label).join(", ")}`,
+          () => askPipelines(gaps, project.dir, ask, into))
+        if (!asked) throw this.unstarted(deps.signal, `${taskId} not started: the CI pipelines of ${gaps.map((g) => g.label).join(", ")} were not given`)
+        into = asked
+      }
+      answers = into
     }
     const launch: LaunchInput = {
       ...(answers && Object.keys(answers.answers).length ? { answers: answers.answers } : {}),
@@ -709,9 +776,17 @@ export class DevRover {
         lines.push("", `legs: ${project.config.run.legs} (default): a human gate at every leg. To merge the legs without stopping, answer no and relaunch with --legs=nonstop.`)
       }
     }
-    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw new NotConfirmed(`${taskId} not started: the launch was not confirmed`)
+    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw this.unstarted(deps.signal, `${taskId} not started: the launch was not confirmed`)
     keep()
     return launch
+  }
+
+  /**
+   * Why a launch did not begin, as the card must say it: a stopped turn is the human's choice, not a
+   * refusal, and calling it "not confirmed" sends them to retry the very path they just stopped.
+   */
+  private unstarted(signal: AbortSignal | undefined, why: string): Refusal {
+    return signal?.aborted ? new Stopped(why) : new NotConfirmed(why)
   }
 
   private async status(project: Project, taskId?: string): Promise<string> {
@@ -737,7 +812,7 @@ export class DevRover {
 
   private async project(sessionID: string, options: Omit<OpenOptions, "tools"> = {}): Promise<Project> {
     const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
-    return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID) })
+    return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID, options.signal ? { signal: options.signal } : {}) })
   }
 
   private store(project: Project): PluginStore {
