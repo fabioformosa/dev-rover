@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { ConfigError, loadConfig } from "../../src/config/index.ts"
-import { rejectedValue } from "../../src/config/validate.ts"
+import { rejectedValue, validateLayer } from "../../src/config/validate.ts"
 
 function workspace() {
   const root = mkdtempSync(path.join(tmpdir(), "dev-rover-config-"))
@@ -348,6 +348,17 @@ describe("validateLayer — rejected values", () => {
     assert.equal(rejectedValue("tracker.options.token", "s3cret"), "[redacted]")
     assert.equal(rejectedValue("release.params.api-key", "s3cret"), "[redacted]")
     assert.equal(rejectedValue("policy.ci.queue_timeout", "x".repeat(81)), `"${"x".repeat(80)}…"`)
+  })
+
+  it("cites a value rejected inside an array", () => {
+    const issues = validateLayer("config", {
+      tracker: { adapter: "local-md" },
+      checks: [{ id: "Integration Tests", run: "npm test" }],
+    }, "config.jsonc")
+
+    const issue = issues.find(({ path }) => path === "checks.0.id")
+    assert.ok(issue, `expected an issue at checks.0.id, got ${JSON.stringify(issues)}`)
+    assert.match(issue.message, /^"Integration Tests" has an invalid format \(expected \^\[a-z0-9\]\[a-z0-9-\]\*\$\)$/)
   })
 })
 

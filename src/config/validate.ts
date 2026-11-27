@@ -2,7 +2,6 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv"
 import configSchema from "../../schema/config.schema.json" with { type: "json" }
 import repoSchema from "../../schema/repo.schema.json" with { type: "json" }
 import type { ConfigIssue } from "./errors.ts"
-import { getPath } from "./merge.ts"
 import { isCredentialPath } from "./redact.ts"
 
 const ajv = new Ajv({ allErrors: true, allowUnionTypes: true })
@@ -38,15 +37,32 @@ function describe(error: ErrorObject, value: unknown, at: string): string {
       return "is not an allowed key here"
     case "pattern": {
       // Name what was rejected, so the next occurrence is diagnosable on sight.
-      const rejected = rejectedValue(at, error.propertyName ?? getPath(value, at))
+      const rejected = rejectedText(error, value, at)
       const format = FORMAT_HINTS.find(([definition]) => error.schemaPath.includes(definition))
-      return format
-        ? `${rejected} is not ${format[1]} — ${format[2]}`
-        : `${rejected} has an invalid format (expected ${error.params.pattern})`
+      const hint = format ? `is not ${format[1]} — ${format[2]}` : `has an invalid format (expected ${error.params.pattern})`
+      return rejected ? `${rejected} ${hint}` : hint
     }
     default:
       return error.message ?? error.keyword
   }
+}
+
+/** The value a pattern rejected: the failing key name for propertyNames, otherwise the value at the error's instance path. */
+function rejectedText(error: ErrorObject, value: unknown, at: string): string | undefined {
+  const subject = typeof error.propertyName === "string"
+    ? error.propertyName
+    : resolvePath(value, error.instancePath)
+  return subject === undefined ? undefined : rejectedValue(at, subject)
+}
+
+/** Walks an Ajv instance path ("/checks/0/id") into the validated value, array indices included. */
+function resolvePath(value: unknown, instancePath: string): unknown {
+  let current = value
+  for (const part of instancePath.split("/").filter(Boolean)) {
+    if (current === null || typeof current !== "object") return undefined
+    current = (current as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")]
+  }
+  return current
 }
 
 /** A rejected value as it would appear in the file: quoted, truncated past 80 characters, never a credential. */

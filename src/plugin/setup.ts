@@ -408,13 +408,15 @@ class Wizard {
     const next: CheckConfig[] = action === "Use detected checks" ? detected : []
     if (action === "Enter check commands") {
       for (;;) {
-        const [[id] = [], [run] = []] = await this.ask([
+        const [[idAnswer] = [], [runAnswer] = []] = await this.ask([
           question("Check ID", "A short name you will see in run reports, so you can tell which command failed. Use “Type your own answer”. Example: integration-tests.", []),
           question("Check command", `Enter the command you already run from the repository root to verify a change. Use “Type your own answer”. Examples: npm test or ${process.platform === "win32" ? "gradlew.bat" : "./gradlew"} :app:check. Do not enter credentials.`, []),
         ])
-        if (!id?.trim() || !run?.trim()) throw new Error("Each check needs an ID and a command.")
-        if (next.some((check) => check.id === id.trim())) throw new Error("Check IDs must be unique.")
-        next.push({ id: id.trim(), run: run.trim() })
+        const id = unquote(idAnswer?.trim() ?? "")
+        const run = unquote(runAnswer?.trim() ?? "")
+        if (!id || !run) throw new Error("Each check needs an ID and a command.")
+        if (next.some((check) => check.id === id)) throw new Error("Check IDs must be unique.")
+        next.push({ id, run })
         if (await this.choose("Local checks", `Draft checks:\n${describe(next)}`, [["Done", "Use this list."], ["Add another", "Enter one more check."]]) === "Done") break
       }
     }

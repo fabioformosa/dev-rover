@@ -277,6 +277,19 @@ it("collects individual check commands without asking the user to write JSON", a
   assert.deepEqual(fx.resolve().config.checks, [{ id: "lint", run: "npm run lint" }, { id: "test", run: "npm test" }])
 })
 
+it("strips quotes from a check ID and command", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Target Git branch", ["Keep current"]],
+    ["Local checks", ["Enter check commands"]],
+    ["Check ID", ['"lint"', '"npm run lint"']],
+    ["Local checks", ["Done"]],
+    save,
+  ])
+  assert.deepEqual(fx.resolve().config.checks, [{ id: "lint", run: "npm run lint" }])
+})
+
 it("offers detected Gradle checks without requiring the user to enter a command", async () => {
   const fx = fixture()
   const wrapper = process.platform === "win32" ? "gradlew.bat" : "gradlew"
