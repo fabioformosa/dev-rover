@@ -254,7 +254,8 @@ export class ToolNotifier extends Notifier {
     const live = [...this.doing.values()].map(({ what, since }) => `▶ ${what} · ${elapsed(now - since)}`)
     const output = [this.head, live.join("\n"), this.lines.slice(-MAX_CARD_LINES).join("\n")].filter(Boolean).join("\n\n")
     const latest = [...this.doing.values()].at(-1)
-    const title = latest ? `${latest.what} · ${elapsed(now - latest.since)}` : (line ?? this.lines.at(-1) ?? "").replace(/\*\*/g, "").trim()
+    // A collapsed card shows only its title: before the first line, the work item of the header.
+    const title = latest ? `${latest.what} · ${elapsed(now - latest.since)}` : (line ?? this.lines.at(-1) ?? this.head.split("\n")[0] ?? "").replace(/\*\*/g, "").trim()
     this.pending = this.pending.then(() => this.progress({ title, output, status: "running" }).catch(() => {}))
     return this.pending
   }

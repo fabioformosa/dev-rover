@@ -207,7 +207,7 @@ export class DevRover {
         ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
         : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
           if (command.kind === "resume") return resumeRun(deps, task)
-          const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID, card)
+          const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID, source, card)
           return startRun(deps, task, launch)
         }, options, source, call.signal)
     } catch (error) {
@@ -711,7 +711,9 @@ export class DevRover {
    * The launch confirmation: the work item as read, the route, and the effective run parameters.
    * First, the repository settings nothing states are asked; their answers go to the run.
    */
-  private async confirm(deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean, sessionID: string, notifier?: Notifier): Promise<LaunchInput> {
+  private async confirm(
+    deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean, sessionID: string, source: ToolSource, notifier?: Notifier,
+  ): Promise<LaunchInput> {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
     // Everything the launch does before the confirmation runs in this tool call: the card says what
@@ -730,19 +732,30 @@ export class DevRover {
     const missing = missingChecks(project, repos)
     const gaps = await whileDoing("checking the CI pipelines of the route",
       () => pipelineGaps(project, repos, { ...(deps.signal ? { signal: deps.signal } : {}) }))
+    // A question waits for the human like a gate: the beacon and the card's log say so, not only the
+    // card's live block, which a collapsed card does not show.
+    const whileAsking = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
+      await notifier?.say(`? ${taskId} waits for your answer: ${what}`)
+      await notifier?.beacon(taskId, "waiting", "your answer")
+      try {
+        return await whileDoing(`waiting for your answer: ${what}`, work)
+      } finally {
+        await notifier?.beacon(taskId, "running", "starting")
+      }
+    }
     let answers: LaunchAnswers | undefined
     if (missing.length > 0 || gaps.length > 0) {
       const main = await this.ctx.session.get({ sessionID })
-      const ask = setupQuestions(this.ctx, sessionID, main.agent ?? "build", deps.signal ?? new AbortController().signal)
+      const ask = setupQuestions(this.ctx, sessionID, main.agent ?? "build", deps.signal ?? new AbortController().signal, source)
       let into = emptyAnswers()
       if (missing.length > 0) {
-        const asked = await whileDoing(`waiting for your answer: the local checks of ${missing.map((m) => m.label).join(", ")}`,
+        const asked = await whileAsking(`the local checks of ${missing.map((m) => m.label).join(", ")}`,
           () => askChecks(missing, project.dir, ask))
         if (!asked) throw this.unstarted(deps.signal, `${taskId} not started: the checks of ${missing.map((m) => m.label).join(", ")} were not given`)
         into = asked
       }
       if (gaps.length > 0) {
-        const asked = await whileDoing(`waiting for your answer: the CI pipelines of ${gaps.map((g) => g.label).join(", ")}`,
+        const asked = await whileAsking(`the CI pipelines of ${gaps.map((g) => g.label).join(", ")}`,
           () => askPipelines(gaps, project.dir, ask, into))
         if (!asked) throw this.unstarted(deps.signal, `${taskId} not started: the CI pipelines of ${gaps.map((g) => g.label).join(", ")} were not given`)
         into = asked

@@ -116,6 +116,13 @@ describe("the live card", () => {
     assert.equal(title, "dev #1 working · p/strong · session ses_dev · 12 min")
   })
 
+  it("titles a card that has only its header with the work item, never with nothing", async () => {
+    const c = card()
+    c.notifier.header("ABC-1 · Say hello\nReady\n\n--legs=halt (default)")
+    await settle()
+    assert.equal(c.last().title, "ABC-1 · Say hello")
+  })
+
   it("writes a line when the run has said nothing for a while, and clears what ended", async () => {
     const c = card()
     const observe = c.notifier.observer("ABC-1")

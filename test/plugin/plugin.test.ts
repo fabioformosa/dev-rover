@@ -716,11 +716,19 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     // No build file states the checks of this project: the launch asks for them first.
     const form = await until("the checks question", async () => (await host.session.form.list({ sessionID }))[0], WAIT_TIMEOUT)
     assert.deepEqual(form.fields.map((field: { title: string }) => field.title), ["Local checks", "Keep the answer"])
+    // A client shows a form with the tool call it names: the question must belong to the run's call.
+    const asker = (form.metadata as { tool?: { messageID: string; id: string } } | undefined)?.tool
+    const runCall = await until("the run's tool call", async () => (await host.session.context({ sessionID }) as ReadonlyArray<{ id: string; content?: Array<{ type: string; name?: string; id?: string }> }>)
+      .flatMap((message) => (message.content ?? []).map((part) => ({ messageID: message.id, part })))
+      .find(({ part }) => part.type === "tool" && part.name === "dev_rover_run"), WAIT_TIMEOUT)
+    assert.deepEqual(asker, { messageID: runCall.messageID, id: runCall.part.id }, "the question belongs to the run's tool call")
+    assert.match((await host.session.get({ sessionID })).title ?? "", /waiting|your answer/, "the beacon says the run waits for the human")
     await host.session.form.reply({ sessionID, formID: form.id, answer: { q0: "node --version", q1: "This run only" } })
     const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     assert.equal(permission.action, "dev-rover.run")
     assert.deepEqual(permission.resources, [id])
     assert.equal((permission as { source?: { type: string } }).source?.type, "tool", "the approval belongs to the run's tool call")
+    assert.deepEqual(permission.source, { type: "tool", ...asker }, "the question and the approval belong to the same call")
     await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
     const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), WAIT_TIMEOUT)
     assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
