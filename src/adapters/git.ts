@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { HookRejected, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
+import { HookRejected, type Commit, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
 import { exec, tail } from "./exec.ts"
 import { contentFingerprint } from "./fingerprint.ts"
 import { prePushHook } from "./hooks.ts"
@@ -120,6 +120,21 @@ export class GitCli implements GitPort {
     return contentFingerprint(workspace.path, this.options.signal)
   }
 
+  /**
+   * Read in the repository, not the worktree: the commits stay after the worktree is removed. Without
+   * `from`, a merge commit brings what its other parents hold that its first parent does not; any
+   * other commit (a squash, a rebase) is itself the change.
+   */
+  async log(workspace: Workspace, to: string, from?: string): Promise<Commit[]> {
+    const repoDir = this.options.repoDir(workspace.repo)
+    const range = from ? [`${from}..${to}`] : (await this.git(repoDir, ["rev-list", "--parents", "-n", "1", to])).split(" ").length > 2 ? [`${to}^1..${to}`] : ["-1", to]
+    const log = await this.git(repoDir, ["log", "--reverse", "--format=%H%x09%s", ...range, "--"])
+    return log.split("\n").filter(Boolean).map((line) => {
+      const [sha, ...subject] = line.split("\t")
+      return { sha: sha!, subject: subject.join("\t") }
+    })
+  }
+
   async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
     const target = path.resolve(workspace.path, file)
     const relative = path.relative(workspace.path, target)
@@ -227,9 +242,9 @@ export class GitCli implements GitPort {
     if (expectedHead && head !== expectedHead) throw new GitError("merge", `the head changed from ${expectedHead} to ${head} after branch CI`)
     if (await this.isAncestor(workspace.path, head, main)) {
       await this.git(workspace.path, ["reset", "--quiet", "--hard", main])
-      return { kind: "fast-forward", sha: main }
+      return { kind: "fast-forward", sha: main, base: main }
     }
-    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head }
+    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head, base: main }
 
     await this.git(workspace.path, ["checkout", "--quiet", "--detach", main])
     const merged = await this.run(workspace.path, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${workspace.branch}`, workspace.branch])
@@ -241,7 +256,7 @@ export class GitCli implements GitPort {
       return { kind: "conflict", files }
     }
     await this.git(workspace.path, ["checkout", "--quiet", "-B", workspace.branch])
-    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]) }
+    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]), base: main }
   }
 
   private async pushTo(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {

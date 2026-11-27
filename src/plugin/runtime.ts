@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { parseCommand, RUN_FLAGS, USAGE, type Command } from "../command/parse.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
@@ -13,7 +13,7 @@ import { resumeRun, startRun, STOPPED_BY_HUMAN, type EngineDeps } from "../engin
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState } from "../engine/types.ts"
+import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { captureQuestions } from "./capture-questions.ts"
@@ -22,8 +22,8 @@ import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { askChecks, askPipelines, missingChecks, pipelineGaps, type LaunchAnswers } from "./launch-settings.ts"
-import { gateDetail, Notifier, ToolNotifier } from "./notify.ts"
-import { runCard } from "./card.ts"
+import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
+import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
 import { SetupChat } from "./setup-chat.ts"
@@ -196,7 +196,7 @@ export class DevRover {
     try {
       report = await this.isContainerTask(call.sessionID, task)
         ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
-        : await this.launch(call.sessionID, task, card, invocation, async (deps, project) => {
+        : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
           if (command.kind === "resume") return resumeRun(deps, task)
           const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID)
           return startRun(deps, task, launch)
@@ -204,6 +204,8 @@ export class DevRover {
     } catch (error) {
       await card.beacon(task, "waiting", "did not start")
       report = `🟥 **DID NOT START** · ${task}\n\n${describeError(error)}`
+    } finally {
+      card.dispose()
     }
     return { content: redactSubstitutions(report, substitutions), metadata: { devRover: { log: card.lines } } }
   }
@@ -381,16 +383,18 @@ export class DevRover {
     taskId: string,
     notifier: Notifier,
     invocation: string,
+    kind: "run" | "resume",
     start: (deps: EngineDeps, project: Project) => Promise<RunState>,
     options: OpenOptions,
     source: ToolSource,
     turn: AbortSignal,
   ): Promise<string> {
+    const startedAt = Date.now()
     const controller = new AbortController()
     const worker = new SessionWorker(this.ctx, {
       mainSessionID: sessionID,
       signal: controller.signal,
-      started: (role, n, id) => void notifier.say(`  ${role} #${n} working in session ${id}`),
+      notice: workerNotices(notifier, taskId),
       replay: this.replay,
     })
     const project = await this.project(sessionID, { ...options, signal: controller.signal, skillRunner: worker })
@@ -407,15 +411,29 @@ export class DevRover {
     const run = (async (): Promise<string> => {
       try {
         await checkSession(store, sessionID, "run")
-        deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true), source)
-        await project.tracker.fetch(taskId).then((task) => notifier.label(taskId, task.title), () => {})
+        let task: Task | undefined
+        const observe = notifier.observer(taskId)
+        deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, (event) => {
+          // A resumed run goes on with the settings it was launched with: the header shows those.
+          if (event.type === "resumed" && event.config && task) {
+            notifier.header(runHeader(task, headerParameters(event.config, () => "frozen at the launch"), driveLine(event.config.drive_mode, "frozen at the launch")))
+          }
+          observe(event)
+        }, () => (stopped = true), source)
+        await project.tracker.fetch(taskId).then((fetched) => {
+          task = fetched
+          notifier.label(taskId, fetched.title)
+          notifier.header(kind === "run"
+            ? runHeader(fetched, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project))
+            : runHeader(fetched, "Parameters: the ones frozen at the launch, once the checkpoint is read."))
+        }, () => {})
         await notifier.beacon(taskId, "running", "starting")
         const state = await start(deps, project)
         if (state.status === "stopped" && !stopped) {
           await notifier.beacon(taskId, "waiting", "did not start")
           return didNotStart(taskId, state.stopReason ?? "")
         }
-        return runCard(state, project.config.run.legs)
+        return runCard(state, project.config.run.legs, { elapsed: Date.now() - startedAt })
       } catch (error) {
         const crashed = deps ? (await deps.store.load(taskId))?.status === "active" : false
         if (crashed) {
@@ -509,7 +527,7 @@ export class DevRover {
       this.active.set(`${project.key}/${taskId}`, child)
       const worker = new SessionWorker(this.ctx, {
         mainSessionID: sessionID, signal: child.signal,
-        started: (role, turn, session) => void notifier.say(`  ${taskId} ${role} #${turn} working in session ${session}`),
+        notice: workerNotices(notifier, taskId, `${taskId} `),
         replay: this.replay,
       })
       const observe = notifier.observer(taskId, { title: false })
@@ -529,6 +547,8 @@ export class DevRover {
       }
     }
     notifier.label(id, plan.container.title)
+    notifier.header(runHeader(plan.container, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project)))
+    const startedAt = Date.now()
     const title = () => notifier.beacon(id, "running", `${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
 
     const run = (async (): Promise<string> => {
@@ -552,6 +572,7 @@ export class DevRover {
         if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
         if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
         if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
+        lines.push("", `**Time** — ${elapsed(Date.now() - startedAt)} in this session.`)
         const byHuman = controller.signal.aborted || (outcome.stopped.length > 0 && outcome.stopped.every((s) => s.reason === STOPPED_BY_HUMAN))
         const label = plan.container.title
         if (byHuman) {
@@ -785,8 +806,10 @@ async function hookLines(project: Project, repos: string[]): Promise<string[]> {
 
 /** The drive mode of the run and the models it may use, for the launch confirmation. */
 function driveModeLine(project: Project): string {
-  const modes = project.config.drive_mode
-  const source = project.sources["drive_mode.default"] ?? "default"
+  return driveLine(project.config.drive_mode, project.sources["drive_mode.default"] ?? "default")
+}
+
+function driveLine(modes: DevRoverConfig["drive_mode"], source: string): string {
   if (modes.default === "manual") return `Drive mode: **manual** (${source}) — every role uses the model of this session, no router.`
   const layers = allowedLayers(modes).map((layer) => `${layer} ${modes[layer]}`)
   return layers.length > 1
@@ -797,18 +820,27 @@ function driveModeLine(project: Project): string {
 const FLAG_BY_PATH = new Map(Object.entries(RUN_FLAGS).map(([flag, { path, kind }]) => [path, { flag, kind }]))
 
 function runParameters(project: Project): string {
+  const { flags, other } = parameterRows(project.config, (at) => project.sources[at] ?? "default")
+  const width = Math.min(48, Math.max(...flags.map(([value]) => value.length)))
+  const table = (entries: Array<[string, string]>) => entries.map(([value, source]) => `${value.padEnd(width)}  ${source}`).join("\n")
+  return `**Effective run parameters** (value · source)\n\n\`\`\`text\n${table(flags)}\n\`\`\``
+    + (other.length ? `\n\nOther run settings:\n\n\`\`\`text\n${table(other)}\n\`\`\`` : "")
+}
+
+/** The run's parameters as `--flag=value`, with where each value comes from; the settings no flag sets apart. */
+function parameterRows(config: Pick<DevRoverConfig, "run" | "drive_mode"> & { release?: DevRoverConfig["release"] }, sourceOf: (at: string) => string) {
   const flags: Array<[string, string]> = []
   const other: Array<[string, string]> = []
   const rows: Array<[string, unknown]> = [
-    ["drive_mode.default", project.config.drive_mode.default],
-    ...configEntries(project.config.run, "run"),
-    ...Object.entries(project.config.release.params).flatMap(([name, value]) => configEntries(value, `release.params.${name}`)),
+    ["drive_mode.default", config.drive_mode.default],
+    ...configEntries(config.run, "run"),
+    ...Object.entries(config.release?.params ?? {}).flatMap(([name, value]) => configEntries(value, `release.params.${name}`)),
   ]
   for (const [at, value] of rows) {
     const definition = FLAG_BY_PATH.get(at)
     const release = /^release\.params\.([^.]+)$/.exec(at)
     const flag = definition?.flag ?? (release ? `--release.${release[1]}` : undefined)
-    const source = project.sources[at] ?? "default"
+    const source = sourceOf(at)
     let rendered = redactCredentialFields(at, value)
     if (!flag) {
       other.push([`${at} = ${rendered}`, source])
@@ -818,10 +850,20 @@ function runParameters(project: Project): string {
     else if (typeof value === "string" && /^[\w.,/-]+$/.test(value) && rendered !== "[redacted]") rendered = value
     flags.push([`${flag}=${rendered}`, source])
   }
-  const width = Math.min(48, Math.max(...flags.map(([value]) => value.length)))
-  const table = (entries: Array<[string, string]>) => entries.map(([value, source]) => `${value.padEnd(width)}  ${source}`).join("\n")
-  return `**Effective run parameters** (value · source)\n\n\`\`\`text\n${table(flags)}\n\`\`\``
-    + (other.length ? `\n\nOther run settings:\n\n\`\`\`text\n${table(other)}\n\`\`\`` : "")
+  return { flags, other }
+}
+
+/** The parameters for the card's header: one `--flag=value (source)` each, a few to a line. */
+function headerParameters(config: Pick<DevRoverConfig, "run" | "drive_mode"> & { release?: DevRoverConfig["release"] }, sourceOf: (at: string) => string): string {
+  const { flags } = parameterRows(config, sourceOf)
+  const items = flags.map(([value, source]) => `${value} (${source})`)
+  const lines: string[] = []
+  for (const item of items) {
+    const last = lines.at(-1)
+    if (last !== undefined && last.length + item.length + 3 <= 100) lines[lines.length - 1] = `${last} · ${item}`
+    else lines.push(item)
+  }
+  return lines.join("\n")
 }
 
 function configEntries(value: unknown, at = ""): Array<[string, unknown]> {

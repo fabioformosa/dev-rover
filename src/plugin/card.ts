@@ -1,8 +1,15 @@
 import type { LegsPolicy } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
 import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
-import type { RunState } from "../engine/types.ts"
-import { beaconLabel } from "./notify.ts"
+import { DEFAULT_REPO, type Commit, type RunState, type Task } from "../engine/types.ts"
+import { splitSections } from "../template/index.ts"
+import { beaconLabel, elapsed } from "./notify.ts"
+
+/** What the run's card knows beyond the run state. */
+export interface CardFacts {
+  /** How long the run worked in this session. */
+  elapsed?: number
+}
 
 /**
  * The card a run ends its turn with: whoever opens the session reads, in the first line, whether the
@@ -11,19 +18,27 @@ import { beaconLabel } from "./notify.ts"
  * Every label is its own markdown block: a single newline is a soft break, so a chat would join
  * "Where", "What happened" and "What to do" into one paragraph.
  */
-export function runCard(state: RunState, legs: LegsPolicy): string {
+export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}): string {
   const { taskId: id } = state
   const label = beaconLabel(state.task.title)
   const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
   const board = state.route.length > 1 ? routeBoard(state, legs) : ""
   const details = `Details: \`/dev-rover status ${id}\`.`
+  const landed = commitsBlock(state)
+  const time = facts.elapsed !== undefined ? `**Time** — ${elapsed(facts.elapsed)} in this session.` : ""
 
   if (state.status === "done") {
+    const turns = state.route.length === 1
+      ? ` · ${state.devTurn} development turn${state.devTurn === 1 ? "" : "s"}${state.fixTurns ? ` · ${state.fixTurns} CI fix${state.fixTurns === 1 ? "" : "es"}` : ""}`
+      : ""
     return blocks(
       `✅ **DONE** · ${id} · ${label}`,
       `${id} is done: ${state.task.title}.`,
+      `**Repositories** — ${repositories(state).join(", ")}${turns}.`,
+      landed,
       prs.length ? `**Pull requests** — ${prs.join(", ")}` : "",
       board,
+      time,
       "**Next** — nothing: the work item is closed.",
     )
   }
@@ -34,7 +49,9 @@ export function runCard(state: RunState, legs: LegsPolicy): string {
       `⏸️ **PAUSED** · ${id} · ${label}`,
       `${id} stopped on your request: nothing waits, the work stays where it is.`,
       `**Where** — ${period(where(state))}`,
+      landed,
       board,
+      time,
       `**To go on** — \`/dev-rover resume ${id}\`.`,
       details,
     )
@@ -45,12 +62,42 @@ export function runCard(state: RunState, legs: LegsPolicy): string {
     `🟥 **${next.kind}** · ${id} · ${label}`,
     `**Where** — ${period(where(state))}`,
     `**What happened** — ${id} stopped: ${period(reason)}`,
+    landed,
     prs.length ? `**Pull requests** — ${prs.join(", ")}` : "",
     board,
+    time,
     `**What to do** — ${period(next.action)}`,
     details,
   )
 }
+
+/**
+ * The block a live card opens with: the work item, what it is about, and the parameters the run goes
+ * on with. It stays at the top while the log below scrolls.
+ */
+export function runHeader(task: Pick<Task, "id" | "title" | "status" | "url" | "description">, parameters: string, drive?: string): string {
+  const summary = abstractOf(task.description)
+  return [
+    `${task.id} · ${task.title}`,
+    `${task.status}${task.url ? ` · ${task.url}` : ""}`,
+    ...(summary ? ["", summary] : []),
+    "",
+    parameters,
+    ...(drive ? [drive] : []),
+  ].join("\n")
+}
+
+/** The work item's Summary section, else its first paragraph: three lines at most. */
+export function abstractOf(description: string): string {
+  const { preamble, sections } = splitSections(description)
+  const summary = sections.find((section) => section.title.trim().toLowerCase() === "summary")?.content
+    ?? (preamble || sections[0]?.content || "").split(/\n\s*\n/)[0]
+    ?? ""
+  const text = summary.replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim()
+  return text.length > MAX_ABSTRACT ? `${text.slice(0, MAX_ABSTRACT - 1).trimEnd()}…` : text
+}
+
+const MAX_ABSTRACT = 300
 
 /** Blocks of markdown, separated by a blank line; empty ones dropped. */
 function blocks(...pieces: Array<string | false>): string {
@@ -60,6 +107,25 @@ function blocks(...pieces: Array<string | false>): string {
 /** A sentence ends with one full stop, whether or not the text it quotes already has one. */
 function period(text: string): string {
   return /[.!?`]$/.test(text) ? text : `${text}.`
+}
+
+function repositories(state: RunState): string[] {
+  return [...new Set(state.route.flatMap((leg) => leg.repos))].map((repo) => (repo === DEFAULT_REPO ? "the project" : repo))
+}
+
+/** The commits the run put on the target branches, by repository. */
+function commitsBlock(state: RunState): string {
+  const lines: string[] = []
+  for (const leg of state.legs) {
+    for (const [repo, progress] of Object.entries(leg.repos)) {
+      const commits: Commit[] = progress.landed ?? []
+      if (commits.length === 0) continue
+      const target = state.workflows?.[repo]?.mainBranch ?? "main"
+      const name = repo === DEFAULT_REPO ? target : `${repo} → ${target}`
+      lines.push(...commits.map((commit) => `- ${name} · \`${commit.sha.slice(0, 10)}\` ${commit.subject}`))
+    }
+  }
+  return lines.length > 0 ? `**Commits on the target branch**\n\n${lines.join("\n")}` : ""
 }
 
 function where(state: RunState): string {

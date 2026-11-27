@@ -21,6 +21,10 @@ If the failure is not caused by this work (the main branch is already broken, a 
 the check command is wrong), do not work around it: report BLOCKED, say why, and say what the
 human must do.
 
+**Say what you do.** A human may open this session to follow you. Before each phase, write one
+short line of plain text that says what you start: "Reading the log of test", "Fixing the lint
+error in src/x.ts", "Re-running npm test", "Committing the fix". One line, not a plan or a recap.
+
 Your **last message is only this JSON**:
 
 ```json

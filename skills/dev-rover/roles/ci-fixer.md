@@ -17,6 +17,10 @@ its log), and the repositories, whose diff base is the commit that was pushed.
 failure has nothing to do with this work (an unstable test that also fails without it, the CI
 itself is broken), report BLOCKED and say what you found.
 
+**Say what you do.** A human may open this session to follow you. Before each phase, write one
+short line of plain text that says what you start: "Reading the CI log", "Reproducing the failure
+locally", "Committing the fix". One line, not a plan or a recap.
+
 Your **last message is only this JSON**:
 
 ```json

@@ -217,4 +217,28 @@ describe("generic CI", () => {
     assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "timeout" })
     assert.ok(time.elapsed > 60_000 && time.elapsed <= 70_000)
   })
+
+  it("tells the run as soon as it finds the pipeline run, and again once a queued run gets its link", async () => {
+    const answers = [
+      { builds: [{ number: 8, commit: "abc", building: true }] },
+      { builds: [{ number: 8, commit: "abc", building: true, url: "https://ci.test/8" }] },
+      { builds: [{ number: 8, commit: "abc", building: true, url: "https://ci.test/8" }] },
+      { builds: [{ number: 8, commit: "abc", building: false, result: "SUCCESS", url: "https://ci.test/8" }] },
+    ]
+    const tools = invoker(() => answers.shift() ?? answers.at(-1))
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: clock(),
+      options: {
+        poll: 5, pipelines: ["Team/app"],
+        operations: { find: { tool: "builds", select: "builds", map: { id: "number", sha: "commit", status: "building ? 'running' : 'completed'", result: "result", url: "url" } } },
+      },
+    })
+    const runs: unknown[] = []
+
+    const result = await ci.waitFor({ repo: ".", sha: "abc", branch: "main", onRun: (run) => runs.push(run) })
+
+    assert.equal(result.result, "success")
+    assert.deepEqual(runs, [{ name: "Team/app" }, { name: "Team/app", url: "https://ci.test/8" }])
+    assert.ok(tools.calls.every((call) => !("onRun" in call.args)), "the callback is not part of the operations' scope")
+  })
 })

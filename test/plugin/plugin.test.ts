@@ -837,7 +837,7 @@ describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
       const all = await messages(sessionID)
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
-    const line = texts.find((t) => t.includes("model for dev: fake/fast (eco) — a one-line greeting"))
+    const line = texts.find((t) => t.includes("router: dev #1 → fake/fast (eco) — a one-line greeting"))
     assert.ok(line, texts.join("\n"))
     const router = /router session (\S+)/.exec(line)![1]!
     const children = await childrenOf(sessionID)

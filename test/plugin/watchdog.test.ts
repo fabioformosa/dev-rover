@@ -134,6 +134,32 @@ describe("the turn watchdog", () => {
     await watchdog.tick()
     assert.equal(stalls.length, 1)
   })
+
+  it("warns once when the silence reaches half the idle window, and again after new progress", async () => {
+    let clock = 0
+    let messages = [{ id: "m1", type: "assistant", content: [{ type: "text", text: "one" }] }]
+    const quiet: number[] = []
+    const watchdog = new Watchdog({
+      sessionID: "ses_1",
+      session: { context: async () => messages },
+      idle: IDLE,
+      ceiling: CEILING,
+      now: () => clock,
+      onStall: () => {},
+      onQuiet: (silentFor) => quiet.push(silentFor),
+    })
+    await watchdog.tick()
+    clock = 8 * MINUTE
+    await watchdog.tick()
+    clock = 9 * MINUTE
+    await watchdog.tick()
+    assert.deepEqual(quiet, [8 * MINUTE])
+    messages = [...messages, { id: "m2", type: "assistant", content: [{ type: "text", text: "two" }] }]
+    await watchdog.tick()
+    clock = 17 * MINUTE
+    await watchdog.tick()
+    assert.deepEqual(quiet, [8 * MINUTE, 8 * MINUTE])
+  })
 })
 
 describe("progressOf", () => {

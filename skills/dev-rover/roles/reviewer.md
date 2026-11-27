@@ -26,6 +26,11 @@ change request was addressed, then look at the rest.
 Each finding names the file and line in `location` and says what to change in `detail`. No
 findings without evidence in the code.
 
+**Say what you do.** A human may open this session to follow you. Before each phase, write one
+short line of plain text that says what you start: "Reading the diff of api", "Checking acceptance
+criterion 2", "Checking the change request of turn 1". One line, not a plan or a recap. The report
+itself stays in your last message: the human reads it here.
+
 Your **last message is only this JSON**:
 
 ```json

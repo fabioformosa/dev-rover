@@ -3,7 +3,7 @@ import { defaults } from "../../src/config/defaults.ts"
 import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
-  CheckResult, CiPort, CiResult, ChecksPort, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
+  CheckResult, ChecksPort, CiPort, CiResult, CiRun, Commit, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
@@ -230,6 +230,17 @@ export class FakeGit implements GitPort {
     return this.trees[workspace.repo] ?? "tree0"
   }
 
+  /** Every log() question, and what it answers: one commit per question unless told otherwise. */
+  logQueries: Array<{ repo: string; to: string; from?: string }> = []
+  logAnswers: Array<Commit[] | Error> = []
+
+  async log(workspace: Workspace, to: string, from?: string): Promise<Commit[]> {
+    this.logQueries.push({ repo: workspace.repo, to, ...(from ? { from } : {}) })
+    const answer = this.logAnswers.shift() ?? [{ sha: to, subject: `change of ${workspace.repo}` }]
+    if (answer instanceof Error) throw answer
+    return answer
+  }
+
   /** Files of the task branches by repository and path, as commitFile left them. */
   files: Record<string, Record<string, string>> = {}
   commits: Array<{ repo: string; file: string; message: string }> = []
@@ -282,12 +293,15 @@ export class FakeCi implements CiPort {
 
   /** The pipelines each wait was given, undefined when none. */
   pipelines: Array<string[] | undefined> = []
+  /** Runs announced through onRun before each answer, by default one with the answer's link. */
+  runs: CiRun[][] = []
 
-  async waitFor(input: { repo: string; sha: string; pipelines?: string[] }): Promise<CiResult> {
+  async waitFor(input: { repo: string; sha: string; pipelines?: string[]; onRun?: (run: CiRun) => void }): Promise<CiResult> {
     this.calls.push(input.sha)
     this.pipelines.push(input.pipelines)
     this.repos.push(input.repo)
     const next = this.queue.shift() ?? { result: "success", url: `https://ci.test/${input.sha}` }
+    for (const run of this.runs.shift() ?? (next instanceof Error ? [] : [{ name: "build", ...(next.url ? { url: next.url } : {}) }])) input.onRun?.(run)
     if (next instanceof Error) throw next
     this.journal.push(`ci:${next.result}`)
     return next

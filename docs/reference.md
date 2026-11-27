@@ -12,7 +12,12 @@ or in chat. The remaining commands use one model reply with no tools. `run` and 
 one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
 the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
 for any tool), and the run answers when it stops or is done with a card that says why and what to do
-next. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there. Messages written
+next. The card opens with the work item, its summary and the run parameters (defaults included),
+shows what runs now and for how long, and logs every step: worktree and branch, the model of each
+turn, checks and check fixes, review verdicts, pushes with their branch, CI pipelines with their link
+while they run, state changes, tracker comments with their reason, and the cleanup. The closing card
+of a finished run lists the repositories, the commits that reached the target branch, and the time.
+Each worker session says in one line what it starts before every phase. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there. Messages written
 during a run are answered after it. The session title shows the run's state from the session list:
 ⚙️ working, 🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped
 by you, ✅ done, followed by what it does or waits for and the work item title.
@@ -639,6 +644,8 @@ Put `ci.ts` next to `preset.jsonc`. Export a default factory function,
 [adapter contract](../src/engine/types.ts): `TrackerPort`, `CiPort` (`waitFor`), or `ReleasePort`
 (`publish` plus optional `check` and `preview`). In the CI example, `waitFor` receives the
 repository, branch, and commit SHA. Return success only once both pipelines pass for that SHA.
+Call its optional `onRun({ name, url })` as soon as a pipeline run of that SHA is found, so the run's
+card links it while it runs.
 The factory can use `context.shell` or `context.callTool(server, tool, args)` in the plugin.
 Release implementations should be idempotent for the same repository and commit.
 
