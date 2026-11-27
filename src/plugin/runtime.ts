@@ -10,7 +10,7 @@ import { isCredentialPath } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
-import { resumeRun, startRun, STOPPED_BY_HUMAN, type EngineDeps } from "../engine/engine.ts"
+import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { checkSession } from "../engine/sessions.ts"
@@ -103,7 +103,7 @@ export class DevRover {
 
   /** Stops every run of this location when the plugin unloads; they resume from the tracker. */
   dispose() {
-    for (const controller of this.active.values()) controller.abort()
+    for (const controller of this.active.values()) controller.abort(PLUGIN_RELOADED)
     for (const { controller } of this.setups.values()) controller.abort()
   }
 
@@ -146,7 +146,7 @@ export class DevRover {
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
         const controller = this.active.get(`${project.key}/${command.task}`)
         if (!controller) return reply(`No run of ${command.task} is active in this OpenCode: \`/dev-rover status ${command.task}\` shows where it is.`)
-        controller.abort()
+        controller.abort(STOPPED_BY_HUMAN)
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
       case "capture": {
@@ -392,9 +392,9 @@ export class DevRover {
    * the turn refuses every following `/dev-rover run` of the work item while `/dev-rover status`
    * knows nothing about it: nothing was ever written, so there is nothing to resume either.
    */
-  private stopWith(key: string, controller: AbortController, also: () => void = () => {}): () => void {
+  private stopWith(key: string, controller: AbortController, reason: string = TURN_INTERRUPTED, also: () => void = () => {}): () => void {
     return () => {
-      controller.abort()
+      controller.abort(reason)
       const timer = setTimeout(() => {
         also()
         if (this.active.get(key) === controller) this.active.delete(key)
@@ -473,12 +473,12 @@ export class DevRover {
           const stopped = error instanceof Stopped
           await notifier.beacon(taskId, "paused")
           return stopped
-            ? `⏸️ **PAUSED** · ${taskId}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+            ? `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed. Run \`${invocation}\` when you are ready.`
             : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
         }
         if (controller.signal.aborted) {
           await notifier.beacon(taskId, "paused")
-          return `⏸️ **PAUSED** · ${taskId}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+          return `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed. Run \`${invocation}\` when you are ready.`
         }
         await notifier.beacon(taskId, "waiting", "did not start")
         return didNotStart(taskId, describeError(error))
@@ -537,7 +537,7 @@ export class DevRover {
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
     this.active.set(key, controller)
     // The work items of the container are aborted with it (see below): their locks go with the turn.
-    const stopTurn = this.stopWith(key, controller, () => {
+    const stopTurn = this.stopWith(key, controller, TURN_INTERRUPTED, () => {
       for (const taskId of children.keys()) this.active.delete(`${project.key}/${taskId}`)
     })
     turn.addEventListener("abort", stopTurn, { once: true })
@@ -852,6 +852,12 @@ export interface RunCall extends ToolSource {
 
 function didNotStart(id: string, reason: string): string {
   return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again."].join("\n")
+}
+
+/** Why a launch was stopped, in the card's words: the human's own stop, or whatever aborted the turn. */
+function stoppedWhy(signal: AbortSignal): string {
+  const reason = typeof signal.reason === "string" && signal.reason ? signal.reason : STOPPED_BY_HUMAN
+  return reason === STOPPED_BY_HUMAN ? "You stopped the launch" : `${reason[0]!.toUpperCase()}${reason.slice(1)}`
 }
 
 /** Before a gate asks, the beacon says the run now waits for the human. */

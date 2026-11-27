@@ -607,8 +607,14 @@ it says whether the run works, waits for the human, or is over, without opening 
 |---|---|---|
 | ⚙️ | the run works | `⚙️ ABC-12 · review #1 · Fix login redirect` |
 | 🟥 | it waits for the human: a gate, a manual pull request, a stop (red main, broken off, a problem to solve) | `🟥 ABC-12 · merge approval · Fix login redirect` |
-| ⏸️ | the human stopped it (`/dev-rover stop`, a launch answered no); nothing waits | `⏸️ ABC-12 · Fix login redirect` |
+| ⏸️ | the run stopped without reaching a gate: `/dev-rover stop`, a launch answered no, the plugin reloading, an interrupted turn; nothing waits | `⏸️ ABC-12 · Fix login redirect` |
 | ✅ | done | `✅ ABC-12 · Fix login redirect` |
+
+The checkpoint records **why** it stopped, and the card's `Stopped:` line repeats it:
+`stopped with /dev-rover stop` (the command), `the dev-rover plugin reloaded` (the plugin unloaded,
+e.g. its own sources changed while it was running) or `the turn was interrupted` (Esc, a cancelled
+tool call). An abort nobody asked for is therefore not mistaken for a human stop; a signal aborted
+without a reason still counts as the human's stop.
 
 The last part is the work item title in at most six words; the middle part, only while the run
 works or waits, says what it is doing or waiting for. Only 🟥 is red, and the kind of wait is in

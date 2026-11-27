@@ -60,6 +60,20 @@ export class RunLockedError extends Error {
 const MAX_MERGE_ATTEMPTS = 3
 /** The stop reason of a run the human stopped: everything stays in place, nothing waits for an answer. */
 export const STOPPED_BY_HUMAN = "stopped with /dev-rover stop"
+/** The plugin unloaded (its own sources changed, a restart, an update): the run stops where it is. */
+export const PLUGIN_RELOADED = "the dev-rover plugin reloaded"
+/** The turn that started the run was interrupted (Esc, a cancelled tool call): the run stops where it is. */
+export const TURN_INTERRUPTED = "the turn was interrupted"
+
+/**
+ * The reason recorded when the run's signal aborted. Whoever aborts carries the reason (a `/dev-rover
+ * stop`, the plugin unloading, an interrupted turn), so the card says what happened instead of blaming
+ * a human stop for every abort; a signal aborted without one is still the human's stop.
+ */
+export function abortedBy(signal?: AbortSignal): string {
+  const reason = signal?.reason
+  return typeof reason === "string" && reason ? reason : STOPPED_BY_HUMAN
+}
 
 export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchInput = {}): Promise<RunState> {
   await checkSession(deps.store, deps.sessionId, "run")
@@ -389,7 +403,7 @@ async function driveRoute(deps: EngineDeps, state: RunState): Promise<RunState> 
     if (running.size === 0) break
     await Promise.race(running.values())
   }
-  if (deps.signal?.aborted && state.status === "active") await new Run(deps, state, 0).stop(STOPPED_BY_HUMAN)
+  if (deps.signal?.aborted && state.status === "active") await new Run(deps, state, 0).stop(abortedBy(deps.signal))
   if (state.status === "active" && state.legs.every((leg) => leg.status === "done")) await new Run(deps, state, state.route.length - 1).closeRoute()
   await deps.store.save(state)
   return state
@@ -432,7 +446,7 @@ class Run {
   async drive(): Promise<RunState> {
     while (this.state.status === "active") {
       if (this.deps.signal?.aborted) {
-        await this.stop(STOPPED_BY_HUMAN)
+        await this.stop(abortedBy(this.deps.signal))
         break
       }
       await this.step()
@@ -445,7 +459,7 @@ class Run {
     this.showBoard()
     while (this.state.status === "active" && this.progress.status !== "done") {
       if (this.deps.signal?.aborted) {
-        await this.stop(STOPPED_BY_HUMAN)
+        await this.stop(abortedBy(this.deps.signal))
         break
       }
       await this.step()
@@ -462,7 +476,7 @@ class Run {
       // A step killed by the human's stop surfaces as a failure of the command it interrupted
       // (git reports a killed command as an error). That is a clean stop, not a crash: report it
       // as one, so that the run is not left "broken off" with a resume to ask for.
-      if (this.deps.signal?.aborted) await this.stop(STOPPED_BY_HUMAN)
+      if (this.deps.signal?.aborted) await this.stop(abortedBy(this.deps.signal))
       else if (error instanceof WorkerPlacementError) await this.stop(error.message, this.s.phase === "post-merge")
       else throw error
     }
@@ -793,10 +807,10 @@ class Run {
       try {
         result = await this.waitForCi(repo, sha, workspace.branch, true)
       } catch (error) {
-        if (this.deps.signal?.aborted) return this.stop(STOPPED_BY_HUMAN)
+        if (this.deps.signal?.aborted) return this.stop(abortedBy(this.deps.signal))
         return this.stop(`branch CI check failed for ${workspace.branch}${this.where(repo)}: ${error instanceof Error ? error.message : String(error)}. Check the CI connection and the push trigger for vcs.branch, then resume.`)
       }
-      if (this.deps.signal?.aborted) return this.stop(STOPPED_BY_HUMAN)
+      if (this.deps.signal?.aborted) return this.stop(abortedBy(this.deps.signal))
       this.emit({ type: "ci", repo, branch: workspace.branch, result })
       if (result.result === "success") {
         this.repo(repo).branchGreenSha = sha
@@ -1215,7 +1229,7 @@ class Run {
     this.showBoard()
     const approved = await this.deps.gate.approve({ action, taskId: this.state.taskId, summary })
     this.emit({ type: "gate", action, approved })
-    if (!approved) await this.stop(this.deps.signal?.aborted ? STOPPED_BY_HUMAN : `${action} not approved by the human`)
+    if (!approved) await this.stop(this.deps.signal?.aborted ? abortedBy(this.deps.signal) : `${action} not approved by the human`)
     else this.mergeApproved = true
     return approved
   }
@@ -1238,7 +1252,7 @@ class Run {
       const workspaces = repos.map((repo) => this.workspace(repo))
       const raw = await this.deps.worker.run({ role, name, model, workspaces, brief, ledger: this.ledger, limits: this.turnLimits() })
       if (this.deps.signal?.aborted) {
-        await this.stop(STOPPED_BY_HUMAN)
+        await this.stop(abortedBy(this.deps.signal))
         return undefined
       }
       if (this.state.status !== "active") return undefined

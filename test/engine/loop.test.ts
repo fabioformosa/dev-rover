@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { RunLockedError, resumeRun, startRun, STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
+import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -665,6 +665,28 @@ describe("loop — a git that answers badly does not break the run off", () => {
     assert.equal(state.status, "stopped")
     assert.equal(state.stopReason, STOPPED_BY_HUMAN)
     assert.equal((await h.store.load("ABC-1"))?.status, "stopped", "the checkpoint says stopped, so no resume is asked for")
+  })
+
+  it("records the reason that aborted it instead of blaming a human stop", async () => {
+    const controller = new AbortController()
+    const h = harness()
+    h.git.fingerprint = async () => {
+      controller.abort(PLUGIN_RELOADED)
+      throw new Error("git rev-parse failed in /worktrees/ABC-1: the run was stopped")
+    }
+
+    const state = await startRun({ ...h.deps, signal: controller.signal }, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(state.stopReason, PLUGIN_RELOADED, "the plugin reloaded, not the human")
+  })
+
+  it("reads the stop from the signal: a carried reason, else the human's stop", () => {
+    assert.equal(abortedBy(undefined), STOPPED_BY_HUMAN)
+    assert.equal(abortedBy(new AbortController().signal), STOPPED_BY_HUMAN, "a bare abort is still a human stop")
+    const controller = new AbortController()
+    controller.abort(TURN_INTERRUPTED)
+    assert.equal(abortedBy(controller.signal), TURN_INTERRUPTED)
   })
 
   it("runs the checks when the content fingerprint cannot be taken", async () => {
