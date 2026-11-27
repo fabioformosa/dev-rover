@@ -373,7 +373,8 @@ class Wizard {
     if (prompts.length === 0) return
     const answers = await this.ask(prompts.map(({ prompt }) => prompt))
     for (const [index, { field, current, unset, source, keep }] of prompts.entries()) {
-      const raw = answers[index]?.[0]?.trim()
+      const answer = answers[index]?.[0]?.trim()
+      const raw = answer ? unquote(answer) : answer
       if (source || raw === keep || !raw) {
         if (unset && field.required) throw new Error(`${field.title} is required.${source ? ` Set it in ${source}.` : ""}`)
         continue
@@ -664,6 +665,14 @@ class Wizard {
 
 function csv(text: string): string[] {
   return text === "none" ? [] : text.split(",").map((item) => item.trim()).filter(Boolean)
+}
+
+/** The wizard shows strings quoted, so a free-text answer often arrives quoted too: keep what is inside one matching pair. */
+function unquote(value: string): string {
+  const pairs: Array<[open: string, close: string]> = [['"', '"'], ["'", "'"], ["“", "”"], ["‘", "’"]]
+  const pair = pairs.find(([open, close]) => value.length >= open.length + close.length
+    && value.startsWith(open) && value.endsWith(close))
+  return pair ? value.slice(pair[0].length, value.length - pair[1].length) : value
 }
 
 /** The template values a project can name: the built-ins and its own Markdown files under .dev-rover/. */

@@ -27,7 +27,7 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
  * dev_rover_run call ends, so a wait on it lasts the whole run. A git worktree plus a child session
  * can take minutes on a loaded host: wait for it instead of failing.
  */
-const WAIT_TIMEOUT = 120_000
+const WAIT_TIMEOUT = 180_000
 
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
@@ -284,7 +284,7 @@ async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
-async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = 120_000): Promise<T> {
+async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
   const deadline = Date.now() + timeout
   for (;;) {
     const value = await probe()
@@ -294,7 +294,11 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
   }
 }
 
-describe("plugin in OpenCode", { timeout: 1_200_000 }, () => {
+/**
+ * The file alone runs in about five minutes on this host, and every step of it slows down further when
+ * `npm test` runs the other files beside it: the suite gets 40 minutes instead of the default ten.
+ */
+describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
   it("moves a native child into a Git worktree without moving the parent or losing the link", async () => {
     const worktree = path.join(fx.root, "native-child-worktree")
     git(fx.project, "worktree", "add", "--quiet", "--detach", worktree)

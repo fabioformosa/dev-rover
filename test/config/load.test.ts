@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { ConfigError, loadConfig } from "../../src/config/index.ts"
+import { rejectedValue, validateLayer } from "../../src/config/validate.ts"
 
 function workspace() {
   const root = mkdtempSync(path.join(tmpdir(), "dev-rover-config-"))
@@ -332,6 +333,26 @@ describe("loadConfig — validation", () => {
     )
   })
 
+  it("cites the value a pattern rejected", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, run: { ci: { queue_timeout: "60 m" } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      `run.ci.queue_timeout: "60 m" is not a duration — expected a duration such as "90s", "10m" or "1h"`,
+    )
+  })
+
+  it("still accepts the durations the grammar allows", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, run: { ci: { queue_timeout: "60m", run_timeout: "1h" } } })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.run.ci.queue_timeout, "60m")
+    assert.equal(config.run.ci.run_timeout, "1h")
+  })
+
   it("explains the expected duration format of the turn limits too", () => {
     const ws = workspace()
     ws.project({ ...minimalProject, run: { turn_ceiling: "forever" } })
@@ -341,6 +362,27 @@ describe("loadConfig — validation", () => {
       "run.turn_ceiling",
       `"10m"`,
     )
+  })
+})
+
+describe("validateLayer — rejected values", () => {
+  it("quotes a short value, redacts credentials and truncates long ones", () => {
+    assert.equal(rejectedValue("run.ci.queue_timeout", "60 m"), '"60 m"')
+    assert.equal(rejectedValue("tracker.options.token", "s3cret"), "[redacted]")
+    assert.equal(rejectedValue("release.params.api-key", "s3cret"), "[redacted]")
+    assert.equal(rejectedValue("run.ci.queue_timeout", "x".repeat(81)), `"${"x".repeat(80)}…"`)
+  })
+
+  it("cites a value rejected inside an array", () => {
+    const issues = validateLayer("effective", {
+      tracker: { adapter: "local-md" },
+      checks: [{ id: "Integration Tests", run: "npm test" }],
+      vcs: { main_branch: "main" },
+    }, "config.jsonc")
+
+    const issue = issues.find(({ path }) => path === "checks.0.id")
+    assert.ok(issue, `expected an issue at checks.0.id, got ${JSON.stringify(issues)}`)
+    assert.match(issue.message, /^"Integration Tests" has an invalid format \(expected \^\[a-z0-9\]\[a-z0-9-\]\*\$\)$/)
   })
 })
 

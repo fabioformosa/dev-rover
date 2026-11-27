@@ -223,6 +223,39 @@ it("can select manual GitHub PRs and target-only CI in setup", async () => {
   assert.deepEqual(config.run.ci.run_on, ["main"])
 })
 
+it("stores a quoted free-text answer without the quotes", async () => {
+  const fx = fixture(JSON.stringify({
+    tracker: { adapter: "local-md" },
+    ci: { adapter: "github-actions", options: { pipelines: ["ci.yml"] } },
+  }))
+  await fx.run([
+    ["dev-rover setup", ["CI"]],
+    ["ci adapter", ["Keep current"]],
+    ["Workflows to wait for", [undefined, undefined, undefined, "\"60m\"", "'40m'"]],
+    ["Review setup", ["Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /run\.ci\.queue_timeout: "60m"/)
+      assert.match(preview!.question, /run\.ci\.run_timeout: "40m"/)
+    }],
+  ])
+  assert.equal(fx.resolve().config.run.ci.queue_timeout, "60m")
+  assert.equal(fx.resolve().config.run.ci.run_timeout, "40m")
+  assert.match(fx.read(), /"queue_timeout": "60m"/)
+  assert.match(fx.read(), /"run_timeout": "40m"/)
+})
+
+it("strips matching typographic quotes from a free-text answer", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Task branch name", ["“feature/{id}-{slug}”"]],
+    ["Review setup", ["Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)
+    }],
+  ])
+  assert.equal(fx.resolve().config.vcs.branch, "feature/{id}-{slug}")
+  assert.match(fx.read(), /"branch": "feature\/\{id\}-\{slug\}"/)
+})
+
 it("reviews and persists a CI change before diagnosing the saved configuration", async () => {
   const fx = fixture(JSON.stringify({
     tracker: { adapter: "local-md" },
