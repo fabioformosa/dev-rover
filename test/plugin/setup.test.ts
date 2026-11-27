@@ -78,6 +78,7 @@ it("can initialize with defaults and proposes user models without needing init",
   assert.match(readFileSync(fx.userFile, "utf8"), /https:\/\/dev-rover\.ai\/config\.schema\.json/)
   assert.match(report, /Doctor/)
   assert.match(report, /What to fix[\s\S]+Install the recommended skills/)
+  assert.doesNotMatch(report, /Saved, with problems/)
 })
 
 it("puts the recommended full setup first and goes through every section", async () => {
@@ -400,4 +401,74 @@ it("rolls a section back when its choices violate a team limit", async () => {
     save,
   ])
   assert.equal(fx.read(), config)
+})
+
+it("saves an unknown template reference and reports its key above the doctor report", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  const report = await fx.run([
+    ["dev-rover setup", ["Templates"]],
+    ["Explore container template", ["Keep current", "Keep current", "builtin:does-not-exist", "Keep current"]],
+    ["Default plan template: unresolved", ["Continue"], ([form]) => {
+      assert.match(form!.question, /builtin:does-not-exist/)
+      assert.match(form!.question, /saved as typed and flagged/)
+      assert.deepEqual(form!.options.map((option) => option.label), ["Continue", "Change"])
+    }],
+    save,
+  ])
+  assert.match(fx.read(), /"builtin:does-not-exist"/)
+  assert.match(report, /Saved, with problems[\s\S]*\.dev-rover\/config\.jsonc[\s\S]*plan\.templates\.\*[\s\S]*no built-in template "does-not-exist"[\s\S]*\*\*Doctor\*\*/)
+  assert.doesNotMatch(report, /Cannot save/)
+})
+
+it("offers every built-in template and the Markdown files under .dev-rover", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  mkdirSync(path.join(fx.dir, ".dev-rover", "templates"), { recursive: true })
+  writeFileSync(path.join(fx.dir, ".dev-rover", "templates", "story.md"), "## Goal\n\n## Acceptance criteria\n<!-- dev-rover: acceptance-criteria -->\n- one\n")
+  await fx.run([
+    ["dev-rover setup", ["Templates"]],
+    ["Explore container template", ["Keep current", "Keep current", "Keep current", "Keep current"], ([form]) => {
+      const offered = form!.options.map((option) => option.label)
+      for (const ref of ["builtin:work-item", "builtin:bug", "builtin:draft", "builtin:initiative"]) assert.ok(offered.includes(ref), ref)
+      assert.ok(offered.includes("templates/story.md"))
+    }],
+    save,
+  ])
+})
+
+it("lets the Templates section change an unresolvable value after the warning", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  const report = await fx.run([
+    ["dev-rover setup", ["Templates"]],
+    ["Explore container template", ["Keep current", "Keep current", "templates/missing.md", "Keep current"]],
+    ["Default plan template: unresolved", ["Change"]],
+    ["Default plan template", ["builtin:work-item"]],
+    save,
+  ])
+  assert.match(fx.read(), /"builtin:work-item"/)
+  assert.doesNotMatch(report, /Saved, with problems/)
+})
+
+it("writes the draft and reports a validate callback that throws", async () => {
+  const fx = fixture()
+  const report = await fx.run([
+    ["dev-rover setup", ["Review and save"]],
+    save,
+  ], { validate: () => { throw new Error("model list is unavailable") } })
+  assert.equal(existsSync(fx.config), true)
+  assert.equal(existsSync(fx.userFile), true)
+  assert.match(report, /Saved, with problems[\s\S]*model list is unavailable/)
+  assert.match(report, /Saved:[\s\S]+Doctor/)
+  assert.doesNotMatch(report, /Cannot save/)
+})
+
+it("writes the draft and reports an ordinary validation error on an unrelated setting", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  const report = await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Task branch name", ["feature/{id}-{slug}"]],
+    save,
+  ], { validate: () => { throw new Error("tracker.options.dir: must be a string") } })
+  assert.match(fx.read(), /"feature\/\{id\}-\{slug\}"/)
+  assert.match(report, /Saved, with problems[\s\S]*tracker\.options\.dir: must be a string/)
+  assert.doesNotMatch(report, /Cannot save/)
 })

@@ -352,6 +352,17 @@ describe("loadConfig — validation", () => {
     assert.equal(config.run.ci.queue_timeout, "60m")
     assert.equal(config.run.ci.run_timeout, "1h")
   })
+
+  it("explains the expected duration format of the turn limits too", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, run: { turn_ceiling: "forever" } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "run.turn_ceiling",
+      `"10m"`,
+    )
+  })
 })
 
 describe("validateLayer — rejected values", () => {

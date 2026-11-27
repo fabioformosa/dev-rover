@@ -20,6 +20,15 @@
     "project": null,
     // Type of a work item created without one.
     "issue_type": "Story",
+    // Placement asked by `/dev-rover capture`, before the approval: each answer reaches `create`
+    // under its own key. The project config can replace this list (arrays replace, they do not merge).
+    "capture": {
+      "fields": [
+        { "key": "parent", "prompt": "Parent issue key (optional)", "pattern": "^[A-Z][A-Z0-9]*-[0-9]+$" },
+        { "key": "assignee", "prompt": "Assignee (account id, email or display name)" },
+        { "key": "sprint", "prompt": "Sprint name, or active" }
+      ]
+    },
     "operations": {
       "fetch": {
         "tool": "getJiraIssue",
@@ -56,10 +65,16 @@
         "tool": "createJiraIssue",
         "args": {
           "cloudId": "{options.cloudId}", "projectKey": "{options.project}", "summary": "{title}",
-          "issueType": "{= type ? type : options.issue_type }", "description": "{description}", "parent": "{parent}"
+          "issueType": "{= type ? type : options.issue_type }", "description": "{description}", "parent": "{parent}",
+          "assignee": "{assignee}", "assignToSprint": "{sprint}"
         },
-        "select": "$exists(data) ? data : $",
-        "map": { "id": "key", "status": "fields.status.name" }
+        // The sprint outcome may sit inside `data` or beside it: keep it on the mapped value either way.
+        "select": "$exists(data) ? $merge([data, $exists(sprintAssignment) ? { 'sprintAssignment': sprintAssignment } : {}]) : $",
+        // A sprint that could not be assigned still leaves the issue created: report it, never retry.
+        "map": {
+          "id": "key", "status": "fields.status.name",
+          "warnings": "$exists(sprintAssignment) and sprintAssignment.assigned = false ? ['sprint not assigned'] : []"
+        }
       },
       "update": {
         "tool": "editJiraIssue",

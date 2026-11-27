@@ -19,6 +19,8 @@ below are specific to each integration.
 - Choose the prefix for generated IDs (`DR` by default, as in `DR-1`) and the status new files
   start with (`new` by default), before `explore` moves them to its configured target state.
 - Use dev-rover’s state names in the files or map them to your own names.
+- `capture` asks no placement fields: Markdown work items have no sprint or assignee to place them.
+  A non-empty `capture.fields` is rejected at load.
 
 [Configure Local Markdown in the reference](reference.md#local-markdown-local-md).
 
@@ -33,6 +35,10 @@ below are specific to each integration.
   Jira issue types act as containers, such as Epic.
 - Descriptions and comments are read as Markdown. Jira content such as panels or mentions can
   come back as HTML and may not match the [work item template](reference.md#work-item-templates).
+- `capture` asks for the parent issue key, the assignee, and the sprint (by name or `active`) before
+  the approval, and sends them as `parent`, `assignee`, and `assignToSprint` to `createJiraIssue`.
+  Replace the list per project to ask fewer fields or to name that project’s sprints. A sprint that
+  Jira could not assign is reported as a warning, without retrying the creation.
 
 [Configure Jira Cloud in the reference](reference.md#jira-cloud-jira).
 
@@ -50,6 +56,8 @@ below are specific to each integration.
 - Choose which issue types act as containers. Any type used when creating issues must be enabled
   in the repository. Issues, parents, children, and dependencies must be in the configured
   repository, and an existing child cannot be moved to another parent by the integration.
+- `capture` asks for an assignee (a GitHub login) and sends it as `assignees` to `issue_write`.
+  Declaring any other capture key fails at load because this adapter consumes only `assignee`.
 
 [Configure GitHub Issues in the reference](reference.md#github-issues-github-issues).
 

@@ -3,14 +3,15 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { resolveAdapter, type Port } from "../adapters/registry.ts"
 import { ConfigError, DRIVE_LAYERS, parseModelRef, type ResolvedConfig } from "../config/index.ts"
+import { deriveChecks } from "../config/derive.ts"
 import { configSourceLabel } from "../config/load.ts"
 import { getPath } from "../config/merge.ts"
-import { deriveChecks } from "../config/derive.ts"
 import { migrateText, takeRepositoryKeys, type MigrationKind } from "../config/migrate.ts"
 import { parse } from "jsonc-parser"
 import { pinRepoSettings } from "../config/pin.ts"
+import { availableTemplates, templateProblem, templateProblems, type TemplateProblem } from "../template/index.ts"
 import { detectMainBranch, type OfferedModel } from "./init.ts"
-import { doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
+import { projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { SetupDraft } from "./setup-draft.ts"
 import { GITHUB_ISSUES_MCP_SETUP } from "./tools.ts"
 
@@ -46,6 +47,19 @@ const SECTIONS = [
   ["Templates", "Which sections dev-rover writes or reads when drafting and planning a task."],
 ] as const
 type Section = (typeof SECTIONS)[number][0]
+
+interface TemplateField {
+  key: string
+  title: string
+  help: string
+}
+
+const TEMPLATE_FIELDS: readonly TemplateField[] = [
+  { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover." },
+  { key: "explore.templates.item", title: "Explore draft template", help: "Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover." },
+  { key: "plan.templates.*", title: "Default plan template", help: "Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template." },
+  { key: "plan.templates.bug", title: "Bug plan template", help: "A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug." },
+]
 
 const KEEP = "Keep current"
 const RECOMMENDED = "Use suggested value"
@@ -224,30 +238,30 @@ async function configure(input: SetupInput, migrated: string): Promise<string> {
     const next = await wizard.choose("Review setup", changes.length > 0
       ? `These changes are not yet saved. Choose “${SAVE}” to save them and run doctor:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
       : "No files will change. Run doctor to check the current setup or edit another section.",
-    [[SAVE, "Validate the configuration, save the draft, then check integrations."], [MORE, "Keep the draft and return to the section menu."], [CANCEL, "Exit without saving any part of this draft."]])
+    [[SAVE, "Save the draft, then check integrations. Problems are reported afterwards, never blocking the save."], [MORE, "Keep the draft and return to the section menu."], [CANCEL, "Exit without saving any part of this draft."]])
     if (next === CANCEL) throw new Cancelled()
     if (next === MORE) {
       mode = await wizard.menu()
       continue
     }
+    // Validation is advisory: whatever it raises is reported after the write, never instead of it.
+    const failures: string[] = []
     try {
       input.validate(draft)
     } catch (error) {
-      const followUp = await wizard.choose("Cannot save", errorMessage(error),
-        [[MORE, "Keep the draft and correct the problem."], [CANCEL, "Leave all files unchanged."]])
-      if (followUp === CANCEL) throw new Cancelled()
-      mode = await wizard.menu()
-      continue
+      failures.push(errorMessage(error))
     }
     input.signal?.throwIfAborted()
     const files = draft.save()
+    const problems = savedProblems(draft)
+    const errors = failures.filter((message) => !problems.some(({ reason }) => message.includes(reason)))
     let diagnostics: DoctorReport
     try {
       diagnostics = await input.diagnose()
     } catch (error) {
-      diagnostics = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again.")
+      diagnostics = projectFailure(draft.dir, error, draft.options)
     }
-    return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${migrated}${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
+    return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${migrated}${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}${problemsReport(problems, errors)}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
   }
 }
 
@@ -298,7 +312,7 @@ class Wizard {
     try {
       report = await this.input.diagnose(this.draft)
     } catch (error) {
-      report = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Look at the reported setting or integration.")
+      report = projectFailure(this.draft.dir, error, this.draft.options)
     }
     const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === section.toLowerCase())).map(([section]) => section)
     const findings = report.lines.filter((line) => /^[⚠✗]/.test(line))
@@ -556,6 +570,8 @@ class Wizard {
         if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error("Enter a whole number for max development turns.")
         return Number(text)
       } },
+      { key: "run.turn_idle_timeout", title: "Stalled turn timeout", help: "A worker turn that produces nothing for this long is stopped: a model that stopped answering, a session stuck. A command that is running counts as work, however long it stays silent.", example: "15m (fifteen minutes)" },
+      { key: "run.turn_ceiling", title: "Longest turn", help: "The hard limit on one worker turn, even while it works, so that an agent busy doing nothing cannot run forever. Keep it well above a normal turn.", example: "6h (six hours)" },
     ])
   }
 
@@ -596,12 +612,49 @@ class Wizard {
   }
 
   private async templates() {
-    await this.fields(this.draft.resolve(), [
-      { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover.", example: "builtin:initiative or templates/initiative.md" },
-      { key: "explore.templates.item", title: "Explore draft template", help: "Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover.", example: "builtin:draft or templates/draft.md" },
-      { key: "plan.templates.*", title: "Default plan template", help: "Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template.", example: "builtin:work-item or templates/story.md" },
-      { key: "plan.templates.bug", title: "Bug plan template", help: "A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug.", example: "builtin:bug or templates/bug.md" },
-    ])
+    const view = this.draft.resolve()
+    const offers = templateChoices(this.draft.dir)
+    const prompts = TEMPLATE_FIELDS.map((field) => this.templatePrompt(view, field, offers))
+    const answers = await this.ask(prompts.map(({ prompt }) => prompt))
+    for (const [index, { field, current, keep, source }] of prompts.entries()) {
+      const raw = answers[index]?.[0]?.trim()
+      if (source || !raw || raw === keep || raw === current) continue
+      await this.templateValue(field, raw, offers)
+    }
+  }
+
+  private templatePrompt(view: ResolvedConfig, field: TemplateField, offers: readonly Choice[]) {
+    const current = String(getPath(view.config, field.key) ?? "")
+    const source = this.draft.override(view, field.key, "project")
+    const keep = keepChoice(current, source)
+    const choices: Choice[] = source ? [keep] : [keep, ...offers]
+    const help = source ? `${field.help} Managed by ${source}; setup will not change this value.`
+      : `${field.help} Choose one of the templates that exist, or type a value with “Type your own answer”.`
+    return { field, current, keep: keep[0], source, prompt: question(field.title, `${help}\nCurrent: ${current}`, choices) }
+  }
+
+  /** Warns when the typed value resolves to nothing, then keeps it: the result reports it after the save. */
+  private async templateValue(field: TemplateField, initial: string, offers: readonly Choice[]) {
+    let value = initial
+    for (;;) {
+      const reason = templateProblem(value, this.draft.dir)
+      if (!reason) {
+        this.draft.set(field.key, value)
+        return
+      }
+      const next = await this.choose(`${field.title}: unresolved`, `“${value}”: ${reason}.\n\nThis value is saved as typed and flagged in the result after saving, so the rest of the setup is not lost. Correct it now, or afterwards in the configuration file.`, [
+        ["Continue", "Save it as typed and flag it in the result."],
+        ["Change", "Type a different value for this template."],
+      ])
+      if (next === "Continue") {
+        this.draft.set(field.key, value)
+        return
+      }
+      const prompt = this.templatePrompt(this.draft.resolve(), field, offers)
+      const [[answer = ""] = []] = await this.ask([prompt.prompt])
+      value = answer.trim()
+      if (!value || answer === prompt.keep) return
+    }
   }
 
   private resolveAdapter(port: Port) {
@@ -620,6 +673,30 @@ function unquote(value: string): string {
   const pair = pairs.find(([open, close]) => value.length >= open.length + close.length
     && value.startsWith(open) && value.endsWith(close))
   return pair ? value.slice(pair[0].length, value.length - pair[1].length) : value
+}
+
+/** The template values a project can name: the built-ins and its own Markdown files under .dev-rover/. */
+function templateChoices(dir: string): Choice[] {
+  return availableTemplates(dir).map((ref) => [ref, ref.startsWith("builtin:") ? "Built-in template shipped with dev-rover." : "Markdown file under .dev-rover/."] as const)
+}
+
+/** The template references the saved draft leaves unresolved, with the file and key that hold each. */
+function savedProblems(draft: SetupDraft): TemplateProblem[] {
+  try {
+    const { config, sources } = draft.resolve()
+    return templateProblems(config, sources, draft.dir)
+  } catch {
+    return []
+  }
+}
+
+function problemsReport(problems: TemplateProblem[], errors: string[]): string {
+  if (problems.length === 0 && errors.length === 0) return ""
+  const lines = [
+    ...problems.map(({ file, key, reason }) => `- \`${file}\` · \`${key}\`: ${reason}`),
+    ...errors.map((message) => `- ${message}`),
+  ]
+  return `\n\n**Saved, with problems**\n\n${lines.join("\n")}\n\nThe files were written exactly as chosen. Correct the values above by hand, then run \`/dev-rover doctor\`.`
 }
 
 function errorMessage(error: unknown): string {

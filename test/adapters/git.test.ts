@@ -123,6 +123,25 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     await assert.rejects(cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "a..b", mainBranch: "main" }), /not a valid branch name/)
   })
 
+  it("refuses a main branch git would read as an option, chosen by the remote or by the config", async () => {
+    const { fx, cli, workspace } = setup()
+    // A ref may begin with "-": a remote can publish it and name it HEAD, and the next fetch of it
+    // would hand the payload to git as an option (--upload-pack runs a command).
+    git(fx.project, "push", "--quiet", "origin", "HEAD:refs/heads/--upload-pack=payload")
+    git(fx.origin, "symbolic-ref", "HEAD", "refs/heads/--upload-pack=payload")
+
+    await assert.rejects(cli.defaultBranch("."), /is not a valid main branch name/)
+
+    await assert.rejects(
+      cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "--upload-pack=payload" }),
+      /is not a valid main branch name/,
+    )
+
+    const ws = await workspace()
+    await assert.rejects(cli.merge(ws, "--upload-pack=payload"), /is not a valid main branch name/)
+    await assert.rejects(cli.restoreWorkspace(ws, "--upload-pack=payload", "0".repeat(40)), /is not a valid main branch name/)
+  })
+
   it("publishes what the stop must record, though the run is already stopped", async () => {
     const fx = gitFixture()
     const stopped = new AbortController()
@@ -263,25 +282,33 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
     const merged = await cli.merge(ws, "main")
     const pushed = await cli.push(ws, head, "main")
 
-    assert.deepEqual(merged, { kind: "fast-forward", sha: head })
+    assert.deepEqual(merged, { kind: "fast-forward", sha: head, base: ws.baseSha })
     assert.deepEqual(pushed, { ok: true })
     assert.equal(fx.remoteMain(), head)
+    assert.deepEqual((await cli.log(ws, head, ws.baseSha)).map((c) => c.sha), [head])
   })
 
   it("makes a merge commit with main as first parent when main has moved, and keeps the branch on it", async () => {
     const { fx, cli, workspace } = setup()
     const ws = await workspace()
-    commitFile(ws.path, "a.txt", "a\n")
+    const mine = commitFile(ws.path, "a.txt", "a\n")
     const moved = fx.pushToMain("b.txt", "b\n")
 
     const merged = await cli.merge(ws, "main")
 
     assert.equal(merged.kind, "merge-commit")
     const sha = (merged as { sha: string }).sha
+    assert.equal((merged as { base?: string }).base, moved)
     assert.equal(git(ws.path, "rev-parse", `${sha}^1`), moved)
     assert.equal(git(ws.path, "branch", "--show-current"), "dev-rover/DR-1-x")
     assert.equal(git(ws.path, "rev-parse", "HEAD"), sha)
     assert.deepEqual(await cli.push(ws, sha, "main"), { ok: true })
+    // What landed: this run's commit and its merge, never the commit that moved main meanwhile.
+    const landed = await cli.log(ws, sha, moved)
+    assert.deepEqual(landed.map((c) => c.sha), [mine, sha])
+    assert.equal(landed[1]!.subject, "Merge dev-rover/DR-1-x")
+    assert.deepEqual((await cli.log(ws, sha)).map((c) => c.sha), [mine, sha], "a merge commit without a base: what its branch brought")
+    assert.deepEqual((await cli.log(ws, mine)).map((c) => c.sha), [mine], "any other commit: itself")
   })
 
   it("reports conflicting files and leaves the branch as it was", async () => {
@@ -319,7 +346,7 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
     await cli.push(ws, head, "main")
     const moved = fx.pushToMain("b.txt", "b\n")
 
-    assert.deepEqual(await cli.merge(ws, "main"), { kind: "fast-forward", sha: moved })
+    assert.deepEqual(await cli.merge(ws, "main"), { kind: "fast-forward", sha: moved, base: moved })
   })
 
   it("merges an empty change as main itself", async () => {
@@ -328,7 +355,7 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
 
     const merged = await cli.merge(ws, "main")
 
-    assert.deepEqual(merged, { kind: "fast-forward", sha: fx.remoteMain() })
+    assert.deepEqual(merged, { kind: "fast-forward", sha: fx.remoteMain(), base: fx.remoteMain() })
     assert.deepEqual(await cli.push(ws, fx.remoteMain(), "main"), { ok: true })
   })
 })

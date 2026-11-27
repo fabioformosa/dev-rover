@@ -53,6 +53,23 @@ describe("check replay in worker sessions", () => {
     assert.equal(edited.tool, "shell")
   })
 
+  it("tells the run of every check it answers instead of running it", async () => {
+    const root2 = path.resolve("/worktrees/ABC-2/app")
+    const replay = new CheckReplay(async () => "tree1")
+    const ledger = new GreenLedger({}, () => "", () => [{ id: "test", run: "npm test" }])
+    ledger.record(".", "npm test", "tree1")
+    const told: string[] = []
+    replay.watch("ses_dev", {
+      ledger, workspaces: [{ repo: ".", path: root2, branch: "dev-rover/ABC-2", baseSha: "base" }], directory: root2,
+      onReplay: (command) => told.push(command),
+    })
+
+    await replay.before(call("c1", "npm test"))
+    await replay.before(call("c2", "npm run lint"))
+
+    assert.deepEqual(told, ["npm test"])
+  })
+
   it("touches nothing outside the checks, the repository root and the sessions it watches", async () => {
     const { replay, ledger, unwatch } = setup()
     ledger.record(".", "npm test", "tree1")

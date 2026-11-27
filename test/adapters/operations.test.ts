@@ -132,6 +132,36 @@ describe("generic tracker", () => {
     assert.equal(withData("x"), "x")
   })
 
+  it("carries the capture answers into create under their own key and omits the ones with no answer", async () => {
+    const tools = invoker(() => ({ id: "NEW-1", status: "Draft" }))
+    const tracker = new OperationTracker({
+      adapter: "fake",
+      options: { operations: { ...OPERATIONS, create: { tool: "create_issue", args: { title: "{title}", description: "{description}", assignee: "{assignee}", parent: "{parent}" } } } },
+      invoker: tools,
+      templates,
+    })
+
+    const created = await tracker.create({ title: "A", description: "B", parent: "ABC-1" })
+
+    assert.deepEqual(created, { id: "NEW-1", status: "Draft" })
+    assert.deepEqual(tools.calls[0]!.args, { title: "A", description: "B", parent: "ABC-1" })
+    assert.equal("assignee" in tools.calls[0]!.args, false, "an unanswered key is absent, not empty")
+  })
+
+  it("returns the warnings of a creation that already happened", async () => {
+    const tools = invoker(() => ({ id: "NEW-1", status: "Draft", warnings: ["sprint not assigned"] }))
+    const tracker = new OperationTracker({
+      adapter: "fake",
+      options: { operations: { ...OPERATIONS, create: { tool: "create_issue" } } },
+      invoker: tools,
+      templates,
+    })
+
+    assert.deepEqual(await tracker.create({ title: "A", description: "B" }), {
+      id: "NEW-1", status: "Draft", warnings: ["sprint not assigned"],
+    })
+  })
+
   it("carries a run from ready to done with the engine, and needs the operations it uses", async () => {
     const tools = fakeTrackerTools([testTask({ status: "Ready", description })])
     const tracker = new OperationTracker({ adapter: "fake", options: { operations: OPERATIONS }, invoker: tools, templates })
@@ -142,7 +172,7 @@ describe("generic tracker", () => {
 
     assert.equal(state.status, "done")
     assert.equal((await tracker.fetch("ABC-1")).status, "Done")
-    assert.deepEqual((await tracker.markers("ABC-1")).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual((await tracker.markers("ABC-1")).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     await assert.rejects(tracker.children("ABC-1"), /has no "children" operation/)
     assert.throws(() => new OperationTracker({ adapter: "fake", options: { operations: { fetch: OPERATIONS.fetch } }, invoker: tools, templates }), /operations\.transition is missing/)
   })
@@ -186,5 +216,29 @@ describe("generic CI", () => {
 
     assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "timeout" })
     assert.ok(time.elapsed > 60_000 && time.elapsed <= 70_000)
+  })
+
+  it("tells the run as soon as it finds the pipeline run, and again once a queued run gets its link", async () => {
+    const answers = [
+      { builds: [{ number: 8, commit: "abc", building: true }] },
+      { builds: [{ number: 8, commit: "abc", building: true, url: "https://ci.test/8" }] },
+      { builds: [{ number: 8, commit: "abc", building: true, url: "https://ci.test/8" }] },
+      { builds: [{ number: 8, commit: "abc", building: false, result: "SUCCESS", url: "https://ci.test/8" }] },
+    ]
+    const tools = invoker(() => answers.shift() ?? answers.at(-1))
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: clock(),
+      options: {
+        poll: 5, pipelines: ["Team/app"],
+        operations: { find: { tool: "builds", select: "builds", map: { id: "number", sha: "commit", status: "building ? 'running' : 'completed'", result: "result", url: "url" } } },
+      },
+    })
+    const runs: unknown[] = []
+
+    const result = await ci.waitFor({ repo: ".", sha: "abc", branch: "main", onRun: (run) => runs.push(run) })
+
+    assert.equal(result.result, "success")
+    assert.deepEqual(runs, [{ name: "Team/app" }, { name: "Team/app", url: "https://ci.test/8" }])
+    assert.ok(tools.calls.every((call) => !("onRun" in call.args)), "the callback is not part of the operations' scope")
   })
 })

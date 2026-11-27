@@ -107,6 +107,8 @@ Tests cover parsing, approval, rejection, draft creation and the missing Planned
    │             run.local_checks: off skips this step
    ▼
  4 REVIEW (n)    selected reviewers in parallel (code / security / test) → coordinator
+   │             each verdict recorded on the work item ("Reviews") as soon as the reviewer answers,
+   │             so a resume reuses the reports already given for that content
    ├── review gate blocks  &&  n < max_dev_turns ──▶ 2 DEV (n+1)
    ├── review gate blocks  &&  n = max_dev_turns ──▶ STOP (blocked)
    ▼ GO
@@ -554,7 +556,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, or run) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ |
 | Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore` and `plan` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
-| Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open; chat notices (`ctx.session.synthetic`) would only reach the session after the call, all at once, so a run does not post them. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
+| Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open; chat notices (`ctx.session.synthetic`) would only reach the session after the call, all at once, so a run does not post them. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch), what runs now with its elapsed time (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev #2 of 3`) and why they start, the checks run and the ones not run again, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes that the run still works. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
 | Models and skills | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` also returns each skill's **content** | ✅ |
@@ -1655,7 +1657,7 @@ a NOTE-LARGE that needs an unresolved decision leads to STOP with a question, no
 the original machine holds the unpublished task branch and is required for resume.
 
 - **Markers.** Explore and plan write `Explored`, `Planned`, and `Plan amendment`. Run writes
-  `Started` (at each leg), `Review report`, `Change request`, `Merge ready`, `Merged`,
+  `Started` (at each leg), `Reviews`, `Review report`, `Change request`, `Merge ready`, `Merged`,
   `Post-merge fix`, `Leg done`, `Stopped`, and `Closed`. **Only the engine** writes markers.
 - **Every run marker carries the checkpoint** in its `data`: sequence number (`seq`), state,
   step to resume from, phase, counters, change request, the **frozen route** with the current
@@ -1663,6 +1665,11 @@ the original machine holds the unpublished task branch and is required for resum
   publication. It also carries release parameters and the **run settings frozen** at startup.
   The engine updates state *before* writing the marker, so resuming from a marker never repeats
   the step that wrote it.
+- **The reviewers' work is never repeated.** Each reviewer's report is kept in the run state as it
+  arrives, keyed by the fingerprints of the content it reviewed, and written to the work item with
+  the `Reviews` marker. A resume reuses the reports of that same content: only the reviewers that
+  have not answered yet are asked, then the coordinator. A development turn, a check-fixer fix or a
+  plan amendment changes the content, and so starts a new review.
 - **Before checkpoints, publish task branches when enabled** so another machine can recreate the
   worktrees. Dev-rover stops publishing a branch once it prepares its PR. Merge is idempotent:
   if main already contains the branch,

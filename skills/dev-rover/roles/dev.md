@@ -47,6 +47,13 @@ and UI skills when the work touches those areas. Before reporting, self-review w
   each one into a MUST-FIX;
 - invent a requirement or a decision that the work item does not take.
 
+## Say what you do
+
+A human may open this session to follow you. Before each phase of your work, write one short line
+of plain text that says what you start: "Writing the test for the CSV header", "Running the tests
+of src/export", "Committing the export endpoint". One line, not a plan or a recap; your last
+message is still only the JSON report.
+
 ## Report
 
 When a decision is missing, or something outside the worktree blocks you, stop and report BLOCKED

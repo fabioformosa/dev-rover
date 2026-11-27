@@ -23,6 +23,7 @@
     "test": "node --test --no-warnings \"test/**/*.test.ts\"",
     "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
     "typecheck": "tsc --noEmit",
+    "docs:setup": "node scripts/setup-screens.ts",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {

@@ -1,4 +1,4 @@
-import type { CheckConfig, Drive, DriveLayer, LogicalState, RunSettings } from "../config/index.ts"
+import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, RunSettings } from "../config/index.ts"
 import type { GreenLedger, Greens } from "./ledger.ts"
 import type { ModelRef } from "../config/index.ts"
 import type { Leg } from "../template/index.ts"
@@ -26,6 +26,7 @@ export type Marker =
   | "Planned"
   | "Plan amendment"
   | "Started"
+  | "Reviews"
   | "Change request"
   | "Review report"
   | "Merge ready"
@@ -36,8 +37,8 @@ export type Marker =
   | "Closed"
 
 export const MARKERS: readonly Marker[] = [
-  "Explored", "Planned", "Plan amendment", "Started", "Change request", "Review report", "Merge ready", "Merged",
-  "Post-merge fix", "Leg done", "Stopped", "Closed",
+  "Explored", "Planned", "Plan amendment", "Started", "Reviews", "Change request", "Review report", "Merge ready",
+  "Merged", "Post-merge fix", "Leg done", "Stopped", "Closed",
 ]
 
 export interface MarkerComment {
@@ -48,12 +49,32 @@ export interface MarkerComment {
   url?: string
 }
 
+/**
+ * What a tracker's `create` receives. Besides the values the engine builds, it carries one answer
+ * per capture field the preset declares, under the field's own key (`sprint`, `assignee`…).
+ */
+export interface CreateInput {
+  type?: string
+  title: string
+  description: string
+  parent?: string
+  [key: string]: string | undefined
+}
+
+/** A created work item. Warnings report a placement that did not happen although the item exists. */
+export interface CreatedItem {
+  id: string
+  status: string
+  url?: string
+  warnings?: string[]
+}
+
 export interface TrackerPort {
   fetch(id: string): Promise<Task>
   /** The work items whose parent is `id`. */
   children(id: string): Promise<Task[]>
   /** Creates a work item in the tracker's initial state. `description` is markdown. */
-  create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }>
+  create(input: CreateInput): Promise<CreatedItem>
   /** Replaces title and description, and the parent when given. `description` is markdown. */
   update(id: string, input: { title: string; description: string; parent?: string }): Promise<void>
   /** `from` must be done before `to` can be developed. */
@@ -85,8 +106,15 @@ export interface Workspace {
 }
 
 export type MergeResult =
-  | { kind: "fast-forward" | "merge-commit"; sha: string }
+  /** `base`: the target branch on the remote when the merge was prepared; what the push lands on top of. */
+  | { kind: "fast-forward" | "merge-commit"; sha: string; base?: string }
   | { kind: "conflict"; files: string[] }
+
+/** A commit the run landed on the target branch. */
+export interface Commit {
+  sha: string
+  subject: string
+}
 
 export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected" | "hook"; detail: string }
 
@@ -127,6 +155,11 @@ export interface GitPort {
   commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void>
   /** The content a check sees in the workspace, committed or not: equal fingerprints, equal results. */
   fingerprint(workspace: Workspace): Promise<string>
+  /**
+   * The commits `to` brings on top of `from`, oldest first. Without `from`: the commits a merge commit
+   * brought in, or `to` alone.
+   */
+  log(workspace: Workspace, to: string, from?: string): Promise<Commit[]>
 }
 
 export interface CheckResult {
@@ -152,10 +185,17 @@ export interface CiResult {
   logTail?: string
 }
 
+/** A pipeline run the CI found for the commit, while it is still going. */
+export interface CiRun {
+  name?: string
+  url?: string
+}
+
 export interface CiPort {
   /** Finds the run for exactly this commit of the repository and waits for it. No model is involved while waiting. */
   /** `pipelines`: the ones resolved at launch; without it, the adapter's own configuration. */
-  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean; pipelines?: string[] }): Promise<CiResult>
+  /** `onRun`: told once for every run found, as soon as it is found, so the human can follow it. */
+  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean; pipelines?: string[]; onRun?: (run: CiRun) => void }): Promise<CiResult>
 }
 
 export interface PullRequest {
@@ -249,9 +289,13 @@ export interface Brief {
 
 export interface WorkerInput {
   role: WorkerRole
+  /** The turn as the human reads it: "dev #2", "check-fixer #1", "ci-fixer fix 1". Defaults to "<role> #<turn>". */
+  name?: string
   model: ModelRef | "inherit"
   workspaces: Workspace[]
   brief: Brief
+  /** Silence tolerated and ceiling of the turn, from `run.turn_idle_timeout` and `run.turn_ceiling`. */
+  limits?: { idle: number; ceiling: number }
   /** The checks already green: a worker that runs one again on the same content gets the result instead. */
   ledger?: GreenLedger
 }
@@ -270,6 +314,8 @@ export interface RouteLayer {
 /** One assignment to classify: which layer's model is the lowest adequate for it. */
 export interface RouteRequest {
   role: WorkerRole
+  /** The turn the model is picked for, as the human reads it. */
+  name?: string
   /** From the lowest to the highest; the router picks one of them. */
   layers: RouteLayer[]
   brief: Brief
@@ -353,6 +399,8 @@ export interface ReviewReport extends WorkReport {
 export interface RepoProgress {
   workspace?: Workspace
   mergedSha?: string
+  /** The target branch's commit the merge was prepared on: what `mergedSha` lands on top of. */
+  mergedOn?: string
   pushedSha?: string
   branchGreenSha?: string
   /** The reviewed SHA saved before contacting the forge, for idempotent PR recovery. */
@@ -361,6 +409,8 @@ export interface RepoProgress {
   /** The CI went green on `pushedSha` (or there is no CI). */
   green?: boolean
   publication?: Publication
+  /** The commits this run landed on the target branch, oldest first: the closing card lists them. */
+  landed?: Commit[]
 }
 
 export interface LegProgress {
@@ -381,6 +431,20 @@ export interface LegRun {
   hookFixes?: number
   changeRequest: Finding[]
   integrity: Finding[]
+  /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
+  reviews?: ReviewRound
+}
+
+/**
+ * The independent reviewers' reports on one content, keyed by that content. Kept in the run state
+ * (and so in every checkpoint) from the moment each reviewer answers, so a run stopped or resumed
+ * never asks a reviewer again what it has already reviewed. The coordinator is never reused: on the
+ * same reviews it can still change its verdict, and its turn is the cheap one.
+ */
+export interface ReviewRound {
+  /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
+  content: string
+  reports: Array<{ role: WorkerRole; report: ReviewReport }>
 }
 
 export interface RunState {
@@ -417,6 +481,8 @@ export interface RunState {
   greens?: Greens
   changeRequest: Finding[]
   integrity: Finding[]
+  /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
+  reviews?: ReviewRound
   stopReason?: string
   /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
   stopAction?: string
@@ -449,23 +515,50 @@ export interface RepoWorkflow {
 
 export type Checkpoint = { v: 1; policy: RunSettings; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "stopAction" | "mainRed">
 
+/** A review's outcome in three numbers: what the human reads first. */
+export interface ReviewTally {
+  verdict: "GO" | "NO-GO"
+  mustFix: number
+  notes: number
+}
+
 export type RunEvent =
-  | { type: "step"; step: Step; turn: number; phase: Phase; leg: number }
+  /** `max`: the turns the policy allows for this kind of turn, when it bounds them. */
+  | { type: "step"; step: Step; turn: number; phase: Phase; leg: number; max?: number }
   | { type: "transition"; to: LogicalState; state: string }
-  | { type: "comment"; marker: Marker; url?: string }
-  | { type: "worker"; role: WorkerRole; model: ModelRef | "inherit"; status: string }
+  /** `why`: the reason of the update, in a few words; the comment itself stays on the tracker. */
+  | { type: "comment"; marker: Marker; url?: string; why?: string }
+  | { type: "worker"; role: WorkerRole; name?: string; model: ModelRef | "inherit"; status: string; review?: ReviewTally }
   /** The model of an assignment when the drive mode is not manual, and why: the router's reason, or the rule that decided. */
-  | { type: "routed"; role: WorkerRole; layer: DriveLayer; model: ModelRef; reason: string; session?: string }
+  | { type: "routed"; role: WorkerRole; name?: string; layer: DriveLayer; model: ModelRef; reason: string; session?: string }
+  /** The checks about to run (`commands`), and the ones answered with an earlier green result (`reused`). */
+  | { type: "checks-run"; repo: string; commands: string[]; reused: string[] }
   | { type: "checks"; repo: string; results: CheckResult[] }
+  /** A check-fixer turn starts: `attempt` of `max`, on these failing checks. */
+  | { type: "check-fix"; repo: string; attempt: number; max: number; failing: string[] }
+  /** The verdict of the review, once the coordinator has answered; `actionable`: what goes back to development. */
+  | ({ type: "review"; actionable: number } & ReviewTally)
+  /** Development goes again: the turn, its bound, and why. */
+  | { type: "rework"; name: string; turn: number; max: number; why: string }
   | { type: "gate"; action: GateAction; approved: boolean }
+  | { type: "workspace"; repo: string; path: string; branch: string; target: string; action: "created" | "restored" }
+  | { type: "cleanup"; repo: string; removed: string[] }
+  /** The task branch pushed to the remote (never the target branch). */
+  | { type: "publish"; repo: string; branch: string; sha: string; why: string }
   | { type: "merge"; repo: string; result: MergeResult }
-  | { type: "push"; repo: string; sha: string; ok: boolean }
-  | { type: "ci"; repo: string; result: CiResult }
+  | { type: "push"; repo: string; branch?: string; sha: string; ok: boolean }
+  /** Commits that reached the target branch. */
+  | { type: "landed"; repo: string; branch: string; commits: Commit[] }
+  /** The engine starts waiting for the CI of a commit; the runs follow as `ci-run`, the result as `ci`. */
+  | { type: "ci-wait"; repo: string; branch: string; sha: string }
+  | { type: "ci-run"; repo: string; branch: string; run: CiRun }
+  | { type: "ci"; repo: string; branch?: string; result: CiResult }
   | { type: "release"; repo: string; publication: Publication }
   | { type: "leg"; leg: number; status: "started" | "done" }
   /** The route summary, for the main session: at every leg, gate, stop, resume and at the end. */
   | { type: "board"; text: string }
-  | { type: "resumed"; from: "local" | "tracker"; step: Step }
+  /** `config`: the configuration the run goes on with, its run settings frozen at the launch. */
+  | { type: "resumed"; from: "local" | "tracker"; step: Step; config?: Pick<DevRoverConfig, "run" | "drive_mode"> }
   | { type: "warning"; message: string }
   | { type: "stopped"; reason: string; mainRed: boolean; action?: string }
   | { type: "done" }

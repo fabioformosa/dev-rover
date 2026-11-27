@@ -3,12 +3,14 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { DevRoverConfig, PortConfig } from "../config/index.ts"
+import { captureFields } from "../config/capture-fields.ts"
 import { isPlainObject, readLayer } from "../config/jsonc.ts"
 import type { CiPort, ForgePort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import type { Templates } from "../template/index.ts"
 import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { OperationCi, type RepoIdentity } from "./ci-ops.ts"
 import { shell } from "./exec.ts"
+import { GITHUB_ISSUES_CAPTURE_FIELDS } from "./github-issues.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
 import { LocalMdTracker } from "./local-md.ts"
 import type { Invoker } from "./operations.ts"
@@ -145,17 +147,37 @@ export function createTracker(context: AdapterContext): TrackerPort {
   const resolved = resolveAdapter("tracker", context.config.tracker, { projectDir: context.projectDir, packages: context.config.adapters })
   const { options } = resolved
   switch (resolved.base) {
-    case "local-md":
+    case "local-md": {
+      const fields = captureFields(options, resolved.name)
+      if (fields.length > 0) {
+        throw new AdapterError(`tracker adapter "${resolved.name}": options.capture.fields is not supported: Markdown work items have no sprint or assignee to place them with`)
+      }
       return new LocalMdTracker({
         dir: path.resolve(context.projectDir, typeof options.dir === "string" ? options.dir : "tasks"),
         prefix: typeof options.prefix === "string" ? options.prefix : "DR",
         templates: context.templates,
         ...(typeof options.initial_status === "string" ? { initialStatus: options.initial_status } : {}),
       })
-    case "script":
+    }
+    case "script": {
+      assertScriptCaptureFields(resolved)
       return lazyPort<TrackerPort>(resolved, context, ["fetch", "children", "create", "update", "link", "transition", "comment", "markers"])
+    }
     default:
       return new OperationTracker({ adapter: resolved.name, options, invoker: invokerFor(resolved, context, context.projectDir), templates: context.templates })
+  }
+}
+
+/**
+ * A script adapter consumes its own capture keys; one it does not consume would be asked and then
+ * dropped. The built-in GitHub Issues module is known here, so a wrong declaration fails at load.
+ */
+function assertScriptCaptureFields(resolved: ResolvedAdapter): void {
+  if (resolved.options.module !== fileURLToPath(new URL("./github-issues.ts", import.meta.url))) return
+  const unknown = captureFields(resolved.options, resolved.name)
+    .find((field) => !(GITHUB_ISSUES_CAPTURE_FIELDS as readonly string[]).includes(field.key))
+  if (unknown) {
+    throw new AdapterError(`tracker adapter "${resolved.name}": capture field "${unknown.key}" is not supported: GitHub Issues consumes only ${GITHUB_ISSUES_CAPTURE_FIELDS.join(", ")}`)
   }
 }
 

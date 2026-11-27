@@ -65,6 +65,16 @@ describe("parseCommand — run", () => {
     ])
   })
 
+  it("turns the turn limits into run settings", () => {
+    const command = parseCommand("run ABC-12 --turn-idle-timeout 5m --turn-ceiling=2h")
+
+    assert.equal(command.kind, "run")
+    assert.deepEqual(command.kind === "run" && command.overrides, [
+      { path: "run.turn_idle_timeout", value: "5m", source: "flag --turn-idle-timeout" },
+      { path: "run.turn_ceiling", value: "2h", source: "flag --turn-ceiling" },
+    ])
+  })
+
   it("turns --local-checks into run.local_checks", () => {
     const command = parseCommand("run ABC-12 --local-checks=off")
 

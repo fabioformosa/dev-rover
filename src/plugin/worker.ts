@@ -78,11 +78,23 @@ export interface SessionWorkerOptions {
   idleTimeout?: number
   /** A turn that runs this long is interrupted even while it works: the guard against an agent busy doing nothing. Default 6 hours. */
   turnCeiling?: number
-  /** Called with the id of every worker session, for the status board. */
-  started?: (role: string, turn: number, sessionID: string) => void
+  /** What happens in the turns, for the run's card: started, nudged, quiet, stalled, a check replayed, finished. */
+  notice?: (notice: WorkerNotice) => void
   /** Answers the checks a worker runs again on unchanged content, and records the ones it runs green. */
   replay?: CheckReplay
 }
+
+/** What a worker turn tells the card while it runs; `name` is the turn as the human reads it ("dev #2"). */
+export type WorkerNotice =
+  | { type: "started"; name: string; session: string; model?: string }
+  | { type: "finished"; name: string }
+  /** The turn ended without its JSON report: it is asked again, `attempt` of `max`. */
+  | { type: "nudged"; name: string; attempt: number; max: number }
+  /** Nothing new for `silentFor`; at `idle` the turn is interrupted. */
+  | { type: "quiet"; name: string; silentFor: number; idle: number }
+  | { type: "stalled"; name: string; stall: Stall }
+  /** The worker ran a check again on unchanged content: it got the green result of `at` instead. */
+  | { type: "replayed"; name: string; command: string; at: string }
 
 interface Turn {
   title: string
@@ -93,8 +105,8 @@ interface Turn {
   skills: string[]
   context: (skills: string) => string
   kickoff: string
-  label: string
-  turn: number
+  /** The turn as the human reads it: "dev #2", "releaser publish". */
+  name: string
   /** What the turn must end with. While the last message is not it, the nudge is sent and the turn waits again. */
   settle?: { ok: (text: string) => boolean; nudge: string }
   /** The run's checks, for the time of the turn: see CheckReplay. */
@@ -121,10 +133,11 @@ export class SessionWorker implements WorkerPort, SkillRunner {
 
   async run(input: WorkerInput): Promise<unknown> {
     const { role, brief, workspaces } = input
-    const idle = this.options.idleTimeout ?? IDLE_TIMEOUT
-    const ceiling = this.options.turnCeiling ?? TURN_CEILING
+    const idle = input.limits?.idle ?? this.options.idleTimeout ?? IDLE_TIMEOUT
+    const ceiling = input.limits?.ceiling ?? this.options.turnCeiling ?? TURN_CEILING
+    const name = input.name ?? `${role} #${brief.turn}`
     const result = await this.turn({
-      title: `dev-rover · ${brief.task.id} · ${role} #${brief.turn}`,
+      title: `dev-rover · ${brief.task.id} · ${name}`,
       directory: workspaces[0]!.path,
       model: input.model,
       metadata: { task: brief.task.id, role, turn: brief.turn, phase: brief.phase },
@@ -134,8 +147,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       kickoff: workerKickoff(role, brief),
       idle,
       ceiling,
-      label: role,
-      turn: brief.turn,
+      name,
       settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
       ...(input.ledger ? { checks: { ledger: input.ledger, workspaces } } : {}),
     })
@@ -163,8 +175,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       kickoff: releaserKickoff(run),
       idle: run.timeout,
       ceiling: run.timeout,
-      label: `releaser ${run.operation}`,
-      turn: 1,
+      name: `releaser ${run.operation}`,
     })
     if ("stopped" in result) throw new Error("the run was stopped")
     if ("stalled" in result) throw new Error(`the release skill produced nothing for ${Math.round(run.timeout / 60_000)} minutes: see session ${result.sessionID}`)
@@ -175,14 +186,24 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const { signal } = this.options
     if (signal?.aborted) return { stopped: true }
     const model = await this.model(turn.model)
-    const session = await placeChild(this.ctx.session, this.options.mainSessionID, turn.directory, turn.label, {
+    const session = await placeChild(this.ctx.session, this.options.mainSessionID, turn.directory, turn.name, {
       title: turn.title,
       ...(model ? { model } : {}),
       metadata: { devRover: turn.metadata },
       permissions: turn.permissions,
     })
-    this.options.started?.(turn.label, turn.turn, session.id)
-    const unwatch = turn.checks && this.options.replay ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory }) : undefined
+    const tell = (notice: WorkerNotice) => {
+      try {
+        this.options.notice?.(notice)
+      } catch {
+        // The card is never a reason for a turn to fail.
+      }
+    }
+    const { name } = turn
+    tell({ type: "started", name, session: session.id, ...(model ? { model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}` } : {}) })
+    const unwatch = turn.checks && this.options.replay
+      ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory, onReplay: (command, at) => tell({ type: "replayed", name, command, at }) })
+      : undefined
     const stop = () => void this.ctx.session.interrupt({ sessionID: session.id, resume: false }).catch(() => {})
     // The turn is bounded by its progress, not by the clock: a long and busy turn is left alone.
     let stall: Stall | undefined
@@ -193,8 +214,10 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       ceiling: turn.ceiling,
       onStall: (found) => {
         stall = found
+        tell({ type: "stalled", name, stall: found })
         stop()
       },
+      onQuiet: (silentFor) => tell({ type: "quiet", name, silentFor, idle: turn.idle }),
     })
     signal?.addEventListener("abort", stop, { once: true })
     try {
@@ -209,6 +232,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       if (stall) return { stalled: true, sessionID: session.id, stall }
       let text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
       for (let nudge = 0; turn.settle && !turn.settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
+        tell({ type: "nudged", name, attempt: nudge + 1, max: MAX_NUDGES })
         await this.ctx.session.prompt({ sessionID: session.id, text: turn.settle.nudge })
         await this.ctx.session.wait({ sessionID: session.id })
         if (signal?.aborted) return { stopped: true }
@@ -220,6 +244,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       watchdog.stop()
       signal?.removeEventListener("abort", stop)
       unwatch?.()
+      tell({ type: "finished", name })
     }
   }
 

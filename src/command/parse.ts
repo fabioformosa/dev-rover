@@ -54,6 +54,8 @@ export const RUN_FLAGS: Readonly<Record<string, { path: string; kind: FlagKind }
   "--review-gate": { path: "run.review_gate", kind: "string" },
   "--reviewers": { path: "run.reviewers", kind: "list" },
   "--max-dev-turns": { path: "run.max_dev_turns", kind: "integer" },
+  "--turn-idle-timeout": { path: "run.turn_idle_timeout", kind: "string" },
+  "--turn-ceiling": { path: "run.turn_ceiling", kind: "string" },
   "--max-check-fixes": { path: "run.max_check_fixes", kind: "integer" },
   "--local-checks": { path: "run.local_checks", kind: "string" },
   "--max-fix-turns": { path: "run.ci.max_fix_turns", kind: "integer" },

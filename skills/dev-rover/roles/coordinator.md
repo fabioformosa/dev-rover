@@ -18,6 +18,10 @@ Severities: **MUST-FIX** (bug, acceptance criterion not met, security, missing t
 behaviour, suppression or disabled test), **NOTE-SMALL** (local, no design decision),
 **NOTE-LARGE** (design or scope; when in doubt, LARGE).
 
+**Say what you do.** A human may open this session to follow you. Before each phase, write one
+short line of plain text that says what you start: "Reading the reviews", "Checking the finding on
+src/x.ts:12 against the code", "Checking the acceptance criteria". One line, not a plan or a recap.
+
 Your **last message is only this JSON**:
 
 ```json

@@ -17,7 +17,7 @@ describe("loop — happy path", () => {
     assert.equal(h.git.pushes.length, 1)
     assert.deepEqual(h.ci.calls, h.git.pushes)
     assert.equal(h.git.cleanups.length, 1)
-    assert.deepEqual(h.tracker.written(), ["Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual(h.tracker.written(), ["Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
   })
 
   it("keeps reviewers independent and gives all their reports to the coordinator", async () => {
@@ -29,6 +29,15 @@ describe("loop — happy path", () => {
       assert.equal(h.worker.callsOf(role)[0]!.brief.reviews, undefined)
     }
     assert.deepEqual(h.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
+  })
+
+  it("hands the turn limits of the run to every worker", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.turn_idle_timeout = "5m"; c.run.turn_ceiling = "2h" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.calls[0]!.limits, { idle: 5 * 60_000, ceiling: 2 * 3_600_000 })
+    assert.ok(h.worker.calls.every((call) => call.limits?.idle === 5 * 60_000))
   })
 
   it("runs only the configured reviewers", async () => {
@@ -61,6 +70,7 @@ describe("loop — review and rework", () => {
     assert.equal(state.devTurn, 3)
     assert.equal(h.worker.callsOf("dev").length, 3)
     assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(h.worker.callsOf("reviewer.code").length, 3, "a development turn that changes the content is reviewed again")
     assert.equal(h.tracker.written().filter((m) => m === "Change request").length, 2)
   })
 
