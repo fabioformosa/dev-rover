@@ -121,8 +121,8 @@ export class SessionWorker implements WorkerPort, SkillRunner {
 
   async run(input: WorkerInput): Promise<unknown> {
     const { role, brief, workspaces } = input
-    const idle = this.options.idleTimeout ?? IDLE_TIMEOUT
-    const ceiling = this.options.turnCeiling ?? TURN_CEILING
+    const idle = input.limits?.idle ?? this.options.idleTimeout ?? IDLE_TIMEOUT
+    const ceiling = input.limits?.ceiling ?? this.options.turnCeiling ?? TURN_CEILING
     const result = await this.turn({
       title: `dev-rover · ${brief.task.id} · ${role} #${brief.turn}`,
       directory: workspaces[0]!.path,

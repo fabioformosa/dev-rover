@@ -569,6 +569,8 @@ class Wizard {
         if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error("Enter a whole number for max development turns.")
         return Number(text)
       } },
+      { key: "run.turn_idle_timeout", title: "Stalled turn timeout", help: "A worker turn that produces nothing for this long is stopped: a model that stopped answering, a session stuck. A command that is running counts as work, however long it stays silent.", example: "15m (fifteen minutes)" },
+      { key: "run.turn_ceiling", title: "Longest turn", help: "The hard limit on one worker turn, even while it works, so that an agent busy doing nothing cannot run forever. Keep it well above a normal turn.", example: "6h (six hours)" },
     ])
   }
 

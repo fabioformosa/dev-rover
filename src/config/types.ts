@@ -50,6 +50,10 @@ export interface RunSettings {
   review_gate: ReviewGate
   reviewers: ReviewerKind[]
   max_dev_turns: number
+  /** A worker turn that produces nothing for this long is stopped as stalled: "15m". */
+  turn_idle_timeout: string
+  /** A worker turn that runs this long is stopped even while it works: "6h". */
+  turn_ceiling: string
   /** Check-fixer attempts on red local checks before the run stops. */
   max_check_fixes: number
   /** off: no local checks before the push nor after the merge; CI, if any, is the only verification. */

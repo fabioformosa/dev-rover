@@ -275,6 +275,8 @@
         "review_gate": { "enum": ["must-fix", "all", "none"] },
         "reviewers": { "type": "array", "items": { "enum": ["code", "security", "test"] }, "uniqueItems": true },
         "max_dev_turns": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "turn_idle_timeout": { "description": "A worker turn that produces nothing for this long is stopped as stalled. A running command is work, however silent. Flag: --turn-idle-timeout.", "$ref": "#/definitions/duration" },
+        "turn_ceiling": { "description": "A worker turn that runs this long is stopped even while it works, so that an agent busy doing nothing cannot run forever. Flag: --turn-ceiling.", "$ref": "#/definitions/duration" },
         "max_check_fixes": { "description": "Check-fixer attempts on red local checks before the run stops. Default 3.", "type": "integer", "minimum": 0, "maximum": 10 },
         "local_checks": { "description": "off: no local checks before the push nor after the merge; CI, if any, is the only verification. Flag: --local-checks.", "enum": ["on", "off"] },
         "parallel": {

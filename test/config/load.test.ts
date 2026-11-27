@@ -331,6 +331,17 @@ describe("loadConfig — validation", () => {
       `"10m"`,
     )
   })
+
+  it("explains the expected duration format of the turn limits too", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, run: { turn_ceiling: "forever" } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "run.turn_ceiling",
+      `"10m"`,
+    )
+  })
 })
 
 describe("loadConfig — team limits", () => {

@@ -1,4 +1,4 @@
-import { allowedLayers, driveModeProblem, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, driveModeProblem, duration, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { pinRepoSettings } from "../config/pin.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
@@ -1148,12 +1148,23 @@ class Run {
     return approved
   }
 
+  /**
+   * How long a worker turn may stay silent and how long it may run at all. Both are run settings; a
+   * checkpoint written before they existed falls back to the defaults.
+   */
+  private turnLimits(): { idle: number; ceiling: number } {
+    return {
+      idle: duration(this.config.run.turn_idle_timeout ?? "15m"),
+      ceiling: duration(this.config.run.turn_ceiling ?? "6h"),
+    }
+  }
+
   private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.developmentRepos()): Promise<WorkReport | undefined> {
     try {
       const model = await this.modelFor(role, brief)
       if (this.state.status !== "active") return undefined
       const workspaces = repos.map((repo) => this.workspace(repo))
-      const raw = await this.deps.worker.run({ role, model, workspaces, brief, ledger: this.ledger })
+      const raw = await this.deps.worker.run({ role, model, workspaces, brief, ledger: this.ledger, limits: this.turnLimits() })
       if (this.deps.signal?.aborted) {
         await this.stop(STOPPED_BY_HUMAN)
         return undefined

@@ -272,6 +272,8 @@ export interface WorkerInput {
   model: ModelRef | "inherit"
   workspaces: Workspace[]
   brief: Brief
+  /** Silence tolerated and ceiling of the turn, from `run.turn_idle_timeout` and `run.turn_ceiling`. */
+  limits?: { idle: number; ceiling: number }
   /** The checks already green: a worker that runs one again on the same content gets the result instead. */
   ledger?: GreenLedger
 }

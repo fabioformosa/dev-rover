@@ -31,6 +31,15 @@ describe("loop — happy path", () => {
     assert.deepEqual(h.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
   })
 
+  it("hands the turn limits of the run to every worker", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.turn_idle_timeout = "5m"; c.run.turn_ceiling = "2h" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.calls[0]!.limits, { idle: 5 * 60_000, ceiling: 2 * 3_600_000 })
+    assert.ok(h.worker.calls.every((call) => call.limits?.idle === 5 * 60_000))
+  })
+
   it("runs only the configured reviewers", async () => {
     const h = harness({ config: testConfig((c) => { c.run.reviewers = ["security"] }) })
 
