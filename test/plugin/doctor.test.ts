@@ -102,6 +102,18 @@ describe("doctor: adapters", () => {
   })
 })
 
+/** The operations of a `command` tracker preset: shell commands instead of MCP tools. */
+function commandOperations(extra: Record<string, unknown>): Record<string, unknown> {
+  return {
+    create: { run: "tool create" },
+    fetch: { run: "tool get" },
+    transition: { run: "tool move" },
+    comment: { run: "tool say" },
+    comments: { run: "tool said" },
+    ...extra,
+  }
+}
+
 describe("doctor: capture fields", () => {
   const captureLine = (lines: string[]) => lines.find((line) => line.includes("capture fields"))!
 
@@ -143,6 +155,51 @@ describe("doctor: capture fields", () => {
     const { lines } = await doctor({ project: p, models: [], skills: [] })
 
     assert.equal(captureLine(lines), "✓ capture fields (mcp): sprint")
+  })
+
+  it("does not read an expression on another value as citing the key", async () => {
+    const p = project({}, { tracker: { adapter: "mcp", options: {
+      server: "issues",
+      capture: { fields: [{ key: "sprint", prompt: "Sprint" }] },
+      operations: {
+        create: { tool: "create_issue", args: { sprint: "{= options.sprint }" } },
+        fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" },
+      },
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.match(captureLine(lines), /no create argument cites: sprint$/)
+  })
+
+  it("accepts a command adapter that writes the field in its command line", async () => {
+    const p = project({}, { tracker: { adapter: "command", options: {
+      capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      operations: commandOperations({ create: { run: "tool create --assignee {assignee}" } }),
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.equal(captureLine(lines), "✓ capture fields (command): assignee")
+  })
+
+  it("accepts a command adapter that names no stdin, since the whole scope goes there", async () => {
+    const p = project({}, { tracker: { adapter: "command", options: {
+      capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      operations: commandOperations({ create: { run: "tool create" } }),
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.equal(captureLine(lines), "✓ capture fields (command): assignee")
+  })
+
+  it("warns a command adapter whose own stdin writes another key, and points at its run", async () => {
+    const p = project({}, { tracker: { adapter: "command", options: {
+      capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      operations: commandOperations({ create: { run: "tool create", stdin: "{\"title\": \"{title}\"}" } }),
+    } } })
+    const { lines, findings } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.match(captureLine(lines), /no create argument cites: assignee$/)
+    assert.ok(findings.some((finding) => finding.action.includes("create.run")))
   })
 })
 

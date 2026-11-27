@@ -248,21 +248,26 @@ function describeCaptureFields(tracker: ResolvedAdapter): DoctorCheck {
   const line = `capture fields (${tracker.name}): ${fields.map((field) => field.key).join(", ")}`
   // A script adapter validates its own keys when it loads; an operation adapter writes templates.
   if (tracker.base !== "mcp" && tracker.base !== "command") return ok(line)
-  const unused = fields.filter((field) => !citesField(tracker.options.operations, field.key))
+  const command = tracker.base === "command"
+  const unused = fields.filter((field) => !citesField(tracker.options.operations, field.key, command))
   if (unused.length === 0) return ok(line)
   const keys = unused.map((field) => `"${field.key}"`).join(", ")
   return issue("warning", "tracker", `${line} — no create argument cites: ${unused.map((field) => field.key).join(", ")}`,
-    `**The \`${tracker.name}\` preset asks ${keys} but its \`create\` operation never writes them.** Add \`{${unused[0]!.key}}\` to \`options.operations.create.args\`, or remove the field from \`capture.fields\`.`)
+    `**The \`${tracker.name}\` preset asks ${keys} but its \`create\` operation never writes them.** Add \`{${unused[0]!.key}}\` to \`options.operations.create.${command ? "run" : "args"}\`, or remove the field from \`capture.fields\`.`)
 }
 
-/** Whether an argument of the `create` operation cites the field: `{key}`, or an expression using it. */
-function citesField(operations: unknown, key: string): boolean {
+/**
+ * Whether a step of the `create` operation cites the field: `{key}`, or an expression using it.
+ * Templates live in `args`, `run` and `stdin` alike. A command step that names no `stdin` gets the
+ * whole scope as JSON there, so it receives every declared key whatever its command line says.
+ */
+function citesField(operations: unknown, key: string, command: boolean): boolean {
   if (!isPlainObject(operations) || !isPlainObject(operations.create)) return false
   const create = operations.create
   const steps = Array.isArray(create.steps) ? create.steps : [create]
   const needle = `{${key}}`
-  // An `{= expression }` cites the scope entry as `key` or `$key`.
-  const expression = new RegExp(`(^|[^A-Za-z0-9_])${key}(?![A-Za-z0-9_])`)
+  // An `{= expression }` cites the scope entry as `key` or `$key`: `options.key` is another value.
+  const expression = new RegExp(`(^|[^A-Za-z0-9_.])${key}(?![A-Za-z0-9_])`)
   let found = false
   const walk = (value: unknown) => {
     if (found) return
@@ -270,7 +275,12 @@ function citesField(operations: unknown, key: string): boolean {
     else if (Array.isArray(value)) value.forEach(walk)
     else if (isPlainObject(value)) Object.values(value).forEach(walk)
   }
-  for (const step of steps) if (isPlainObject(step)) walk(step.args)
+  for (const step of steps) {
+    if (!isPlainObject(step)) continue
+    walk([step.args, step.run, step.stdin])
+    // No `stdin`: the command gets the whole scope as JSON, so every declared key arrives.
+    if (command && step.stdin === undefined) return true
+  }
   return found
 }
 
