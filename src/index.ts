@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import { registerComms } from "./comms/index.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -75,6 +76,10 @@ function runResult(message: { content?: unknown }): string | undefined {
 export default Plugin.define({
   id: "dev-rover",
   async setup(ctx) {
+    // Comms first: its context hook has to run before the branches below, which replace `event.system`
+    // wholesale to render a card or a run request verbatim. Those turns are not a free reply, so the
+    // comms rules must not shape them.
+    const comms = await registerComms(ctx)
     const rover = new DevRover(ctx)
 
     await ctx.session.hook("context", async (event) => {
@@ -195,6 +200,9 @@ export default Plugin.define({
       }
     })
 
-    return () => rover.dispose()
+    return async () => {
+      await comms()
+      await rover.dispose()
+    }
   },
 })
