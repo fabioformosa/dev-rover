@@ -61,7 +61,7 @@ each other, and write the **route** section: the legs in order, one item per leg
 
 - **Same leg**: repositories that can be merged together, because none builds against the other's
   new code (a backend and its frontend). Write the **contract** between them in Context (paths,
-  fields and their names, formats): with `policy.parallel.repos` above 1 each repository is
+  fields and their names, formats): with `run.parallel.repos` above 1 each repository is
   developed by a separate session that sees only the work item.
 - **Earlier leg**: a repository another one builds against (a library before its consumer). Mark it
   `[release]` when the later legs need it published, not just merged: the run calls the project's
@@ -71,7 +71,7 @@ each other, and write the **route** section: the legs in order, one item per leg
 - **Legs that do not need each other**: by default a leg waits for the one before it. When a leg
   needs only some earlier legs, say which with `(after <n>[, <n>…])`, e.g.
   `3. web-portal (after 1): …` next to `2. billing-service (after 1): …`: both wait only for leg 1,
-  and with `policy.parallel.legs` above 1 they are developed at the same time.
+  and with `run.parallel.legs` above 1 they are developed at the same time.
 - The run reviews every leg on its own and starts the next one only when the previous one is on
   main, green and published. Whether the human stops at every leg is a run option (`--legs`), not
   part of the plan: do not write it.

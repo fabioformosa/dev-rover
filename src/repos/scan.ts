@@ -129,6 +129,13 @@ export function slugOf(url: string): string | undefined {
   return name || undefined
 }
 
+/** `git@host:org/repo.git` or `https://host/org/repo` -> "org": the segment before the slug. */
+export function ownerOf(url: string): string | undefined {
+  const clean = url.trim().replace(/[/\\]+$/, "").replace(/\.git$/i, "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").replace(/^[^@/\\]+@[^:/\\]+:/, "")
+  const segments = clean.split(/[/:\\]/).filter(Boolean)
+  return segments.length >= 2 ? segments[segments.length - 2] : undefined
+}
+
 function unique(values: string[]): string[] {
   const seen = new Set<string>()
   return values.filter((value) => {

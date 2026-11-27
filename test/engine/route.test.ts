@@ -180,7 +180,7 @@ describe("route — human gates at the legs", () => {
   })
 
   it("halts at every leg even when human_review_point is never: the halt was asked for", async () => {
-    const h = chain({ config: routeConfig((c) => { c.policy.human_review_point = "never" }) })
+    const h = chain({ config: routeConfig((c) => { c.run.human_review_point = "never" }) })
 
     await startRun(h.deps, "ABC-1")
 
@@ -188,7 +188,7 @@ describe("route — human gates at the legs", () => {
   })
 
   it("asks once with nonstop, at the first leg, saying the yes covers the route", async () => {
-    const h = chain({ config: routeConfig((c) => { c.policy.legs = "nonstop" }) })
+    const h = chain({ config: routeConfig((c) => { c.run.legs = "nonstop" }) })
 
     await startRun(h.deps, "ABC-1")
 
@@ -197,7 +197,7 @@ describe("route — human gates at the legs", () => {
   })
 
   it("runs the whole route without a gate with nonstop and human_review_point never", async () => {
-    const h = chain({ config: routeConfig((c) => { c.policy.legs = "nonstop"; c.policy.human_review_point = "never" }) })
+    const h = chain({ config: routeConfig((c) => { c.run.legs = "nonstop"; c.run.human_review_point = "never" }) })
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -368,7 +368,7 @@ describe("route — a leg with several repositories", () => {
 
 describe("route — repositories of a leg in parallel", () => {
   const together = "1. billing-service, web-portal: show the currency"
-  const parallel = (repos: number) => routeHarness({ config: routeConfig((c) => { c.policy.parallel.repos = repos }), task: routed(together) })
+  const parallel = (repos: number) => routeHarness({ config: routeConfig((c) => { c.run.parallel.repos = repos }), task: routed(together) })
 
   it("gives each repository its own dev session, at the same time, then one review of the whole leg", async () => {
     const h = parallel(2)
@@ -424,14 +424,14 @@ describe("route — repositories of a leg in parallel", () => {
 describe("route — legs in parallel", () => {
   /** A library, then two consumers that only need the library. */
   const FAN = "1. billing-model [release]: adds the currency\n2. billing-service (after 1): shows it\n3. web-portal (after 1): exports it"
-  const fan = (legs = 2) => routeHarness({ config: routeConfig((c) => { c.policy.parallel.legs = legs }), task: routed(FAN) })
+  const fan = (legs = 2) => routeHarness({ config: routeConfig((c) => { c.run.parallel.legs = legs }), task: routed(FAN) })
 
   /** Dev sessions that take a while, to see which legs overlap. */
   function timed(h: ReturnType<typeof fan>) {
     let inFlight = 0
     const overlapping: string[] = []
     h.worker.run = async (input) => {
-      h.worker.calls.push(structuredClone(input))
+      h.worker.calls.push(structuredClone({ ...input, ledger: undefined }))
       if (input.role !== "dev") return input.role === "coordinator" || input.role.startsWith("reviewer") ? { status: "DONE", summary: "ok", verdict: "GO", findings: [] } : { status: "DONE", summary: "ok" }
       if (++inFlight > 1) overlapping.push(input.workspaces.map((w) => w.repo).join(","))
       await new Promise((resolve) => setTimeout(resolve, 10))
@@ -459,7 +459,7 @@ describe("route — legs in parallel", () => {
   })
 
   it("keeps the chain when the route says nothing, and goes one at a time with parallel 1", async () => {
-    for (const h of [routeHarness({ config: routeConfig((c) => { c.policy.parallel.legs = 2 }), task: routed(CHAIN) }), fan(1)]) {
+    for (const h of [routeHarness({ config: routeConfig((c) => { c.run.parallel.legs = 2 }), task: routed(CHAIN) }), fan(1)]) {
       const overlapping = timed(h)
       const state = await startRun(h.deps, "ABC-1")
       assert.equal(state.status, "done")

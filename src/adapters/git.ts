@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, realpathSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import type { GitPort, MergeResult, PushResult, Workspace } from "../engine/types.ts"
+import { HookRejected, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
 import { exec, tail } from "./exec.ts"
+import { contentFingerprint } from "./fingerprint.ts"
+import { prePushHook } from "./hooks.ts"
 
 export interface GitCliOptions {
   /** Directory of a repository, by name ("." is the project's own repository). */
@@ -91,7 +93,12 @@ export class GitCli implements GitPort {
       }
       await this.commitPending(workspace)
       const sha = await this.git(workspace.path, ["rev-parse", "HEAD"])
-      await this.git(workspace.path, ["push", "--quiet", this.remote, `${sha}:refs/heads/${workspace.branch}`])
+      const pushed = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${workspace.branch}`])
+      if (pushed.code !== 0) {
+        const detail = tail(`${pushed.stderr}\n${pushed.stdout}`, 20)
+        if (await this.hookRefused(workspace.path, pushed.stdout)) throw new HookRejected(detail)
+        throw new GitError("push", detail)
+      }
       return sha
     })
   }
@@ -106,6 +113,24 @@ export class GitCli implements GitPort {
 
   async cleanup(workspace: Workspace, what: string[]): Promise<void> {
     return this.locked(workspace.repo, () => this.clean(workspace, what))
+  }
+
+  fingerprint(workspace: Workspace): Promise<string> {
+    return contentFingerprint(workspace.path, this.options.signal)
+  }
+
+  async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
+    const target = path.resolve(workspace.path, file)
+    const relative = path.relative(workspace.path, target)
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new GitError("commit", `${file} is outside the worktree`)
+    const current = existsSync(target) ? readFileSync(target, "utf8") : undefined
+    const next = update(current)
+    if (next === current) return
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, next)
+    const spec = relative.split(path.sep).join("/")
+    await this.git(workspace.path, ["add", "--", spec])
+    await this.git(workspace.path, ["commit", "--quiet", "--no-verify", "-m", message, "--", spec])
   }
 
   private locked<T>(repo: string, work: () => Promise<T>): Promise<T> {
@@ -220,8 +245,18 @@ export class GitCli implements GitPort {
     const result = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${mainBranch}`])
     if (result.code === 0) return { ok: true }
     const detail = tail(`${result.stderr}\n${result.stdout}`, 10)
+    if (await this.hookRefused(workspace.path, result.stdout)) return { ok: false, reason: "hook", detail: tail(`${result.stderr}\n${result.stdout}`, 20) }
     if (/non-fast-forward|fetch first|stale info|\[rejected\].*behind/i.test(detail)) return { ok: false, reason: "main-moved", detail }
     return { ok: false, reason: "rejected", detail }
+  }
+
+  /**
+   * A failed push the remote never answered (`--porcelain` prints no "To <remote>" line), from a
+   * repository with a pre-push hook: the hook refused it. git does not say so by itself.
+   */
+  private async hookRefused(cwd: string, porcelain: string): Promise<boolean> {
+    if (/^To /m.test(porcelain)) return false
+    return (await prePushHook(cwd)) !== undefined
   }
 
   private async clean(workspace: Workspace, what: string[]): Promise<void> {

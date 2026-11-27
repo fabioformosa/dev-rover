@@ -49,16 +49,18 @@ type FlagKind = "string" | "integer" | "list"
 /** Run flags: kebab-case config keys. Values are validated by the config schema, like any other layer. */
 export const RUN_FLAGS: Readonly<Record<string, { path: string; kind: FlagKind }>> = {
   "--drive-mode": { path: "drive_mode.default", kind: "string" },
-  "--human-review-point": { path: "policy.human_review_point", kind: "string" },
-  "--legs": { path: "policy.legs", kind: "string" },
-  "--review-gate": { path: "policy.review_gate", kind: "string" },
-  "--reviewers": { path: "policy.reviewers", kind: "list" },
-  "--max-dev-turns": { path: "policy.max_dev_turns", kind: "integer" },
-  "--max-fix-turns": { path: "policy.ci.max_fix_turns", kind: "integer" },
-  "--on-red-main": { path: "policy.ci.on_red_main", kind: "string" },
-  "--parallel-work-items": { path: "policy.parallel.work_items", kind: "integer" },
-  "--parallel-legs": { path: "policy.parallel.legs", kind: "integer" },
-  "--parallel-repos": { path: "policy.parallel.repos", kind: "integer" },
+  "--human-review-point": { path: "run.human_review_point", kind: "string" },
+  "--legs": { path: "run.legs", kind: "string" },
+  "--review-gate": { path: "run.review_gate", kind: "string" },
+  "--reviewers": { path: "run.reviewers", kind: "list" },
+  "--max-dev-turns": { path: "run.max_dev_turns", kind: "integer" },
+  "--max-check-fixes": { path: "run.max_check_fixes", kind: "integer" },
+  "--local-checks": { path: "run.local_checks", kind: "string" },
+  "--max-fix-turns": { path: "run.ci.max_fix_turns", kind: "integer" },
+  "--on-red-main": { path: "run.ci.on_red_main", kind: "string" },
+  "--parallel-work-items": { path: "run.parallel.work_items", kind: "integer" },
+  "--parallel-legs": { path: "run.parallel.legs", kind: "integer" },
+  "--parallel-repos": { path: "run.parallel.repos", kind: "integer" },
 }
 
 /**
@@ -99,7 +101,7 @@ export function parseCommand(text: string): Command {
       if (task === undefined || task.startsWith("--")) throw new CommandError(`${first} needs a task id`)
       if (extra.length > 0) {
         throw new CommandError(first === "resume"
-          ? "resume takes no flags: the policy of a run is frozen when it starts"
+          ? "resume takes no flags: the run settings are frozen when it starts"
           : `unexpected arguments: ${extra.join(" ")}`)
       }
       return { kind: first, task }

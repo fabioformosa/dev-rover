@@ -7,6 +7,7 @@ import type {
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
+import { HookRejected } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates } from "../../src/template/index.ts"
 
 const WORK_ITEM = loadTemplate("builtin:work-item", ".")
@@ -20,7 +21,7 @@ export function testConfig(edit: (config: DevRoverConfig) => void = () => {}): D
   config.tracker.states = { draft: "Draft", ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done" }
   config.ci.adapter = "fake"
   // Existing scenarios exercise the explicit main-only workflow unless they opt in to branch CI.
-  config.policy.ci.run_on = ["main"]
+  config.run.ci.run_on = ["main"]
   config.vcs.main_branch = "main"
   config.checks = [{ id: "test", run: "npm test" }]
   // The model of the session for every role: the tests of the drive modes map their own.
@@ -176,7 +177,15 @@ export class FakeGit implements GitPort {
     return { ...workspace, path: `/other-machine${workspace.path}` }
   }
 
+  /** Each entry refuses one publish of the task branch, as a pre-push hook does, with that output. */
+  publishRefusals: string[] = []
+
   async publish(): Promise<string> {
+    const refusal = this.publishRefusals.shift()
+    if (refusal !== undefined) {
+      this.journal.push("publish:hook")
+      throw new HookRejected(refusal)
+    }
     this.published++
     return "task1"
   }
@@ -188,6 +197,8 @@ export class FakeGit implements GitPort {
   async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
     this.mergeBranches[workspace.repo] = mainBranch
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }
+    // A merge commit brings main's changes in: the content the checks see changes.
+    if (result.kind === "merge-commit") this.trees[workspace.repo] = `tree-${result.sha}`
     this.merges.push(result)
     this.journal.push(`merge:${result.kind}`)
     return result
@@ -208,6 +219,26 @@ export class FakeGit implements GitPort {
     this.cleaned.push(workspace.repo)
     this.journal.push("cleanup")
   }
+
+  /** The content fingerprint of each repository; a test changes it to play an edit. */
+  trees: Record<string, string> = {}
+
+  async fingerprint(workspace: Workspace): Promise<string> {
+    return this.trees[workspace.repo] ?? "tree0"
+  }
+
+  /** Files of the task branches by repository and path, as commitFile left them. */
+  files: Record<string, Record<string, string>> = {}
+  commits: Array<{ repo: string; file: string; message: string }> = []
+
+  async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
+    const files = (this.files[workspace.repo] ??= {})
+    const next = update(files[file])
+    if (next === files[file]) return
+    files[file] = next
+    this.commits.push({ repo: workspace.repo, file, message })
+    this.journal.push(`commit:${file}`)
+  }
 }
 
 
@@ -220,8 +251,12 @@ export class FakeChecks implements ChecksPort {
     this.journal = journal
   }
 
+  /** The checks of each run, in order. */
+  lists: CheckConfig[][] = []
+
   async run(_workspace: Workspace, checks: CheckConfig[]): Promise<CheckResult[]> {
     this.calls++
+    this.lists.push(checks)
     const failing = this.failing.shift() ?? []
     this.journal.push(failing.length ? `checks:red(${failing.join(",")})` : "checks:green")
     return checks.map((check) => ({
@@ -242,8 +277,12 @@ export class FakeCi implements CiPort {
     this.journal = journal
   }
 
-  async waitFor(input: { repo: string; sha: string }): Promise<CiResult> {
+  /** The pipelines each wait was given, undefined when none. */
+  pipelines: Array<string[] | undefined> = []
+
+  async waitFor(input: { repo: string; sha: string; pipelines?: string[] }): Promise<CiResult> {
     this.calls.push(input.sha)
+    this.pipelines.push(input.pipelines)
     this.repos.push(input.repo)
     const next = this.queue.shift() ?? { result: "success", url: `https://ci.test/${input.sha}` }
     if (next instanceof Error) throw next
@@ -371,7 +410,8 @@ export class ScriptedWorker implements WorkerPort {
   }
 
   async run(input: WorkerInput): Promise<unknown> {
-    this.calls.push(structuredClone(input))
+    const { ledger: _ledger, ...recorded } = input
+    this.calls.push(structuredClone(recorded))
     this.journal.push(`worker:${input.role}`)
     const script = this.scripts[input.role]?.shift()
     if (script) return script(input)
@@ -431,6 +471,13 @@ export function harness(options: HarnessOptions = {}) {
   const release = new FakeRelease(journal, { preview: options.releasePreview ?? false })
   const store = options.store ?? new MemoryStore()
   const worker = new ScriptedWorker(journal)
+  // A worker that edits changes the content of the repositories it works in.
+  const run = worker.run.bind(worker)
+  let edits = 0
+  worker.run = async (input) => {
+    if (["dev", "check-fixer", "ci-fixer"].includes(input.role)) for (const workspace of input.workspaces) git.trees[workspace.repo] = `edit${++edits}`
+    return run(input)
+  }
   const config = options.config ?? testConfig()
   const sessionId = options.sessionId ?? "ses_run"
   const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
