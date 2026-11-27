@@ -84,9 +84,10 @@ it("opens a PR, waits for a human merge, then resumes using its actual target SH
   let head = "task1"
   h.git.publish = async () => "task1"
   const forgeFor = () => ({
-    async open(input: { head: string; base: string }) {
+    async open(input: { head: string; base: string; title: string }) {
       assert.equal(input.head, branch)
       assert.equal(input.base, "main")
+      assert.equal(input.title, "task(ABC-1): Export invoices as CSV")
       opened++
       return { number: 42, url: link }
     },
@@ -121,6 +122,7 @@ it("does not push a direct fix for red CI after a manually merged PR", async () 
   })
   const h = harness({ config })
   h.ci.queue.push({ result: "failure" })
+  h.git.publish = async () => "task1"
   const forgeFor = () => ({
     async open() { return { number: 1, url: "https://github.com/acme/app/pull/1" } },
     async read() { return { status: "merged" as const, headSha: "task1", mergeSha: "squash1" } },

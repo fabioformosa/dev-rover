@@ -641,7 +641,43 @@ describe("loop — checks never repeated on the same content", () => {
   })
 })
 
-describe("loop — a git that answers badly does not break the run off", () => {
+describe("loop — the configured commit message", () => {
+  const template = "[{id}] {type}: {summary}"
+
+  it("carries the rendered message in the dev brief, with task for a tracker that names no type", async () => {
+    const h = harness({ config: testConfig((c) => { c.vcs.commit_message = template }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.worker.callsOf("dev")[0]!.brief.commitMessage, "[ABC-1] task: Export invoices as CSV")
+  })
+
+  it("renders the tracker's own type", async () => {
+    const h = harness({ task: testTask({ type: "Story" }), config: testConfig((c) => { c.vcs.commit_message = template }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.worker.callsOf("dev")[0]!.brief.commitMessage, "[ABC-1] Story: Export invoices as CSV")
+  })
+
+  it("rewrites the branch before publishing it and before branch CI", async () => {
+    const h = harness({ config: testConfig((c) => {
+      c.vcs.commit_message = template
+      c.run.ci.run_on = ["branch", "main"]
+    }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const reword = h.git.rewords[0]!
+    assert.equal(reword.message, "[ABC-1] task: Export invoices as CSV")
+    assert.ok(h.git.publishLog.some((entry) => entry.sha === reword.head), "the reworded head is the one published")
+    assert.equal(h.ci.calls[0], reword.head)
+    assert.ok(h.journal.indexOf("reword") < h.journal.indexOf("merge:fast-forward"), "the rewrite comes before the merge and the push")
+  })
+})
+
+describe("loop - a git that answers badly does not break the run off", () => {
   it("stops cleanly, on the checkpoint, when the human stopped the run during a step", async () => {
     const controller = new AbortController()
     const h = harness()

@@ -24,6 +24,13 @@ export class GitError extends Error {
   }
 }
 
+/** The name, email and date a commit records, kept as they are when its subject is rewritten. */
+interface Identity {
+  name: string
+  email: string
+  date: string
+}
+
 /** Never prompt: a run is unattended, and a credential window would block it forever. */
 const UNATTENDED = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
 
@@ -412,7 +419,7 @@ export class GitCli implements GitPort {
   }
 
   /** `base..HEAD` oldest first, with the parents each commit had. */
-  private async branchCommits(cwd: string, range: string): Promise<Array<{ sha: string; parents: string[]; tree: string; message: string; author: string; committer: string }>> {
+  private async branchCommits(cwd: string, range: string): Promise<Array<{ sha: string; parents: string[]; tree: string; message: string; author: Identity; committer: Identity }>> {
     const listed = await this.git(cwd, ["rev-list", "--topo-order", "--reverse", "--parents", range])
     const lines = listed.split("\n").filter(Boolean)
     return Promise.all(lines.map(async (line) => {
@@ -433,27 +440,27 @@ export class GitCli implements GitPort {
   private async commitDetails(cwd: string, sha: string) {
     const format = "%T%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI"
     const [tree, authorName, authorEmail, authorDate, committerName, committerEmail, committerDate] = (await this.git(cwd, ["show", "-s", `--format=${format}`, sha])).split("\x1f")
-    const message = (await this.git(cwd, ["show", "-s", "--format=%B", sha], false)).replace(/\s+$/, "")
+    const message = (await this.git(cwd, ["show", "-s", "--format=%B", sha], false)).replace(/(?:\r?\n)+$/, "")
     return {
       tree: tree!,
       message,
-      author: `${authorName} <${authorEmail}> ${authorDate}`,
-      committer: `${committerName} <${committerEmail}> ${committerDate}`,
+      author: { name: authorName!, email: authorEmail!, date: authorDate! },
+      committer: { name: committerName!, email: committerEmail!, date: committerDate! },
     }
   }
 
   /** A commit with exactly the tree, parents, message and identities of another; only its SHA differs. */
-  private async commitTree(cwd: string, commit: { tree: string; author: string; committer: string }, parents: string[], message: string): Promise<string> {
-    const split = (identity: string) => {
-      const match = /^(.*) <(.*)> (.*)$/.exec(identity)!
-      return { name: match[1]!, email: match[2]!, date: match[3]! }
-    }
-    const [author, committer] = [split(commit.author), split(commit.committer)]
+  private async commitTree(
+    cwd: string,
+    commit: { tree: string; author: Identity; committer: Identity },
+    parents: string[],
+    message: string,
+  ): Promise<string> {
     const result = await this.run(cwd, ["commit-tree", commit.tree, ...parents.flatMap((parent) => ["-p", parent]), "-F", "-"], {
       input: `${message}\n`,
       env: {
-        GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_AUTHOR_DATE: author.date,
-        GIT_COMMITTER_NAME: committer.name, GIT_COMMITTER_EMAIL: committer.email, GIT_COMMITTER_DATE: committer.date,
+        GIT_AUTHOR_NAME: commit.author.name, GIT_AUTHOR_EMAIL: commit.author.email, GIT_AUTHOR_DATE: commit.author.date,
+        GIT_COMMITTER_NAME: commit.committer.name, GIT_COMMITTER_EMAIL: commit.committer.email, GIT_COMMITTER_DATE: commit.committer.date,
       },
     })
     if (result.code !== 0) throw new GitError("commit-tree", result.killed === "timeout" ? "timed out" : tail(result.stderr || result.stdout, 5))

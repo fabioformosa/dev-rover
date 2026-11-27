@@ -20,9 +20,9 @@ function isPlaceholder(name: string): name is Placeholder {
 
 /** Why a template cannot be rendered, naming the placeholders it may use; undefined when it can. */
 export function commitMessageProblem(template: string): string | undefined {
-  const unknown = [...template.matchAll(PLACEHOLDER)].map((match) => `{${match[1]}}`).filter((name) => !isPlaceholder(name.slice(1, -1)))
+  const unknown = [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]!).filter((name) => !isPlaceholder(name)))]
   if (unknown.length === 0) return undefined
-  const names = [...new Set(unknown)].join(", ")
+  const names = unknown.map((name) => `{${name}}`).join(", ")
   return `${names} ${unknown.length === 1 ? "is not a placeholder" : "are not placeholders"} of vcs.commit_message: use only {id}, {type} and {summary}`
 }
 

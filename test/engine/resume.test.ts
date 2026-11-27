@@ -44,6 +44,17 @@ describe("resume — from the tracker", () => {
     assert.deepEqual(b.gate.calls, ["merge"])
   })
 
+  it("keeps the commit message rendered at the start, even when the tracker item was edited meanwhile", async () => {
+    const a = await stoppedAtGate(testConfig((c) => { c.vcs.commit_message = "[{id}] {type}: {summary}" }))
+    a.tracker.items.set("ABC-1", { ...a.tracker.items.get("ABC-1")!, title: "A different title", type: "Bug" })
+    const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(b.git.rewords.map((reword) => reword.message), ["[ABC-1] task: Export invoices as CSV"])
+  })
+
   it("keeps the policy frozen at the start, whatever the other machine's configuration says", async () => {
     const a = await stoppedAtGate()
     const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.run.human_review_point = "never" }), sessionId: "ses_b" })

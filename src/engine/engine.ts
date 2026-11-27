@@ -1,4 +1,4 @@
-import { allowedLayers, driveModeProblem, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, driveModeProblem, layerModel, renderCommitMessage, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { pinRepoSettings } from "../config/pin.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
@@ -588,6 +588,11 @@ class Run {
     return repo === DEFAULT_REPO ? "" : ` in ${repo}`
   }
 
+  /** `vcs.commit_message`, rendered once from the work item snapshot: a resume renders the same text. */
+  private commitMessage(repo: string = DEFAULT_REPO): string {
+    return (this.state.commitMessage ??= renderCommitMessage(this.repoConfig(repo).vcs.commit_message, this.state.task))
+  }
+
   // ── steps ────────────────────────────────────────────────────────────────
   // Every marker carries the run's checkpoint: the state is updated before the marker is written,
   // so a resume from it never repeats the step that wrote it.
@@ -720,6 +725,12 @@ class Run {
   private async merge() {
     const repos = this.activeRepos().filter((repo) => !this.repo(repo).mergedSha)
     const prs = repos.filter((repo) => this.workflow(repo).mergeMode === "pull-request")
+    // The team's message shapes the branch before anything is published or waits on branch CI: a
+    // pushed SHA named by CI cannot be rewritten later without a force-push.
+    for (const repo of repos) {
+      if (this.repo(repo).pullRequest) continue
+      await this.deps.git.reword(this.workspace(repo), this.commitMessage(repo))
+    }
     const heads = new Map<string, string>()
     for (const repo of repos) {
       if (this.repo(repo).pullRequest) continue
@@ -800,8 +811,7 @@ class Run {
       const base = this.mainBranch(repo)
       if (!progress.pullRequest) {
         const sha = progress.prHeadSha!
-        const { id, title } = this.state.task
-        const opened = await forge.open({ head, base, sha, title: `${id}: ${title}`, body: `Work item: ${id}\n\nMerge manually, then run \`/dev-rover resume ${id}\`.` })
+        const opened = await forge.open({ head, base, sha, title: this.commitMessage(repo), body: `Work item: ${this.state.task.id}\n\nMerge manually, then run \`/dev-rover resume ${this.state.task.id}\`.` })
         progress.pullRequest = { ...opened, headSha: sha }
         await this.deps.store.save(this.state)
         await this.comment("Merge ready", `Pull request${this.where(repo)}: ${opened.url}. Merge it manually, then resume.`)
@@ -1194,6 +1204,7 @@ class Run {
       const upstream = this.upstream()
       if (upstream.length > 0) brief.upstream = upstream
     }
+    if (role === "dev") brief.commitMessage = this.commitMessage(this.developmentRepos()[0] ?? DEFAULT_REPO)
     return brief
   }
 

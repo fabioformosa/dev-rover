@@ -179,15 +179,28 @@ export class FakeGit implements GitPort {
 
   /** Each entry refuses one publish of the task branch, as a pre-push hook does, with that output. */
   publishRefusals: string[] = []
+  /** The head the branch has after the last reword: what publish sends. */
+  taskHead = "task1"
+  rewords: Array<{ repo: string; message: string; head: string }> = []
+  publishLog: Array<{ repo: string; sha: string }> = []
 
-  async publish(): Promise<string> {
+  async reword(workspace: Workspace, message: string): Promise<string> {
+    const head = `reworded${this.rewords.length + 1}`
+    this.taskHead = head
+    this.rewords.push({ repo: workspace.repo, message, head })
+    this.journal.push("reword")
+    return head
+  }
+
+  async publish(workspace: Workspace): Promise<string> {
     const refusal = this.publishRefusals.shift()
     if (refusal !== undefined) {
       this.journal.push("publish:hook")
       throw new HookRejected(refusal)
     }
     this.published++
-    return "task1"
+    this.publishLog.push({ repo: workspace.repo, sha: this.taskHead })
+    return this.taskHead
   }
 
   async diff(): Promise<string> {

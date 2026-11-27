@@ -251,6 +251,8 @@ export interface Brief {
   upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
   /** The other repositories of the leg, developed at the same time by other sessions. */
   parallel?: { repos: string[] }
+  /** For the dev role: the subject `vcs.commit_message` renders for every commit of this turn. */
+  commitMessage?: string
 }
 
 export interface WorkerInput {
@@ -415,6 +417,8 @@ export interface RunState {
   releaseCheckPending?: true
   /** Frozen workflow choices; optional for older checkpoints. */
   workflows?: Record<string, RepoWorkflow>
+  /** `vcs.commit_message` rendered once, so a resume keeps the message the published commits already carry. */
+  commitMessage?: string
   /** Repository settings a human gave at launch, because the repository states none: frozen for the run. */
   answers?: Record<string, RepoAnswers>
   /** Answers to commit in the repository's .dev-rover/repo.jsonc on the task branch, until they are. */

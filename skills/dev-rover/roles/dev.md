@@ -35,8 +35,9 @@ and UI skills when the work touches those areas. Before reporting, self-review w
    build against the contract between them as the work item writes it (paths, fields, names). If the
    work item does not settle a part of that contract you need, do not invent it: report BLOCKED with
    the question.
-5. **Commit** your work on the branch of each worktree, with clear messages that start with the
-   work item id. Leave nothing uncommitted.
+5. **Commit** your work on the branch of each worktree. When the brief carries `commitMessage`, use
+   it as the subject of every commit (put any detail below a blank line); otherwise use clear
+   messages that start with the work item id. Leave nothing uncommitted.
 
 ## Never
 
