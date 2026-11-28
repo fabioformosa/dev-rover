@@ -1,4 +1,5 @@
 import type { ConfigOverride } from "../config/index.ts"
+import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS, type FlagKind } from "./flags.ts"
 
 export type Command =
   | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
@@ -41,30 +42,6 @@ export const USAGE = `Usage:
   /dev-rover help [<topic>]          help
 
 Explore, plan and run each need a session of their own.`
-
-type FlagKind = "string" | "integer" | "list"
-
-/** Run flags: kebab-case config keys. Values are validated by the config schema, like any other layer. */
-const RUN_FLAGS: Record<string, { path: string; kind: FlagKind }> = {
-  "--drive-mode": { path: "drive_mode.default", kind: "string" },
-  "--human-review-point": { path: "policy.human_review_point", kind: "string" },
-  "--legs": { path: "policy.legs", kind: "string" },
-  "--review-gate": { path: "policy.review_gate", kind: "string" },
-  "--reviewers": { path: "policy.reviewers", kind: "list" },
-  "--max-dev-turns": { path: "policy.max_dev_turns", kind: "integer" },
-  "--max-fix-turns": { path: "policy.ci.max_fix_turns", kind: "integer" },
-  "--on-red-main": { path: "policy.ci.on_red_main", kind: "string" },
-  "--parallel-work-items": { path: "policy.parallel.work_items", kind: "integer" },
-  "--parallel-legs": { path: "policy.parallel.legs", kind: "integer" },
-  "--parallel-repos": { path: "policy.parallel.repos", kind: "integer" },
-}
-
-/**
- * `--release.<name>=<value>`: a parameter for the release logic. dev-rover does not know the names:
- * the value is handed over as a string, untouched.
- */
-const RELEASE_FLAG = "--release."
-const PARAM_NAME = /^[a-z0-9][a-z0-9_-]*$/
 
 export function parseCommand(text: string): Command {
   const words = tokenize(text)

@@ -10,20 +10,23 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./config": "./src/config/index.ts"
+    "./config": "./src/config/index.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "files": [
     "src",
     "schema",
     "templates",
     "skills",
-    "presets"
+    "presets",
+    "dist"
   ],
   "scripts": {
     "test": "node --test --no-warnings \"test/**/*.test.ts\"",
-    "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
+    "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/gui/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "build:gui": "vite build --config vite.config.ts",
+    "check": "npm run typecheck && npm run build:gui && npm test"
   },
   "dependencies": {
     "@opencode/plugin": "2.3.2",
@@ -34,6 +37,9 @@
   "devDependencies": {
     "@opencode/sdk": "2.3.2",
     "@types/node": "26.6.6",
-    "typescript": "7.0.2"
+    "solid-js": "^1.9.0",
+    "typescript": "7.0.2",
+    "vite": "^6.0.0",
+    "vite-plugin-solid": "^2.11.0"
   }
 }

@@ -138,8 +138,12 @@ Want the final say on a change? Choose when the rover asks for
 before pushing to `origin/main`, or not at all if your team allows it.
 
 - **Command parameters.** Change a single run without editing a file: choose a drive mode, work on
-  several independent issues at once, or change when the rover pauses for your approval. See the
-  [commands and their parameters](docs/reference.md#commands).
+  several independent issues at once, or change when the rover pauses for your approval. In OpenCode
+  Desktop, a contextual help pill appears beside the composer while a `/dev-rover` command is in the
+  draft; it shows each argument and flag, compares a draft value with the effective configured value,
+  and can insert a value without sending the command. See the
+  [commands and their parameters](docs/reference.md#commands) and
+  [contextual help in OpenCode Desktop](docs/reference.md#contextual-help-in-opencode-desktop).
 - **Workflow configuration.** Choose which build, test, and lint commands run and which failures
   block a merge. Give bugs and features different
   [work item templates](docs/reference.md#work-item-templates). Run independent stages in parallel

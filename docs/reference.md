@@ -30,6 +30,31 @@ before sending the report to the model.
 
 See also: [Workflow configuration](#workflow-configuration) · [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
 
+### Contextual help in OpenCode Desktop
+
+While you compose a `/dev-rover` command in OpenCode Desktop, a **dev-rover help** pill appears above
+the composer. Open it to see the help for the command in the draft: its positional arguments, its
+flags, whether each value is required, and the accepted values or format. Drafts without a
+`/dev-rover` command do not show the pill.
+
+- **Draft value and configured value are separate.** A configuration-backed flag shows the value
+  written in the draft, then the effective value from the current configuration and the file or
+  default it came from. When the effective value cannot be established — the configuration is
+  invalid, or a repository-dependent value cannot be read yet — the help says so and gives the
+  reason. It never invents a default.
+- **You choose the change.** Picking a value or using **Set** inserts or replaces only that argument
+  or flag value and keeps the rest of the draft. Opening or using help never sends the command.
+- **Unsafe drafts are left alone.** If the draft contains an `@` mention (whose identity a text
+  rewrite could lose) or more than one `/dev-rover` command, the help stays readable but explains
+  why it will not change the draft.
+- **Release parameters have no fixed list.** The release logic supplies their names. The help shows
+  any parameters already in the draft or in `release.params`; it does not guess the rest.
+- **Nothing leaves your machine.** The help reads the composer's draft and your local configuration
+  files only. It does not send either to a service.
+
+The GUI contribution is built by `npm run build:gui` into `dist/gui-experimental.cjs`, which the
+package maps as `./gui-experimental`; `npm run check` builds it before the tests.
+
 ### Work item IDs
 
 `<ID>` is the identifier from your work item tracker, not an OpenCode session ID. Pass the value

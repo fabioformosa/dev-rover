@@ -1,0 +1,241 @@
+import { PARAM_NAME, RELEASE_FLAG } from "./flags.ts"
+import { SUBCOMMANDS } from "./parse.ts"
+
+export interface DraftToken {
+  /** The token without its quotes. */
+  value: string
+  /** Offset of the token in the draft, quotes included. */
+  start: number
+  /** Offset after the token in the draft. */
+  end: number
+}
+
+export interface DraftCommand {
+  /** Offset where `/dev-rover` starts. */
+  start: number
+  /** Offset after the command's line. */
+  end: number
+  /** The command as it is shown, without trailing whitespace. */
+  text: string
+  /** The token after `/dev-rover`, if any. */
+  subcommand: string | undefined
+  /** Every token of the command, starting with `/dev-rover`. */
+  tokens: readonly DraftToken[]
+}
+
+export type EditResult = { ok: true; text: string } | { ok: false; reason: string }
+
+export interface DraftAnalysis {
+  command?: DraftCommand
+  /** Flags written in the draft, with the value when one follows. */
+  explicitFlags: readonly { name: string; value?: string }[]
+  /** Why the help must not change this draft, when it must not. Help stays readable. */
+  restriction?: string
+}
+
+const COMMAND = /(^|\s)\/dev-rover(?=\s|$)/g
+const NO_VALUE_FLAGS = new Set(["--yes"])
+
+/** The first `/dev-rover` command of a draft, up to the end of its line. */
+export function findDevRoverCommand(text: string): DraftCommand | undefined {
+  COMMAND.lastIndex = 0
+  const match = COMMAND.exec(text)
+  if (!match) return undefined
+  const start = match.index + match[1]!.length
+  const lineEnd = text.indexOf("\n", start)
+  const end = lineEnd === -1 ? text.length : lineEnd
+  const tokens = tokenizeSpans(text.slice(start, end)).map((token) => ({ ...token, start: token.start + start, end: token.end + start }))
+  return {
+    start,
+    end,
+    text: text.slice(start, end).trimEnd(),
+    subcommand: tokens[1]?.value,
+    tokens,
+  }
+}
+
+export function analyzeDraft(text: string): DraftAnalysis {
+  const command = findDevRoverCommand(text)
+  if (!command) return { explicitFlags: [], restriction: "No /dev-rover command found." }
+
+  const explicitFlags: { name: string; value?: string }[] = []
+  for (let i = 1; i < command.tokens.length; i++) {
+    const token = command.tokens[i]!
+    if (!token.value.startsWith("--")) continue
+    const [name, inline] = splitFlag(token.value)
+    if (inline !== undefined) {
+      explicitFlags.push({ name, value: inline })
+      continue
+    }
+    const next = command.tokens[i + 1]
+    const hasValue = !NO_VALUE_FLAGS.has(name) && next !== undefined && !next.value.startsWith("--")
+    explicitFlags.push(hasValue ? { name, value: next.value } : { name })
+    if (hasValue) i++
+  }
+
+  const blocked = restriction(text, command)
+  return { command, explicitFlags, ...(blocked ? { restriction: blocked } : {}) }
+}
+
+/** The reason help may not edit this draft, or undefined when it may. */
+export function unsafeReason(text: string): string | undefined {
+  return analyzeDraft(text).restriction
+}
+
+export function applyFlagValue(text: string, flagName: string, value: string, options: { commandName?: string } = {}): EditResult {
+  const analysis = analyzeDraft(text)
+  if (analysis.restriction) return { ok: false, reason: analysis.restriction }
+  const command = analysis.command!
+  if (options.commandName !== undefined && command.subcommand !== options.commandName) {
+    return { ok: false, reason: `The draft does not contain a /dev-rover ${options.commandName} command.` }
+  }
+
+  const valueless = NO_VALUE_FLAGS.has(flagName)
+  if (!valueless && value.trim() === "") return { ok: false, reason: `${flagName} needs a value.` }
+  const encoded = valueless ? { ok: true as const, text: "" } : encodeValue(value)
+  if (!encoded.ok) return encoded
+
+  for (let i = 0; i < command.tokens.length; i++) {
+    const token = command.tokens[i]!
+    const [name, inline] = splitFlag(token.value)
+    if (name !== flagName) continue
+    if (valueless) {
+      return inline === undefined ? { ok: true, text } : { ok: false, reason: `${flagName} takes no value.` }
+    }
+    if (inline !== undefined) {
+      const start = token.start + flagName.length + 1
+      return { ok: true, text: splice(text, start, token.end, encoded.text) }
+    }
+    const next = command.tokens[i + 1]
+    if (next !== undefined && !next.value.startsWith("--")) {
+      return { ok: true, text: splice(text, next.start, next.end, encoded.text) }
+    }
+    return { ok: true, text: splice(text, token.end, token.end, ` ${encoded.text}`) }
+  }
+
+  return {
+    ok: true,
+    text: splice(text, command.end, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded.text}`),
+  }
+}
+
+/** The value written in the draft for a positional slot, when it is visible. */
+export function explicitPositional(analysis: DraftAnalysis, slot: number): string | undefined {
+  const command = analysis.command
+  if (!command) return undefined
+  if (command.subcommand === "setup" && command.tokens[2]?.value === "answer") {
+    if (slot !== 2) return undefined
+    const rest = command.tokens.slice(3).map((token) => token.value).join(" ")
+    return rest === "" ? undefined : rest
+  }
+  if (command.subcommand === "explore" && command.tokens[2]?.value === "new" && slot === 1) {
+    const rest = command.tokens.slice(3).map((token) => token.value).join(" ")
+    return rest === "" ? undefined : rest
+  }
+  return positionalTokens(command)[slot]?.value
+}
+
+export function applyPositionalValue(text: string, slot: number, value: string): EditResult {
+  const analysis = analyzeDraft(text)
+  if (analysis.restriction) return { ok: false, reason: analysis.restriction }
+  const command = analysis.command!
+  if (value.trim() === "") return { ok: false, reason: "A value is required." }
+  const encoded = encodeValue(value)
+  if (!encoded.ok) return encoded
+
+  if (command.subcommand === "setup") {
+    if (command.tokens[2]?.value === "answer") {
+      if (slot !== 2) return { ok: false, reason: "setup answer takes one value after the answer keyword." }
+      const first = command.tokens[3]
+      if (first) return { ok: true, text: splice(text, first.start, command.end, encoded.text) }
+      return { ok: true, text: splice(text, command.end, command.end, ` ${encoded.text}`) }
+    }
+    if (slot === 2) {
+      if (command.tokens[2] !== undefined) {
+        return { ok: false, reason: "Clear the setup mode first: the answer follows /dev-rover setup answer." }
+      }
+      return { ok: true, text: splice(text, command.end, command.end, ` answer ${encoded.text}`) }
+    }
+  }
+
+  if (command.subcommand === "explore" && slot === 1 && command.tokens[2]?.value !== "new") {
+    return { ok: false, reason: "An idea follows /dev-rover explore new <idea>." }
+  }
+
+  if (command.subcommand === "explore" && command.tokens[2]?.value === "new" && slot === 1) {
+    const first = command.tokens[3]
+    if (first) return { ok: true, text: splice(text, first.start, command.end, encoded.text) }
+    return { ok: true, text: splice(text, command.end, command.end, ` ${encoded.text}`) }
+  }
+
+  const positionals = positionalTokens(command)
+  const token = positionals[slot]
+  if (token) return { ok: true, text: splice(text, token.start, token.end, encoded.text) }
+  return { ok: true, text: splice(text, command.end, command.end, ` ${encoded.text}`) }
+}
+
+export function applyReleaseParamValue(text: string, name: string, value: string): EditResult {
+  if (!PARAM_NAME.test(name)) return { ok: false, reason: "A release parameter name uses lowercase letters, digits, dashes and underscores." }
+  return applyFlagValue(text, `${RELEASE_FLAG}${name}`, value, { commandName: "run" })
+}
+
+function restriction(text: string, command: DraftCommand): string | undefined {
+  COMMAND.lastIndex = 0
+  let count = 0
+  while (COMMAND.exec(text) && count < 2) count++
+  if (count > 1) return "The draft contains more than one /dev-rover command; help will not change it."
+
+  if (tokenizeSpans(text).some((token) => token.value.startsWith("@"))) {
+    return "The draft contains an @mention. Editing could lose the mention's identity, so help will not change it."
+  }
+
+  if (command.subcommand === undefined) return "The draft has no /dev-rover subcommand yet; help will not change it."
+  if (!(SUBCOMMANDS as readonly string[]).includes(command.subcommand)) {
+    return `Unknown subcommand "${command.subcommand}"; help will not change it.`
+  }
+  return undefined
+}
+
+/** The command's positional tokens, skipping flags and their values. */
+function positionalTokens(command: DraftCommand): DraftToken[] {
+  const tokens: DraftToken[] = []
+  for (let i = 2; i < command.tokens.length; i++) {
+    const token = command.tokens[i]!
+    if (token.value.startsWith("--")) {
+      const [name, inline] = splitFlag(token.value)
+      if (inline === undefined && !NO_VALUE_FLAGS.has(name)) i++
+      continue
+    }
+    tokens.push(token)
+  }
+  return tokens
+}
+
+function encodeValue(value: string): { ok: true; text: string } | { ok: false; reason: string } {
+  if (value.includes('"')) return { ok: false, reason: 'A value cannot contain a double quote; use single quotes in the text instead.' }
+  if (/[\s']/.test(value)) return { ok: true, text: `"${value}"` }
+  return { ok: true, text: value }
+}
+
+function splitFlag(word: string): [string, string | undefined] {
+  const equals = word.indexOf("=")
+  return equals === -1 ? [word, undefined] : [word.slice(0, equals), word.slice(equals + 1)]
+}
+
+function splice(text: string, start: number, end: number, replacement: string): string {
+  return `${text.slice(0, start)}${replacement}${text.slice(end)}`
+}
+
+function tokenizeSpans(text: string): DraftToken[] {
+  const tokens: DraftToken[] = []
+  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index
+    tokens.push({
+      value: match[1] ?? match[2] ?? match[3]!,
+      start,
+      end: start + match[0].length,
+    })
+  }
+  return tokens
+}
