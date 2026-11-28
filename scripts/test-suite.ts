@@ -24,8 +24,9 @@ const globs = args.filter((argument) => !argument.startsWith("--"))
 const root = process.cwd()
 const lock = path.join(tmpdir(), `dev-rover-suite-${hash(root)}.lock`)
 
-const { removed, remaining } = reapStale()
+const { removed, remaining, logs } = reapStale()
 if (removed > 0) console.log(`reaped ${removed} temp folders left by an interrupted run`)
+if (logs > 0) console.log(`reaped ${logs} check logs a day old, left by runs that ended`)
 if (remaining > 0) console.log(`${remaining} more temp folders are waiting: npm run test:clean`)
 
 // The lock comes first: two suites that start at the same instant must not both pass the guards.
