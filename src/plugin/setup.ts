@@ -13,7 +13,6 @@ import { availableTemplates, templateProblem, templateProblems, type TemplatePro
 import { detectMainBranch, type OfferedModel } from "./init.ts"
 import { projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { SetupDraft } from "./setup-draft.ts"
-import { GITHUB_ISSUES_MCP_SETUP } from "./tools.ts"
 
 type Choice = readonly [label: string, description: string]
 export interface SetupQuestion {
@@ -71,12 +70,12 @@ const CANCEL = "Discard draft"
 class Cancelled extends Error {}
 
 const TRACKER_STATES = {
-  draft: ["an idea has been written up but not planned", "To Do"],
-  ready: ["the plan is approved and the task can be implemented", "Ready for Development"],
-  in_progress: ["a run starts implementing the task", "In Progress"],
-  in_review: ["the resulting change is being reviewed", "In Review"],
-  done: ["the change has been delivered", "Done"],
-  blocked: ["the run cannot continue and needs attention", "Blocked"],
+  draft: ["drafted but not planned", "To Do"],
+  ready: ["ready to be implemented", "Ready for Development"],
+  in_progress: ["being implemented by a run", "In Progress"],
+  in_review: ["under review", "In Review"],
+  done: ["delivered", "Done"],
+  blocked: ["blocked and needing attention", "Blocked"],
 } as const
 
 interface FieldBase {
@@ -101,10 +100,24 @@ function question(header: string, text: string, choices: readonly Choice[]): Set
   return { header, question: text, options: choices.map(([label, description]) => ({ label, description })) }
 }
 
-function keepChoice(value: string, source?: string): Choice {
+/** The description of the option that already holds a value, so "Keep current" explains what it keeps. */
+function choiceHolding(choices: readonly Choice[] | undefined, current: unknown, parse?: (value: string) => unknown): string | undefined {
+  const holds = (label: string) => {
+    if (isDeepStrictEqual(label, current)) return true
+    if (!parse) return false
+    try {
+      return isDeepStrictEqual(parse(label), current)
+    } catch {
+      return false
+    }
+  }
+  return choices?.find(([label]) => holds(label))?.[1]
+}
+
+function keepChoice(value: string, source?: string, help?: string): Choice {
   const compact = value.replace(/\s+/g, " ")
   const label = `${KEEP}: ${compact.length > 45 ? `${compact.slice(0, 44)}…` : compact}`
-  return [label, `Current value: ${value}.${source ? ` Managed by ${source}; edit that file to change it.` : ""}`]
+  return [label, `${help ?? `Current value: ${value}.`}${source ? ` Managed by ${source}; edit that file to change it.` : ""}`]
 }
 
 export async function setup(input: SetupInput): Promise<string> {
@@ -358,7 +371,7 @@ class Wizard {
       const source = this.draft.override(view, field.key, field.scope ?? "project")
       const unset = current === undefined || current === ""
       const display = unset ? "not set" : this.input.redact(this.input.render(field.key, current))
-      const keep = keepChoice(display, source)
+      const keep = keepChoice(display, source, choiceHolding(field.choices, current, field.parse))
       const fallback: Choice[] = field.fallback === undefined || isDeepStrictEqual(field.fallback, current)
         ? [] : [[RECOMMENDED, this.input.render(field.key, field.fallback)]]
       const choices: Choice[] = source ? [keep] : [
@@ -367,7 +380,7 @@ class Wizard {
       ]
       const origin = view.sources[field.key]
       const help = source ? `${field.help} Managed by ${source}; setup will not overwrite this value.`
-        : `${field.help}${field.example ? ` Use “Type your own answer”. Example: ${field.example}.` : ""}`
+        : `${field.help}${field.example ? ` Example: ${field.example}.` : ""}`
       return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
     })
     if (prompts.length === 0) return
@@ -431,7 +444,7 @@ class Wizard {
           if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) throw new Error("Use letters, digits, dashes or underscores for the ID prefix.")
           return value
         } },
-        option("initial_status", "Initial status", "Status written to a newly created Markdown task before explore moves it to its configured draft status. Keep the default unless your project needs a different initial value.", "new", "new"),
+        option("initial_status", "Initial status", "Status a newly created Markdown task gets. Keep the default unless your project needs another starting value.", "new", "new"),
       ])
     } else if (name === "jira") {
       await this.fields(view, [
@@ -443,7 +456,7 @@ class Wizard {
       await this.fields(this.draft.resolve(), [
         { key: "tracker.hierarchy.container_types", title: "Jira container types", help: "These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names.", example: "Epic, Initiative", parse: csv },
         ...Object.entries(TRACKER_STATES).map(([state, [when, example]]): Field => ({
-          key: `tracker.states.${state}`, title: `Jira: ${state}`, help: `When ${when}, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged.`, example,
+          key: `tracker.states.${state}`, title: `Jira status: ${state.replaceAll("_", " ")}`, help: `Jira status for issues that are ${when}. Enter the exact name, or “none” to leave the status unchanged.`, example,
           parse: (text) => text === "none" ? null : text,
         })),
       ])
@@ -451,15 +464,15 @@ class Wizard {
       await this.fields(view, [
         option("owner", "GitHub owner", "GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path.", "acme", undefined, true),
         option("repo", "GitHub repository", "The repository whose issues dev-rover reads and creates. Use the name without the owner.", "web-app", undefined, true),
-        option("server", "GitHub MCP server", `Enter the connection's name in OpenCode. ${GITHUB_ISSUES_MCP_SETUP}`, "github", "github"),
+        option("server", "GitHub MCP server", "The connection OpenCode uses to reach GitHub Issues. It must expose the `issues` toolset and the `issue_dependencies` feature; `doctor` and docs/integration-presets.md give the exact setting if it is missing.", "github", "github"),
       ])
       await this.fields(this.draft.resolve(), (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
-        option(`state_labels.${state}`, `GitHub: ${state}`, `Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when ${TRACKER_STATES[state][0]}. Done closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
+        option(`state_labels.${state}`, `GitHub label: ${state.replaceAll("_", " ")}`, `Existing GitHub label for issues that are ${TRACKER_STATES[state][0]}. The done state closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
     }
     // Never load a custom script or run an arbitrary command as part of the guided tracker test.
     if (["local-md", "jira", "github-issues"].includes(name)) {
       const example = name === "github-issues" ? "42" : name === "jira" ? "APP-42" : "DR-1"
-      const [[id] = []] = await this.ask([question("Test tracker (optional)", `Try reading one existing task before your first run. You'll see its status and how many requirements for completing the task (acceptance criteria) dev-rover recognizes. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
+      const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
       if (id?.trim() && id !== "Skip test") {
         let result: string
         try {
@@ -580,8 +593,8 @@ class Wizard {
     const scope = (key: string) => view.sources[key] === this.draft.projectSource ? "project" as const : "user" as const
     await this.fields(view, [
       { key: "drive_mode.default", title: "Default drive mode", help: "Dev-rover can use different AI models for coding and review. A drive mode sets the highest model tier it can use for a run, trading off cost and capability. New settings go in your user config unless the project already sets them.", scope: scope("drive_mode.default"), choices: [
-        ["manual", "Use the current session model and skip routing."], ["eco", "Use the eco model."],
-        ["cruise", "Allow eco and cruise models."], ["expedition", "Allow all mapped models."],
+        ["manual", "Use the current session model and skip routing."], ["eco", "Allow only the eco model: the cheapest tier."],
+        ["cruise", "Allow the eco and cruise models."], ["expedition", "Allow every mapped model."],
       ] },
     ])
     const updated = this.draft.resolve()
@@ -626,10 +639,10 @@ class Wizard {
   private templatePrompt(view: ResolvedConfig, field: TemplateField, offers: readonly Choice[]) {
     const current = String(getPath(view.config, field.key) ?? "")
     const source = this.draft.override(view, field.key, "project")
-    const keep = keepChoice(current, source)
-    const choices: Choice[] = source ? [keep] : [keep, ...offers]
+    const keep = keepChoice(current, source, choiceHolding(offers, current))
+    const choices: Choice[] = source ? [keep] : [keep, ...offers.filter(([label]) => label !== current)]
     const help = source ? `${field.help} Managed by ${source}; setup will not change this value.`
-      : `${field.help} Choose one of the templates that exist, or type a value with “Type your own answer”.`
+      : `${field.help} Choose one of the templates listed, or type another value.`
     return { field, current, keep: keep[0], source, prompt: question(field.title, `${help}\nCurrent: ${current}`, choices) }
   }
 
@@ -675,9 +688,16 @@ function unquote(value: string): string {
   return pair ? value.slice(pair[0].length, value.length - pair[1].length) : value
 }
 
+const TEMPLATE_HELP: Record<string, string> = {
+  "builtin:initiative": "The parent item that holds the others: the outcome of an exploration, never developed itself.",
+  "builtin:draft": "A short sketch written by explore, before anyone plans the implementation.",
+  "builtin:work-item": "The standard spec: summary, context, acceptance criteria, tasks, testability.",
+  "builtin:bug": "The standard spec plus how to reproduce the problem, expected and actual.",
+}
+
 /** The template values a project can name: the built-ins and its own Markdown files under .dev-rover/. */
 function templateChoices(dir: string): Choice[] {
-  return availableTemplates(dir).map((ref) => [ref, ref.startsWith("builtin:") ? "Built-in template shipped with dev-rover." : "Markdown file under .dev-rover/."] as const)
+  return availableTemplates(dir).map((ref) => [ref, TEMPLATE_HELP[ref] ?? "Markdown file under .dev-rover/."] as const)
 }
 
 /** The template references the saved draft leaves unresolved, with the file and key that hold each. */

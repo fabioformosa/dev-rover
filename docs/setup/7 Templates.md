@@ -11,51 +11,47 @@ _Nessun file .dev-rover: dev-rover propone tracker Markdown, CI spenta, release 
 ### Explore container template
 
 ```text
-When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover. Choose one of the templates that exist, or type a value with “Type your own answer”.
+When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover. Choose one of the templates listed, or type another value.
 Current: builtin:initiative
 ```
 
-- `Keep current: builtin:initiative` — Current value: builtin:initiative.
-- `builtin:bug` — Built-in template shipped with dev-rover.
-- `builtin:draft` — Built-in template shipped with dev-rover.
-- `builtin:initiative` — Built-in template shipped with dev-rover.
-- `builtin:work-item` — Built-in template shipped with dev-rover.
+- `Keep current: builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
+- `builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
+- `builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
+- `builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
 
 ### Explore draft template
 
 ```text
-Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover. Choose one of the templates that exist, or type a value with “Type your own answer”.
+Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover. Choose one of the templates listed, or type another value.
 Current: builtin:draft
 ```
 
-- `Keep current: builtin:draft` — Current value: builtin:draft.
-- `builtin:bug` — Built-in template shipped with dev-rover.
-- `builtin:draft` — Built-in template shipped with dev-rover.
-- `builtin:initiative` — Built-in template shipped with dev-rover.
-- `builtin:work-item` — Built-in template shipped with dev-rover.
+- `Keep current: builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
+- `builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
+- `builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
+- `builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
 
 ### Default plan template
 
 ```text
-Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template. Choose one of the templates that exist, or type a value with “Type your own answer”.
+Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template. Choose one of the templates listed, or type another value.
 Current: builtin:work-item
 ```
 
-- `Keep current: builtin:work-item` — Current value: builtin:work-item.
-- `builtin:bug` — Built-in template shipped with dev-rover.
-- `builtin:draft` — Built-in template shipped with dev-rover.
-- `builtin:initiative` — Built-in template shipped with dev-rover.
-- `builtin:work-item` — Built-in template shipped with dev-rover.
+- `Keep current: builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
+- `builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
+- `builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
+- `builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
 
 ### Bug plan template
 
 ```text
-A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug. Choose one of the templates that exist, or type a value with “Type your own answer”.
+A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug. Choose one of the templates listed, or type another value.
 Current: builtin:bug
 ```
 
-- `Keep current: builtin:bug` — Current value: builtin:bug.
-- `builtin:bug` — Built-in template shipped with dev-rover.
-- `builtin:draft` — Built-in template shipped with dev-rover.
-- `builtin:initiative` — Built-in template shipped with dev-rover.
-- `builtin:work-item` — Built-in template shipped with dev-rover.
+- `Keep current: builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
+- `builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
+- `builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
+- `builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.

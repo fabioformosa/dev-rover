@@ -15,14 +15,14 @@ A tracker is where dev-rover reads the work to do, records progress and marks co
 Current: "local-md" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "local-md"` — Current value: "local-md".
+- `Keep current: "local-md"` — Store work items as Markdown files; no external service required.
 - `jira` — Use Jira Cloud issues through the Atlassian MCP server.
 - `github-issues` — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
 
 ### Markdown directory
 
 ```text
-Dev-rover reads and writes one Markdown file per task here. A relative path starts at the project root. Use “Type your own answer”. Example: docs/work-items.
+Dev-rover reads and writes one Markdown file per task here. A relative path starts at the project root. Example: docs/work-items.
 Current: "tasks" (.dev-rover/config.jsonc).
 ```
 
@@ -31,7 +31,7 @@ Current: "tasks" (.dev-rover/config.jsonc).
 ### Work item ID prefix
 
 ```text
-The prefix makes IDs recognizable in commands and Git branches; APP creates IDs like APP-1. Use “Type your own answer”. Example: APP.
+The prefix makes IDs recognizable in commands and Git branches; APP creates IDs like APP-1. Example: APP.
 Current: "DR" (.dev-rover/config.jsonc).
 ```
 
@@ -40,7 +40,7 @@ Current: "DR" (.dev-rover/config.jsonc).
 ### Initial status
 
 ```text
-Status written to a newly created Markdown task before explore moves it to its configured draft status. Keep the default unless your project needs a different initial value. Use “Type your own answer”. Example: new.
+Status a newly created Markdown task gets. Keep the default unless your project needs another starting value. Example: new.
 Current: "new" (default).
 ```
 
@@ -49,7 +49,7 @@ Current: "new" (default).
 ### Test tracker (optional)
 
 ```text
-Try reading one existing task before your first run. You'll see its status and how many requirements for completing the task (acceptance criteria) dev-rover recognizes. Enter its ID or skip; nothing is written. Example: DR-1.
+Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: DR-1.
 ```
 
 - `Skip test` — Do not fetch a work item now.
@@ -65,14 +65,14 @@ A tracker is where dev-rover reads the work to do, records progress and marks co
 Current: "jira" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "jira"` — Current value: "jira".
+- `Keep current: "jira"` — Use Jira Cloud issues through the Atlassian MCP server.
 - `local-md` — Store work items as Markdown files; no external service required.
 - `github-issues` — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
 
 ### Jira site
 
 ```text
-The Jira Cloud site where dev-rover looks up issues. Use its hostname, URL, or cloud ID, not a credential. Use “Type your own answer”. Example: acme.atlassian.net.
+The Jira Cloud site where dev-rover looks up issues. Use its hostname, URL, or cloud ID, not a credential. Example: acme.atlassian.net.
 Current: "acme.atlassian.net" (.dev-rover/config.jsonc).
 ```
 
@@ -81,7 +81,7 @@ Current: "acme.atlassian.net" (.dev-rover/config.jsonc).
 ### Jira project key
 
 ```text
-The Jira project where explore files new issues. Use the part before the dash in an issue ID such as APP-42. Use “Type your own answer”. Example: APP.
+The Jira project where explore files new issues. Use the part before the dash in an issue ID such as APP-42. Example: APP.
 Current: "APP" (.dev-rover/config.jsonc).
 ```
 
@@ -90,7 +90,7 @@ Current: "APP" (.dev-rover/config.jsonc).
 ### Atlassian MCP server
 
 ```text
-MCP is the connection OpenCode uses to talk to Jira. Enter the connection's name in OpenCode; set it up and sign in via /mcps. Use “Type your own answer”. Example: atlassian-jira.
+MCP is the connection OpenCode uses to talk to Jira. Enter the connection's name in OpenCode; set it up and sign in via /mcps. Example: atlassian-jira.
 Current: "atlassian-jira" (.dev-rover/config.jsonc).
 ```
 
@@ -99,7 +99,7 @@ Current: "atlassian-jira" (.dev-rover/config.jsonc).
 ### New Jira issue type
 
 ```text
-Jira needs a type for each new issue. Dev-rover uses this one if no type is provided when creating a task. Use “Type your own answer”. Example: Story.
+Jira needs a type for each new issue. Dev-rover uses this one if no type is provided when creating a task. Example: Story.
 Current: "Story" (default).
 ```
 
@@ -108,61 +108,61 @@ Current: "Story" (default).
 ### Jira container types
 
 ```text
-These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names. Use “Type your own answer”. Example: Epic, Initiative.
+These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names. Example: Epic, Initiative.
 Current: ["epic"] (default).
 ```
 
 - `Keep current: ["epic"]` — Current value: ["epic"].
 
-### Jira: draft
+### Jira status: draft
 
 ```text
-When an idea has been written up but not planned, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged. Use “Type your own answer”. Example: To Do.
+Jira status for issues that are drafted but not planned. Enter the exact name, or “none” to leave the status unchanged. Example: To Do.
 Current: not set (default).
 ```
 
 - `Keep current: not set` — Current value: not set.
 
-### Jira: ready
+### Jira status: ready
 
 ```text
-When the plan is approved and the task can be implemented, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged. Use “Type your own answer”. Example: Ready for Development.
+Jira status for issues that are ready to be implemented. Enter the exact name, or “none” to leave the status unchanged. Example: Ready for Development.
 Current: "Selected for development" (.dev-rover/config.jsonc).
 ```
 
 - `Keep current: "Selected for development"` — Current value: "Selected for development".
 
-### Jira: in_progress
+### Jira status: in progress
 
 ```text
-When a run starts implementing the task, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged. Use “Type your own answer”. Example: In Progress.
+Jira status for issues that are being implemented by a run. Enter the exact name, or “none” to leave the status unchanged. Example: In Progress.
 Current: not set (default).
 ```
 
 - `Keep current: not set` — Current value: not set.
 
-### Jira: in_review
+### Jira status: in review
 
 ```text
-When the resulting change is being reviewed, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged. Use “Type your own answer”. Example: In Review.
+Jira status for issues that are under review. Enter the exact name, or “none” to leave the status unchanged. Example: In Review.
 Current: not set (default).
 ```
 
 - `Keep current: not set` — Current value: not set.
 
-### Jira: done
+### Jira status: done
 
 ```text
-When the change has been delivered, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged. Use “Type your own answer”. Example: Done.
+Jira status for issues that are delivered. Enter the exact name, or “none” to leave the status unchanged. Example: Done.
 Current: not set (default).
 ```
 
 - `Keep current: not set` — Current value: not set.
 
-### Jira: blocked
+### Jira status: blocked
 
 ```text
-When the run cannot continue and needs attention, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged. Use “Type your own answer”. Example: Blocked.
+Jira status for issues that are blocked and needing attention. Enter the exact name, or “none” to leave the status unchanged. Example: Blocked.
 Current: not set (default).
 ```
 
@@ -171,7 +171,7 @@ Current: not set (default).
 ### Test tracker (optional)
 
 ```text
-Try reading one existing task before your first run. You'll see its status and how many requirements for completing the task (acceptance criteria) dev-rover recognizes. Enter its ID or skip; nothing is written. Example: APP-42.
+Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: APP-42.
 ```
 
 - `Skip test` — Do not fetch a work item now.
@@ -187,14 +187,14 @@ A tracker is where dev-rover reads the work to do, records progress and marks co
 Current: "github-issues" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "github-issues"` — Current value: "github-issues".
+- `Keep current: "github-issues"` — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
 - `local-md` — Store work items as Markdown files; no external service required.
 - `jira` — Use Jira Cloud issues through the Atlassian MCP server.
 
 ### GitHub owner
 
 ```text
-GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path. Use “Type your own answer”. Example: acme.
+GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path. Example: acme.
 Current: "acme" (.dev-rover/config.jsonc).
 ```
 
@@ -203,7 +203,7 @@ Current: "acme" (.dev-rover/config.jsonc).
 ### GitHub repository
 
 ```text
-The repository whose issues dev-rover reads and creates. Use the name without the owner. Use “Type your own answer”. Example: web-app.
+The repository whose issues dev-rover reads and creates. Use the name without the owner. Example: web-app.
 Current: "web-app" (.dev-rover/config.jsonc).
 ```
 
@@ -212,52 +212,52 @@ Current: "web-app" (.dev-rover/config.jsonc).
 ### GitHub MCP server
 
 ```text
-Enter the connection's name in OpenCode. Enable the `issues` toolset and the `issue_dependencies` feature. For a remote GitHub MCP server, add `"X-MCP-Features": "issue_dependencies"` to its `headers` in `opencode.json(c)`; if that header already exists, append `issue_dependencies` to its comma-separated list. For a local server, set `GITHUB_FEATURES=issue_dependencies` (or add the feature to the existing list). Use “Type your own answer”. Example: github.
+The connection OpenCode uses to reach GitHub Issues. It must expose the `issues` toolset and the `issue_dependencies` feature; `doctor` and docs/integration-presets.md give the exact setting if it is missing. Example: github.
 Current: "github" (.dev-rover/config.jsonc).
 ```
 
 - `Keep current: "github"` — Current value: "github".
 
-### GitHub: draft
+### GitHub label: draft
 
 ```text
-Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when an idea has been written up but not planned. Done closes the issue instead. Use “Type your own answer”. Example: status:draft.
+Existing GitHub label for issues that are drafted but not planned. The done state closes the issue instead. Example: status:draft.
 Current: "status:draft" (default).
 ```
 
 - `Keep current: "status:draft"` — Current value: "status:draft".
 
-### GitHub: ready
+### GitHub label: ready
 
 ```text
-Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when the plan is approved and the task can be implemented. Done closes the issue instead. Use “Type your own answer”. Example: status:ready.
+Existing GitHub label for issues that are ready to be implemented. The done state closes the issue instead. Example: status:ready.
 Current: "status:ready" (default).
 ```
 
 - `Keep current: "status:ready"` — Current value: "status:ready".
 
-### GitHub: in_progress
+### GitHub label: in progress
 
 ```text
-Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when a run starts implementing the task. Done closes the issue instead. Use “Type your own answer”. Example: status:in-progress.
+Existing GitHub label for issues that are being implemented by a run. The done state closes the issue instead. Example: status:in-progress.
 Current: "status:in-progress" (default).
 ```
 
 - `Keep current: "status:in-progress"` — Current value: "status:in-progress".
 
-### GitHub: in_review
+### GitHub label: in review
 
 ```text
-Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when the resulting change is being reviewed. Done closes the issue instead. Use “Type your own answer”. Example: status:in-review.
+Existing GitHub label for issues that are under review. The done state closes the issue instead. Example: status:in-review.
 Current: "status:in-review" (default).
 ```
 
 - `Keep current: "status:in-review"` — Current value: "status:in-review".
 
-### GitHub: blocked
+### GitHub label: blocked
 
 ```text
-Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when the run cannot continue and needs attention. Done closes the issue instead. Use “Type your own answer”. Example: status:blocked.
+Existing GitHub label for issues that are blocked and needing attention. The done state closes the issue instead. Example: status:blocked.
 Current: "status:blocked" (default).
 ```
 
@@ -266,7 +266,7 @@ Current: "status:blocked" (default).
 ### Test tracker (optional)
 
 ```text
-Try reading one existing task before your first run. You'll see its status and how many requirements for completing the task (acceptance criteria) dev-rover recognizes. Enter its ID or skip; nothing is written. Example: 42.
+Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: 42.
 ```
 
 - `Skip test` — Do not fetch a work item now.

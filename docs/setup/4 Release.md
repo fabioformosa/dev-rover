@@ -15,7 +15,7 @@ A release publishes something other projects or users can consume, such as a pac
 Current: "none" (default).
 ```
 
-- `Keep current: "none"` — Current value: "none".
+- `Keep current: "none"` — Do not publish through dev-rover.
 - `command` — Use your existing shell command to publish.
 - `skill` — Use an installed OpenCode skill to publish.
 
@@ -30,14 +30,14 @@ A release publishes something other projects or users can consume, such as a pac
 Current: "command" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "command"` — Current value: "command".
+- `Keep current: "command"` — Use your existing shell command to publish.
 - `none` — Do not publish through dev-rover.
 - `skill` — Use an installed OpenCode skill to publish.
 
 ### Publish command
 
 ```text
-The command dev-rover runs to publish an approved release. Use a script that reports the result as JSON to dev-rover. Do not enter credentials. Use “Type your own answer”. Example: npm run release:publish.
+The command dev-rover runs to publish an approved release. Use a script that reports the result as JSON to dev-rover. Do not enter credentials. Example: npm run release:publish.
 Current: "npm run release:publish" (.dev-rover/config.jsonc).
 ```
 
@@ -46,7 +46,7 @@ Current: "npm run release:publish" (.dev-rover/config.jsonc).
 ### Release check command
 
 ```text
-An optional preflight command that verifies the release can proceed. Exit code 0 means it can. Setup won't run it. Use “Type your own answer”. Example: npm run release:check.
+An optional preflight command that verifies the release can proceed. Exit code 0 means it can. Setup won't run it. Example: npm run release:check.
 Current: not set (default).
 ```
 
@@ -55,7 +55,7 @@ Current: not set (default).
 ### Release preview command
 
 ```text
-An optional command that prints what would be published so you can review it before approval. It should not publish anything. Use “Type your own answer”. Example: npm run release:preview.
+An optional command that prints what would be published so you can review it before approval. It should not publish anything. Example: npm run release:preview.
 Current: not set (default).
 ```
 
@@ -72,14 +72,14 @@ A release publishes something other projects or users can consume, such as a pac
 Current: "skill" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "skill"` — Current value: "skill".
+- `Keep current: "skill"` — Use an installed OpenCode skill to publish.
 - `none` — Do not publish through dev-rover.
 - `command` — Use your existing shell command to publish.
 
 ### Release skill
 
 ```text
-The name of an OpenCode skill: a set of instructions that teaches dev-rover your team's release procedure. The skill must be installed. Use “Type your own answer”. Example: publish-library.
+The name of an OpenCode skill: a set of instructions that teaches dev-rover your team's release procedure. The skill must be installed. Example: publish-library.
 Current: "publish-library" (.dev-rover/config.jsonc).
 ```
 

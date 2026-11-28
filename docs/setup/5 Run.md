@@ -15,7 +15,7 @@ Even if build checks and automated review pass, dev-rover can wait for you befor
 Current: "before-merge" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "before-merge"` — Current value: "before-merge".
+- `Keep current: "before-merge"` — Approve before changing the target branch.
 - `before-push` — Approve after merging locally, before pushing.
 - `never` — No human merge or push gate, if team limits allow.
 
@@ -26,14 +26,14 @@ AI reviewers look at the change independently from the AI that wrote it. Choose 
 Current: "must-fix" (default).
 ```
 
-- `Keep current: "must-fix"` — Current value: "must-fix".
+- `Keep current: "must-fix"` — Block on findings reviewers mark as must-fix.
 - `all` — Block on any finding.
 - `none` — Do not block on reviewer findings.
 
 ### Independent reviewers
 
 ```text
-Choose which separate AI reviewers inspect the change: code quality, security, and test coverage. Enter comma-separated roles (code, security, test), or “none” to skip independent review. Use “Type your own answer”. Example: code, test.
+Choose which separate AI reviewers inspect the change: code quality, security, and test coverage. Enter comma-separated roles (code, security, test), or “none” to skip independent review. Example: code, test.
 Current: ["code","security","test"] (default).
 ```
 
@@ -46,13 +46,13 @@ A complex plan can have several stages (legs), for example releasing a library b
 Current: "halt" (default).
 ```
 
-- `Keep current: "halt"` — Current value: "halt".
+- `Keep current: "halt"` — Pause for human approval at each leg.
 - `nonstop` — Require human approval only at the first leg.
 
 ### Max development turns
 
 ```text
-A turn is one attempt to implement or fix the change. If checks or review keep finding problems, dev-rover stops at this limit for you to investigate. Use “Type your own answer”. Example: 3.
+A turn is one attempt to implement or fix the change. If checks or review keep finding problems, dev-rover stops at this limit for you to investigate. Example: 3.
 Current: 3 (default).
 ```
 
@@ -61,7 +61,7 @@ Current: 3 (default).
 ### Stalled turn timeout
 
 ```text
-A worker turn that produces nothing for this long is stopped: a model that stopped answering, a session stuck. A command that is running counts as work, however long it stays silent. Use “Type your own answer”. Example: 15m (fifteen minutes).
+A worker turn that produces nothing for this long is stopped: a model that stopped answering, a session stuck. A command that is running counts as work, however long it stays silent. Example: 15m (fifteen minutes).
 Current: "15m" (default).
 ```
 
@@ -70,7 +70,7 @@ Current: "15m" (default).
 ### Longest turn
 
 ```text
-The hard limit on one worker turn, even while it works, so that an agent busy doing nothing cannot run forever. Keep it well above a normal turn. Use “Type your own answer”. Example: 6h (six hours).
+The hard limit on one worker turn, even while it works, so that an agent busy doing nothing cannot run forever. Keep it well above a normal turn. Example: 6h (six hours).
 Current: "6h" (default).
 ```
 

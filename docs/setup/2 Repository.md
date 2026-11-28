@@ -11,7 +11,7 @@ _Nessun file .dev-rover: dev-rover propone tracker Markdown, CI spenta, release 
 ### Task branch name
 
 ```text
-Dev-rover creates this branch to develop a task; it is not the branch that receives the merge. Change the prefix or the whole pattern. {id} is the task ID and {slug} is a short Git-friendly version of its title. Keep {id} so tasks with similar titles get different branches. Use “Type your own answer”. Example: feature/{id}-{slug} → feature/APP-42-fix-login.
+Dev-rover creates this branch to develop a task; it is not the branch that receives the merge. Change the prefix or the whole pattern. {id} is the task ID and {slug} is a short Git-friendly version of its title. Keep {id} so tasks with similar titles get different branches. Example: feature/{id}-{slug} → feature/APP-42-fix-login.
 Current: "dev-rover/{id}-{slug}" (default).
 ```
 
@@ -20,7 +20,7 @@ Current: "dev-rover/{id}-{slug}" (default).
 ### Worktree directory
 
 ```text
-Dev-rover makes a separate Git checkout for each task so it doesn't touch your working files. Choose the parent directory of those checkouts; a relative path starts at the project root. Use “Type your own answer”. Example: ../worktrees.
+Dev-rover makes a separate Git checkout for each task so it doesn't touch your working files. Choose the parent directory of those checkouts; a relative path starts at the project root. Example: ../worktrees.
 Current: "../worktrees" (.dev-rover/config.jsonc).
 ```
 
@@ -33,7 +33,7 @@ Choose how Git records each finished task on the target branch.
 Current: "ff-or-merge" (default).
 ```
 
-- `Keep current: "ff-or-merge"` — Current value: "ff-or-merge".
+- `Keep current: "ff-or-merge"` — Keep the task commits as they are, adding a merge commit if the target branch has diverged.
 - `squash` — Combine all commits for the task into one.
 - `rebase` — Replay the individual task commits on top of the latest target branch.
 
@@ -44,7 +44,7 @@ Choose how finished changes reach the target branch.
 Current: "local-merge" (default).
 ```
 
-- `Keep current: "local-merge"` — Current value: "local-merge".
+- `Keep current: "local-merge"` — Merge locally into the target branch, then push it directly to origin.
 - `pull-request` — Open a pull request, have a person merge it, then resume the run.
 
 ### Publish task branch
@@ -54,7 +54,7 @@ Branch CI and pull requests need a published task branch. A local-only branch ca
 Current: true (default).
 ```
 
-- `Keep current: true` — Current value: true.
+- `Keep current: true` — Publish the task branch; required for branch CI or pull requests.
 - `Publish to origin` — Publish the task branch; required for branch CI or pull requests.
 - `Keep local` — Do not push the task branch. Use direct merge and main-only CI, or disable CI.
 
@@ -65,5 +65,5 @@ Select GitHub for GitHub.com repositories using pull-request mode. Authenticate 
 Current: "none" (default).
 ```
 
-- `Keep current: "none"` — Current value: "none".
+- `Keep current: "none"` — Do not open pull requests.
 - `github` — Open and track pull requests using GitHub CLI.

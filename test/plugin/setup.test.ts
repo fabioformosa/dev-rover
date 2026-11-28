@@ -325,10 +325,9 @@ it("shows how to enable the GitHub Issues MCP dependency tools in Tracker setup"
     ["GitHub owner", ["acme", "app", "github-tracker"], ([,, server]) => {
       assert.equal(server!.header, "GitHub MCP server")
       assert.match(server!.question, /issues.*toolset/)
-      assert.match(server!.question, /`"X-MCP-Features": "issue_dependencies"`.*`headers`.*`opencode\.json\(c\)`/)
-      assert.match(server!.question, /`GITHUB_FEATURES=issue_dependencies`/)
+      assert.match(server!.question, /issue_dependencies.*doctor.*integration-presets/)
     }],
-    ["GitHub: draft", ["Keep current"]],
+    ["GitHub label: draft", ["Keep current"]],
     ["Test tracker (optional)", ["Skip test"]],
     save,
   ])
@@ -428,7 +427,7 @@ it("offers every built-in template and the Markdown files under .dev-rover", asy
     ["dev-rover setup", ["Templates"]],
     ["Explore container template", ["Keep current", "Keep current", "Keep current", "Keep current"], ([form]) => {
       const offered = form!.options.map((option) => option.label)
-      for (const ref of ["builtin:work-item", "builtin:bug", "builtin:draft", "builtin:initiative"]) assert.ok(offered.includes(ref), ref)
+      for (const ref of ["builtin:work-item", "builtin:bug", "builtin:draft", "builtin:initiative"]) assert.ok(offered.some((label) => label.includes(ref)), ref)
       assert.ok(offered.includes("templates/story.md"))
     }],
     save,

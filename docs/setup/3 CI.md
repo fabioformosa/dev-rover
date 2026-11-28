@@ -15,7 +15,7 @@ Continuous integration (CI) runs checks on a remote service after you push. If e
 Current: "none" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "none"` — Current value: "none".
+- `Keep current: "none"` — Do not wait for an external CI build; local checks still run.
 - `github-actions` — Wait for a GitHub Actions workflow matching the pushed commit.
 - `jenkins` — Wait for the Jenkins multibranch job matching the pushed commit.
 
@@ -30,14 +30,14 @@ Continuous integration (CI) runs checks on a remote service after you push. If e
 Current: "github-actions" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "github-actions"` — Current value: "github-actions".
+- `Keep current: "github-actions"` — Wait for a GitHub Actions workflow matching the pushed commit.
 - `none` — Do not wait for an external CI build; local checks still run.
 - `jenkins` — Wait for the Jenkins multibranch job matching the pushed commit.
 
 ### Workflows to wait for
 
 ```text
-“triggered” waits for every workflow run the push starts for the commit. Or list the workflow files under .github/workflows, comma-separated: every one must be green. Their push triggers must match the task-branch pattern and the target branch, according to the monitored targets below. The owner and the repository come from origin. Use “Type your own answer”. Example: triggered, or ci.yml, codeql.yml.
+“triggered” waits for every workflow run the push starts for the commit. Or list the workflow files under .github/workflows, comma-separated: every one must be green. Their push triggers must match the task-branch pattern and the target branch, according to the monitored targets below. The owner and the repository come from origin. Example: triggered, or ci.yml, codeql.yml.
 Current: ["ci.yml"] (.dev-rover/config.jsonc).
 ```
 
@@ -46,7 +46,7 @@ Current: ["ci.yml"] (.dev-rover/config.jsonc).
 ### GitHub MCP server
 
 ```text
-The name of the connection OpenCode uses to query GitHub. Enable the actions toolset on that server so dev-rover can read build results. Use “Type your own answer”. Example: github.
+The name of the connection OpenCode uses to query GitHub. Enable the actions toolset on that server so dev-rover can read build results. Example: github.
 Current: "github" (.dev-rover/config.jsonc).
 ```
 
@@ -59,7 +59,7 @@ By default, dev-rover requires green CI on the pushed task branch before merge a
 Current: ["branch","main"] (default).
 ```
 
-- `Keep current: ["branch","main"]` — Current value: ["branch","main"].
+- `Keep current: ["branch","main"]` — Monitor the task branch before merge and the target branch after merge.
 - `Task branch and target` — Monitor the task branch before merge and the target branch after merge.
 - `Target only` — Monitor only after merge; local checks still run before merge.
 - `Task branch only` — Monitor only before merge.
@@ -67,7 +67,7 @@ Current: ["branch","main"] (default).
 ### CI queue timeout
 
 ```text
-After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started. Use “Type your own answer”. Example: 10m (ten minutes).
+After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started. Example: 10m (ten minutes).
 Current: "10m" (default).
 ```
 
@@ -76,7 +76,7 @@ Current: "10m" (default).
 ### CI run timeout
 
 ```text
-Once dev-rover finds the build, this is how long it waits for a result before stopping. Use “Type your own answer”. Example: 60m (one hour).
+Once dev-rover finds the build, this is how long it waits for a result before stopping. Example: 60m (one hour).
 Current: "60m" (default).
 ```
 
@@ -89,7 +89,7 @@ Choose what happens after a failed build on the target branch.
 Current: "fix-forward" (default).
 ```
 
-- `Keep current: "fix-forward"` — Current value: "fix-forward".
+- `Keep current: "fix-forward"` — Try to fix the build with a follow-up commit.
 - `revert` — Revert the change.
 - `stop` — Stop and leave the diagnosis to a human.
 
@@ -104,14 +104,14 @@ Continuous integration (CI) runs checks on a remote service after you push. If e
 Current: "jenkins" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "jenkins"` — Current value: "jenkins".
+- `Keep current: "jenkins"` — Wait for the Jenkins multibranch job matching the pushed commit.
 - `none` — Do not wait for an external CI build; local checks still run.
 - `github-actions` — Wait for a GitHub Actions workflow matching the pushed commit.
 
 ### Jenkins jobs
 
 ```text
-The multibranch jobs of each repository, comma-separated, without the branch: dev-rover adds it. {repo} and {owner} stand for each repository's origin, so one rule can serve every repository; a repository with other jobs names them in its .dev-rover/repo.jsonc. Use “Type your own answer”. Example: Platform/{repo}, Sonar/{repo}.
+The multibranch jobs of each repository, comma-separated, without the branch: dev-rover adds it. {repo} and {owner} stand for each repository's origin, so one rule can serve every repository; a repository with other jobs names them in its .dev-rover/repo.jsonc. Example: Platform/{repo}, Sonar/{repo}.
 Current: ["Platform/{repo}"] (.dev-rover/config.jsonc).
 ```
 
@@ -131,7 +131,7 @@ Current: not set (default).
 ### Jenkins MCP server
 
 ```text
-The name of the connection that gives OpenCode access to Jenkins. Configure authentication in OpenCode, not here. Use “Type your own answer”. Example: jenkins.
+The name of the connection that gives OpenCode access to Jenkins. Configure authentication in OpenCode, not here. Example: jenkins.
 Current: "jenkins" (.dev-rover/config.jsonc).
 ```
 
@@ -144,7 +144,7 @@ By default, dev-rover requires green CI on the pushed task branch before merge a
 Current: ["branch","main"] (default).
 ```
 
-- `Keep current: ["branch","main"]` — Current value: ["branch","main"].
+- `Keep current: ["branch","main"]` — Monitor the task branch before merge and the target branch after merge.
 - `Task branch and target` — Monitor the task branch before merge and the target branch after merge.
 - `Target only` — Monitor only after merge; local checks still run before merge.
 - `Task branch only` — Monitor only before merge.
@@ -152,7 +152,7 @@ Current: ["branch","main"] (default).
 ### CI queue timeout
 
 ```text
-After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started. Use “Type your own answer”. Example: 10m (ten minutes).
+After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started. Example: 10m (ten minutes).
 Current: "10m" (default).
 ```
 
@@ -161,7 +161,7 @@ Current: "10m" (default).
 ### CI run timeout
 
 ```text
-Once dev-rover finds the build, this is how long it waits for a result before stopping. Use “Type your own answer”. Example: 60m (one hour).
+Once dev-rover finds the build, this is how long it waits for a result before stopping. Example: 60m (one hour).
 Current: "60m" (default).
 ```
 
@@ -174,6 +174,6 @@ Choose what happens after a failed build on the target branch.
 Current: "fix-forward" (default).
 ```
 
-- `Keep current: "fix-forward"` — Current value: "fix-forward".
+- `Keep current: "fix-forward"` — Try to fix the build with a follow-up commit.
 - `revert` — Revert the change.
 - `stop` — Stop and leave the diagnosis to a human.
