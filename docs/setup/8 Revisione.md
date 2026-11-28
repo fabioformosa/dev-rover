@@ -8,10 +8,10 @@
 
 _Nessun file .dev-rover: dev-rover propone tracker Markdown, CI spenta, release spenta e drive mode eco con i modelli proposti dall'ambiente (`fake/fast`)._
 
-### Review setup
+### Unsaved changes
 
 ```text
-These changes are not yet saved. Choose “Save and run doctor” to save them and run doctor:
+These changes are not saved yet. Pick one:
 
 Create .dev-rover/config.jsonc
   + tracker.adapter: "local-md"
@@ -30,9 +30,9 @@ Create <user-config>
 Local and repository overrides are not edited.
 ```
 
-- `Save and run doctor` — Save the draft, then check integrations. Problems are reported afterwards, never blocking the save.
-- `Edit another section` — Keep the draft and return to the section menu.
-- `Discard draft` — Exit without saving any part of this draft.
+- `✓ Save and run doctor` — writes the files, then checks them
+- `← Edit another section` — keep the draft, back to the sections
+- `✕ Discard draft` — exit, nothing is written
 
 ## Report finale
 

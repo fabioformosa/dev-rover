@@ -9,7 +9,7 @@ import { tempDir } from "../support/temp.ts"
 
 type Input = Parameters<typeof setup>[0]
 type Step = [header: string, answers?: Array<string | undefined>, inspect?: (questions: SetupQuestion[]) => void]
-const save = ["Review setup", ["Save and run doctor"]] satisfies Step
+const save = ["Unsaved changes", ["✓ Save and run doctor"]] satisfies Step
 const skillsWarning = {
   lines: ["⚠ skills missing: test-driven-development"],
   findings: [{ severity: "warning" as const, area: "skills", action: "Install the recommended skills." }],
@@ -62,7 +62,7 @@ it("can initialize with defaults and proposes user models without needing init",
   writeFileSync(path.join(fx.dir, "package.json"), '{"scripts":{"test":"echo test"}}')
   const report = await fx.run([
     ["dev-rover setup", ["Review and save"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => {
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
       assert.match(preview!.question, /Create \.dev-rover\/config\.jsonc/)
       assert.match(preview!.question, /drive_mode.eco: "fake\/fast"/)
       assert.equal(existsSync(fx.config), false)
@@ -134,7 +134,7 @@ it("migrates the keys of an earlier version first, keeping comments, then goes o
 it("changes nothing when the migration is declined", async () => {
   const project = '{"tracker":{"adapter":"local-md"},"policy":{"max_dev_turns":2}}'
   const fx = fixture(project)
-  const report = await fx.run([["Migrate configuration", ["Discard draft"]]])
+  const report = await fx.run([["Migrate configuration", ["✕ Discard draft"]]])
   assert.equal(fx.read(), project)
   assert.match(report, /setup cancelled\.\*\* No files were changed/)
 })
@@ -197,7 +197,7 @@ it("shows and saves the task branch pattern, and never asks for the merge target
       assert.equal(branch!.options[0]!.label, 'Keep current: "dev-rover/{id}-{slug}"')
       assert.match(branch!.question, /Example: feature\/\{id\}-\{slug\}/)
     }],
-    ["Review setup", ["Save and run doctor"], ([preview]) => assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)],
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)],
   ])
   assert.equal(fx.resolve().config.vcs.branch, "feature/{id}-{slug}")
   assert.doesNotMatch(fx.read(), /main_branch/)
@@ -211,7 +211,7 @@ it("can select manual GitHub PRs and target-only CI in setup", async () => {
   await fx.run([
     ["dev-rover setup", ["Repository"]],
     ["Task branch name", [undefined, undefined, undefined, "pull-request", undefined, "github"]],
-    ["Review setup", ["Edit another section"]],
+    ["Unsaved changes", ["← Edit another section"]],
     ["dev-rover setup", ["CI"]],
     ["ci adapter", ["Keep current"]],
     ["Workflows to wait for", [undefined, undefined, "Target only"]],
@@ -232,7 +232,7 @@ it("stores a quoted free-text answer without the quotes", async () => {
     ["dev-rover setup", ["CI"]],
     ["ci adapter", ["Keep current"]],
     ["Workflows to wait for", [undefined, undefined, undefined, "\"60m\"", "'40m'"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => {
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
       assert.match(preview!.question, /run\.ci\.queue_timeout: "60m"/)
       assert.match(preview!.question, /run\.ci\.run_timeout: "40m"/)
     }],
@@ -248,7 +248,7 @@ it("strips matching typographic quotes from a free-text answer", async () => {
   await fx.run([
     ["dev-rover setup", ["Repository"]],
     ["Task branch name", ["“feature/{id}-{slug}”"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => {
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
       assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)
     }],
   ])
@@ -264,9 +264,8 @@ it("reviews and persists a CI change before diagnosing the saved configuration",
   const report = await fx.run([
     ["dev-rover setup", ["CI"]],
     ["ci adapter", ["none"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => {
-      assert.match(preview!.question, /not yet saved/i)
-      assert.match(preview!.question, /Save and run doctor/)
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /not saved yet/i)
       assert.match(preview!.question, /ci\.adapter: "none"/)
       assert.match(fx.read(), /github-actions/)
     }],
@@ -368,7 +367,7 @@ it("focuses only the sections with actionable doctor warnings and can discard th
     ["dev-rover setup", ["Start from warnings"]],
     ["Doctor findings", ["Continue"], ([form]) => assert.match(form!.question, /missing model/)],
     ["Default drive mode", ["manual"]],
-    ["Review setup", ["Discard draft"], ([form]) => assert.match(form!.question, /drive_mode.default: "manual"/)],
+    ["Unsaved changes", ["✕ Discard draft"], ([form]) => assert.match(form!.question, /drive_mode.default: "manual"/)],
   ], { diagnose: async () => ({
     lines: ["✗ models        missing model", ...skillsWarning.lines],
     findings: [{ severity: "error", area: "models", action: "Set a model." }, ...skillsWarning.findings],
@@ -384,7 +383,7 @@ it("does not write if the configuration changed since the preview", async () => 
   const newer = '{"tracker":{"adapter":"local-md","language":"it"}}'
   await assert.rejects(fx.run([
     ["dev-rover setup", ["Review and save"]],
-    ["Review setup", ["Save and run doctor"], () => writeFileSync(fx.config, newer)],
+    ["Unsaved changes", ["✓ Save and run doctor"], () => writeFileSync(fx.config, newer)],
   ]), /changed during setup/)
   assert.equal(fx.read(), newer)
   assert.equal(existsSync(fx.ignore), false)

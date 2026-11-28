@@ -381,7 +381,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await answer("tracker adapter", 'Keep current: "local-md"')
     await answer("Markdown directory", "work-items")
     await answer("Test tracker (optional)", "Skip test")
-    await answer("Review setup", "Save and run doctor")
+    await answer("Unsaved changes", "✓ Save and run doctor")
 
     await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
     assert.match(readFileSync(file, "utf8"), /"dir": "work-items"/)
@@ -418,7 +418,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
 
     await command("setup answer #2")
-    await assistantSays(sessionID, /Review setup[\s\S]+#1 · Save and run doctor/)
+    await assistantSays(sessionID, /Unsaved changes[\s\S]+#1 · ✓ Save and run doctor/)
     // A question is recorded as the command that shows it. A bare `/dev-rover setup answer` would read to
     // the model rendering the reply as an incomplete command, and it would answer that instead of the question.
     const recorded = (await history(sessionID)).filter((message) => message.type === "user").map((message) => message.text ?? "")

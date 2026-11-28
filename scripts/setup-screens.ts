@@ -14,8 +14,8 @@ import { FULL_SETUP_OPTION, setup, type SetupQuestion } from "../src/plugin/setu
 import type { DoctorReport } from "../src/plugin/doctor.ts"
 
 const OUT = path.join("docs", "setup")
-const SAVE = "Save and run doctor"
-const DISCARD = "Discard draft"
+const SAVE = "✓ Save and run doctor"
+const DISCARD = "✕ Discard draft"
 
 interface Run {
   label: string
@@ -73,7 +73,7 @@ const STARTS: Array<[header: string, section: string]> = [
   ["Human approval", "Run"],
   ["Default drive mode", "Models"],
   ["Explore container template", "Templates"],
-  ["Review setup", "Revisione"],
+  ["Unsaved changes", "Revisione"],
 ]
 
 const FILES: Record<string, string> = {
@@ -108,7 +108,7 @@ const DOCTOR: DoctorReport = {
 function answer(question: SetupQuestion, run: Run): string {
   if (question.header === "dev-rover setup") return FULL_SETUP_OPTION
   if (question.header === "Test tracker (optional)") return "Skip test"
-  if (question.header === "Review setup") return run.save ? SAVE : DISCARD
+  if (question.header === "Unsaved changes") return run.save ? SAVE : DISCARD
   return (question.options.find(({ label }) => label.startsWith("Keep current:")) ?? question.options[0])!.label
 }
 

@@ -64,9 +64,9 @@ const KEEP = "Keep current"
 const RECOMMENDED = "Use suggested value"
 export const FULL_SETUP_OPTION = "Full setup: all options (Recommended)"
 const WARNINGS = "Start from warnings"
-const SAVE = "Save and run doctor"
-const MORE = "Edit another section"
-const CANCEL = "Discard draft"
+const SAVE = "✓ Save and run doctor"
+const MORE = "← Edit another section"
+const CANCEL = "✕ Discard draft"
 class Cancelled extends Error {}
 
 const TRACKER_STATES = {
@@ -248,10 +248,10 @@ async function configure(input: SetupInput, migrated: string): Promise<string> {
       for (const section of sections) await wizard.section(section)
     }
     const changes = draft.summary(input.render)
-    const next = await wizard.choose("Review setup", changes.length > 0
-      ? `These changes are not yet saved. Choose “${SAVE}” to save them and run doctor:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
-      : "No files will change. Run doctor to check the current setup or edit another section.",
-    [[SAVE, "Save the draft, then check integrations. Problems are reported afterwards, never blocking the save."], [MORE, "Keep the draft and return to the section menu."], [CANCEL, "Exit without saving any part of this draft."]])
+    const next = await wizard.choose("Unsaved changes", changes.length > 0
+      ? `These changes are not saved yet. Pick one:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
+      : "No files will change. Run doctor to check the current setup, or edit another section.",
+    [[SAVE, "writes the files, then checks them"], [MORE, "keep the draft, back to the sections"], [CANCEL, "exit, nothing is written"]])
     if (next === CANCEL) throw new Cancelled()
     if (next === MORE) {
       mode = await wizard.menu()
@@ -314,7 +314,7 @@ class Wizard {
     const mode = await this.choose("dev-rover setup", this.draft.fresh
       ? `${workflow}\n\nNo project configuration found in ${this.draft.dir}. Choose the first option for the complete guided setup, or skip straight to a preview of the detected defaults. Nothing is written until you confirm.`
       : `${workflow}\n\nConfigure ${this.draft.dir}. The first option goes through all settings covered by the wizard; choose an individual section if you only want to change one part.`,
-    [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "Leave all files unchanged."]])
+    [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "leave every file unchanged"]])
     if (mode === CANCEL) throw new Cancelled()
     if (mode === preview[0]) return undefined
     return mode
@@ -330,7 +330,7 @@ class Wizard {
     const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === section.toLowerCase())).map(([section]) => section)
     const findings = report.lines.filter((line) => /^[⚠✗]/.test(line))
     const next = await this.choose("Doctor findings", findings.length ? findings.join("\n") : "No warnings or errors found.",
-      [["Continue", sections.length ? `Review ${sections.join(", ")}. Warnings such as missing skills or authentication may still need a manual fix.` : "No matching settings to edit. You can still edit a section at the preview."], [CANCEL, "Leave all files unchanged."]])
+      [["Continue", sections.length ? `Review ${sections.join(", ")}. Warnings such as missing skills or authentication may still need a manual fix.` : "No matching settings to edit. You can still edit a section at the preview."], [CANCEL, "leave every file unchanged"]])
     if (next === CANCEL) throw new Cancelled()
     return sections
   }
@@ -356,7 +356,7 @@ class Wizard {
         const next = await this.choose(`${section}: not applied`, errorMessage(error), [
           ["Try again", `Retry the ${section.toLowerCase()} section.`],
           ["Skip section", "Leave this section as it was before this attempt."],
-          [CANCEL, "Leave all files unchanged."],
+          [CANCEL, "leave every file unchanged"],
         ])
         if (next === CANCEL) throw new Cancelled()
         if (next === "Skip section") return
@@ -480,7 +480,7 @@ class Wizard {
         } catch (error) {
           result = `Could not read the work item: ${errorMessage(error)}`
         }
-        if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "Leave all files unchanged."]]) === CANCEL) throw new Cancelled()
+        if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "leave every file unchanged"]]) === CANCEL) throw new Cancelled()
       }
     }
   }

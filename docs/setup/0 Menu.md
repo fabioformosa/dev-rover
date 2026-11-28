@@ -25,4 +25,4 @@ No project configuration found in <project>. Choose the first option for the com
 - `Run` — When dev-rover waits for you and what must pass before it merges.
 - `Models` — Which AI models dev-rover can use to implement and review changes.
 - `Templates` — Which sections dev-rover writes or reads when drafting and planning a task.
-- `Discard draft` — Leave all files unchanged.
+- `✕ Discard draft` — leave every file unchanged
