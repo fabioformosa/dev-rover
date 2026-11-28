@@ -1,16 +1,40 @@
 ![dev-rover banner](docs/banner.png)
 
-# dev-rover — An Open-Source Agentic Workflow for AI Coding
+# dev-rover - An Open-Source Agentic Workflow for AI-driven development
 
 Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani’s agent skills](https://github.com/addyosmani/agent-skills) for the full workflow.
 
-## Why should we use an agentic workflow?
-**Prompting with a coding agent, you may end up in a chat that keeps you on call, forever!** Questions arrive mid-implementation, decisions get buried in the thread, and you have to keep prompting for fixes, tests, and review.
+## Why an agentic workflow?
+**Stop babysitting your coding agent. Start delegating development.**  
 
-**dev-rover turns that chat into a well-designed workflow where you take decisions and stay in control while the coding agent speeds up.** Agree on scope and acceptance criteria up front. Then step away while dev-rover implements, tests, and gets the change independently reviewed. By default, you approve the merge into `main`.
+A coding agent can write your code. But software development is more than writing code: it's about refining ideas, making decisions, defining requirements, testing, reviewing and delivering changes.
+If you're still orchestrating all these activities yourself, you're missing out on a significant part of what AI coding can offer.
+Prompting with a coding agent, you may end up in a chat that keeps you on call, forever! Questions arrive mid-implementation, decisions get buried in the thread, and you have to keep prompting for fixes, tests, and review.
 
-<img src="docs/human-agent-workflow.png" width="680" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result.">
+**dev-rover is an agentic development workflow that takes your coding agent from an approved idea to a tested, independently reviewed change, while you stay in control.**
 
+<img src="docs/agentic-workflow.svg" width="680" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result."/>    
+<img src="docs/agentic-workflow2.svg" width="680" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result."/>  
+<img src="docs/agentic-workflow3.svg" width="680" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result."/>  
+
+## Why dev-rover?
+
+**Skills teach your agent how to work. dev-rover orchestrates the work itself.**
+
+It brings skills together into a structured, repeatable development process.
+- **Optimize AI costs.** Through a model/effort router, it automatically routes tasks to models with the appropriate capabilities and reasoning effort.
+- **Get more done in parallel.** Execute independent work items in isolated Git worktrees and run multiple reviewers concurrently.
+- **Adapt it to your environment.** Integrate your existing issue tracker (Jira, Github issues, local MD files), CI system (Jenkins, Github Actions), engineering practices and team policies.
+- **Keep control.** Approve specifications and, by default, changes before they reach your main branch.
+
+## See the difference for yourself
+
+You don't need to change the way your team works to give dev-rover a try.
+
+Pick an existing Git repository and a small development task. Let dev-rover handle it and evaluate the result.  
+No long and boring documentation, it guides you through a setup wizard.
+
+**[Try dev-rover → Quick Start](#quick-start)**
 
 ## Outline ##
 [Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Quick start](#quick-start) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
