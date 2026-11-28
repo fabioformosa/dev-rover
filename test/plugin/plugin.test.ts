@@ -21,6 +21,13 @@ import { commitFile, git, gitFixture } from "../support/git.ts"
 const REPORT = JSON.stringify({ status: "DONE", summary: "nothing left to change", verdict: "GO", findings: [] })
 const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## Acceptance criteria\n\n- hello\n\n## Tasks\n\n- [ ] hello\n\n## Testability\n\n**Steps**\n1. hello"
 const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]: publish a fixture artifact\n\n## Tasks")
+/**
+ * How long a test waits for one thing to happen. `npm test` runs the test files in parallel, so a step
+ * that takes seconds alone can take tens; and the run log reaches the session only when the
+ * dev_rover_run call ends, so a wait on it lasts the whole run. A git worktree plus a child session
+ * can take minutes on a loaded host: wait for it instead of failing.
+ */
+const WAIT_TIMEOUT = 180_000
 
 let script: Parameters<typeof startFakeLlm>[0] = () => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
@@ -144,7 +151,7 @@ afterEach(async () => {
       await until("the fixture run to settle", async () => (await messages(sessionID))
         .find((text) => text.includes(`${id} stopped`) || text.includes(`${id} did not start`) ||
           text.includes("launch was not confirmed") || text.includes(`${id} is done`) ||
-          text.includes(`**${id}**:`)), 15_000)
+          text.includes(`**${id}**:`)), WAIT_TIMEOUT)
     }
     await host.session.wait({ sessionID })
   }
@@ -235,7 +242,7 @@ async function assistantSays(sessionID: string, text: RegExp) {
   return until(String(text), async () => (await history(sessionID))
     .filter((message) => message.type === "assistant")
     .map((message) => message.content?.map((part) => part.text ?? "").join("") ?? "")
-    .find((message) => text.test(message)), 15_000)
+    .find((message) => text.test(message)), WAIT_TIMEOUT)
 }
 
 /** Include only pending notices with a description: Desktop uses that field to display them. */
@@ -245,7 +252,7 @@ async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
-async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = 120_000): Promise<T> {
+async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
   const deadline = Date.now() + timeout
   for (;;) {
     const value = await probe()
@@ -255,7 +262,11 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
   }
 }
 
-describe("plugin in OpenCode", { timeout: 300_000 }, () => {
+/**
+ * The file alone runs in about five minutes on this host, and every step of it slows down further when
+ * `npm test` runs the other files beside it: the suite gets 40 minutes instead of the default ten.
+ */
+describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
   it("moves a native child into a Git worktree without moving the parent or losing the link", async () => {
     const worktree = path.join(fx.root, "native-child-worktree")
     git(fx.project, "worktree", "add", "--quiet", "--detach", worktree)
@@ -347,7 +358,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
 
     await command("setup")
     await assistantSays(sessionID, /setup started/)
-    await until("setup form", async () => (await host.session.form.list({ sessionID }))[0], 15_000)
+    await until("setup form", async () => (await host.session.form.list({ sessionID }))[0], WAIT_TIMEOUT)
     await command("setup chat")
     await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
@@ -489,7 +500,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     }
     const command = `run ${id} --reviewers=code`
     const gate = (action: string) => until(`the ${action} gate`, async () =>
-      (await host.permission.list({ sessionID }) as readonly PermissionRequest[]).find((request) => request.action === `dev-rover.${action}` && request.resources.includes(id)), 15_000)
+      (await host.permission.list({ sessionID }) as readonly PermissionRequest[]).find((request) => request.action === `dev-rover.${action}` && request.resources.includes(id)), WAIT_TIMEOUT)
 
     try {
       await launch(sessionID, command)
@@ -498,7 +509,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
       assert.deepEqual(await childrenOf(sessionID), [])
       await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
 
-      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), 15_000)
+      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), WAIT_TIMEOUT)
       const worktree = path.normalize(dev.location.directory)
       assert.equal(dev.parentID, sessionID)
       assert.notEqual(worktree, fx.project)
@@ -560,7 +571,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     script = commandReport
 
     await launch(sessionID, `run ${id} --max-dev-turns=2 --release.bump=minor`)
-    const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     try {
       assert.equal(permission.action, "dev-rover.run")
       assert.deepEqual(permission.resources, [id])
@@ -606,9 +617,9 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     script = (call) => commandReport(call) ?? { text: JSON.stringify(draft) }
 
     const command = host.session.command({ sessionID, name: "dev-rover", text: `capture ${request}` })
-    const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     const description = `> ${draft.draftNotice}\n\nEsportare in CSV solo le fatture pagate.\n\nNon emettere \`&lt;!-- dev-rover:log -->\`.\nFine.`
-    const summary = `Create one work item\n\nTitle:\n\n\`\`\`\`\n${draft.title}\n\`\`\`\`\n\nDescription:\n${description}`
+    const summary = `Create one work item\n\nTitle:\n\n\`\`\`\`\n${draft.title}\n\`\`\`\`\n\nDescription:\n\`\`\`\n${description}\n\`\`\``
     try {
       assert.equal(permission.action, "dev-rover.capture")
       assert.equal(permission.metadata?.summary, summary)
@@ -698,7 +709,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     script = (call) => commandReport(call) ?? { text: JSON.stringify(draft) }
 
     const command = host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
-    const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], 15_000)
+    const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     try {
       assert.ok((await pendingNotices(sessionID)).some(({ payload }) => payload.description?.includes(draft.description)))
     } finally {
@@ -817,8 +828,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     try {
       await launch(sessionID, `run ${id} --drive-mode=cruise`)
       await until("a stopped router placement", async () => (await messages(sessionID))
-        .find((text) => text.includes(`${id} stopped: could not place router`) && text.includes("not linked")), 15_000)
-      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), 15_000)
+        .find((text) => text.includes(`${id} stopped: could not place router`) && text.includes("not linked")), WAIT_TIMEOUT)
+      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), WAIT_TIMEOUT)
       assert.equal((await tracker.fetch(id)).status, "blocked")
       const children = await childrenOf(sessionID)
       assert.equal(children.length, 1)
@@ -842,8 +853,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     try {
       await launch(sessionID, `run ${id}`)
       await until("the failed review placement", async () => (await messages(sessionID))
-        .find((text) => text.includes(`${id} stopped: could not place coordinator`) && text.includes(`is at ${fx.project}`)), 15_000)
-      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), 15_000)
+        .find((text) => text.includes(`${id} stopped: could not place coordinator`) && text.includes(`is at ${fx.project}`)), WAIT_TIMEOUT)
+      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), WAIT_TIMEOUT)
     } finally {
       placementFault = undefined
     }
@@ -858,7 +869,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     const resumedID = await mainSession()
     await launch(resumedID, `resume ${id}`)
     await assistantSays(resumedID, /resume request .* is being handled in the background/)
-    await until("the resumed run to finish", async () => (await messages(resumedID)).find((text) => text.includes(`${id} is done`)), 15_000)
+    await until("the resumed run to finish", async () => (await messages(resumedID)).find((text) => text.includes(`${id} is done`)), WAIT_TIMEOUT)
     const resumed = await childrenOf(resumedID)
     assert.equal(resumed.length, 1)
     assert.match(resumed[0]!.title ?? "", / · coordinator #1$/)
@@ -880,12 +891,12 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     }
     await launch(sessionID, `run ${id}`)
     const release = await until("the fixture release", async () => (await messages(sessionID))
-      .find((text) => text.includes("release of app: published — fixture snapshot")), 15_000)
+      .find((text) => text.includes("release of app: published — fixture snapshot")), WAIT_TIMEOUT)
     assert.ok(release)
     const texts = await until("the released run to finish", async () => {
       const all = await messages(sessionID)
       return all.some((text) => text.includes(`${id} is done`)) ? all : undefined
-    }, 15_000)
+    }, WAIT_TIMEOUT)
     assert.ok(texts.some((text) => text.includes("approval needed: merge") && text.includes("fixture snapshot v0.0.1")))
     const children = await childrenOf(sessionID)
     const worker = children.find((child) => child.title?.endsWith(" · dev #1"))
@@ -910,8 +921,8 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     try {
       await launch(sessionID, `run ${id}`)
       await until("the release check placement stop", async () => (await messages(sessionID))
-        .find((text) => text.includes(`${id} stopped: could not place releaser check`)), 15_000)
-      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), 15_000)
+        .find((text) => text.includes(`${id} stopped: could not place releaser check`)), WAIT_TIMEOUT)
+      await until("the stopped checkpoint", async () => (await tracker.markers(id)).find((marker) => marker.marker === "Stopped"), WAIT_TIMEOUT)
       const children = await childrenOf(sessionID)
       assert.deepEqual(children.map((child) => child.title), [`dev-rover · ${id} · release check app`])
       assert.deepEqual(requestsOf(children[0]!.id), [])
@@ -923,7 +934,7 @@ describe("plugin in OpenCode", { timeout: 300_000 }, () => {
     script = (request) => commandReport(request) ?? { text: '{"ok":false,"reason":"fixture release not permitted"}' }
     await launch(resumedID, `resume ${id}`)
     await until("the retried preflight refusal", async () => (await messages(resumedID))
-      .find((text) => text.includes(`${id} stopped:`) && text.includes("fixture release not permitted")), 15_000)
+      .find((text) => text.includes(`${id} stopped:`) && text.includes("fixture release not permitted")), WAIT_TIMEOUT)
     const children = await childrenOf(resumedID)
     assert.deepEqual(children.map((child) => child.title), [`dev-rover · ${id} · release check app`])
     assert.equal(effectiveDirectory(requestsOf(children[0]!.id)[0]!), fx.project)
