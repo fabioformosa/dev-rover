@@ -13,6 +13,8 @@ export interface HelpArgumentView {
   kind: HelpFlag["kind"] | "text"
   values?: readonly { value: string; description: string }[]
   format?: string
+  /** Whether the draft already contains this argument or flag, with or without a value. */
+  inDraft: boolean
   /** The value written explicitly in the draft, when there is one. */
   explicit?: string
   /** The effective configured value, for a configuration-backed flag. */
@@ -91,6 +93,7 @@ function positionalView(analysis: DraftAnalysis, positional: HelpPositional): He
     description: positional.description,
     required: positional.required,
     kind: "text",
+    inDraft: explicit !== undefined,
     ...(positional.values ? { values: positional.values } : {}),
     ...(explicit !== undefined ? { explicit } : {}),
     target: { type: "positional", slot: positional.index },
@@ -106,6 +109,7 @@ function flagView(analysis: DraftAnalysis, flag: HelpFlag, effective: EffectiveC
     description: flag.description,
     required: false,
     kind: flag.kind,
+    inDraft: found !== undefined,
     ...(flag.values ? { values: flag.values } : {}),
     ...(flag.format ? { format: flag.format } : {}),
     ...(found?.value !== undefined ? { explicit: found.value } : {}),

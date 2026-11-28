@@ -7,7 +7,16 @@ import {
   applyReleaseParamValue,
   findDevRoverCommand,
   unsafeReason,
+  type EditResult,
 } from "../../src/command/draft.ts"
+import { parseCommand } from "../../src/command/parse.ts"
+
+/** The command line of an edit result, without the `/dev-rover` prefix. */
+function commandBody(text: string): string {
+  const found = findDevRoverCommand(text)
+  assert.ok(found, `no /dev-rover command in ${JSON.stringify(text)}`)
+  return found.text.slice("/dev-rover".length).trim()
+}
 
 describe("findDevRoverCommand", () => {
   it("finds one command in a draft and ignores unrelated drafts", () => {
@@ -60,9 +69,9 @@ describe("analyzeDraft", () => {
 
 describe("applyFlagValue", () => {
   it("adds a flag that is not present, preserving the rest of the draft", () => {
-    const result = applyFlagValue("before /dev-rover run ABC-1 after", "--drive-mode", "cruise")
+    const result = applyFlagValue("before /dev-rover run ABC-1\nafter", "--drive-mode", "cruise")
     assert.equal(result.ok, true)
-    assert.equal(result.ok && result.text, "before /dev-rover run ABC-1 after --drive-mode cruise")
+    assert.equal(result.ok && result.text, "before /dev-rover run ABC-1 --drive-mode cruise\nafter")
   })
 
   it("replaces an inline value without touching another flag", () => {
@@ -81,6 +90,24 @@ describe("applyFlagValue", () => {
     assert.match(result.ok ? "" : result.reason, /double quote/)
   })
 
+  it("refuses a flag value that starts with -- instead of writing an invalid draft", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1", "--release.kind", "--foo")
+    assert.equal(result.ok, false)
+    assert.match(result.ok ? "" : result.reason, /--/)
+    assert.doesNotThrow(() => parseCommand("run ABC-1 --release.kind snapshot"))
+  })
+
+  it("refuses a non-integer value for an integer flag", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1", "--max-dev-turns", "many")
+    assert.equal(result.ok, false)
+  })
+
+  it("does not change an already-present valueless flag", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1 --yes", "--yes", "")
+    assert.equal(result.ok, true)
+    assert.equal(result.ok && result.text, "/dev-rover run ABC-1 --yes")
+  })
+
   it("sets a positional value that fills a quoted idea", () => {
     const added = applyPositionalValue("/dev-rover explore new", 1, "Export invoices as CSV")
     assert.equal(added.ok && added.text, `/dev-rover explore new "Export invoices as CSV"`)
@@ -95,6 +122,48 @@ describe("applyFlagValue", () => {
   it("replaces a task id positional", () => {
     const result = applyPositionalValue("/dev-rover run ABC-1", 0, "ABC-2")
     assert.equal(result.ok && result.text, "/dev-rover run ABC-2")
+  })
+
+  it("refuses to change explore's first positional while the draft is in new form", () => {
+    const draft = "/dev-rover explore new fix login"
+    const result = applyPositionalValue(draft, 0, "ABC-1")
+    assert.equal(result.ok, false)
+    assert.match(result.ok ? "" : result.reason, /explore takes one work item/)
+  })
+
+  it("only reports an edit as applied when the result parses", () => {
+    const drafts = [
+      "/dev-rover explore ABC-1",
+      "/dev-rover explore new",
+      `/dev-rover explore new "an idea"`,
+      "/dev-rover plan ABC-1",
+      "/dev-rover run ABC-1",
+      "/dev-rover run ABC-1 --yes",
+      "/dev-rover resume ABC-1",
+      "/dev-rover status",
+      "/dev-rover stop ABC-1",
+      "/dev-rover setup",
+      "/dev-rover setup answer",
+      "/dev-rover init",
+      "/dev-rover doctor",
+      "/dev-rover config",
+      "/dev-rover help",
+    ]
+    const edits: (() => EditResult)[] = drafts.flatMap((draft) => [
+      () => applyPositionalValue(draft, 0, "ABC-9"),
+      () => applyPositionalValue(draft, 1, "an idea"),
+      () => applyPositionalValue(draft, 2, "npm run check"),
+      () => applyFlagValue(draft, "--drive-mode", "cruise"),
+      () => applyFlagValue(draft, "--yes", ""),
+      () => applyFlagValue(draft, "--release.kind", "snapshot"),
+      () => applyReleaseParamValue(draft, "kind", "snapshot"),
+    ])
+
+    for (const edit of edits) {
+      const result = edit()
+      if (!result.ok) continue
+      assert.doesNotThrow(() => parseCommand(commandBody(result.text)), result.text)
+    }
   })
 
   it("adds the setup answer value after the subcommand", () => {

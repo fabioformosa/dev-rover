@@ -125,7 +125,7 @@ function ArgumentRow(props: ArgumentRowProps): JSX.Element {
       <div class="dev-rover-help__heading">
         <span class="dev-rover-help__name">{props.argument.name}</span>
         <span class="dev-rover-help__badge">{props.argument.required ? "required" : "optional"}</span>
-        <Show when={props.argument.explicit !== undefined}>
+        <Show when={props.argument.explicit !== undefined} fallback={<Show when={props.argument.inDraft}><span class="dev-rover-help__badge">in draft</span></Show>}>
           <span class="dev-rover-help__badge">in draft: {props.argument.explicit}</span>
         </Show>
       </div>
@@ -169,11 +169,11 @@ function ValueEditor(props: ValueEditorProps): JSX.Element {
         <div class="dev-rover-help__values">
           <props.ui.Button
             size="small"
-            variant={props.argument.explicit === undefined ? "neutral" : "ghost-muted"}
-            disabled={props.argument.explicit !== undefined}
+            variant={props.argument.inDraft ? "ghost-muted" : "neutral"}
+            disabled={props.argument.inDraft}
             onClick={() => props.apply(props.argument.target, "")}
           >
-            {props.argument.explicit === undefined ? `Add ${props.argument.name}` : "Already in the draft"}
+            {props.argument.inDraft ? "Already in the draft" : `Add ${props.argument.name}`}
           </props.ui.Button>
         </div>
       </Show>

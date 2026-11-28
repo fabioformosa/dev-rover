@@ -29,6 +29,6 @@ export function applyHelpTarget(composer: DraftComposer, target: HelpEditTarget,
         ? applyReleaseParamValue(draft, target.name, value)
         : applyFlagValue(draft, target.name, value)
 
-  if (result.ok) composer.setText(result.text)
+  if (result.ok && result.text !== draft) composer.setText(result.text)
   return result
 }

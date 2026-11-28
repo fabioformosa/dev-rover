@@ -20,6 +20,35 @@ function fakeComposer(initial: string): DraftComposer & { written: string[] } {
   }
 }
 
+interface SpyComposer extends DraftComposer {
+  send: () => void
+  submit: () => void
+  written: string[]
+  calls: { send: number; submit: number }
+}
+
+/** A composer whose send and submit actions are observable, as a real composer would expose them. */
+function spyComposer(initial: string): SpyComposer {
+  let text = initial
+  const written: string[] = []
+  const calls = { send: 0, submit: 0 }
+  return {
+    text: () => text,
+    setText: (next: string) => {
+      written.push(next)
+      text = next
+    },
+    send: () => {
+      calls.send++
+    },
+    submit: () => {
+      calls.submit++
+    },
+    written,
+    calls,
+  }
+}
+
 describe("helpPillVisible", () => {
   it("shows only for drafts that contain a dev-rover command", () => {
     assert.equal(helpPillVisible("/dev-rover run ABC-1"), true)
@@ -70,9 +99,20 @@ describe("applyHelpTarget", () => {
     assert.deepEqual(composer.written, [])
   })
 
-  it("has no way to send the draft", () => {
-    const composer = fakeComposer("/dev-rover run ABC-1")
-    applyHelpTarget(composer, { type: "flag", name: "--yes" }, "")
-    assert.deepEqual(Object.keys(composer).filter((key) => /send|submit/i.test(key)), [])
+  it("writes the change through setText and never calls send or submit", () => {
+    const composer = spyComposer("/dev-rover run ABC-1")
+    const result = applyHelpTarget(composer, { type: "flag", name: "--yes" }, "")
+    assert.equal(result.ok, true)
+    assert.deepEqual(composer.written, ["/dev-rover run ABC-1 --yes"])
+    assert.equal(composer.calls.send, 0)
+    assert.equal(composer.calls.submit, 0)
+  })
+
+  it("does not rewrite the draft when the chosen value is already present", () => {
+    const composer = spyComposer("/dev-rover run ABC-1 --yes")
+    const result = applyHelpTarget(composer, { type: "flag", name: "--yes" }, "")
+    assert.equal(result.ok, true)
+    assert.deepEqual(composer.written, [])
+    assert.equal(composer.calls.send, 0)
   })
 })

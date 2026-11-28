@@ -32,6 +32,14 @@ describe("buildHelpView", () => {
     assert.deepEqual(reviewers?.effective, { available: true, value: "code,test", source: ".dev-rover/config.jsonc" })
   })
 
+  it("marks a valueless flag that is in the draft without inventing a value", () => {
+    const view = buildHelpView("/dev-rover run ABC-1 --yes", configured)
+    const yes = view.arguments.find((argument) => argument.name === "--yes")
+    assert.ok(yes)
+    assert.equal(yes.inDraft, true)
+    assert.equal(yes.explicit, undefined)
+  })
+
   it("reports an unavailable effective value with its reason", () => {
     const unavailable: EffectiveConfig = {
       values: new Map(),

@@ -1,5 +1,5 @@
 import { PARAM_NAME, RELEASE_FLAG } from "./flags.ts"
-import { SUBCOMMANDS } from "./parse.ts"
+import { parseCommand, SUBCOMMANDS } from "./parse.ts"
 
 export interface DraftToken {
   /** The token without its quotes. */
@@ -104,19 +104,16 @@ export function applyFlagValue(text: string, flagName: string, value: string, op
     }
     if (inline !== undefined) {
       const start = token.start + flagName.length + 1
-      return { ok: true, text: splice(text, start, token.end, encoded.text) }
+      return verifyEdit(splice(text, start, token.end, encoded.text))
     }
     const next = command.tokens[i + 1]
     if (next !== undefined && !next.value.startsWith("--")) {
-      return { ok: true, text: splice(text, next.start, next.end, encoded.text) }
+      return verifyEdit(splice(text, next.start, next.end, encoded.text))
     }
-    return { ok: true, text: splice(text, token.end, token.end, ` ${encoded.text}`) }
+    return verifyEdit(splice(text, token.end, token.end, ` ${encoded.text}`))
   }
 
-  return {
-    ok: true,
-    text: splice(text, command.end, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded.text}`),
-  }
+  return verifyEdit(splice(text, command.end, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded.text}`))
 }
 
 /** The value written in the draft for a positional slot, when it is visible. */
@@ -147,14 +144,14 @@ export function applyPositionalValue(text: string, slot: number, value: string):
     if (command.tokens[2]?.value === "answer") {
       if (slot !== 2) return { ok: false, reason: "setup answer takes one value after the answer keyword." }
       const first = command.tokens[3]
-      if (first) return { ok: true, text: splice(text, first.start, command.end, encoded.text) }
-      return { ok: true, text: splice(text, command.end, command.end, ` ${encoded.text}`) }
+      if (first) return verifyEdit(splice(text, first.start, command.end, encoded.text))
+      return verifyEdit(splice(text, command.end, command.end, ` ${encoded.text}`))
     }
     if (slot === 2) {
       if (command.tokens[2] !== undefined) {
         return { ok: false, reason: "Clear the setup mode first: the answer follows /dev-rover setup answer." }
       }
-      return { ok: true, text: splice(text, command.end, command.end, ` answer ${encoded.text}`) }
+      return verifyEdit(splice(text, command.end, command.end, ` answer ${encoded.text}`))
     }
   }
 
@@ -164,14 +161,14 @@ export function applyPositionalValue(text: string, slot: number, value: string):
 
   if (command.subcommand === "explore" && command.tokens[2]?.value === "new" && slot === 1) {
     const first = command.tokens[3]
-    if (first) return { ok: true, text: splice(text, first.start, command.end, encoded.text) }
-    return { ok: true, text: splice(text, command.end, command.end, ` ${encoded.text}`) }
+    if (first) return verifyEdit(splice(text, first.start, command.end, encoded.text))
+    return verifyEdit(splice(text, command.end, command.end, ` ${encoded.text}`))
   }
 
   const positionals = positionalTokens(command)
   const token = positionals[slot]
-  if (token) return { ok: true, text: splice(text, token.start, token.end, encoded.text) }
-  return { ok: true, text: splice(text, command.end, command.end, ` ${encoded.text}`) }
+  if (token) return verifyEdit(splice(text, token.start, token.end, encoded.text))
+  return verifyEdit(splice(text, command.end, command.end, ` ${encoded.text}`))
 }
 
 export function applyReleaseParamValue(text: string, name: string, value: string): EditResult {
@@ -211,8 +208,26 @@ function positionalTokens(command: DraftCommand): DraftToken[] {
   return tokens
 }
 
+/**
+ * The edited draft, but only when its command still parses: help must never report a change that
+ * would leave a draft the command cannot run.
+ */
+function verifyEdit(text: string): EditResult {
+  const command = findDevRoverCommand(text)
+  if (!command) return { ok: false, reason: "The edit would leave no /dev-rover command in the draft." }
+  const body = command.text.slice("/dev-rover".length).trim()
+  try {
+    parseCommand(body)
+    return { ok: true, text }
+  } catch (error) {
+    const message = error instanceof Error ? error.message.split("\n\n")[0]! : "the command would not parse."
+    return { ok: false, reason: `That change would make the command invalid: ${message}` }
+  }
+}
+
 function encodeValue(value: string): { ok: true; text: string } | { ok: false; reason: string } {
   if (value.includes('"')) return { ok: false, reason: 'A value cannot contain a double quote; use single quotes in the text instead.' }
+  if (value.startsWith("--")) return { ok: false, reason: 'A value cannot start with "--", because the command would read it as a flag.' }
   if (/[\s']/.test(value)) return { ok: true, text: `"${value}"` }
   return { ok: true, text: value }
 }
