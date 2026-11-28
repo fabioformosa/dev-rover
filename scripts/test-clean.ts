@@ -7,4 +7,4 @@ import { cleanStale } from "../test/support/temp.ts"
  * alternative (deleting a directory a running process still owns) breaks a suite that is not at fault.
  */
 const { removed, remaining } = cleanStale()
-console.log(`removed ${removed} leftover temp folders${remaining > 0 ? `, ${remaining} still there (in use)` : ""}`)
+console.log(`removed ${removed} leftover temp folders${remaining > 0 ? `, ${remaining} still there (a live process owns them, or they are too young to judge)` : ""}`)

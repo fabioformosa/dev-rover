@@ -67,9 +67,11 @@ function alive(pid: number): boolean {
 
 /**
  * A folder is abandoned when its owner is gone. Folders created before the pid was part of the name
- * (no owner) fall back to age, which is why the explicit command needs an old enough folder.
+ * (no owner) fall back to age, which is why the explicit command needs an old enough folder. No suite
+ * lives a day, so a folder that old is garbage even if its pid was recycled by a live process.
  */
 function abandoned(entry: Leftover, legacyAgeMs: number): boolean {
+  if (entry.ageMs > 24 * 60 * 60_000) return true
   if (entry.owner === undefined) return entry.ageMs > legacyAgeMs
   return entry.owner !== process.pid && !alive(entry.owner)
 }
@@ -92,7 +94,7 @@ export function reapStale(options: { legacyAgeMs?: number; max?: number } = {}):
  * folder a live process owns, however old it looks.
  */
 export function cleanStale(options: { legacyAgeMs?: number } = {}): { removed: number; remaining: number } {
-  const orphans = leftovers().filter((entry) => abandoned(entry, options.legacyAgeMs ?? 5 * 60_000))
+  const orphans = leftovers().filter((entry) => abandoned(entry, options.legacyAgeMs ?? 60_000))
   let removed = 0
   for (const entry of orphans) {
     remove(entry.dir)
