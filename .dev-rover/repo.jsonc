@@ -1,0 +1,9 @@
+// dev-rover repository settings. The npm "build" script is a deliberate human act
+// (scripts/build.ts) and must not run inside a dev-rover run, so the checks use the
+// repository's own entry point instead of the derived `npm run build`.
+{
+  "$schema": "https://dev-rover.ai/repo.schema.json",
+  "checks": [
+    { "id": "check", "run": "npm run check" }
+  ]
+}
