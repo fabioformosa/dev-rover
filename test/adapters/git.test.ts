@@ -1,9 +1,28 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, existsSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { GitCli } from "../../src/adapters/git.ts"
 import { commitFile, git, gitFixture } from "../support/git.ts"
+
+/** A commit under an explicit identity and date, as a machine that sets them does. */
+function commitAs(dir: string, file: string, content: string, message: string, date: string): string {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Ada Lovelace", GIT_AUTHOR_EMAIL: "ada@example.test", GIT_AUTHOR_DATE: date,
+    GIT_COMMITTER_NAME: "Ada Lovelace", GIT_COMMITTER_EMAIL: "ada@example.test", GIT_COMMITTER_DATE: date,
+  }
+  writeFileSync(path.join(dir, file), content)
+  git(dir, "add", ".")
+  execFileSync("git", ["commit", "--quiet", "--no-verify", "-m", message], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  return git(dir, "rev-parse", "HEAD")
+}
+
+/** The message of a commit, read from the object itself: no log configuration can add to it. */
+function messageOf(dir: string, sha: string): string {
+  return git(dir, "cat-file", "commit", sha).split("\n\n").slice(1).join("\n\n")
+}
 
 function setup() {
   const fx = gitFixture()
@@ -367,6 +386,46 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
   })
 })
 
+describe("git adapter — publishing a rewritten branch", { concurrency: true }, () => {
+  const message = "[DR-1] Story: export the invoices"
+
+  it("leases the task branch when a reword replaced commits already on the remote", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    const unshaped = commitFile(ws.path, "a.txt", "a\n", "first: add a")
+    assert.equal(await cli.publish(ws), unshaped)
+    const shaped = await cli.reword(ws, message, "main")
+    assert.notEqual(shaped, unshaped)
+
+    const pushed = await cli.publish(ws)
+
+    assert.equal(pushed, shaped)
+    assert.equal(git(fx.origin, "rev-parse", ws.branch), shaped)
+  })
+
+  it("leaves the remote untouched when the branch moved after its head was read", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    const unshaped = commitFile(ws.path, "a.txt", "a\n", "first")
+    await cli.publish(ws)
+    const shaped = await cli.reword(ws, message, "main")
+    // Another machine moves the task branch after dev-rover read its head.
+    const other = fx.clone("other-machine")
+    git(other, "fetch", "--quiet", "origin", ws.branch)
+    git(other, "checkout", "--quiet", "-B", ws.branch, `origin/${ws.branch}`)
+    const moved = commitFile(other, "z.txt", "z\n", "someone else's work")
+    git(other, "push", "--quiet", "origin", `${moved}:refs/heads/${ws.branch}`)
+    // The read the lease relies on still names the old head: the remote is the newer `moved`.
+    const adapter = cli as unknown as { remoteHead(cwd: string, branch: string): Promise<string | undefined> }
+    adapter.remoteHead = async () => unshaped
+
+    await assert.rejects(cli.publish(ws), /moved after dev-rover read .*refusing to overwrite/)
+
+    assert.equal(git(fx.origin, "rev-parse", ws.branch), moved)
+    assert.equal(git(ws.path, "rev-parse", "HEAD"), shaped)
+  })
+})
+
 describe("git adapter — reword", { concurrency: true }, () => {
   const message = "[DR-1] Story: export the invoices"
 
@@ -392,6 +451,74 @@ describe("git adapter — reword", { concurrency: true }, () => {
     assert.ok(bodies[2]!.startsWith(`${message}\n\nthird: add c`))
     assert.deepEqual(commits.map((sha) => git(ws.path, "rev-parse", `${sha}^{tree}`)), trees)
     assert.equal(git(ws.path, "status", "--porcelain"), "")
+  })
+
+  it("keeps the author and committer name, email and date of every rewritten commit", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    const before = commitAs(ws.path, "a.txt", "a\n", "first: add a", "2020-01-02T03:04:05+02:00")
+    const identity = (sha: string) => git(ws.path, "show", "-s", "--format=%an|%ae|%aI|%cn|%ce|%cI", sha)
+
+    const head = await cli.reword(ws, message, "main")
+
+    assert.notEqual(head, before)
+    assert.equal(identity(head), identity(before))
+    assert.match(identity(head), /^Ada Lovelace\|ada@example\.test\|2020-01-02T03:04:05\+02:00\|/)
+  })
+
+  it("keeps a message holding the old record separators intact", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    const original = "awkward \u001e and \u001f text\n\nbody with \u001e\u001f both"
+    commitFile(ws.path, "a.txt", "a\n", original)
+
+    const head = await cli.reword(ws, message, "main")
+
+    assert.equal(messageOf(ws.path, head), `${message}\n\n${original}`)
+  })
+
+  it("is not turned into a no-op by log.showSignature", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    git(ws.path, "config", "log.showSignature", "true")
+    const before = commitFile(ws.path, "a.txt", "a\n", "first")
+
+    const head = await cli.reword(ws, message, "main")
+
+    assert.notEqual(head, before)
+    assert.equal(messageOf(ws.path, head), `${message}\n\nfirst`)
+    assert.equal(await cli.reword(ws, message, "main"), head)
+  })
+
+  it("reads the target branch before deciding which commits it already holds", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    commitFile(ws.path, "a.txt", "a\n", "branch: add a")
+    const theirs = fx.pushToMain("b.txt", "b\n")
+    git(ws.path, "fetch", "--quiet", "origin", "main")
+    git(ws.path, "merge", "--quiet", "--no-ff", "-m", `Merge ${ws.branch}`, "origin/main")
+    const mergeBefore = git(ws.path, "rev-parse", "HEAD")
+    // The worktree has not fetched since: the tracking ref still names main before the colleague's commit.
+    git(ws.path, "update-ref", "refs/remotes/origin/main", ws.baseSha)
+
+    const head = await cli.reword(ws, message, "main")
+
+    // Main's commit is not the branch's work, though the stale tracking ref did not hold it.
+    assert.equal(git(ws.path, "rev-parse", `${head}^2`), theirs)
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", theirs), "change b.txt")
+    // The merge commit was recreated because its first parent moved, and kept its own subject.
+    assert.notEqual(head, mergeBefore)
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", head), `Merge ${ws.branch}`)
+    assert.equal(messageOf(ws.path, head), `Merge ${ws.branch}`)
+    // The branch's own commit on the first parent does carry the rendered subject.
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", `${head}^1`), message)
+  })
+
+  it("refuses a task branch that names the target branch", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+
+    await assert.rejects(cli.reword({ ...ws, branch: "main" }, message, "main"), /must differ from the target branch/)
   })
 
   it("leaves the commits before the base and the merge commit as they are", async () => {

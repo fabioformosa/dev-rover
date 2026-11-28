@@ -735,6 +735,22 @@ describe("loop — the configured commit message", () => {
     assert.ok(h.journal.indexOf("reword") < h.journal.indexOf("merge:fast-forward"), "the rewrite comes before the merge and the push")
   })
 
+  it("rewords once at the merge start when the branch is never published, and merges the reworded head", async () => {
+    const h = harness({ config: testConfig((c) => {
+      c.vcs.commit_message = template
+      c.vcs.push_branch = false
+      c.run.ci.run_on = ["main"]
+    }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.git.rewords.length, 1, "the checkpoint publishes never run, so the merge start rewrites once")
+    assert.equal(h.git.published, 0, "a local-only branch is never pushed")
+    assert.equal(h.git.mergeHeads["."], h.git.rewords[0]!.head, "the merge is handed the reworded head")
+    assert.ok(h.journal.indexOf("reword") < h.journal.indexOf("merge:fast-forward"), "the rewrite comes before the merge")
+  })
+
   it("rewords again when the check-fixer commits after a checkpoint published the branch", async () => {
     const h = harness({ config: testConfig((c) => {
       c.vcs.commit_message = template

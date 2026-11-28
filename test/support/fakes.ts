@@ -185,7 +185,9 @@ export class FakeGit implements GitPort {
   publishRefusals: string[] = []
   /** The head of the project's branch after the last commit or reword: what a repository with no head of its own publishes. */
   taskHead = "task1"
-  /** The head each repository's branch has after its last commit or reword; `head()` answers the same. */
+  /** The head each repository's branch has after its last commit or reword. */
+  private branchHeads: Record<string, string> = {}
+  /** The head `head()` reports; defaults to the commit the workspace started from. */
   heads: Record<string, string> = {}
   /** The message each repository's branch was last reworded to. */
   messages: Record<string, string> = {}
@@ -195,16 +197,20 @@ export class FakeGit implements GitPort {
   publishedHeads: Record<string, string> = {}
   /** The head the last reword produced per repository: a commit after it makes another rewrite due. */
   private shapedHeads: Record<string, string> = {}
+  /** Heads a non-fast-forward publish may replace: the adapter leases the push after a reword. */
+  private leased = new Set<string>()
+  /** The head each merge was told to expect, by repository. */
+  mergeHeads: Record<string, string | undefined> = {}
   /** The commit each head of the fake branch was made on top of. */
   private parent = new Map<string, string>()
   private newHeads = 0
 
   /** A new head on top of what the repository's branch holds. */
   private advance(repo: string): string {
-    const from = this.heads[repo] ?? this.taskHead
+    const from = this.branchHeads[repo] ?? this.taskHead
     const head = `head${++this.newHeads}`
     this.parent.set(head, from)
-    this.heads[repo] = head
+    this.branchHeads[repo] = head
     this.taskHead = head
     return head
   }
@@ -219,10 +225,12 @@ export class FakeGit implements GitPort {
   async reword(workspace: Workspace, message: string, _mainBranch: string): Promise<string> {
     // Idempotent, as the port promises: a head already shaped with this message and no commit since
     // stays as it is.
-    const known = this.heads[workspace.repo]
+    const known = this.branchHeads[workspace.repo]
     if (known !== undefined && known === this.shapedHeads[workspace.repo] && this.messages[workspace.repo] === message) return known
     const head = this.advance(workspace.repo)
     this.shapedHeads[workspace.repo] = head
+    // The rewrite may have replaced commits already on the remote: the adapter leases that push.
+    if (this.publishedHeads[workspace.repo] !== undefined) this.leased.add(head)
     this.messages[workspace.repo] = message
     this.rewords.push({ repo: workspace.repo, message, head })
     this.journal.push("reword")
@@ -235,11 +243,12 @@ export class FakeGit implements GitPort {
       this.journal.push("publish:hook")
       throw new HookRejected(refusal)
     }
-    const sha = this.heads[workspace.repo] ?? this.taskHead
+    const sha = this.branchHeads[workspace.repo] ?? this.taskHead
     const published = this.publishedHeads[workspace.repo]
-    // A non-forced push that does not carry what the remote holds is refused, as git refuses it.
+    // A push that does not carry what the remote holds is refused, as git refuses it, unless the
+    // reword produced this head and the adapter leases the push to the head it read.
     if (published !== undefined && !this.contains(sha, published)) {
-      throw new Error(`git push rejected: ${sha} does not contain the published ${published} of ${workspace.branch}`)
+      if (!this.leased.delete(sha)) throw new Error(`git push rejected: ${sha} does not contain the published ${published} of ${workspace.branch}`)
     }
     this.published++
     this.publishedHeads[workspace.repo] = sha
@@ -256,8 +265,10 @@ export class FakeGit implements GitPort {
     return this.heads[workspace.repo] ?? workspace.baseSha
   }
 
-  async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
+  async merge(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult> {
     this.mergeBranches[workspace.repo] = mainBranch
+    // The head branch CI verified: a test asserts the merge got the reworded/published one.
+    this.mergeHeads[workspace.repo] = expectedHead
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }
     // A merge commit brings main's changes in: the content the checks see changes.
     if (result.kind === "merge-commit") this.trees[workspace.repo] = `tree-${result.sha}`

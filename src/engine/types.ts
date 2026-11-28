@@ -137,7 +137,11 @@ export interface GitPort {
   createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace>
   /** Reuses the local worktree of the branch, or recreates it from the branch on the remote (resume on another machine). */
   restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace>
-  /** Pushes the task branch (never the target branch) and returns the exact pushed SHA. */
+  /**
+   * Pushes the task branch (never the target branch) and returns the exact pushed SHA. When the
+   * rewrite replaced commits already on the remote, the push leases the branch against the head it
+   * reads; a head that moved in between makes it fail without overwriting the remote.
+   */
   publish(workspace: Workspace, mainBranch?: string): Promise<string>
   /**
    * Commits pending work, then gives every commit of `base..HEAD` that is the branch's own the same

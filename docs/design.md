@@ -482,23 +482,40 @@ in `run.ci.run_on`, `main` means the configured target branch (`vcs.main_branch`
 the tracker names none) and `{summary}` (the title, verbatim) from the work item snapshot frozen in
 the run state, so a resume renders the same text even if the tracker item was edited meanwhile.
 Before the task branch is published — at every checkpoint and again at the start of the merge step,
-before branch CI, in every repository of the leg — dev-rover rewrites the subject of every commit in
-`base..HEAD` that does not already carry it, keeping the original message in the body below a blank
-line. The number, order,
-and tree of the commits do not change; only commits whose subject differs are recreated, so running
-the rewrite again on an unchanged branch (a rework turn, a resume) leaves every SHA as it was and
-the push stays a fast-forward. Commits already present before the run's base, commits the target
-branch already holds (a branch that merged main into itself keeps them, and its own pre-merge work is
-still rewritten), and the `--no-ff` integration commit (`Merge <branch>`) keep their messages: they
-are not the work item's own work.
-Pending work is committed first, so nothing escapes the rewrite. In `pull-request` mode the same
-rewrite runs before the push and the PR title is the rendered message instead of `<id>: <title>`; the
-message of a squash merge the forge performs remains the forge's choice, because dev-rover cannot
-force it without pushing to a protected branch. Only the project sets this key; `repo.jsonc` has no
-`commit_message` and cannot override it. A template with an unknown placeholder fails configuration
-loading with an error naming `{id}`, `{type}`, and `{summary}`; a template that spans more than one
-line fails too, because a commit subject is a single line, and a line break inside the title is folded
-onto one line before rendering.
+before branch CI, in every repository of the leg — dev-rover fetches the target branch and rewrites
+the subject of every commit in `base..HEAD` that does not already carry it, keeping the original
+message in the body below a blank line. The number, order, and tree of the commits do not change;
+only commits whose subject differs are recreated, so running the rewrite again on an unchanged branch
+(a rework turn, a resume) leaves every SHA as it was and the push stays a fast-forward. Commits
+already present before the run's base, commits the target branch already holds (a branch that merged
+main into itself keeps them, and its own pre-merge work is still rewritten), and the `--no-ff`
+integration commit (`Merge <branch>`) keep their messages: they are not the work item's own work.
+Ownership is decided against the freshly fetched target branch, never against a stale tracking ref
+or the branch's own side of a merge. A recreated merge commit keeps its own subject.
+Pending work is committed first, so nothing escapes the rewrite. Records are read with NUL
+separators, `--no-show-signature` and UTF-8, so a message holding the old record separators cannot
+forge a boundary and a user's `log.showSignature` cannot turn the rewrite into a silent no-op.
+
+A branch published before this setting applied, or before a rework rewrote its commits, no longer
+contains the remote's head. `publish` reads the task branch's current head with `ls-remote` and, when
+the local head does not contain it, replaces it with
+`git push --force-with-lease=refs/heads/<branch>:<head>` on the task branch only — never the target
+branch. A
+remote head that moved after it was read fails the lease: the run stops with an actionable message
+and the remote branch is left untouched. Workers keep their deny on force-push; this is a narrow
+lease for the task branch, not a general permission.
+
+In `pull-request` mode the same rewrite runs before the push and the PR title is the rendered message
+instead of `<id>: <title>`; the message of a squash merge the forge performs remains the forge's
+choice, because dev-rover cannot force it without pushing to a protected branch. Only the project
+sets this key; `repo.jsonc` has no `commit_message` and cannot override it. A template with an
+unknown placeholder fails configuration loading with an error naming `{id}`, `{type}`, and
+`{summary}`; a template that spans more than one line fails too, because a commit subject is a single
+line, and a line break inside the title is folded onto one line before rendering. Rewritten commits
+are created with `git commit-tree`, which does not sign and ignores `commit.gpgsign`: a repository
+whose commits are signed loses the signature on the commits dev-rover rewrites. That limit is
+documented, not implemented: signing needs a key and a non-interactive unlock an unattended run
+cannot assume.
 
 CI remains optional: `ci.adapter: "none"` disables monitoring. `doctor` flags incompatible
 settings, identifies the repository and branch pattern that need a trigger, and reports a missing

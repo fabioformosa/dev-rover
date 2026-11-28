@@ -12,6 +12,22 @@ async function stoppedAtGate(config = testConfig()) {
   return a
 }
 
+/** Forgets the frozen message, as a checkpoint written before the setting existed does. */
+function forgetCommitMessage(a: ReturnType<typeof harness>, value?: string) {
+  const local = a.store.states.get("ABC-1")
+  if (local) {
+    if (value === undefined) delete local.commitMessage
+    else local.commitMessage = value
+  }
+  for (const comments of a.tracker.log.values()) {
+    for (const comment of comments) {
+      if (!comment.data) continue
+      if (value === undefined) delete comment.data.commitMessage
+      else comment.data.commitMessage = value
+    }
+  }
+}
+
 describe("resume — from the tracker", () => {
   it("every run marker carries the run's checkpoint", async () => {
     const h = harness()
@@ -71,6 +87,40 @@ describe("resume — from the tracker", () => {
     const state = await resumeRun(b.deps, "ABC-1")
 
     assert.equal(state.status, "done")
+    assert.deepEqual(b.git.rewords.map((reword) => reword.message), ["[ABC-1] task: Export invoices as CSV"])
+  })
+
+  it("resumes on a published branch a checkpoint left without a message, leases the push and reaches the merge", async () => {
+    const config = testConfig((c) => {
+      c.vcs.commit_message = "[{id}] {type}: {summary}"
+      c.run.ci.run_on = ["branch", "main"]
+    })
+    const a = await stoppedAtGate(config)
+    forgetCommitMessage(a)
+    const b = harness({ tracker: a.tracker, store: a.store, config, sessionId: "ses_b" })
+    // The remote holds the head an earlier, unshaped run published: the rewrite replaces it.
+    b.git.publishedHeads["."] = "published-before"
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.doesNotMatch(state.stopReason ?? "", /head changed after branch CI/)
+    const shaped = b.git.rewords[0]!
+    assert.equal(shaped.message, "[ABC-1] task: Export invoices as CSV")
+    assert.equal(b.git.mergeHeads["."], shaped.head, "the merge is handed the head the leased push published")
+    assert.ok(b.git.publishLog.some((entry) => entry.sha === shaped.head), "the leased push carried the reworded head")
+  })
+
+  it("renders again when the frozen message no longer validates", async () => {
+    const config = testConfig((c) => { c.vcs.commit_message = "[{id}] {type}: {summary}" })
+    const a = await stoppedAtGate(config)
+    forgetCommitMessage(a, "{foo}")
+    const b = harness({ tracker: a.tracker, store: a.store, config, sessionId: "ses_b" })
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.commitMessage, "[ABC-1] task: Export invoices as CSV")
     assert.deepEqual(b.git.rewords.map((reword) => reword.message), ["[ABC-1] task: Export invoices as CSV"])
   })
 

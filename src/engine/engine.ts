@@ -1,4 +1,4 @@
-import { allowedLayers, driveModeProblem, duration, layerModel, renderCommitMessage, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, commitMessageProblem, driveModeProblem, duration, layerModel, renderCommitMessage, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
@@ -628,9 +628,15 @@ class Run {
     return repo === DEFAULT_REPO ? "" : ` in ${repo}`
   }
 
-  /** `vcs.commit_message`, rendered once from the work item snapshot: a resume renders the same text. */
+  /**
+   * `vcs.commit_message`, rendered once from the work item snapshot: a resume renders the same text.
+   * A value restored from a checkpoint is used only when it still validates as a rendered subject:
+   * an old or hand-edited one that fails is rendered again rather than rewritten onto the branch.
+   */
   private commitMessage(repo: string = DEFAULT_REPO): string {
-    return (this.state.commitMessage ??= renderCommitMessage(this.repoConfig(repo).vcs.commit_message, this.state.task))
+    const frozen = this.state.commitMessage
+    if (frozen !== undefined && commitMessageProblem(frozen) === undefined) return frozen
+    return (this.state.commitMessage = renderCommitMessage(this.repoConfig(repo).vcs.commit_message, this.state.task))
   }
 
   // ── steps ────────────────────────────────────────────────────────────────
@@ -911,15 +917,17 @@ class Run {
     const prs = repos.filter((repo) => this.workflow(repo).mergeMode === "pull-request")
     // The team's message shapes the branch before anything is published or waits on branch CI: a
     // pushed SHA named by CI cannot be rewritten later without a force-push.
+    const heads = new Map<string, string>()
     for (const repo of repos) {
       if (this.repo(repo).pullRequest) continue
       // Idempotent by construction: a branch already carrying the rendered subject keeps its SHAs,
       // so a rework pushes a fast-forward. Running it again is cheaper than caching what was done.
-      await this.deps.git.reword(this.workspace(repo), this.commitMessage(repo), this.mainBranch(repo))
+      heads.set(repo, await this.deps.git.reword(this.workspace(repo), this.commitMessage(repo), this.mainBranch(repo)))
     }
-    const heads = new Map<string, string>()
     for (const repo of repos) {
       if (this.repo(repo).pullRequest) continue
+      // A branch that is never published has no SHA from a push: the reworded head is the one the
+      // merge must get, so a rewrite after the review cannot slip past it.
       if (!this.watches(repo, "branch") && !prs.includes(repo)) continue
       const workspace = this.workspace(repo)
       let sha: string

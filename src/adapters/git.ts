@@ -103,9 +103,19 @@ export class GitCli implements GitPort {
       }
       await this.commitPending(workspace)
       const sha = await this.git(workspace.path, ["rev-parse", "HEAD"])
-      const pushed = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${workspace.branch}`])
+      const published = await this.remoteHead(workspace.path, workspace.branch)
+      // The branch was reworded after it was published: same commits and trees, new SHAs, so the
+      // remote's head is not an ancestor. Replace the task branch only, and only if its head is
+      // still the one just read: a colleague's push in between makes the lease fail.
+      const lease = published !== undefined && published !== sha && !(await this.isAncestor(workspace.path, published, sha))
+        ? `--force-with-lease=refs/heads/${workspace.branch}:${published}`
+        : undefined
+      const pushed = await this.run(workspace.path, ["push", "--porcelain", ...(lease ? [lease] : []), this.remote, `${sha}:refs/heads/${workspace.branch}`])
       if (pushed.code !== 0) {
         const detail = tail(`${pushed.stderr}\n${pushed.stdout}`, 20)
+        if (/stale info/i.test(detail)) {
+          throw new GitError("push", `${this.remote}/${workspace.branch} moved after dev-rover read ${published}: refusing to overwrite it. The remote branch is untouched; fetch it and resume once the other change has landed.`)
+        }
         if (await this.hookRefused(workspace.path, pushed.stdout)) throw new HookRejected(detail)
         throw new GitError("push", detail)
       }
@@ -409,6 +419,14 @@ export class GitCli implements GitPort {
     return this.hasRef(repoDir, `refs/heads/${branch}`)
   }
 
+  /** The head of a branch on the remote, read without touching the local repository. */
+  private async remoteHead(cwd: string, branch: string): Promise<string | undefined> {
+    const listed = await this.run(cwd, ["ls-remote", this.remote, `refs/heads/${branch}`])
+    if (listed.code !== 0) throw new GitError("ls-remote", tail(listed.stderr || listed.stdout, 3))
+    const line = listed.stdout.split(/\r?\n/).find((entry) => entry.endsWith(`\trefs/heads/${branch}`))
+    return line?.split("\t")[0]?.trim() || undefined
+  }
+
   /** Fetches the published branch; false when the remote does not have it. */
   private async fetchBranch(repoDir: string, branch: string): Promise<boolean> {
     const fetched = await this.run(repoDir, ["fetch", "--quiet", this.remote, `+refs/heads/${branch}:${this.remoteRef(branch)}`])
@@ -442,12 +460,16 @@ export class GitCli implements GitPort {
   /**
    * Rewrites the subject of the branch's own commits, keeping each original message in the body and
    * each tree as it is. A commit keeps its SHA when neither its message nor its parents change, so a
-   * second run on an unchanged branch is a no-op: `publish` never needs to force a push.
+   * second run on an unchanged branch is a no-op. Commits published before the setting applied (or
+   * before the previous rewrite) do change SHA: `publish` then leases the task branch.
    */
   private async rewordCommits(workspace: Workspace, message: string, mainBranch: string): Promise<string> {
+    if (workspace.branch === mainBranch) throw new GitError("reword", "the task branch must differ from the target branch")
     if (!(await this.owns(workspace.path, this.options.repoDir(workspace.repo), workspace.branch))) {
       throw new GitError("reword", `expected task branch ${workspace.branch} in ${workspace.path}: ${await this.currentBranch(workspace.path)}`)
     }
+    // Ownership is decided against what the target branch holds now, not against a stale tracking ref.
+    await this.git(workspace.path, ["fetch", "--quiet", this.remote, mainBranch])
     await this.commitPending(workspace)
     const head = await this.git(workspace.path, ["rev-parse", "HEAD"])
     const range = `${workspace.baseSha}..HEAD`
@@ -472,12 +494,14 @@ export class GitCli implements GitPort {
 
   /**
    * `base..HEAD` oldest first, with the parents each commit had. One `git log` carries every field
-   * of every commit: a rewrite of N commits then costs one process, not two per commit.
+   * of every commit: a rewrite of N commits then costs one process, not two per commit. Records are
+   * NUL-separated so no text of a commit message can forge a boundary; `--no-show-signature` keeps a
+   * user's `log.showSignature` from adding text, and `--encoding=UTF-8` fixes the bytes of `%B`.
    */
   private async branchCommits(cwd: string, range: string): Promise<Array<{ sha: string; parents: string[]; tree: string; message: string; author: Identity; committer: Identity }>> {
     const fields = ["%H", "%P", "%T", "%an", "%ae", "%aI", "%cn", "%ce", "%cI", "%B"]
-    const listed = await this.git(cwd, ["log", "--topo-order", "--reverse", `--format=${fields.join("%x1f")}%x1e`, range])
-    return listed.split("\x1e").map((record) => record.replace(/^\r?\n/, "")).filter(Boolean).map((record) => {
+    const listed = await this.git(cwd, ["log", "--topo-order", "--reverse", "--no-show-signature", "--encoding=UTF-8", "-z", `--format=${fields.join("%x1f")}`, range])
+    return listed.split("\x00").filter(Boolean).map((record) => {
       const [sha, parents, tree, authorName, authorEmail, authorDate, committerName, committerEmail, committerDate, ...body] = record.split("\x1f")
       return {
         sha: sha!,
