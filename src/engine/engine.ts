@@ -1,6 +1,6 @@
 import { allowedLayers, driveModeProblem, duration, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
-import { pinRepoSettings } from "../config/pin.ts"
 import { workflowProblem } from "../config/workflow.ts"
+import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
@@ -27,6 +27,10 @@ export interface EngineDeps {
   store: StorePort
   /** The OpenCode session the command was given in: it must not have hosted another phase. */
   sessionId: string
+  /** The project/hub root: the `recon` role reads it before any worktree exists. */
+  directory?: string
+  /** A workspace hub: a work item without a route discovers its repositories instead of using the project. */
+  hub?: boolean
   /** Absent when no CI is configured: the loop ends after the push. */
   ci?: CiPort
   forgeFor?: (repo: string) => ForgePort | undefined
@@ -34,6 +38,8 @@ export interface EngineDeps {
   templates?: Templates
   /** Effective configuration of a repository of the route, with its repo.jsonc. Defaults to `config`. */
   repoConfig?: (repo: string) => DevRoverConfig
+  /** Whether a repository may enter the run, checked on its main checkout before the worktree. */
+  readiness?: (repo: string) => CheckReadiness
   /** The repositories the project found on disk: what a Route can name. */
   repos?: RepoRef[]
   /** Publishes the legs marked [release]. Required only when a route has one. */
@@ -88,7 +94,8 @@ export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchI
   const state: RunState = {
     taskId, task, status: "active", step: "setup", phase: "pre-merge",
     devTurn: 1, fixTurns: 0, mergeAttempts: 0, seq: 0,
-    route: route.legs, leg: 0, legs: route.legs.map((_, index) => newLeg(index === 0 ? "active" : "pending")),
+    route: route.legs, leg: 0,
+    legs: route.legs.length > 0 ? route.legs.map((_, index) => newLeg(index === 0 ? "active" : "pending")) : [newLeg("active")],
     releaseParams: releaseParams(deps, route.legs),
     ...(launch.answers && Object.keys(launch.answers).length > 0 ? { answers: structuredClone(launch.answers) } : {}),
     ...(launch.pin && Object.keys(launch.pin).length > 0 ? { pin: structuredClone(launch.pin) } : {}),
@@ -216,10 +223,17 @@ async function blockerProblem(task: Task, deps: EngineDeps): Promise<string | un
 
 // ── route ─────────────────────────────────────────────────────────────────
 
-/** The legs written in the work item; without a route section, one leg on the repository the run resolves. */
+/**
+ * The legs written in the work item. A single-repository project without a route is one leg on the
+ * project itself. A hub without a route starts with no leg: `setup` runs the recon role to discover
+ * the repositories before any worktree exists.
+ */
 function readRoute(deps: EngineDeps, task: Task): { legs: Leg[]; problem?: string } {
   const written = deps.templates ? routeOf(templateFor(deps.templates, task.type), task.description) : undefined
-  if (!written) return { legs: [{ repos: [DEFAULT_REPO], release: false, summary: task.title }] }
+  if (!written) {
+    if (deps.hub) return { legs: [] }
+    return { legs: [{ repos: [DEFAULT_REPO], release: false, summary: task.title }] }
+  }
   if (written.problems.length > 0) {
     return { legs: written.legs, problem: `the route of ${task.id} is not valid: ${written.problems.join("; ")}. Fix it with /dev-rover plan ${task.id}` }
   }
@@ -501,19 +515,23 @@ class Run {
     const fresh = readRoute(this.deps, this.state.task)
     if (fresh.problem) return this.stop(fresh.problem)
     const started = this.state.legs.flatMap((leg, index) => (leg.status !== "pending" ? [index] : []))
-    const changed = started.find((index) => !sameRepos(this.state.route[index]!, fresh.legs[index]))
-    if (changed !== undefined) {
-      return this.stop(`the plan amendment changes the repositories of leg ${changed + 1}, which is done or under way: plan the change as a new work item`)
+    // A hub run without a route: the recon chose the repositories at setup, and an amendment cannot
+    // change them without a new recon. The legs under way keep the repositories they were given.
+    if (fresh.legs.length > 0) {
+      const changed = started.find((index) => !sameRepos(this.state.route[index]!, fresh.legs[index]))
+      if (changed !== undefined) {
+        return this.stop(`the plan amendment changes the repositories of leg ${changed + 1}, which is done or under way: plan the change as a new work item`)
+      }
+      const problem = routeProblem(this.state.task, fresh.legs, this.deps)
+      if (problem) return this.stop(problem)
+      this.state.route = fresh.legs
+      this.state.legs = fresh.legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
+      this.state.releaseParams = { ...releaseParams(this.deps, fresh.legs), ...this.state.releaseParams }
+      const amended = await resolveMainBranches(this.state, this.deps)
+      if (amended.problem) return this.stop(amended.problem)
+      const workflow = configureWorkflows(this.state, this.deps, amended.branches)
+      if (workflow) return this.stop(workflow)
     }
-    const problem = routeProblem(this.state.task, fresh.legs, this.deps)
-    if (problem) return this.stop(problem)
-    this.state.route = fresh.legs
-    this.state.legs = fresh.legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
-    this.state.releaseParams = { ...releaseParams(this.deps, fresh.legs), ...this.state.releaseParams }
-    const amended = await resolveMainBranches(this.state, this.deps)
-    if (amended.problem) return this.stop(amended.problem)
-    const workflow = configureWorkflows(this.state, this.deps, amended.branches)
-    if (workflow) return this.stop(workflow)
 
     for (const index of live) {
       const run = parallelLegs(this.config, this.state) ? (this.state.legs[index]!.run ??= freshLegRun()) : this.state
@@ -612,22 +630,93 @@ class Run {
   // Every marker carries the run's checkpoint: the state is updated before the marker is written,
   // so a resume from it never repeats the step that wrote it.
 
-  /**
-   * The settings a human answered at launch and chose to keep: committed in the repository's
-   * .dev-rover/repo.jsonc on the task branch, so they are reviewed and merged with the work.
-   */
-  private async pinAnswers(repo: string) {
-    const pin = this.state.pin?.[repo]
-    if (!pin) return
-    const values = { ...(pin.checks ? { checks: pin.checks } : {}), ...(pin.pipelines ? { "ci.options.pipelines": pin.pipelines } : {}) }
-    await this.deps.git.commitFile(this.workspace(repo), ".dev-rover/repo.jsonc", (current) => pinRepoSettings(current, values),
-      `chore(${this.state.taskId}): pin the dev-rover settings of this repository`)
-    delete this.state.pin![repo]
-    if (Object.keys(this.state.pin!).length === 0) delete this.state.pin
-    await this.deps.store.save(this.state)
+  /** The repositories the work item modifies, from a read-only recon turn in the project root. */
+  private async recon(): Promise<string[] | undefined> {
+    if (!this.deps.directory) {
+      await this.stop("the reconnaissance needs the project directory", false, "Report this as a dev-rover bug.")
+      return undefined
+    }
+    const report = await this.work("recon", this.reconBrief(), "work", [], "recon", this.deps.directory)
+    if (!report || this.state.status !== "active") return undefined
+    if (report.status === "BLOCKED") {
+      await this.stop(`recon is blocked: ${report.blocker ?? report.summary}`, false, report.action)
+      return undefined
+    }
+    const repos = await this.resolveReconRepos(report.repos ?? [])
+    if (!repos) return undefined
+    if (repos.length === 0) {
+      await this.stop("the reconnaissance found no repository to modify", false, `Name the repositories in the plan, then resume.`)
+      return undefined
+    }
+    return repos
+  }
+
+  private reconBrief(): Brief {
+    const { id, title, description, acceptanceCriteria } = this.state.task
+    return {
+      role: "recon",
+      task: { id, title, description, acceptanceCriteria },
+      turn: 1,
+      phase: "pre-merge",
+      changeRequest: [],
+      repos: [],
+      catalog: (this.deps.repos ?? []).map((repo) => repo.name),
+    }
+  }
+
+  /** Canonical names for the repositories the recon named; unknown names stop the run. */
+  private async resolveReconRepos(named: string[]): Promise<string[] | undefined> {
+    const known = new Map<string, string>()
+    for (const repo of this.deps.repos ?? []) {
+      for (const name of [repo.name, ...(repo.names ?? [])]) known.set(name.toLowerCase(), repo.name)
+    }
+    const result: string[] = []
+    const unknown: string[] = []
+    for (const raw of named) {
+      const name = raw.trim()
+      if (!name) continue
+      if (name === DEFAULT_REPO) {
+        result.push(DEFAULT_REPO)
+        continue
+      }
+      const canonical = known.get(name.toLowerCase())
+      if (canonical) result.push(canonical)
+      else unknown.push(name)
+    }
+    if (unknown.length > 0) {
+      await this.stop(`the reconnaissance named repositories that were not found under repos.discovery.roots: ${unknown.join(", ")}`, false, "Fix the work item or the catalog, then resume.")
+      return undefined
+    }
+    return [...new Set(result)]
   }
 
   private async setup() {
+    // A hub without a route: discover the repositories before any worktree exists. A read-only
+    // repository never gets one; the check gate below runs only for the repositories it names.
+    if (!this.state.route[this.at]) {
+      const repos = await this.recon()
+      if (!repos) return
+      this.state.route[this.at] = { repos, release: false, summary: this.state.task.title }
+      this.state.releaseParams = { ...releaseParams(this.deps, this.state.route), ...this.state.releaseParams }
+      const mains = await resolveMainBranches(this.state, this.deps)
+      if (mains.problem) return this.stop(mains.problem)
+      const workflow = configureWorkflows(this.state, this.deps, mains.branches)
+      if (workflow) return this.stop(workflow)
+    }
+    // Every repository is gated before any worktree exists: a blocked repository must not leave
+    // the others half-prepared. The check file is a repo fact the developer commits on the base
+    // branch; the run never writes it.
+    for (const repo of this.leg.repos) {
+      const readiness = this.deps.readiness?.(repo)
+      if (readiness?.blocking) {
+        await this.stop(`${repo === DEFAULT_REPO ? "the project" : repo}: ${readiness.message}`, false,
+          "Set the check in the repository's main checkout, commit it on the base branch, then resume.")
+        return
+      }
+      if (readiness && (readiness.status === "custom" || readiness.status === "disabled")) {
+        this.emit({ type: "warning", message: `${repo}: ${readiness.message}` })
+      }
+    }
     for (const repo of this.leg.repos) {
       const progress = this.repo(repo)
       const input = {
@@ -642,7 +731,6 @@ class Run {
           const { path, branch } = progress.workspace
           this.emit({ type: "workspace", repo, path, branch, target: input.mainBranch, action: "created" })
         }
-        await this.pinAnswers(repo)
       } catch (error) {
         // A git failure names no repository by itself, and a route can span many.
         throw new Error(`${repo === DEFAULT_REPO ? "the project" : repo}: ${error instanceof Error ? error.message : String(error)}`)
@@ -1245,12 +1333,12 @@ class Run {
     }
   }
 
-  private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.developmentRepos(), name = turnName(role, brief.turn)): Promise<WorkReport | undefined> {
+  private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.developmentRepos(), name = turnName(role, brief.turn), directory?: string): Promise<WorkReport | undefined> {
     try {
       const model = await this.modelFor(role, brief, name)
       if (this.state.status !== "active") return undefined
       const workspaces = repos.map((repo) => this.workspace(repo))
-      const raw = await this.deps.worker.run({ role, name, model, workspaces, brief, ledger: this.ledger, limits: this.turnLimits() })
+      const raw = await this.deps.worker.run({ role, name, model, workspaces, ...(directory ? { directory } : {}), brief, ledger: this.ledger, limits: this.turnLimits() })
       if (this.deps.signal?.aborted) {
         await this.stop(abortedBy(this.deps.signal))
         return undefined

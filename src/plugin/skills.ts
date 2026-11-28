@@ -8,6 +8,7 @@ import type { WorkerRole } from "../engine/types.ts"
  * agent-skills personas (code-reviewer, security-auditor, test-engineer): the personas are not used.
  */
 export const ROLE_SKILLS: Record<WorkerRole, string[]> = {
+  recon: [],
   dev: ["test-driven-development", "incremental-implementation", "code-simplification", "api-and-interface-design", "frontend-ui-engineering"],
   "check-fixer": ["debugging-and-error-recovery"],
   "reviewer.code": ["code-review-and-quality"],

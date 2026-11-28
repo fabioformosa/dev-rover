@@ -1,5 +1,6 @@
 import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
+import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
@@ -447,6 +448,7 @@ export class ScriptedWorker implements WorkerPort {
 /** A plan that fits the built-in work item template. */
 export const refined = {
   title: "Export invoices as CSV",
+  repos: ["."],
   sections: {
     Summary: "Accountants copy the invoice list by hand. A CSV export saves them the work.",
     Context: "The invoice list page already loads every invoice of the period.",
@@ -467,6 +469,12 @@ interface HarnessOptions {
   sessionId?: string
   /** Effective configuration per repository of a route. */
   repoConfig?: (repo: string) => DevRoverConfig
+  /** Check readiness per repository: a blocking result stops before the worktree. */
+  readiness?: (repo: string) => CheckReadiness
+  /** The project/hub root the recon role reads. */
+  directory?: string
+  /** A workspace hub: a work item without a route discovers its repositories. */
+  hub?: boolean
   /** The repositories discovery found: what a route can name. */
   repos?: Array<string | RepoRef>
   /** Offer a release preview at the gate. */
@@ -499,9 +507,10 @@ export function harness(options: HarnessOptions = {}) {
   const sessionId = options.sessionId ?? "ses_run"
   const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const deps = {
-    config, tracker, git, checks, ci, gate, store, worker, sessionId, templates, release,
+    config, tracker, git, checks, ci, gate, store, worker, sessionId, directory: options.directory ?? ".", hub: options.hub ?? false, templates, release,
     repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
+    ...(options.readiness ? { readiness: options.readiness } : {}),
     observe: (event: RunEvent) => events.push(event),
   }
   return { deps, journal, events, tracker, git, checks, ci, gate, release, store, worker, config }
@@ -520,6 +529,7 @@ export function planHarness(options: HarnessOptions = {}) {
   const deps: PlanDeps = {
     config, templates, tracker, gate, store,
     repos: repoRefs(options.repos),
+    ...(options.readiness ? { readiness: options.readiness } : {}),
     sessionId: options.sessionId ?? "ses_plan",
     observe: (event: PlanEvent) => events.push(event),
   }

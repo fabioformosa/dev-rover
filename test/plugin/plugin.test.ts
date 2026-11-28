@@ -132,12 +132,13 @@ mkdirSync(path.join(fx.project, ".opencode", "skills", "test-driven-development"
 commitFile(fx.project, ".opencode/skills/test-driven-development/SKILL.md", "---\nname: test-driven-development\ndescription: Red, green, refactor.\n---\n\nRED-GREEN-MARKER: write the failing test first.\n")
 git(fx.project, "push", "--quiet", "origin", "HEAD:main")
 mkdirSync(path.join(fx.project, ".dev-rover"))
-writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringify({
+commitFile(fx.project, ".dev-rover/config.jsonc", JSON.stringify({
   tracker: { adapter: "local-md" },
   run: { reviewers: [] },
   release: { adapter: "skill", options: { skill: "fixture-release" }, params: { kind: "snapshot" } },
 }))
-writeFileSync(path.join(fx.project, ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
+commitFile(fx.project, ".dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
+git(fx.project, "push", "--quiet", "origin", "HEAD:main")
 const tracker = new LocalMdTracker({ dir: path.join(fx.project, "tasks"), prefix: "DR", templates })
 
 let host: Awaited<ReturnType<typeof OpenCode.create>>
@@ -706,6 +707,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       run: { max_dev_turns: 4, reviewers: [] },
       release: { params: { kind: "snapshot", token: "fake-inline-token", custom: "{file:release.txt}" } },
     }))
+    writeFileSync(path.join(directory, ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "node", run: "node --version" }] }))
     const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
     const { id } = await localTracker.create({ title: "Preview a greeting", description: WORK_ITEM })
     await localTracker.transition(id, "ready")
@@ -713,22 +715,14 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = commandReport
 
     await launch(sessionID, `run ${id} --max-dev-turns=2 --release.bump=minor`)
-    // No build file states the checks of this project: the launch asks for them first.
-    const form = await until("the checks question", async () => (await host.session.form.list({ sessionID }))[0], WAIT_TIMEOUT)
-    assert.deepEqual(form.fields.map((field: { title: string }) => field.title), ["Local checks", "Keep the answer"])
-    // A client shows a form with the tool call it names: the question must belong to the run's call.
-    const asker = (form.metadata as { tool?: { messageID: string; id: string } } | undefined)?.tool
     const runCall = await until("the run's tool call", async () => (await host.session.context({ sessionID }) as ReadonlyArray<{ id: string; content?: Array<{ type: string; name?: string; id?: string }> }>)
       .flatMap((message) => (message.content ?? []).map((part) => ({ messageID: message.id, part })))
       .find(({ part }) => part.type === "tool" && part.name === "dev_rover_run"), WAIT_TIMEOUT)
-    assert.deepEqual(asker, { messageID: runCall.messageID, id: runCall.part.id }, "the question belongs to the run's tool call")
-    assert.match((await host.session.get({ sessionID })).title ?? "", /waiting|your answer/, "the beacon says the run waits for the human")
-    await host.session.form.reply({ sessionID, formID: form.id, answer: { q0: "node --version", q1: "This run only" } })
     const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     assert.equal(permission.action, "dev-rover.run")
     assert.deepEqual(permission.resources, [id])
     assert.equal((permission as { source?: { type: string } }).source?.type, "tool", "the approval belongs to the run's tool call")
-    assert.deepEqual(permission.source, { type: "tool", ...asker }, "the question and the approval belong to the same call")
+    assert.deepEqual(permission.source, { type: "tool", messageID: runCall.messageID, id: runCall.part.id }, "the approval belongs to the run's call")
     await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
     const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), WAIT_TIMEOUT)
     assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
@@ -740,10 +734,36 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.match(preview, /--release\.bump=minor\s+flag --release\.bump/)
     assert.match(preview, /--release\.token=\[redacted\]/)
     assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
-    assert.match(preview, /Checks of the project: node --version \(answered now, this run only\)/)
     assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
     assert.match(await assistantSays(sessionID, /NOT STARTED/), /launch was not confirmed/)
     assert.equal((await localTracker.fetch(id)).status, "ready")
+  })
+
+  it("stops before the worktree when the check is missing, without opening a form", async () => {
+    const preflight = gitFixture("preflight")
+    fixtureRoots.push(preflight.root)
+    const directory = preflight.project
+    mkdirSync(path.join(directory, ".dev-rover"))
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+      run: { reviewers: [] },
+    }))
+    const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
+    const { id } = await localTracker.create({ title: "Preflight a greeting", description: WORK_ITEM })
+    await localTracker.transition(id, "ready")
+    await localTracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    const sessionID = await mainSession(directory, "Run preflight")
+    script = commandReport
+
+    await launch(sessionID, `run ${id}`)
+    const card = await assistantSays(sessionID, /No check is declared for the project/)
+
+    assert.match(card, /A local check is the command that proves a change did not break the repository/)
+    assert.ok(card.includes("Set the check in the repository's main checkout"))
+    assert.match(card, /\/dev-rover resume/)
+    assert.deepEqual(await host.session.form.list({ sessionID }), [], "no form was opened")
+    assert.equal((await host.permission.list({ sessionID })).length, 0, "the launch approval was answered, not pending")
+    assert.equal((await localTracker.fetch(id)).status, "blocked")
   })
 
   it("answers a resume that cannot start in the chat", async () => {
@@ -1000,7 +1020,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = (request) => {
       const last = request.body.messages?.at(-1)
       if (last?.role === "tool") return { text: "Planned." }
-      if (request.body.tools?.some((t) => t.function?.name === "dev_rover_plan")) return { tool: { name: "dev_rover_plan", input: { title: "Say goodbye", sections } } }
+      if (request.body.tools?.some((t) => t.function?.name === "dev_rover_plan")) return { tool: { name: "dev_rover_plan", input: { title: "Say goodbye", repos: ["."], sections } } }
       return { text: "OK" }
     }
     const sessionID = await mainSession()
@@ -1072,11 +1092,12 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
         },
       },
     }))
-    writeFileSync(path.join(other.project, ".dev-rover", "config.jsonc"), JSON.stringify({
+    commitFile(other.project, ".dev-rover/config.jsonc", JSON.stringify({
       tracker: { adapter: "fake-issues", states: { ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done", blocked: "Blocked" } },
       run: { reviewers: [] },
     }))
-    writeFileSync(path.join(other.project, ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
+    commitFile(other.project, ".dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
+    git(other.project, "push", "--quiet", "origin", "HEAD:main")
     issues.set("FT-1", { title: "Say hello", status: "Ready", description: WORK_ITEM, comments: ["**[dev-rover] Planned**"] })
     script = (request) => commandReport(request) ?? { text: REPORT }
     const sessionID = await mainSession(other.project)

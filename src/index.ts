@@ -16,6 +16,12 @@ const PLAN_INPUT = {
   properties: {
     title: { type: "string", description: "Title of the work item." },
     sections: SECTIONS,
+    repos: {
+      type: "array",
+      minItems: 1,
+      items: { type: "string" },
+      description: "Every repository the change modifies, even when the work item has no Route section. Use the names discovery found; use \".\" for the project itself. The engine checks their check readiness before the plan is approved.",
+    },
     amendment: { type: "string", description: "Only after a stopped run: the gap the plan closes and the decisions taken." },
     mentions: {
       type: "array",
@@ -23,7 +29,7 @@ const PLAN_INPUT = {
       description: "Every repository name exactly as the work item writes it, before any correction (e.g. \"onboarding-service\"). The engine resolves them against the repositories found on disk, corrects the exact ones in the written text, and asks about the ambiguous or misspelled ones.",
     },
   },
-  required: ["title", "sections"],
+  required: ["title", "sections", "repos"],
   additionalProperties: false,
 } as const
 

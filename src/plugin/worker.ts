@@ -30,6 +30,7 @@ const OFFLINE: Rule[] = [
 ]
 
 export function permissionsFor(role: WorkerRole): Rule[] {
+  if (role === "recon") return [...UNATTENDED, ...READ_ONLY, ...OFFLINE]
   if (role.startsWith("reviewer.") || role === "coordinator") return [...UNATTENDED, ...READ_ONLY]
   if (role === "check-fixer") return [...UNATTENDED, ...OFFLINE]
   return UNATTENDED
@@ -138,7 +139,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const name = input.name ?? `${role} #${brief.turn}`
     const result = await this.turn({
       title: `dev-rover · ${brief.task.id} · ${name}`,
-      directory: workspaces[0]!.path,
+      directory: input.directory ?? workspaces[0]!.path,
       model: input.model,
       metadata: { task: brief.task.id, role, turn: brief.turn, phase: brief.phase },
       permissions: permissionsFor(role),

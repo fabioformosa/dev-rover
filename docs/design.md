@@ -221,6 +221,12 @@ acts on any `Plan amendment` added in the meantime (§2.2, §12).
   The planner never calls the tracker directly, and nothing is written before the gate.
 - **One plan, one work item.** If the work item turns out to be too big for one run, the planner
   stops and suggests `explore`: breaking up work is explore's job.
+- **Check readiness before the gate.** The plan tool requires a `repos` list: every repository the
+  change modifies, with or without a Route section. The engine runs `checkReadiness` for each on the
+  base branch before the plan gate. A `missing`, `derived`, `stale` or `uncommitted` repository
+  rejects the plan with the guide: the developer fixes the `.dev-rover/repo.jsonc` in the main
+  checkout and commits it on the base branch. A Route is optional and only orders the merge; the
+  run's recon role discovers the repositories when the work item has no route (§7).
 - **Self-contained.** Run reads only the work item, not the container. The plan puts any relevant
   decisions from the container in the Context section.
 - **Proof of planning** is the `[dev-rover] Planned` comment, written last. It lives on the
@@ -286,9 +292,12 @@ in order:
 
 - Format: `<repo>[, <repo>…] [release]: <what the leg delivers>`. Repository names are the ones
   discovery found; a repository can appear in only one leg.
-- Without a route, the work item is one leg on the repository that run resolves (§5.3): **nothing
-  changes** for people working on one repository at a time. A one-leg route with multiple
-  repositories is the backend + frontend case: one gate, no board.
+- Without a route, the run's **recon** role discovers the repositories it must modify: a read-only
+  turn in the project root, before any worktree, names them; the check gate (§7) then applies to each
+  discovered repository. A missing route is **not** a request to work on the project/hub. The target
+  is lazy discovery at the file level: a worktree opens only when the dev worker first modifies a
+  repository; today the recon fixes the set first, so the set is known before any worktree. A one-leg
+  route with multiple repositories is the backend + frontend case: one gate, no board.
 - Plan validates the format and the repository names before the gate; run rechecks them at startup.
 - A chain (library → consumer) and a rollout (the same change across N repositories) use the same
   format: a chain marks some legs `[release]`, whereas a rollout marks none.
@@ -300,7 +309,10 @@ in order:
    │      release.check (release logic fails early if it cannot proceed), freeze parameters
    ▼
  for each leg n:
-   SETUP          worktree for each repository in the leg; tracker → in_progress; "Started" (leg n)
+   SETUP          leg without a route (hub): RECON names the repositories in the project
+   │              root, read-only; then checkReadiness for every repository — a blocking
+   │              check stops before any worktree — then the worktree for each; tracker →
+   │              in_progress; "Started" (leg n)
    DEV … CI       as in §2, for this leg's repositories; review their combined diff;
    │              one gate per leg (see below); merge, push, and wait for CI on each repository
    │              red CI in one repository → fix forward only in that repository
@@ -479,6 +491,12 @@ Jenkins **multibranch** job covers both phases with one entry: it creates a sub-
 and dev-rover adds the branch to the path, so `Platform/billing-service` serves the task branch
 before merge and `master` after it. Its branch discovery must include the `vcs.branch` pattern.
 
+**No startup probe of the CI.** The repository-entry gate (§7) reads the check file, not the remote
+CI: it makes no network call and the start of a run never waits on a CI API. A rule the CI does not
+have is still waited for, and its timeout names the pipeline and points to `ci.options.pipelines`, so
+a wrong name fails with its own name instead of a silent pass. `doctor` stays the offline place to
+inspect the CI configuration.
+
 **Capability map.** These changes can be scoped and verified independently:
 
 | Capability | Responsibility | Depends on |
@@ -648,8 +666,8 @@ they live in OpenCode's MCP/integration authentication or in environment variabl
 | `<project>/.dev-rover/config.jsonc` | team | yes | project settings only: tracker, forge, CI and release connection, the rules that find each repository's pipelines, states, explore/plan/run, repository discovery, limits |
 | `<project>/.dev-rover/templates/*.md` | team | yes | work item templates when the team does not use the built-in ones (§5.9) |
 | `<project>/.dev-rover/config.local.jsonc` | you | no (gitignored) | your overrides for the project |
-| `<project>/.dev-rover/repos/<repo>.jsonc` | team | yes, in the project | exceptions for a repository the team does not own (same schema as `repo.jsonc`); written by the plugin after confirmation |
-| `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | exceptions only: checks that cannot be derived, main branch, pipelines, stricter merge rules, a repository-specific release; usually absent (§5.3) |
+| `<project>/.dev-rover/repos/<repo>.jsonc` | team | yes, in the project | exceptions for a repository the team cannot commit to (same schema as `repo.jsonc`); not the normal home of a check for a modified repository |
+| `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | the check contract of a repository the run modifies (a command or `[]`), plus main branch, pipelines, stricter merge rules, a repository-specific release; the developer creates/updates it in the main checkout and commits it on the base branch; the run never writes it (§7) |
 | command flags | you, for one run | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never --local-checks=off` |
 
 `opencode.json` contains **only** OpenCode settings: plugin loading, MCP servers (Jira, Jenkins…),
@@ -712,7 +730,7 @@ the route has its own repository settings: checks, main branch, pipelines, merge
 One set of run settings, frozen at startup, applies to the entire run.
 
 **Repository settings: derived, not written.** A project can span hundreds of repositories, often
-owned by other teams, so a repository must work without any file of its own. Each repository
+owned by other teams, so a read-only repository must work without any file of its own. Each repository
 setting is resolved, for each repository **of the route** (the ones the run changes), in this order:
 
 ```
@@ -720,11 +738,16 @@ flag  >  <repo>/.dev-rover/repo.jsonc  >  <project>/.dev-rover/repos/<repo>.json
       >  derived from the repository  >  project rule  >  dev-rover default
 ```
 
+**Checks are the exception.** A repository the run modifies must have a committed
+`.dev-rover/repo.jsonc` with its checks or `checks: []`: that file is the repository-entry contract,
+not a derived setting. The run proposes the derived commands when the file is absent and stops before
+the worktree (§7). Read-only repositories need no file.
+
 | Setting | Derived from | Written only when |
 |---|---|---|
 | `vcs.main_branch` | `origin/HEAD` | the clone has no `origin/HEAD` |
 | `forge` | the host of `origin` | self-hosted forges differ within one project |
-| `checks` | the build files: `package.json` scripts, Gradle wrapper, Maven, Makefile `test` (§7) | the checks are not standard, too heavy, or the repository has none (`[]`) |
+| `checks` | the build files: `package.json` scripts, Gradle wrapper, Maven, Makefile `test` (§7) | **always for a modified repository**: a command or `[]`, proposed by the run and committed by the developer on the base branch; never for a read-only repository |
 | `ci.options.pipelines` | a project rule with `{repo}`, then a search (§6.4) | neither finds the pipeline |
 | `vcs.merge.mode` | — (project default) | the repository has branch protection: it can only tighten |
 | `vcs.push_branch` | — (project default) | practically never |
@@ -734,20 +757,20 @@ flag  >  <repo>/.dev-rover/repo.jsonc  >  <project>/.dev-rover/repos/<repo>.json
   `/dev-rover config` show the source of each one (`detected: package.json`, `detected:
   origin/HEAD`, `project rule: Platform/{repo}`). They are resolved at startup and frozen with the
   run, so resume uses the same ones.
-- **What is saved, and when.** A value derived for free at every run is never saved: saving it
-  would freeze something the repository already states (a new npm script, a renamed branch). A
-  value found by a **search** (a Jenkins job outside the project rule) or given by a **human** (the
-  checks of a repository without build files, including "none") is costly to obtain again: the
-  plugin proposes to save it and writes it only after confirmation. The proposal offers two places:
-  the repository's own `repo.jsonc`, committed on the task branch so it is reviewed and merged with
-  the work, or `<project>/.dev-rover/repos/<repo>.jsonc` for a repository the team does not own.
+- **What is saved, and when.** A value derived for free at every run is not saved as a configuration
+  value: saving it would freeze something the repository already states (a new npm script, a renamed
+  branch). The check contract is the exception: a modified repository's `repo.jsonc` is created or
+  updated by the developer in the main checkout and committed on the base branch, not by the run.
+  The run only proposes the content. A value found by a **search** (a Jenkins job outside the project
+  rule) or given by a **human** remains a proposal too; the developer writes it.
 - **Only repositories the run changes.** A repository read only for context (another service's API,
-  a library) needs no settings: nothing is resolved, asked or written for it.
-- **Answers are frozen with the run** (`answers` in the checkpoint), so a resume does not ask again;
-  the ones to commit wait in `pin` until the task branch has them. *(To do: the run of a container
-  does not ask yet; its work items need their checks set beforehand.)*
-- `repo.jsonc` is created only by `/dev-rover init --repo <path>`, by `setup` → Migrate (§5.11), or
-  by the confirmation above. Never silently.
+  a library) needs no worktree, no check and no settings. A modified repository needs its committed
+  check file before the worktree exists (§7).
+- **Legacy answers.** The launch no longer asks for checks or pipelines; a check comes from the
+  committed file and a pipeline from the project rule. `answers` and `pin` in old checkpoints are
+  read for compatibility but no longer written; the run never writes `repo.jsonc`.
+- `repo.jsonc` is created by the developer, by `/dev-rover init --repo <path>`, or by `setup` →
+  Migrate (§5.11). Never by a run.
 
 **Names written in a work item.** The planner submits the repository names exactly as the work item
 writes them (`mentions`); the engine resolves them against what discovery found and rewrites only
@@ -1410,21 +1433,55 @@ the build files unless `repo.jsonc` names them, each with `id`, `run`, `targeted
 
 ## 7. Build, tests, and quality gates: derive, run once, never repeat on the same content
 
+**A check is a repository-entry requirement, not a launch question.** Read-only repositories have
+no worktree and no check. A repository the run modifies must have a `.dev-rover/repo.jsonc` committed
+on the base branch, declaring its checks or an explicit empty list. The run never writes that file:
+it proposes the content, the developer creates or updates it in the main checkout and commits it on
+the base branch. The worktree is created only after the check is ready, so the file is inherited from
+the base rather than edited in the worktree.
+
+Before creating the worktree — and, when the plan names the repositories it will modify, before the
+plan is approved — `checkReadiness` reads the base checkout and returns:
+
+| Status | Meaning | Effect |
+|---|---|---|
+| `ready` | a committed file declares checks that match the current build files | the repository enters |
+| `disabled` | the file declares `checks: []` | enters; no local check; CI is the only verification |
+| `missing` | no file and no derived check | STOP before the worktree |
+| `derived` | the build files derive checks, but no file pins them | STOP; show the commands to commit |
+| `stale` | the file declares a set the build files have outgrown | STOP; show what changed |
+| `uncommitted` | the file exists but is not committed on the base branch | STOP; commit it |
+| `custom` | a declared command cannot be compared with the build files | warn; the file is the confirmation |
+
+**Obsolescence.** When the file declares checks, `checkReadiness` derives the current checks from the
+base build files and compares the commands. A declared set that equals the derived set is ready. A
+declared set that is a subset of the derived set is **stale**: the build files gained a check the file
+does not pin. A declared command that is not in the derived set is **custom**: dev-rover cannot prove
+it obsolete without running it, so it warns and treats the committed file as the confirmation. The
+preflight never runs a check; it compares metadata. The actual command runs in the run's check step.
+
+The stop is the same in both places: the plan panel when the plan's `repos` list names the repository,
+and the run's `setup` before any worktree exists. The message says what a local check is, where to declare it, how
+to disable it with `checks: []` (no local check before the push or after the merge; CI, if configured,
+is then the only verification; with CI `none`, there is no automated verification), and that the file
+must be committed on the base branch. The run never creates or edits the file.
+
 **Where the commands come from.**
 
-1. `repo.jsonc` (or the hub's `repos/<repo>.jsonc`), when it names `checks`.
-2. Otherwise, **derived** from the build files at startup, deterministically, and shown with their
-   source: `package.json` scripts (`build`, `typecheck`, `lint`, `test`), the Gradle wrapper
-   (`gradlew check`), Maven (`mvn -q verify`), a Makefile `test` target. A repository's own entry
-   point already holds its specific tasks and flags, so this is right far more often than a
-   profile per stack would be.
-3. Nothing found: the startup confirmation asks for the commands; "none" is a valid answer. The
-   answer is offered for saving (§5.3), so the question comes once per repository.
+1. The repository's `.dev-rover/repo.jsonc` (or the project's `repos/<repo>.jsonc` for a repository
+   the team cannot commit to), when it names `checks`. `[]` is an explicit "no local checks".
+2. Otherwise, the build files are a **proposal**, not a silent fallback: `package.json` scripts
+   (`build`, `typecheck`, `lint`, `test`), the Gradle wrapper (`gradlew check`), Maven
+   (`mvn -q verify`), a Makefile `test` target. The proposal is shown in the stop so the developer
+   can commit it.
+3. Nothing found: STOP before the worktree; the developer declares a command or `[]`. There is no
+   startup form: the old launch question is gone.
 
 **Who runs what, and when.**
 
 | Phase | Who | What runs |
 |---|---|---|
+| Repository entry | engine | `checkReadiness` on the base checkout; `missing`/`derived`/`stale`/`uncommitted` STOP before the worktree |
 | Development | dev worker | only the tests that validate the change (`targeted` when the repository has one) |
 | Before the push | engine | every check, full; red → check-fixer, up to `run.max_check_fixes` (default 3), then STOP |
 | Push + branch CI | engine waits | every pipeline (§6.4); red → ci-fixer, then back to the step above |
@@ -1435,8 +1492,9 @@ the build files unless `repo.jsonc` names them, each with `id`, `run`, `targeted
 - The **check-fixer** is a separate, cheaper worker (§9.7): it receives only the failing checks,
   with the tail and the path of their logs, fixes them, reruns the failing command and commits.
 - `run.local_checks: "off"` (flag `--local-checks=off`) skips the checks before the push and after
-  the merge; CI, if enabled, is then the only verification. The confirmation says so explicitly when
-  CI is `none` too. The team can forbid it with `limits: { "run.local_checks": ["on"] }`.
+  the merge; CI, if enabled, is then the only verification. The repository-entry message says so
+  explicitly when CI is `none` too. The team can forbid it with
+  `limits: { "run.local_checks": ["on"] }`.
 
 **Never twice on the same content.** A repository's agent instructions or skills often say "run
 all the tests before finishing", and the gate runs them again right after. A **registry of green
@@ -1499,6 +1557,17 @@ plugin) with `qualitygate.wait`, or the SonarQube MCP server. The core treats it
 `@ts-ignore`, `eslint-disable`, `NOSONAR`, `@Disabled`/`.skip`, removed tests or assertions, and
 lowered thresholds. Any of these automatically produces a MUST-FIX finding, regardless of the
 review gate.
+
+**Implementation status.** This section describes the target. Implemented: `checkReadiness` with the
+seven statuses and the obsolescence comparison; the plan tool's required `repos` list, blocked on a
+`missing`/`derived`/`stale`/`uncommitted` repository and warning on `custom`/`disabled`; the
+pre-worktree gate over every repository of the leg before any worktree is created; and no write of
+`repo.jsonc` by the run. The launch asks for neither checks nor repositories and the old launch form
+module is deleted. A hub without a route runs the **recon** role: a read-only turn, in the project
+root, that names the repositories to modify before any worktree; the run stops if it names a
+repository discovery cannot resolve or no repository at all. The next slices are the full base-commit
+read (today the gate reads the main checkout and rejects uncommitted changes) and literal
+mid-development worktree creation for a repository discovered after the recon.
 
 ---
 
@@ -1737,7 +1806,7 @@ dev-rover/
 | 7 | Preflight | `/dev-rover doctor` runs automatically at startup (quick version) | — |
 | 8 | Guardrails | workers restricted to their worktree; deny force-push, `reset --hard`, and pushes to main from outside the engine | OpenCode permissions |
 | 9 | Conventions | `dev-rover/{id}-{slug}` branch, Conventional Commits with ID | `vcs.branch`, `vcs.commit_message` |
-| 10 | Multi-repository | one work item spanning multiple repositories is developed in legs along the route written by plan; without a route, one repository only (§2.4) | `run.legs`, `release.*` |
+| 10 | Multi-repository | one work item spanning multiple repositories is developed in legs along the route written by plan; without a route, the run discovers the repositories it modifies, never the project/hub (§2.4) | `run.legs`, `release.*` |
 | 11 | Task selection | by ID only | v2: “next ready” query, including within containers following `blocks` links |
 | 12 | Startup confirmation | always; skip only with explicit `--yes` | flag |
 | 13 | Model escalation | on; one tier after a failed turn, never above the run's drive mode | `escalation` |
@@ -1756,6 +1825,11 @@ dev-rover/
 | 26 | Repeated checks | a green run is not repeated on the same content, whoever launches it inside the run; reds always rerun (§7) | `run.local_checks` |
 | 27 | Pre-push hooks | never bypassed; repetitions with the gate reported | — |
 | 28 | Incompatible configuration changes | refused with the migration named; `setup` → Migrate rewrites them (§5.11) | — |
+| 29 | Repository-entry check | a repository the run modifies needs a committed `repo.jsonc` (a command or `[]`); a read-only repository needs none; `missing`/`derived`/`stale`/`uncommitted` STOP before the worktree; `custom`/`disabled` warn | `repo.jsonc`, plan `repos` list |
+| 30 | Check ownership | the developer creates or updates the check file in the main checkout and commits it on the base branch; the run never writes it | — |
+| 31 | Check obsolescence | declared commands are compared with the base build files; a declared subset of the derived set is stale; a command outside the set is custom and warns | `repo.jsonc` |
+| 32 | Lazy repository discovery | a worktree is created only when the dev worker first modifies a repository; read-only repositories never get one | first slice: recon before any worktree; file-level laziness next |
+| 33 | Plan check preflight | the plan tool requires the `repos` list; a blocking readiness rejects the plan; `custom`/`disabled` are shown as warnings; the run re-applies the gate before the worktree | plan `repos` list |
 
 ---
 

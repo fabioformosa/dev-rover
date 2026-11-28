@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
@@ -9,6 +10,7 @@ import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, ty
 import { isCredentialPath } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
+import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
@@ -22,7 +24,6 @@ import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from ".
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
-import { askChecks, askPipelines, emptyAnswers, missingChecks, pipelineGaps, type LaunchAnswers } from "./launch-settings.ts"
 import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
 import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -207,7 +208,7 @@ export class DevRover {
         ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
         : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
           if (command.kind === "resume") return resumeRun(deps, task)
-          const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID, source, card)
+          const launch = await this.confirm(deps, project, task, preview, command.yes)
           return startRun(deps, task, launch)
         }, options, source, call.signal)
     } catch (error) {
@@ -373,6 +374,7 @@ export class DevRover {
     return {
       config: project.config, templates: project.templates, tracker: project.tracker, store: this.store(project), sessionId: sessionID,
       repos: project.repos,
+      readiness: (repo) => this.readiness(project, repo),
       gate: new PermissionGate(this.ctx, { sessionID, ...(source ? { source } : {}) }),
     }
   }
@@ -506,9 +508,12 @@ export class DevRover {
       ...(project.release ? { release: project.release } : {}),
       templates: project.templates,
       repoConfig: project.repoConfig,
+      readiness: (repo) => this.readiness(project, repo),
       repos: project.repos,
       store,
       sessionId: sessionID,
+      directory: project.dir,
+      hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)),
       signal,
       gate: new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) }),
       worker,
@@ -575,7 +580,7 @@ export class DevRover {
         config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
-        templates: project.templates, repoConfig: project.repoConfig, store, sessionId: sessionID, signal: child.signal, worker, router,
+        templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), store, sessionId: sessionID, directory: project.dir, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
         gate: new PermissionGate(this.ctx, {
           sessionID, source, signal: child.signal, announce: (text) => notifier.say(text),
           asking: (action) => notifier.beacon(id, "waiting", `${taskId} ${gateDetail(action)}`),
@@ -708,78 +713,27 @@ export class DevRover {
   }
 
   /**
-   * The launch confirmation: the work item as read, the route, and the effective run parameters.
-   * First, the repository settings nothing states are asked; their answers go to the run.
+   * The launch confirmation: the work item as read, the route if any, and the effective run
+   * parameters. It asks nothing about checks or repositories: the run's repository-entry gate reads
+   * them from the committed files, and a hub without a route discovers its repositories first.
    */
   private async confirm(
-    deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean, sessionID: string, source: ToolSource, notifier?: Notifier,
+    deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean,
   ): Promise<LaunchInput> {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
-    // Everything the launch does before the confirmation runs in this tool call: the card says what
-    // it is, so a slow CI or an unanswered question never looks like a run spinning on nothing.
-    const whileDoing = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
-      notifier?.activity(`${taskId}/launch`, what)
-      try {
-        return await work()
-      } finally {
-        notifier?.activity(`${taskId}/launch`, undefined)
-      }
-    }
     const task = await project.tracker.fetch(taskId)
     const route = routeOf(templateFor(project.templates, task.type), task.description)
-    const repos = route && route.legs.length > 0 ? route.legs.flatMap((leg) => leg.repos) : [DEFAULT_REPO]
-    const missing = missingChecks(project, repos)
-    const gaps = await whileDoing("checking the CI pipelines of the route",
-      () => pipelineGaps(project, repos, { ...(deps.signal ? { signal: deps.signal } : {}) }))
-    // A question waits for the human like a gate: the beacon and the card's log say so, not only the
-    // card's live block, which a collapsed card does not show.
-    const whileAsking = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
-      await notifier?.say(`? ${taskId} waits for your answer: ${what}`)
-      await notifier?.beacon(taskId, "waiting", "your answer")
-      try {
-        return await whileDoing(`waiting for your answer: ${what}`, work)
-      } finally {
-        await notifier?.beacon(taskId, "running", "starting")
-      }
-    }
-    let answers: LaunchAnswers | undefined
-    if (missing.length > 0 || gaps.length > 0) {
-      const main = await this.ctx.session.get({ sessionID })
-      const ask = setupQuestions(this.ctx, sessionID, main.agent ?? "build", deps.signal ?? new AbortController().signal, source)
-      let into = emptyAnswers()
-      if (missing.length > 0) {
-        const asked = await whileAsking(`the local checks of ${missing.map((m) => m.label).join(", ")}`,
-          () => askChecks(missing, project.dir, ask))
-        if (!asked) throw this.unstarted(deps.signal, `${taskId} not started: the checks of ${missing.map((m) => m.label).join(", ")} were not given`)
-        into = asked
-      }
-      if (gaps.length > 0) {
-        const asked = await whileAsking(`the CI pipelines of ${gaps.map((g) => g.label).join(", ")}`,
-          () => askPipelines(gaps, project.dir, ask, into))
-        if (!asked) throw this.unstarted(deps.signal, `${taskId} not started: the CI pipelines of ${gaps.map((g) => g.label).join(", ")} were not given`)
-        into = asked
-      }
-      answers = into
-    }
-    const launch: LaunchInput = {
-      ...(answers && Object.keys(answers.answers).length ? { answers: answers.answers } : {}),
-      ...(answers && Object.keys(answers.pin).length ? { pin: answers.pin } : {}),
-    }
-    const keep = () => {
-      for (const { file, text } of answers?.hubWrites ?? []) {
-        mkdirSync(path.dirname(file), { recursive: true })
-        writeFileSync(file, text)
-      }
-    }
-    if (yes) {
-      keep()
-      return launch
-    }
+    // A hub without a route has no repositories yet: the run's recon discovers them before any
+    // worktree. The preview has no hook lines for repositories it does not know.
+    const repos = route && route.legs.length > 0
+      ? route.legs.flatMap((leg) => leg.repos)
+      : (deps.hub ? [] : [DEFAULT_REPO])
+    const launch: LaunchInput = {}
+    if (yes) return launch
     const lines = [
       `**${task.id}** · ${task.title}`, `${task.status}${task.url ? ` · ${task.url}` : ""}`,
       "", runParameters(project), "", driveModeLine(project),
-      ...(answers?.lines.length ? ["", ...answers.lines] : []),
     ]
     const hooks = await hookLines(project, repos)
     if (hooks.length) lines.push("", ...hooks)
@@ -791,7 +745,6 @@ export class DevRover {
       }
     }
     if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw this.unstarted(deps.signal, `${taskId} not started: the launch was not confirmed`)
-    keep()
     return launch
   }
 
@@ -831,6 +784,38 @@ export class DevRover {
 
   private store(project: Project): PluginStore {
     return new PluginStore(this.ctx.storage as never, project.key)
+  }
+
+  /** The check readiness of a repository, read from its main checkout before any worktree exists. */
+  private readiness(project: Project, repo: string): CheckReadiness {
+    const readiness = checkReadiness({
+      repo,
+      label: repo === DEFAULT_REPO ? "the project" : repo,
+      dir: project.repoDir(repo),
+      checks: project.repoConfig(repo).checks,
+      source: project.repoSources(repo).checks,
+    })
+    if (readiness.status !== "ready" && readiness.status !== "disabled") return readiness
+    // The worktree starts from the base commit: a file present only in the main working tree is
+    // not enough. The full base-commit read is next; this at least rejects uncommitted changes.
+    const file = path.isAbsolute(readiness.source) ? readiness.source : path.resolve(project.dir, readiness.source)
+    if (this.committed(file)) return readiness
+    return {
+      ...readiness,
+      status: "uncommitted",
+      blocking: true,
+      message: `The check file ${readiness.source} exists but is not committed (or has uncommitted changes). Commit it on the base branch, then run the command again. The run never creates or edits it.`,
+    }
+  }
+
+  private committed(file: string): boolean {
+    try {
+      const cwd = path.dirname(file)
+      const root = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      return execFileSync("git", ["-C", root, "status", "--porcelain", "--", file], { encoding: "utf8" }).trim() === ""
+    } catch {
+      return false
+    }
   }
 }
 

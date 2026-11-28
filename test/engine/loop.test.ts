@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
@@ -577,30 +578,24 @@ describe("loop — repository settings given at launch", () => {
     assert.deepEqual(state.answers, { ".": { checks: [lint] } })
   })
 
-  it("commits the answers to pin in the repository's repo.jsonc on the task branch, before development", async () => {
+  it("never writes the repository's check file: the developer commits it on the base branch", async () => {
     const h = harness({ config: testConfig((c) => { c.checks = [] }) })
 
     const state = await startRun(h.deps, "ABC-1", { answers: { ".": { checks: [] } }, pin: { ".": { checks: [] } } })
 
     assert.equal(state.status, "done")
-    assert.deepEqual(h.git.commits.map((c) => c.file), [".dev-rover/repo.jsonc"])
-    assert.match(h.git.commits[0]!.message, /ABC-1/)
-    assert.match(h.git.files["."]![".dev-rover/repo.jsonc"]!, /"checks": \[\]/)
-    assert.ok(h.journal.indexOf("commit:.dev-rover/repo.jsonc") < h.journal.indexOf("worker:dev"), h.journal.join(" "))
-    assert.equal(state.pin, undefined)
+    assert.ok(!h.git.commits.some((commit) => commit.file === ".dev-rover/repo.jsonc"), "the run did not write repo.jsonc")
+    assert.equal(h.git.files["."]?.[".dev-rover/repo.jsonc"], undefined)
   })
 
-  it("waits for the CI pipelines answered at launch, and pins them with the checks", async () => {
+  it("waits for the CI pipelines given at launch", async () => {
     const h = harness()
 
-    const state = await startRun(h.deps, "ABC-1", { answers: { ".": { pipelines: ["Team/app", "Sonar/app"] } }, pin: { ".": { checks: [lint], pipelines: ["Team/app", "Sonar/app"] } } })
+    const state = await startRun(h.deps, "ABC-1", { answers: { ".": { pipelines: ["Team/app", "Sonar/app"] } } })
 
     assert.equal(state.status, "done")
     assert.deepEqual(h.ci.pipelines, [["Team/app", "Sonar/app"]])
     assert.deepEqual(h.checks.lists[0], [{ id: "test", run: "npm test" }], "the checks of the configuration stay: only pipelines were answered")
-    const pinned = h.git.files["."]![".dev-rover/repo.jsonc"]!
-    assert.match(pinned, /"checks": \[/)
-    assert.match(pinned, /"pipelines": \[\s*"Team\/app",\s*"Sonar\/app"\s*\]/)
   })
 })
 
@@ -700,5 +695,110 @@ describe("loop — a git that answers badly does not break the run off", () => {
     assert.equal(state.status, "done")
     assert.ok(h.checks.calls > 0, "the checks ran anyway")
     assert.ok(h.events.some((event) => event.type === "warning"), "the human is told the fingerprint was skipped")
+  })
+})
+
+describe("loop - the repository-entry check gate", () => {
+  it("stops before the worktree when the check is missing", async () => {
+    const missing = (repo: string): CheckReadiness => ({
+      repo, status: "missing", checks: [], derived: [], source: "default", blocking: true,
+      message: `no check for ${repo}`,
+    })
+    const h = harness({ readiness: missing })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /no check for \./)
+    assert.deepEqual(h.git.created, [], "no worktree was created")
+    assert.deepEqual(h.tracker.transitions, [], "the tracker was not touched")
+  })
+})
+
+describe("loop - the repository-entry check gate resumes", () => {
+  it("creates the worktree on resume once the check is declared", async () => {
+    let ready = false
+    const readiness = (repo: string): CheckReadiness => ready
+      ? { repo, status: "ready", checks: [{ id: "test", run: "npm test" }], derived: [{ id: "test", run: "npm test" }], source: ".dev-rover/repo.jsonc", blocking: false, message: "current" }
+      : { repo, status: "missing", checks: [], derived: [], source: "default", blocking: true, message: `no check for ${repo}` }
+    const h = harness({ readiness })
+
+    const stopped = await startRun(h.deps, "ABC-1")
+    assert.equal(stopped.status, "stopped")
+    assert.deepEqual(h.git.created, [])
+
+    ready = true
+    const resumed = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(resumed.status, "done")
+    assert.deepEqual(h.git.created, ["."])
+  })
+})
+
+describe("loop - a hub without a route", () => {
+  const ready = (repo: string): CheckReadiness => ({
+    repo, status: "ready", checks: [{ id: "test", run: "npm test" }], derived: [{ id: "test", run: "npm test" }],
+    source: ".dev-rover/repo.jsonc", blocking: false, message: "current",
+  })
+
+  it("discovers the repositories with the recon role before any worktree", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "the billing model changes", repos: ["billing-model"] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.calls[0]!.role, "recon", "the recon runs before the dev")
+    assert.deepEqual(h.git.created, ["billing-model"])
+    assert.deepEqual(state.route[0]!.repos, ["billing-model"])
+  })
+
+  it("stops when the recon names a repository the catalog does not have", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "looks like billing", repos: ["billing"] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /not found under repos\.discovery\.roots: billing/)
+    assert.deepEqual(h.git.created, [])
+    assert.equal(h.worker.callsOf("dev").length, 0)
+  })
+
+  it("stops when the recon finds no repository to modify", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "nothing in the catalog changes", repos: [] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /found no repository to modify/)
+    assert.deepEqual(h.git.created, [])
+  })
+
+  it("stops with the human action when the recon is blocked", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "BLOCKED", blocker: "two repositories are called billing", summary: "ambiguous", action: "Name the repository in the plan." })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /recon is blocked/)
+    assert.equal(state.stopAction, "Name the repository in the plan.")
+    assert.deepEqual(h.git.created, [])
+  })
+
+  it("creates no worktree for any repository when one of them fails the check gate", async () => {
+    const readiness = (repo: string): CheckReadiness => repo === "billing-api"
+      ? { repo, status: "missing", checks: [], derived: [], source: "default", blocking: true, message: `no check for ${repo}` }
+      : ready(repo)
+    const h = harness({ repos: ["billing-model", "billing-api"], readiness, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "both change", repos: ["billing-model", "billing-api"] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /billing-api: no check for billing-api/)
+    assert.deepEqual(h.git.created, [], "the readable repository waits too")
   })
 })

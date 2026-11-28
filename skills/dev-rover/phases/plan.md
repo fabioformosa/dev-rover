@@ -52,7 +52,12 @@ If the work item turns out too large for one run (acceptance criteria that do no
 of items, two independent parts of the system), stop and propose `/dev-rover explore <ID>` instead
 of splitting it here.
 
-## 4. Route, when it spans repositories
+## 4. Repositories to modify, and the Route when it spans repositories
+
+Before submitting, list **every repository the change modifies** in `repos`: it is required even when
+the work item has no Route section, and it is what the engine checks before the plan is approved. Use
+the names discovery found; use `"."` for the project itself. A repository read for context is not in
+the list.
 
 A work item on one repository has no route. When it changes several, find out with the human, and
 from the build files of the repositories (who declares whom as a dependency), how they depend on
@@ -129,9 +134,10 @@ Show the human the whole result: title and every section. Revise until they agre
 with the `dev_rover_plan` tool:
 
 ```json
-{ "title": "…", "sections": { "Summary": "…", "Acceptance criteria": "- …" }, "mentions": ["onboarding-service"] }
+{ "title": "…", "sections": { "Summary": "…", "Acceptance criteria": "- …" }, "repos": ["onboarding-service"], "mentions": ["onboarding-service"] }
 ```
 
+- **Repos** are the repositories the change modifies: required, even without a Route section.
 - **Mentions** are the repository names as the work item writes them, before any correction.
 - An **amendment** also needs `"amendment"`: the gap it closes and the decisions taken. The run
   receives it as the change request of its next development turn.
@@ -153,7 +159,8 @@ gap, not as a guess.
 - Nothing is written to the tracker except through `dev_rover_plan`, after the human's approval.
 - No code changes, no branches, no worktrees: that is the run.
 - One work item per plan: a split is an exploration.
-- A route names only repositories discovery found; a work item on one repository has none.
+- A route names only repositories discovery found; a work item on one repository has none, while its
+  `repos` still names that repository (or `"."` for the project itself).
 - Never invent requirements to fill a section: ask, or write the open question explicitly.
 - No strong action in Testability without an explicit yes in this conversation.
 - Every Testability item is _(revert)_ or _(keep: reason)_; every _(revert)_ has a concrete cleanup.

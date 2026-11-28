@@ -256,7 +256,7 @@ export interface ReleasePort {
   publish(input: ReleaseInput & { sha: string }): Promise<Publication>
 }
 
-export type WorkerRole = "dev" | "check-fixer" | "reviewer.code" | "reviewer.security" | "reviewer.test" | "coordinator" | "ci-fixer"
+export type WorkerRole = "recon" | "dev" | "check-fixer" | "reviewer.code" | "reviewer.security" | "reviewer.test" | "coordinator" | "ci-fixer"
 
 export interface Finding {
   severity: "MUST-FIX" | "NOTE-SMALL" | "NOTE-LARGE"
@@ -285,6 +285,8 @@ export interface Brief {
   upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
   /** The other repositories of the leg, developed at the same time by other sessions. */
   parallel?: { repos: string[] }
+  /** The repositories discovery found, for the `recon` role: it names what the change modifies. */
+  catalog?: string[]
 }
 
 export interface WorkerInput {
@@ -293,6 +295,8 @@ export interface WorkerInput {
   name?: string
   model: ModelRef | "inherit"
   workspaces: Workspace[]
+  /** The directory of the turn; the `recon` role has no worktree and works in the project root. */
+  directory?: string
   brief: Brief
   /** Silence tolerated and ceiling of the turn, from `run.turn_idle_timeout` and `run.turn_ceiling`. */
   limits?: { idle: number; ceiling: number }
@@ -388,6 +392,8 @@ export interface WorkReport {
   blocker?: string
   /** What the human must do to unblock the run, said to them: the card shows it instead of a guess. */
   action?: string
+  /** The `recon` role's answer: the repositories the work item must modify. */
+  repos?: string[]
 }
 
 export interface ReviewReport extends WorkReport {
