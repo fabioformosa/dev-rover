@@ -37,15 +37,20 @@ interface SetupInput {
 }
 
 const SECTIONS = [
-  ["Tracker", "Where dev-rover reads and updates tickets or Markdown tasks."],
+  ["Task Tracker", "Where dev-rover reads and updates tickets or Markdown tasks."],
   ["Repository", "How task branches are named and how they merge. Each repository's main branch and checks are read from it."],
   ["CI", "Whether dev-rover also waits for checks on a remote build service after a push."],
   ["Release", "Whether to publish artifacts from stages explicitly marked for release."],
   ["Run", "When dev-rover waits for you and what must pass before it merges."],
-  ["Models", "Which AI models dev-rover can use to implement and review changes."],
-  ["Templates", "Which sections dev-rover writes or reads when drafting and planning a task."],
+  ["AI Models", "Which AI models dev-rover can use to implement and review changes."],
+  ["Task Templates", "Which sections dev-rover writes or reads when drafting and planning a task."],
 ] as const
 type Section = (typeof SECTIONS)[number][0]
+
+/** Doctor areas are single words ("tracker", "models"); a section label may add a qualifier ("Task Tracker"). */
+function doctorArea(section: Section): string {
+  return section.toLowerCase().split(" ").pop()!
+}
 
 interface TemplateField {
   key: string
@@ -307,14 +312,14 @@ class Wizard {
   }
 
   async menu(): Promise<Section | typeof FULL_SETUP_OPTION | typeof WARNINGS | undefined> {
-    const review = [FULL_SETUP_OPTION, "Go through every section step by step: Tracker, Repository, CI, Release, Run, Models, and Templates. You can keep the suggested or current values."] as const
+    const review = [FULL_SETUP_OPTION, "Go through every section step by step: Task Tracker, Repository, CI, Release, Run, AI Models, and Task Templates. You can keep the suggested or current values."] as const
     const preview = ["Review and save", "Skip the questions and preview the current draft before saving."] as const
     const warnings = [WARNINGS, "Run doctor and open the sections linked to its warnings and errors."] as const
-    const workflow = "You start with a task. Explore can break an idea into tasks; plan defines what a task must deliver; run implements it in a separate checkout, checks and reviews the change, and merges it if your policy allows."
-    const mode = await this.choose("dev-rover setup", this.draft.fresh
-      ? `${workflow}\n\nNo project configuration found in ${this.draft.dir}. Choose the first option for the complete guided setup, or skip straight to a preview of the detected defaults. Nothing is written until you confirm.`
-      : `${workflow}\n\nConfigure ${this.draft.dir}. The first option goes through all settings covered by the wizard; choose an individual section if you only want to change one part.`,
-    [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "leave every file unchanged"]])
+    const goal = this.draft.fresh
+      ? "This is the dev-rover setup wizard: it writes the project configuration in .dev-rover/config.jsonc when you save. You can commit that file and edit it by hand; personal overrides for this project live in .dev-rover/config.local.jsonc (gitignored). Nothing is written until you confirm."
+      : "This is the dev-rover setup wizard: it edits the project configuration in .dev-rover/config.jsonc when you save. You can commit that file and edit it by hand; personal overrides for this project live in .dev-rover/config.local.jsonc (gitignored)."
+    const mode = await this.choose("dev-rover setup", goal,
+      [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "leave every file unchanged"]])
     if (mode === CANCEL) throw new Cancelled()
     if (mode === preview[0]) return undefined
     return mode
@@ -327,7 +332,7 @@ class Wizard {
     } catch (error) {
       report = projectFailure(this.draft.dir, error, this.draft.options)
     }
-    const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === section.toLowerCase())).map(([section]) => section)
+    const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === doctorArea(section))).map(([section]) => section)
     const findings = report.lines.filter((line) => /^[⚠✗]/.test(line))
     const next = await this.choose("Doctor findings", findings.length ? findings.join("\n") : "No warnings or errors found.",
       [["Continue", sections.length ? `Review ${sections.join(", ")}. Warnings such as missing skills or authentication may still need a manual fix.` : "No matching settings to edit. You can still edit a section at the preview."], [CANCEL, "leave every file unchanged"]])
@@ -340,13 +345,13 @@ class Wizard {
       const restore = this.draft.checkpoint()
       try {
         switch (section) {
-          case "Tracker": await this.tracker(); break
+          case "Task Tracker": await this.tracker(); break
           case "Repository": await this.repository(); break
           case "CI": await this.ci(); break
           case "Release": await this.release(); break
           case "Run": await this.runRules(); break
-          case "Models": await this.models(); break
-          case "Templates": await this.templates(); break
+          case "AI Models": await this.models(); break
+          case "Task Templates": await this.templates(); break
         }
         this.draft.resolve()
         return

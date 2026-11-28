@@ -153,7 +153,7 @@ it("can revise just the Markdown settings and preserves comments, overrides and 
   "run": { "review_gate": "all" },
 }\n`, local)
   await fx.run([
-    ["dev-rover setup", ["Tracker"]],
+    ["dev-rover setup", ["Task Tracker"]],
     ["tracker adapter", ["Keep current"]],
     ["Markdown directory", ["notes", "try-to-override"], (questions) => {
       assert.match(questions[0]!.question, /"tasks" \(\.dev-rover\/config\.jsonc\)/)
@@ -316,10 +316,10 @@ it("migrates project checks: drops the ones the build files state, moves the oth
   assert.equal(sources.checks, ".dev-rover/repo.jsonc")
   assert.equal(config.run.max_dev_turns, 2)
 })
-it("shows how to enable the GitHub Issues MCP dependency tools in Tracker setup", async () => {
+it("shows how to enable the GitHub Issues MCP dependency tools in Task Tracker setup", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   await fx.run([
-    ["dev-rover setup", ["Tracker"]],
+    ["dev-rover setup", ["Task Tracker"]],
     ["tracker adapter", ["github-issues"]],
     ["GitHub owner", ["acme", "app", "github-tracker"], ([,, server]) => {
       assert.equal(server!.header, "GitHub MCP server")
@@ -337,7 +337,7 @@ it("follows the chosen adapter and only saves the new adapter's settings", async
   const fx = fixture('{"tracker":{"adapter":"local-md","options":{"dir":"old"},"states":{"ready":"READY"},"language":"it"}}')
   const calls: string[] = []
   await fx.run([
-    ["dev-rover setup", ["Tracker"]],
+    ["dev-rover setup", ["Task Tracker"]],
     ["tracker adapter", ["jira"]],
     ["Jira site", ["example.atlassian.net", "APP", "company-jira"]],
     ["Jira container types", ["Epic", undefined, "Selected for development"]],
@@ -404,7 +404,7 @@ it("rolls a section back when its choices violate a team limit", async () => {
 it("saves an unknown template reference and reports its key above the doctor report", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   const report = await fx.run([
-    ["dev-rover setup", ["Templates"]],
+    ["dev-rover setup", ["Task Templates"]],
     ["Explore container template", ["Keep current", "Keep current", "builtin:does-not-exist", "Keep current"]],
     ["Default plan template: unresolved", ["Continue"], ([form]) => {
       assert.match(form!.question, /builtin:does-not-exist/)
@@ -423,7 +423,7 @@ it("offers every built-in template and the Markdown files under .dev-rover", asy
   mkdirSync(path.join(fx.dir, ".dev-rover", "templates"), { recursive: true })
   writeFileSync(path.join(fx.dir, ".dev-rover", "templates", "story.md"), "## Goal\n\n## Acceptance criteria\n<!-- dev-rover: acceptance-criteria -->\n- one\n")
   await fx.run([
-    ["dev-rover setup", ["Templates"]],
+    ["dev-rover setup", ["Task Templates"]],
     ["Explore container template", ["Keep current", "Keep current", "Keep current", "Keep current"], ([form]) => {
       const offered = form!.options.map((option) => option.label)
       for (const ref of ["builtin:work-item", "builtin:bug", "builtin:draft", "builtin:initiative"]) assert.ok(offered.some((label) => label.includes(ref)), ref)
@@ -433,10 +433,10 @@ it("offers every built-in template and the Markdown files under .dev-rover", asy
   ])
 })
 
-it("lets the Templates section change an unresolvable value after the warning", async () => {
+it("lets the Task Templates section change an unresolvable value after the warning", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   const report = await fx.run([
-    ["dev-rover setup", ["Templates"]],
+    ["dev-rover setup", ["Task Templates"]],
     ["Explore container template", ["Keep current", "Keep current", "templates/missing.md", "Keep current"]],
     ["Default plan template: unresolved", ["Change"]],
     ["Default plan template", ["builtin:work-item"]],

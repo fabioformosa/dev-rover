@@ -90,13 +90,13 @@ const FILES: Record<string, string> = {
 
 const HEADINGS: Record<string, string> = {
   Menu: "0 · Menu e avvio",
-  Tracker: "1 · Tracker",
+  Tracker: "1 · Task Tracker",
   Repository: "2 · Repository",
   CI: "3 · CI",
   Release: "4 · Release",
   Run: "5 · Run",
-  Models: "6 · Models",
-  Templates: "7 · Templates",
+  Models: "6 · AI Models",
+  Templates: "7 · Task Templates",
   Revisione: "8 · Revisione e salvataggio",
 }
 

@@ -378,7 +378,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.equal(existsSync(file), false)
       await host.session.form.reply({ sessionID, formID: form.id, answer: Object.fromEntries(values.map((value, i) => [`q${i}`, value])) })
     }
-    await answer("dev-rover setup", "Tracker")
+    await answer("dev-rover setup", "Task Tracker")
     await answer("tracker adapter", 'Keep current: "local-md"')
     await answer("Markdown directory", "work-items")
     await answer("Test tracker (optional)", "Skip test")

@@ -3,7 +3,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
-import { resolveAdapter, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
+import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
@@ -112,7 +112,7 @@ async function describeAdapter(port: "tracker" | "ci" | "release", label: string
   const origin = resolved.source === "built-in" ? "" : ` (preset ${resolved.source})`
   const head = `${prefix} ${resolved.name}${resolved.base !== resolved.name ? ` → ${resolved.base}` : ""}${origin}`
   const githubIssues = port === "tracker" && resolved.base === "script"
-    && resolved.options.module === fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url))
+    && sameModule(resolved.options.module, fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url)))
   if (resolved.base !== "mcp" && !githubIssues) return ok(head)
   const server = String(resolved.options.server ?? "")
   if (!tools) return ok(`${head} · MCP server ${server}`)
@@ -156,7 +156,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     const line = `tracker       local-md in ${dir}`
     results.push(existsSync(path.resolve(project.dir, dir)) ? ok(line)
       : issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
-        `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Tracker at their folder.`))
+        `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Task Tracker at their folder.`))
   } else results.push(await describeAdapter("tracker", "tracker", tracker, tools))
   results.push(describeCaptureFields(tracker))
 
@@ -337,14 +337,14 @@ function describeModels(config: DevRoverConfig, models: string[]): DoctorCheck {
   const modes = config.drive_mode
   const problem = driveModeProblem(modes)
   if (problem) return issue("error", "models", `models        default ${problem}`,
-    `**No model is set for the default drive mode \`${modes.default}\`.** Open \`/dev-rover setup\` → Models and map that tier, or select \`manual\` to use the session model.`)
+    `**No model is set for the default drive mode \`${modes.default}\`.** Open \`/dev-rover setup\` → AI Models and map that tier, or select \`manual\` to use the session model.`)
   const mapped = DRIVE_LAYERS.filter((layer) => modes[layer])
   const missing = mapped.flatMap((layer) => {
     const model = layerModel(modes, layer)!
     return models.includes(`${model.providerID}/${model.id}`) ? [] : [`${layer} ${model.providerID}/${model.id}`]
   })
   if (missing.length > 0) return issue("error", "models", `models        not offered by OpenCode: ${missing.join(", ")}`,
-    "**One or more configured models are unavailable.** Open `/dev-rover setup` → Models and replace the mappings listed above with models available in OpenCode.")
+    "**One or more configured models are unavailable.** Open `/dev-rover setup` → AI Models and replace the mappings listed above with models available in OpenCode.")
   const listed = mapped.map((layer) => `${layer} ${modes[layer]}`).join(", ")
   return modes.default === "manual"
     ? ok(`models        default drive mode "manual": every role uses the model of the session${listed ? ` (mapped: ${listed})` : ""}`)
@@ -359,6 +359,6 @@ function describeRouter(config: DevRoverConfig, models: string[]): DoctorCheck {
   const model = routerModel(config)
   const name = formatModelRef(model)
   if (model !== "inherit" && !models.includes(`${model.providerID}/${model.id}`)) return issue("error", "models", `router        ${name} is not offered by OpenCode: set router.model`,
-    "**The model that picks a tier is unavailable.** In Setup → Models, set Router model to an available model or `inherit` to use the session model.")
+    "**The model that picks a tier is unavailable.** In Setup → AI Models, set Router model to an available model or `inherit` to use the session model.")
   return ok(`router        ${name} picks among ${offered.join(", ")} for each assignment`)
 }
