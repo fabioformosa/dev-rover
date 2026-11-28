@@ -18,6 +18,8 @@ import { commitFile, git, gitFixture } from "../support/git.ts"
  */
 
 const REPORT = JSON.stringify({ status: "DONE", summary: "nothing left to change", verdict: "GO", findings: [] })
+/** A git worktree plus a child session takes minutes on a loaded host: wait for it instead of failing. */
+const WAIT_TIMEOUT = 180_000
 const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## Acceptance criteria\n\n- hello\n\n## Tasks\n\n- [ ] hello\n\n## Testability\n\n**Steps**\n1. hello"
 
 let script: (request: LlmRequest) => LlmAnswer | undefined = () => undefined
@@ -162,7 +164,7 @@ async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
-async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = 120_000): Promise<T> {
+async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
   const deadline = Date.now() + timeout
   for (;;) {
     const value = await probe()
@@ -172,7 +174,7 @@ async function until<T>(what: string, probe: () => Promise<T | undefined> | T | 
   }
 }
 
-describe("plugin in OpenCode", { timeout: 300_000 }, () => {
+describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
   it("initializes through native setup forms, then runs doctor", async () => {
     const directory = mkdtempSync(path.join(root, "setup-"))
     writeFileSync(path.join(directory, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }))

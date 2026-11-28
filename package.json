@@ -25,6 +25,7 @@
     "test": "node --test --no-warnings \"test/**/*.test.ts\"",
     "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/gui/*.test.ts\"",
     "typecheck": "tsc --noEmit",
+    "build": "npm run build:gui",
     "build:gui": "vite build --config vite.config.ts",
     "check": "npm run typecheck && npm run build:gui && npm test"
   },
