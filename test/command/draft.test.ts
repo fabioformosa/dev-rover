@@ -196,6 +196,54 @@ describe("applyFlagValue", () => {
     assert.match(result.ok ? "" : result.reason, /needs a value/)
   })
 
+  it("refuses a single-value flag outside its accepted set and keeps the draft", () => {
+    const draft = "/dev-rover run ABC-1"
+    const result = applyFlagValue(draft, "--drive-mode", "turbo")
+    assert.equal(result.ok, false)
+    assert.match(result.ok ? "" : result.reason, /turbo/)
+    assert.match(result.ok ? "" : result.reason, /cruise/)
+  })
+
+  it("writes a single-value flag that is in its accepted set", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1", "--drive-mode", "cruise")
+    assert.equal(result.ok && result.text, "/dev-rover run ABC-1 --drive-mode cruise")
+    assert.doesNotThrow(() => parseCommand(commandBody(result.ok ? result.text : "")))
+  })
+
+  it("refuses a list flag when one comma-separated item is outside its set", () => {
+    const draft = "/dev-rover run ABC-1"
+    const result = applyFlagValue(draft, "--reviewers", "code,evil")
+    assert.equal(result.ok, false)
+    assert.match(result.ok ? "" : result.reason, /evil/)
+  })
+
+  it("writes a list flag when every comma-separated item is accepted", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1", "--reviewers", "code,security")
+    assert.equal(result.ok && result.text, "/dev-rover run ABC-1 --reviewers code,security")
+  })
+
+  it("marks an already-present valueless flag present without a validation failure", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1 --yes", "--yes", "")
+    assert.equal(result.ok, true)
+    assert.equal(result.ok && result.text, "/dev-rover run ABC-1 --yes")
+  })
+
+  it("refuses a value with a line break or a control character", () => {
+    const newline = applyFlagValue("/dev-rover run ABC-1", "--reviewers", "code\nsecurity")
+    assert.equal(newline.ok, false)
+    assert.match(newline.ok ? "" : newline.reason, /line/i)
+
+    const control = applyFlagValue("/dev-rover run ABC-1", "--reviewers", "code\u0001security")
+    assert.equal(control.ok, false)
+    assert.match(control.ok ? "" : control.reason, /control/i)
+  })
+
+  it("inserts an appended flag before a trailing CR, keeping the CRLF draft intact", () => {
+    const result = applyFlagValue("/dev-rover run ABC-1\r\nnext", "--drive-mode", "cruise")
+    assert.equal(result.ok && result.text, "/dev-rover run ABC-1 --drive-mode cruise\r\nnext")
+    assert.doesNotThrow(() => parseCommand(commandBody(result.ok ? result.text : "")))
+  })
+
   it("adds a release parameter using its name", () => {
     const result = applyReleaseParamValue("/dev-rover run ABC-1", "kind", "snapshot")
     assert.equal(result.ok && result.text, "/dev-rover run ABC-1 --release.kind snapshot")

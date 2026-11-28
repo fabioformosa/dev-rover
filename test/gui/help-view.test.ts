@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { COMMANDS } from "../../src/command/catalog.ts"
 import type { EffectiveConfig } from "../../src/gui/effective.ts"
 import { buildHelpView } from "../../src/gui/help-view.ts"
 
@@ -69,6 +70,35 @@ describe("buildHelpView", () => {
     assert.equal(param.explicit, "release")
     assert.equal(param.effective, "snapshot")
     assert.ok(view.releaseNote.includes("release logic"))
+  })
+
+  it("offers release parameters for run only", () => {
+    for (const draft of ["/dev-rover plan ABC-1", "/dev-rover doctor", "/dev-rover setup", "/dev-rover status"]) {
+      const view = buildHelpView(draft, configured)
+      assert.deepEqual(view.releaseParams, [], draft)
+    }
+
+    const run = buildHelpView("/dev-rover run ABC-1", configured)
+    assert.equal(run.releaseParams.some((entry) => entry.name === "kind"), true)
+  })
+
+  it("lists every catalogued command read-only for a bare /dev-rover draft", () => {
+    const view = buildHelpView("/dev-rover", configured)
+    assert.equal(view.shown, true)
+    assert.equal(view.canEdit, false)
+    assert.equal(view.arguments.length, 0)
+    assert.deepEqual(view.commands?.map((entry) => entry.name), COMMANDS.map((entry) => entry.name))
+    assert.ok(view.commands?.every((entry) => entry.summary.length > 0))
+    assert.ok(view.restriction)
+  })
+
+  it("shows each finite flag value with its description", () => {
+    const view = buildHelpView("/dev-rover run ABC-1", configured)
+    const drive = view.arguments.find((argument) => argument.name === "--drive-mode")
+    assert.ok(drive?.values)
+    assert.equal(drive.values.length > 0, true)
+    assert.ok(drive.values.every((value) => value.description.length > 0))
+    assert.equal(drive.kind, "string")
   })
 
   it("describes every command it is asked about", () => {

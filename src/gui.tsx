@@ -1,8 +1,7 @@
 import { ComposerPill, Plugin, Style, type ComposerPillProps, type Context, type MountedSession, type SessionScreen, type Ui } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
-import { findDevRoverCommand } from "./command/draft.ts"
 import css from "./gui/help.css?inline"
-import { applyHelpTarget, helpPillVisible, type HelpEditTarget } from "./gui/editor.ts"
+import { applyHelpTarget, helpPillView, type HelpEditTarget } from "./gui/editor.ts"
 import { resolveEffectiveConfig } from "./gui/effective.ts"
 import { buildHelpView, type HelpArgumentView, type ReleaseParamView } from "./gui/help-view.ts"
 
@@ -18,14 +17,7 @@ export default Plugin.define({
       id: "dev-rover-help",
       order: 10,
       show(input: ComposerPillProps) {
-        const text = input.screen.composer.text()
-        if (!helpPillVisible(text)) return undefined
-        const command = findDevRoverCommand(text)?.subcommand
-        return {
-          label: "dev-rover help",
-          icon: "help" as const,
-          title: command ? `Help for /dev-rover ${command}` : "Help for /dev-rover",
-        }
+        return helpPillView(input.screen)
       },
       menu(input) {
         return <HelpPanel ctx={ctx} screen={input.screen} session={input.session} />
@@ -90,6 +82,22 @@ function HelpPanel(props: HelpPanelProps): JSX.Element {
         </section>
       </Show>
 
+      <Show when={view().commands?.length}>
+        <section class="dev-rover-help__section" aria-label="Commands">
+          <h3 class="dev-rover-help__section-title">Commands</h3>
+          <ul class="dev-rover-help__commands">
+            <For each={view().commands}>
+              {(command) => (
+                <li class="dev-rover-help__command">
+                  <span class="dev-rover-help__name">/dev-rover {command.name}</span>
+                  <span class="dev-rover-help__description">{command.summary}</span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
       <Show when={view().releaseParams.length > 0 || view().command?.name === "run"}>
         <section class="dev-rover-help__section" aria-label="Release parameters">
           <h3 class="dev-rover-help__section-title">Release parameters</h3>
@@ -97,7 +105,7 @@ function HelpPanel(props: HelpPanelProps): JSX.Element {
           <For each={view().releaseParams}>
             {(param) => <ReleaseRow ui={ui} param={param} canEdit={view().canEdit} apply={apply} />}
           </For>
-          <Show when={view().canEdit && view().command?.name === "run"}>
+          <Show when={view().canEdit}>
             <NewReleaseRow ui={ui} apply={apply} />
           </Show>
         </section>
@@ -163,6 +171,8 @@ interface ValueEditorProps {
 }
 
 function ValueEditor(props: ValueEditorProps): JSX.Element {
+  // A single-value flag with a finite set is edited through those values only: no free text.
+  const finiteFlag = () => props.argument.type === "flag" && props.argument.kind !== "list" && props.argument.values !== undefined
   return (
     <>
       <Show when={props.argument.kind === "boolean"}>
@@ -177,12 +187,12 @@ function ValueEditor(props: ValueEditorProps): JSX.Element {
           </props.ui.Button>
         </div>
       </Show>
-      <Show when={props.argument.kind !== "boolean"}>
-        <Show when={props.argument.values}>
-          {(values) => (
-            <div class="dev-rover-help__values">
-              <For each={values()}>
-                {(value) => (
+      <Show when={finiteFlag() && props.argument.values}>
+        {(values) => (
+          <div class="dev-rover-help__values">
+            <For each={values()}>
+              {(value) => (
+                <div class="dev-rover-help__value">
                   <props.ui.Button
                     size="small"
                     variant={props.argument.explicit === value.value ? "contrast" : "neutral"}
@@ -190,11 +200,31 @@ function ValueEditor(props: ValueEditorProps): JSX.Element {
                   >
                     {value.value}
                   </props.ui.Button>
-                )}
-              </For>
-            </div>
-          )}
-        </Show>
+                  <span class="dev-rover-help__value-description">{value.description}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
+      <Show when={!finiteFlag() && props.argument.kind !== "boolean" && props.argument.values}>
+        {(values) => (
+          <div class="dev-rover-help__values">
+            <For each={values()}>
+              {(value) => (
+                <props.ui.Button
+                  size="small"
+                  variant={props.argument.explicit === value.value ? "contrast" : "neutral"}
+                  onClick={() => props.apply(props.argument.target, value.value)}
+                >
+                  {value.value}
+                </props.ui.Button>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
+      <Show when={!finiteFlag() && props.argument.kind !== "boolean"}>
         <FreeValue
           ui={props.ui}
           label={props.argument.name}

@@ -35,7 +35,8 @@ See also: [Workflow configuration](#workflow-configuration) · [Integration pres
 While you compose a `/dev-rover` command in OpenCode Desktop, a **dev-rover help** pill appears above
 the composer. Open it to see the help for the command in the draft: its positional arguments, its
 flags, whether each value is required, and the accepted values or format. Drafts without a
-`/dev-rover` command do not show the pill.
+`/dev-rover` command do not show the pill, and neither do shell-mode drafts: help applies to the
+prompt composer only. A bare `/dev-rover` draft lists every command with its summary, read-only.
 
 - **Draft value and configured value are separate.** A configuration-backed flag shows the value
   written in the draft, then the effective value from the current configuration and the file or
@@ -43,12 +44,17 @@ flags, whether each value is required, and the accepted values or format. Drafts
   invalid, or a repository-dependent value cannot be read yet — the help says so and gives the
   reason. It never invents a default.
 - **You choose the change.** Picking a value or using **Set** inserts or replaces only that argument
-  or flag value and keeps the rest of the draft. Opening or using help never sends the command.
+  or flag value and keeps the rest of the draft. A flag with a finite accepted set offers those
+  values as buttons with their descriptions; a list flag takes comma-separated values from its set.
+  An out-of-set value is refused with the reason and the draft stays as it was. Opening or using
+  help never sends the command.
 - **Unsafe drafts are left alone.** If the draft contains an `@` mention (whose identity a text
   rewrite could lose) or more than one `/dev-rover` command, the help stays readable but explains
   why it will not change the draft.
-- **Release parameters have no fixed list.** The release logic supplies their names. The help shows
-  any parameters already in the draft or in `release.params`; it does not guess the rest.
+- **Release parameters are for `run` only.** The release logic supplies their names, so there is no
+  fixed list. `--release.<name>` is accepted only by `/dev-rover run`; for that command the help
+  shows and edits any parameters already in the draft or in `release.params`, and never guesses the
+  rest. Other commands show no release-parameter section at all.
 - **Nothing leaves your machine.** The help reads the composer's draft and your local configuration
   files only. It does not send either to a service.
 

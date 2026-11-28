@@ -1,4 +1,4 @@
-import { PARAM_NAME, RELEASE_FLAG } from "./flags.ts"
+import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS } from "./flags.ts"
 import { parseCommand, SUBCOMMANDS } from "./parse.ts"
 
 export interface DraftToken {
@@ -94,6 +94,8 @@ export function applyFlagValue(text: string, flagName: string, value: string, op
   if (!valueless && value.trim() === "") return { ok: false, reason: `${flagName} needs a value.` }
   const encoded = valueless ? { ok: true as const, text: "" } : encodeValue(value)
   if (!encoded.ok) return encoded
+  const rejected = rejectedValue(flagName, value)
+  if (rejected !== undefined) return { ok: false, reason: rejected }
 
   for (let i = 0; i < command.tokens.length; i++) {
     const token = command.tokens[i]!
@@ -113,7 +115,7 @@ export function applyFlagValue(text: string, flagName: string, value: string, op
     return verifyEdit(splice(text, token.end, token.end, ` ${encoded.text}`))
   }
 
-  return verifyEdit(splice(text, command.end, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded.text}`))
+  return verifyEdit(appendToLine(text, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded.text}`))
 }
 
 /** The value written in the draft for a positional slot, when it is visible. */
@@ -145,7 +147,7 @@ export function applyPositionalValue(text: string, slot: number, value: string):
       if (!answer.ok) return answer
       const first = command.tokens[3]
       if (first) return verifyEdit(splice(text, first.start, command.end, answer.text))
-      return verifyEdit(splice(text, command.end, command.end, ` ${answer.text}`))
+      return verifyEdit(appendToLine(text, command.end, ` ${answer.text}`))
     }
     if (slot === 2) {
       const answer = setupAnswerValue(value)
@@ -153,7 +155,7 @@ export function applyPositionalValue(text: string, slot: number, value: string):
       if (command.tokens[2] !== undefined) {
         return { ok: false, reason: "Clear the setup mode first: the answer follows /dev-rover setup answer." }
       }
-      return verifyEdit(splice(text, command.end, command.end, ` answer ${answer.text}`))
+      return verifyEdit(appendToLine(text, command.end, ` answer ${answer.text}`))
     }
   }
 
@@ -167,13 +169,13 @@ export function applyPositionalValue(text: string, slot: number, value: string):
   if (command.subcommand === "explore" && command.tokens[2]?.value === "new" && slot === 1) {
     const first = command.tokens[3]
     if (first) return verifyEdit(splice(text, first.start, command.end, encoded.text))
-    return verifyEdit(splice(text, command.end, command.end, ` ${encoded.text}`))
+    return verifyEdit(appendToLine(text, command.end, ` ${encoded.text}`))
   }
 
   const positionals = positionalTokens(command)
   const token = positionals[slot]
   if (token) return verifyEdit(splice(text, token.start, token.end, encoded.text))
-  return verifyEdit(splice(text, command.end, command.end, ` ${encoded.text}`))
+  return verifyEdit(appendToLine(text, command.end, ` ${encoded.text}`))
 }
 
 export function applyReleaseParamValue(text: string, name: string, value: string): EditResult {
@@ -244,8 +246,37 @@ function setupAnswerValue(value: string): { ok: true; text: string } | { ok: fal
 function encodeValue(value: string): { ok: true; text: string } | { ok: false; reason: string } {
   if (value.includes('"')) return { ok: false, reason: 'A value cannot contain a double quote; use single quotes in the text instead.' }
   if (value.startsWith("--")) return { ok: false, reason: 'A value cannot start with "--", because the command would read it as a flag.' }
+  if (/[\r\n]/.test(value)) return { ok: false, reason: "A value cannot span more than one line." }
+  if (/[\u0000-\u001f\u007f]/.test(value)) return { ok: false, reason: "A value cannot contain control characters." }
   if (/[\s']/.test(value)) return { ok: true, text: `"${value}"` }
   return { ok: true, text: value }
+}
+
+/**
+ * The reason a value is outside a flag's finite accepted set, when the flag has one. A list value is
+ * validated item by item; a single-value flag must match one accepted value exactly.
+ */
+function rejectedValue(flagName: string, value: string): string | undefined {
+  const definition = RUN_FLAGS[flagName]
+  if (!definition?.values) return undefined
+  const accepted = definition.values.map((entry) => entry.value)
+  if (definition.kind === "list") {
+    const items = value.split(",").map((item) => item.trim()).filter(Boolean)
+    if (items.length === 0) return `${flagName} needs at least one value from: ${accepted.join(", ")}.`
+    const unknown = items.find((item) => !accepted.includes(item))
+    return unknown === undefined ? undefined : `${flagName} does not accept "${unknown}". Accepted values: ${accepted.join(", ")}.`
+  }
+  return accepted.includes(value) ? undefined : `${flagName} does not accept "${value}". Accepted values: ${accepted.join(", ")}.`
+}
+
+/** Where text may be appended to the command's line: before a trailing CR, never after it. */
+function appendPoint(text: string, end: number): number {
+  return end > 0 && text[end - 1] === "\r" ? end - 1 : end
+}
+
+function appendToLine(text: string, end: number, addition: string): string {
+  const at = appendPoint(text, end)
+  return splice(text, at, at, addition)
 }
 
 function splitFlag(word: string): [string, string | undefined] {

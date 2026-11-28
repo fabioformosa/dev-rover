@@ -1,4 +1,4 @@
-import { commandHelp, type HelpPositional, type HelpFlag } from "../command/catalog.ts"
+import { commandHelp, COMMANDS, type HelpPositional, type HelpFlag } from "../command/catalog.ts"
 import { analyzeDraft, explicitPositional, type DraftAnalysis } from "../command/draft.ts"
 import { RELEASE_FLAG } from "../command/flags.ts"
 import { effectiveFor, type EffectiveConfig, type EffectiveValue } from "./effective.ts"
@@ -30,6 +30,11 @@ export interface ReleaseParamView {
   unavailableReason?: string
 }
 
+export interface HelpCommandView {
+  name: string
+  summary: string
+}
+
 export interface HelpView {
   shown: boolean
   canEdit: boolean
@@ -40,6 +45,8 @@ export interface HelpView {
     summary: string
     note?: string
   }
+  /** Every catalogued command, listed read-only for a draft that names none. */
+  commands?: readonly HelpCommandView[]
   arguments: HelpArgumentView[]
   releaseNote: string
   releaseParams: ReleaseParamView[]
@@ -59,6 +66,7 @@ export function buildHelpView(text: string, effective: EffectiveConfig): HelpVie
       shown: true,
       canEdit: false,
       restriction: analysis.restriction ?? `Unknown subcommand "${command.subcommand}".`,
+      commands: COMMANDS.map(({ name, summary }) => ({ name, summary })),
       arguments: [],
       releaseNote: RELEASE_NOTE,
       releaseParams: [],
@@ -80,7 +88,8 @@ export function buildHelpView(text: string, effective: EffectiveConfig): HelpVie
       ...definition.flags.map((flag) => flagView(analysis, flag, effective)),
     ],
     releaseNote: RELEASE_NOTE,
-    releaseParams: releaseParamsView(analysis, effective),
+    // Only `run` accepts --release.<name>; every other command rejects flags.
+    releaseParams: definition.name === "run" ? releaseParamsView(analysis, effective) : [],
   }
 }
 
