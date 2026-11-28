@@ -629,10 +629,11 @@ it says whether the run works, waits for the human, or is over, without opening 
 | ✅ | done | `✅ ABC-12 · Fix login redirect` |
 
 The checkpoint records **why** it stopped, and the card's `Stopped:` line repeats it:
-`stopped with /dev-rover stop` (the command), `the dev-rover plugin reloaded` (the plugin unloaded,
-e.g. its own sources changed while it was running) or `the turn was interrupted` (Esc, a cancelled
-tool call). An abort nobody asked for is therefore not mistaken for a human stop; a signal aborted
-without a reason still counts as the human's stop.
+`stopped with /dev-rover stop` (the command), `the dev-rover plugin reloaded` (the plugin unloaded:
+a `/reload`, or a build of `dist/` picked up while a run was working; editing `src/` does not
+unload it, because OpenCode runs the plugin from the built artifact — `CONTRIBUTING.md`) or `the
+turn was interrupted` (Esc, a cancelled tool call). An abort nobody asked for is therefore not
+mistaken for a human stop; a signal aborted without a reason still counts as the human's stop.
 
 The last part is the work item title in at most six words; the middle part, only while the run
 works or waits, says what it is doing or waiting for. Only 🟥 is red, and the kind of wait is in
@@ -1745,6 +1746,15 @@ the original machine holds the unpublished task branch and is required for resum
   the `Reviews` marker. A resume reuses the reports of that same content: only the reviewers that
   have not answered yet are asked, then the coordinator. A development turn, a check-fixer fix or a
   plan amendment changes the content, and so starts a new review.
+- **A review is incremental and carries its memory.** When a review sends the change back, the run
+  state keeps `lastReview`: the findings, notes included, and the head each repository had when the
+  reviewers saw it. The next reviewer receives both (`previousReview`, `repos[].reviewFrom`),
+  verifies the old findings, and reads only the diff since those heads; the whole branch remains
+  context, not a second first review. It is written before the review markers, so every checkpoint
+  carries it, and a resumed run (tracker or local) verifies the same findings.
+- **A reviewer's MUST-FIX is never lowered.** The coordinator may merge or add findings and may drop
+  one the code contradicts, but when it keeps a finding in the same file with a lower severity the
+  engine keeps the reviewer's MUST-FIX and sends it to the development turn.
 - **Before checkpoints, publish task branches when enabled** so another machine can recreate the
   worktrees. Dev-rover stops publishing a branch once it prepares its PR. Merge is idempotent:
   if main already contains the branch,
@@ -1771,7 +1781,9 @@ the original machine holds the unpublished task branch and is required for resum
 
 ```
 dev-rover/
-  package.json                # exports "." → src/index.ts (the plugin), "./config"
+  package.json                # exports "." → dist/src/index.js (the plugin), "./config"
+  scripts/build.ts            # npm run build: dist/ = compiled sources + the assets they read
+  tsconfig.build.json         # emit configuration; tsconfig.json stays typecheck-only (noEmit)
   src/
     index.ts                  # Plugin.define: /dev-rover command, dev_rover_plan/_explore tools, gate hooks
     plugin/                   # runtime (commands, background runs), project, workers (sessions), gates, notifications, store, init, doctor
@@ -1888,6 +1900,9 @@ Three things keep that table honest instead of aspirational:
 
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.
+The full check logs the product writes there (`%TEMP%\dev-rover\logs`, one folder per branch) carry no
+pid: the same reaper drops the ones a day old, an age no live run reaches, and those are the only
+files dev-rover itself leaves in the temp folder.
 
 ### 14.3 Minimum scenarios (level 3)
 
