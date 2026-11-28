@@ -112,8 +112,8 @@ export class GitCli implements GitPort {
     })
   }
 
-  async reword(workspace: Workspace, message: string): Promise<string> {
-    return this.locked(workspace.repo, () => this.rewordCommits(workspace, message))
+  async reword(workspace: Workspace, message: string, mainBranch: string): Promise<string> {
+    return this.locked(workspace.repo, () => this.rewordCommits(workspace, message, mainBranch))
   }
 
   async merge(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult> {
@@ -365,8 +365,12 @@ export class GitCli implements GitPort {
     return `refs/remotes/${this.remote}/${branch}`
   }
 
+  private async hasRef(cwd: string, ref: string): Promise<boolean> {
+    return (await this.run(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).code === 0
+  }
+
   private async hasLocalBranch(repoDir: string, branch: string): Promise<boolean> {
-    return (await this.run(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0
+    return this.hasRef(repoDir, `refs/heads/${branch}`)
   }
 
   /** Fetches the published branch; false when the remote does not have it. */
@@ -404,7 +408,7 @@ export class GitCli implements GitPort {
    * each tree as it is. A commit keeps its SHA when neither its message nor its parents change, so a
    * second run on an unchanged branch is a no-op: `publish` never needs to force a push.
    */
-  private async rewordCommits(workspace: Workspace, message: string): Promise<string> {
+  private async rewordCommits(workspace: Workspace, message: string, mainBranch: string): Promise<string> {
     if (!(await this.owns(workspace.path, this.options.repoDir(workspace.repo), workspace.branch))) {
       throw new GitError("reword", `expected task branch ${workspace.branch} in ${workspace.path}: ${await this.currentBranch(workspace.path)}`)
     }
@@ -413,8 +417,8 @@ export class GitCli implements GitPort {
     const range = `${workspace.baseSha}..HEAD`
     const commits = await this.branchCommits(workspace.path, range)
     if (commits.length === 0) return head
-    // Commits main already holds reached the branch through a merge commit: they are not its work.
-    const own = await this.ownCommits(workspace.path, range, commits)
+    // Commits main already holds reached the branch through a merge: they are not its work.
+    const own = await this.ownCommits(workspace.path, range, mainBranch)
     const remapped = new Map<string, string>()
     for (const commit of commits) {
       const parents = commit.parents.map((parent) => remapped.get(parent) ?? parent)
@@ -450,11 +454,17 @@ export class GitCli implements GitPort {
     })
   }
 
-  /** The commits of the range that are the branch's own: not merge commits, and not on main. */
-  private async ownCommits(cwd: string, range: string, commits: Array<{ sha: string; parents: string[] }>): Promise<Set<string>> {
-    const mergedFrom = commits.filter((commit) => commit.parents.length > 1).map((commit) => commit.parents[0]!)
-    if (mergedFrom.length === 0) return new Set(commits.filter((commit) => commit.parents.length <= 1).map((commit) => commit.sha))
-    const listed = await this.git(cwd, ["rev-list", "--no-merges", range, "--not", ...mergedFrom])
+  /**
+   * The commits of the range that are the branch's own: not merge commits, and not the ones the target
+   * branch already holds. Ownership is decided against the target branch, never against the parents of
+   * a merge: when a dev session brings the branch up to date with `git merge origin/main`, the branch
+   * tip is the *first* parent and main's commits are the second, so following the first parent would
+   * hand colleagues' commits to the rewrite and leave the branch's own pre-merge work untouched.
+   */
+  private async ownCommits(cwd: string, range: string, mainBranch: string): Promise<Set<string>> {
+    const target = this.remoteRef(mainBranch)
+    const known = await this.hasRef(cwd, target)
+    const listed = await this.git(cwd, ["rev-list", "--no-merges", range, ...(known ? ["--not", target] : [])])
     return new Set(listed.split("\n").filter(Boolean))
   }
 

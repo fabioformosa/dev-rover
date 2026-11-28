@@ -346,7 +346,7 @@ describe("git adapter — reword", { concurrency: true }, () => {
     ]
     const trees = before.map((sha) => git(ws.path, "rev-parse", `${sha}^{tree}`))
 
-    const head = await cli.reword(ws, message)
+    const head = await cli.reword(ws, message, "main")
 
     const commits = git(ws.path, "rev-list", "--reverse", `${ws.baseSha}..HEAD`).split("\n")
     assert.equal(commits.length, 3)
@@ -364,14 +364,14 @@ describe("git adapter — reword", { concurrency: true }, () => {
     const { fx, cli, workspace } = setup()
     const ws = await workspace()
     commitFile(ws.path, "a.txt", "a\n", "first")
-    await cli.reword(ws, message)
+    await cli.reword(ws, message, "main")
     fx.pushToMain("b.txt", "b\n")
     const merged = await cli.merge(ws, "main")
     assert.equal(merged.kind, "merge-commit")
     const mergeSha = (merged as { sha: string }).sha
     commitFile(ws.path, "c.txt", "c\n", "unshaped fix")
 
-    const head = await cli.reword(ws, message)
+    const head = await cli.reword(ws, message, "main")
 
     assert.notEqual(head, mergeSha)
     assert.equal(git(ws.path, "rev-parse", `${head}^`), mergeSha)
@@ -386,8 +386,8 @@ describe("git adapter — reword", { concurrency: true }, () => {
     const ws = await workspace()
     commitFile(ws.path, "a.txt", "a\n", "first")
 
-    const first = await cli.reword(ws, message)
-    const second = await cli.reword(ws, message)
+    const first = await cli.reword(ws, message, "main")
+    const second = await cli.reword(ws, message, "main")
 
     assert.equal(second, first)
     assert.equal(git(ws.path, "rev-parse", "HEAD"), first)
@@ -398,11 +398,41 @@ describe("git adapter — reword", { concurrency: true }, () => {
     const ws = await workspace()
     writeFileSync(path.join(ws.path, "a.txt"), "a\n")
 
-    const head = await cli.reword(ws, message)
+    const head = await cli.reword(ws, message, "main")
 
     assert.equal(git(ws.path, "status", "--porcelain"), "")
     assert.equal(git(ws.path, "show", "-s", "--format=%s", head), message)
     assert.match(git(ws.path, "show", "-s", "--format=%B", head), /dev-rover: work in progress on dev-rover\/DR-1-x/)
+  })
+
+  it("leaves main's own commits alone when the branch merged main into itself", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    const own = commitFile(ws.path, "a.txt", "a\n", "branch: add a")
+    // A colleague pushes to main, and the dev session brings the branch up to date with it: a merge
+    // whose parents are the branch tip and main, in that order.
+    const theirs = fx.pushToMain("b.txt", "b\n")
+    git(ws.path, "fetch", "--quiet", "origin", "main")
+    git(ws.path, "merge", "--quiet", "--no-ff", "--no-edit", "origin/main")
+    commitFile(ws.path, "c.txt", "c\n", "branch: add c")
+    const trees = git(ws.path, "rev-list", "--reverse", "--no-merges", `${ws.baseSha}..HEAD`, "--not", "refs/remotes/origin/main")
+      .split("\n").map((sha) => git(ws.path, "rev-parse", `${sha}^{tree}`))
+
+    const head = await cli.reword(ws, message, "main")
+
+    // Main's commit keeps its subject and its SHA: it is not the branch's work.
+    assert.equal(git(ws.path, "show", "-s", "--format=%s", theirs), "change b.txt")
+    // The branch's commits on either side of the merge carry the message, with their original text.
+    const branchWork = git(ws.path, "rev-list", "--reverse", "--no-merges", `${ws.baseSha}..${head}`, "--not", "refs/remotes/origin/main").split("\n")
+    assert.equal(branchWork.length, 2)
+    assert.deepEqual(branchWork.map((sha) => git(ws.path, "show", "-s", "--format=%s", sha)), [message, message])
+    assert.ok(git(ws.path, "show", "-s", "--format=%B", branchWork[0]!).startsWith(`${message}\n\nbranch: add a`))
+    assert.ok(git(ws.path, "show", "-s", "--format=%B", branchWork[1]!).startsWith(`${message}\n\nbranch: add c`))
+    assert.deepEqual(branchWork.map((sha) => git(ws.path, "rev-parse", `${sha}^{tree}`)), trees)
+    // Same trees, same order, no commit lost, and a second call keeps every SHA.
+    assert.equal(await cli.reword(ws, message, "main"), head)
+    assert.equal(git(ws.path, "rev-parse", "HEAD"), head)
+    assert.equal(git(ws.path, "status", "--porcelain"), "")
   })
 })
 

@@ -55,6 +55,22 @@ describe("resume — from the tracker", () => {
     assert.deepEqual(b.git.rewords.map((reword) => reword.message), ["[ABC-1] task: Export invoices as CSV"])
   })
 
+  it("freezes the message before the Started checkpoint, so a resume never rewrites what it published", async () => {
+    const config = testConfig((c) => { c.vcs.commit_message = "[{id}] {type}: {summary}" })
+    const a = harness({ config, sessionId: "ses_a" })
+    // The dev session breaks off before its first report: the tracker holds the Started checkpoint only.
+    a.worker.script("dev", () => { throw new Error("connection lost") })
+    await assert.rejects(startRun(a.deps, "ABC-1"))
+    assert.deepEqual(a.tracker.written(), ["Started"])
+    a.tracker.items.set("ABC-1", { ...a.tracker.items.get("ABC-1")!, title: "A different title", type: "Bug" })
+    const b = harness({ tracker: a.tracker, config, sessionId: "ses_b" })
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(b.git.rewords.map((reword) => reword.message), ["[ABC-1] task: Export invoices as CSV"])
+  })
+
   it("keeps the policy frozen at the start, whatever the other machine's configuration says", async () => {
     const a = await stoppedAtGate()
     const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.run.human_review_point = "never" }), sessionId: "ses_b" })

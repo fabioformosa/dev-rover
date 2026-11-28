@@ -340,6 +340,20 @@ describe("route — the board", () => {
 describe("route — a leg with several repositories", () => {
   const together = "1. billing-service, web-portal: show the currency"
 
+  it("rewrites the branch of every repository of the leg, once each, before publishing it", async () => {
+    const h = routeHarness({ task: routed(together), config: routeConfig((c) => { c.vcs.commit_message = "[{id}] {type}: {summary}" }) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    for (const repo of ["billing-service", "web-portal"]) {
+      const reworded = h.git.rewords.filter((reword) => reword.repo === repo)
+      assert.equal(reworded.length, 1, `${repo} is reworded once`)
+      assert.equal(reworded[0]!.message, "[ABC-1] task: Export invoices as CSV")
+      assert.ok(h.git.publishLog.some((entry) => entry.repo === repo && entry.sha === reworded[0]!.head), `${repo} publishes its reworded head`)
+    }
+  })
+
   it("merges a backend and its frontend together, behind one gate", async () => {
     const h = routeHarness({ task: routed(together) })
 

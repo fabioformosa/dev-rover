@@ -181,14 +181,21 @@ export class FakeGit implements GitPort {
   publishRefusals: string[] = []
   /** The head the branch has after the last reword: what publish sends. */
   taskHead = "task1"
+  /** The head each repository's branch has after its own reword. */
+  heads: Record<string, string> = {}
+  /** The message each repository's branch was last reworded to. */
+  messages: Record<string, string> = {}
   rewords: Array<{ repo: string; message: string; head: string }> = []
   publishLog: Array<{ repo: string; sha: string }> = []
 
-  async reword(workspace: Workspace, message: string): Promise<string> {
+  async reword(workspace: Workspace, message: string, _mainBranch: string): Promise<string> {
     // Idempotent, as the port promises: the same message on an unchanged branch keeps the same head.
-    if (this.rewords.at(-1)?.message === message) return this.taskHead
+    const known = this.heads[workspace.repo]
+    if (known !== undefined && this.messages[workspace.repo] === message) return known
     const head = `reworded${this.rewords.length + 1}`
     this.taskHead = head
+    this.heads[workspace.repo] = head
+    this.messages[workspace.repo] = message
     this.rewords.push({ repo: workspace.repo, message, head })
     this.journal.push("reword")
     return head
@@ -201,8 +208,9 @@ export class FakeGit implements GitPort {
       throw new HookRejected(refusal)
     }
     this.published++
-    this.publishLog.push({ repo: workspace.repo, sha: this.taskHead })
-    return this.taskHead
+    const sha = this.heads[workspace.repo] ?? this.taskHead
+    this.publishLog.push({ repo: workspace.repo, sha })
+    return sha
   }
 
   async diff(): Promise<string> {
