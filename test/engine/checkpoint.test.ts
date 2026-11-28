@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { frozenConfig, toCheckpoint } from "../../src/engine/checkpoint.ts"
+import { fromCheckpoint, frozenConfig, toCheckpoint } from "../../src/engine/checkpoint.ts"
 import type { Checkpoint, RunState } from "../../src/engine/types.ts"
-import { testConfig, testTask } from "../support/fakes.ts"
+import { mustFix, testConfig, testTask } from "../support/fakes.ts"
 
 describe("checkpoint: what a stop leaves behind", () => {
   it("keeps the stop's reason and action out of the checkpoint", () => {
@@ -10,6 +10,15 @@ describe("checkpoint: what a stop leaves behind", () => {
     const checkpoint = toCheckpoint(state, testConfig())
     assert.equal("stopReason" in checkpoint, false)
     assert.equal("stopAction" in checkpoint, false)
+  })
+})
+
+describe("checkpoint: the review to verify", () => {
+  it("carries the previous findings and the commit they saw through a resume", () => {
+    const lastReview = { heads: { ".": "sha1", app: "sha2" }, findings: [mustFix("Missing header row")] }
+    const state = { taskId: "ABC-1", task: testTask(), status: "active", step: "dev", seq: 3, lastReview } as unknown as RunState
+    const back = fromCheckpoint(toCheckpoint(state, testConfig()), testTask())
+    assert.deepEqual(back.lastReview, lastReview)
   })
 })
 

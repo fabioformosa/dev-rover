@@ -12,9 +12,19 @@ below; no human is watching it.
 - `reviewer.test`: whether the tests prove the acceptance criteria and the edge cases
   (skill `test-driven-development`).
 
-**What to review:** in each repository of the brief, the diff from its `baseSha` to the worktree
-(`git diff <baseSha>`), read in the context of the code around it. On a later turn, check that the
-change request was addressed, then look at the rest.
+**What to review:** in each repository of the brief, `baseSha` is the base of the branch and
+`reviewFrom` (when present) is the commit the previous review saw.
+
+- On the first review there is no `reviewFrom`: read `git diff <baseSha>`.
+- On a later review, first check every MUST-FIX in `previousReview.findings`: if one is not fixed,
+  report it again with the line that proves it; the summary says which are fixed. The notes there
+  were accepted: do not re-open them. Then read only `git diff <reviewFrom>` for new findings. Read
+  `git diff <baseSha>` as context, not as a new review: a MUST-FIX outside the delta is allowed only
+  when the delta caused it, and its `detail` must name what changed. Otherwise record it as a note.
+
+A finding already raised as a NOTE in `previousReview.findings` does not become MUST-FIX unless the
+new code made it worse: say what changed. Do not re-open code the previous reviews already accepted.
+If `reviewFrom` is not an ancestor of the worktree (a rewritten branch), say so and read `baseSha`.
 
 ## Findings
 

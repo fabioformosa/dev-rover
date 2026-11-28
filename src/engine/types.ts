@@ -141,6 +141,8 @@ export interface GitPort {
   publish(workspace: Workspace, mainBranch?: string): Promise<string>
   /** Unified diff of the workspace (committed and uncommitted) against `fromSha`. */
   diff(workspace: Workspace, fromSha: string): Promise<string>
+  /** The commit the workspace has checked out: the base of the next review's delta. */
+  head(workspace: Workspace): Promise<string>
   /**
    * Integrates the task branch with the latest remote main, leaving the result checked out in the workspace.
    * Idempotent: when main already contains the branch, it returns the current main as a fast-forward.
@@ -277,8 +279,10 @@ export interface Brief {
   failingChecks?: CheckResult[]
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
+  /** The review that opened this turn, for the next review: what to verify and what changed since. */
+  previousReview?: LastReview
   /** The repositories this turn works in, each with the commit its diff starts from. */
-  repos: Array<{ repo: string; path: string; branch: string; baseSha: string }>
+  repos: Array<{ repo: string; path: string; branch: string; baseSha: string; reviewFrom?: string }>
   /** On a route of several legs: the leg of this turn. The other legs are not its work. */
   leg?: { number: number; of: number; summary: string; release: boolean }
   /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
@@ -439,6 +443,8 @@ export interface LegRun {
   integrity: Finding[]
   /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
   reviews?: ReviewRound
+  /** The review that opened this turn: the next one verifies it and reads only the delta since. */
+  lastReview?: LastReview
 }
 
 /**
@@ -451,6 +457,18 @@ export interface ReviewRound {
   /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
   content: string
   reports: Array<{ role: WorkerRole; report: ReviewReport }>
+}
+
+/**
+ * The review that opened the current development turn. The next reviewer receives it: it verifies
+ * these findings and reads only what changed since the heads they saw, instead of re-judging the
+ * whole branch. Kept in the run state, so every checkpoint (tracker or local) carries it.
+ */
+export interface LastReview {
+  /** Repository -> commit the reviewers saw. Empty when git could not tell: the next review has no delta. */
+  heads: Record<string, string>
+  /** The review's findings: the actionable ones started the development turn, the notes stay known. */
+  findings: Finding[]
 }
 
 export interface RunState {
@@ -489,6 +507,8 @@ export interface RunState {
   integrity: Finding[]
   /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
   reviews?: ReviewRound
+  /** The review that opened the current development turn: verified by the next one, with its delta base. */
+  lastReview?: LastReview
   stopReason?: string
   /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
   stopAction?: string

@@ -198,6 +198,13 @@ export class FakeGit implements GitPort {
     return this.diffText
   }
 
+  /** The head each repository reports; defaults to the commit its workspace started from. */
+  heads: Record<string, string> = {}
+
+  async head(workspace: Workspace): Promise<string> {
+    return this.heads[workspace.repo] ?? workspace.baseSha
+  }
+
   async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
     this.mergeBranches[workspace.repo] = mainBranch
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }

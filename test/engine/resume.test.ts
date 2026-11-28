@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
-import { done, FakeTracker, findings, harness, MemoryStore, mustFix, testConfig, testTask } from "../support/fakes.ts"
+import { done, FakeTracker, findings, go, harness, MemoryStore, mustFix, testConfig, testTask } from "../support/fakes.ts"
 
 /** Stops a run at the merge gate on machine A; returns its tracker, to be shared with machine B. */
 async function stoppedAtGate(config = testConfig()) {
@@ -119,6 +119,27 @@ describe("resume — the review", () => {
     assert.deepEqual(b.worker.roles(), ["coordinator"], "only the coordinator answers again")
     assert.deepEqual(b.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
     assert.equal(b.tracker.comments.filter((comment) => comment.marker === "Reviews").length, 1, "the reviews are recorded once")
+  })
+
+  it("carries the review to verify across a stop and a resume on another machine", async () => {
+    const a = harness({ config: testConfig((c) => { c.run.max_dev_turns = 2 }), sessionId: "ses_a" })
+    a.worker.script("coordinator", findings(mustFix("Missing header row")))
+    a.worker.script("dev", done(), { status: "BLOCKED", summary: "need a decision", blocker: "Which date format?", action: "Answer on the work item" })
+    const stopped = await startRun(a.deps, "ABC-1")
+    assert.equal(stopped.status, "stopped")
+    assert.deepEqual(stopped.lastReview?.findings.map((f) => f.title), ["Missing header row"])
+
+    const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
+    b.worker.script("dev", () => ((b.git.trees["."] = "fixed"), done()))
+    b.worker.script("coordinator", go())
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const next = b.worker.callsOf("reviewer.code")[0]!.brief
+    assert.deepEqual(next.previousReview!.findings.map((f) => f.title), ["Missing header row"])
+    assert.equal(next.repos[0]!.reviewFrom, "base0")
+    assert.equal(b.worker.callsOf("dev")[0]!.brief.previousReview, undefined)
   })
 
   it("does not ask the reviewers again after a NO-GO on the last development turn allowed", async () => {

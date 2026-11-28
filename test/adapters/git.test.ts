@@ -84,6 +84,13 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     assert.equal(second.path, first.path)
   })
 
+  it("reports the commit the worktree has checked out", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+
+    assert.equal(await cli.head(ws), git(ws.path, "rev-parse", "HEAD"))
+  })
+
   it("refuses a repository without the remote it merges through", async () => {
     const { fx, cli } = setup()
     git(fx.project, "remote", "remove", "origin")

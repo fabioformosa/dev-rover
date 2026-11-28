@@ -11,7 +11,7 @@ import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
-  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type ReviewTally, type RouterPort,
+  HookRejected, type LastReview, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type ReviewTally, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -545,6 +545,7 @@ class Run {
       run.step = "dev"
       // The requirement changed: what the reviewers said of the old one no longer stands.
       delete run.reviews
+      delete run.lastReview
       for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
       this.emit({ type: "rework", name: `dev #${run.devTurn}`, turn: run.devTurn, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
     }
@@ -824,15 +825,23 @@ class Run {
     const blocked = [...reviews.map((r) => r.report), verdict].find((report) => report.status === "BLOCKED")
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`, false, blocked.action)
 
-    const actionable = [...selectActionable(verdict.findings, this.config.run.review_gate), ...this.s.integrity]
-    const report = reviewReport(verdict, this.s.integrity, actionable)
-    const tally = tallyOf([...verdict.findings, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
+    const merged = keepReviewerMustFix(verdict.findings, reviews)
+    const actionable = [...selectActionable(merged, this.config.run.review_gate), ...this.s.integrity]
+    const report = reviewReport(verdict, merged, this.s.integrity, actionable)
+    const tally = tallyOf([...merged, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
     this.emit({ type: "review", ...tally, actionable: actionable.length })
     if (actionable.length === 0) {
+      // Nothing is pending: a later rework (a merge conflict, a red CI) has no review to verify.
+      delete this.s.lastReview
       this.s.step = "merge"
       await this.comment("Review report", report, `review ${describeTally(tally)}`)
       return
     }
+    // The review that opens the next turn: the findings to verify (notes included, so they are not
+    // re-litigated) and the heads it saw, so the next review reads only the delta. Set before the
+    // report and change-request comments, so their checkpoints (tracker and local) carry it.
+    this.s.lastReview = { heads: await this.reviewHeads(), findings: [...merged, ...this.s.integrity] }
+    await this.deps.store.save(this.state)
     await this.requestRework(actionable, "the review still requires changes", () => this.comment("Review report", report, `review ${describeTally(tally)}`))
   }
 
@@ -871,6 +880,20 @@ class Run {
       parts.push(`${repo}:${fingerprint}`)
     }
     return parts.join("|")
+  }
+
+  /** The head of each repository of the turn: the base of the next review's delta. Empty when git cannot tell. */
+  private async reviewHeads(): Promise<Record<string, string>> {
+    const heads: Record<string, string> = {}
+    for (const repo of this.developmentRepos()) {
+      try {
+        heads[repo] = await this.deps.git.head(this.workspace(repo))
+      } catch (error) {
+        // The review still runs: without a head the next one falls back to the whole branch.
+        this.emit({ type: "warning", message: `could not read the head of ${repo} for the next review: ${error instanceof Error ? error.message : String(error)}` })
+      }
+    }
+    return heads
   }
 
   private async merge() {
@@ -1116,6 +1139,7 @@ class Run {
     this.s.changeRequest = []
     this.s.integrity = []
     delete this.s.reviews
+    delete this.s.lastReview
     this.s.step = "setup"
     await this.comment("Leg done", `Leg ${finished + 1} of ${this.state.route.length} of ${this.state.task.id} is on main.\n\n${this.board()}`, `leg ${finished + 1} is done`)
   }
@@ -1365,15 +1389,19 @@ class Run {
 
   private brief(role: WorkerRole): Brief {
     const { id, title, description, acceptanceCriteria } = this.state.task
+    // Only a review sees the review before it: the developer addresses the change request, not the history.
+    const previous = role.startsWith("reviewer.") || role === "coordinator" ? this.s.lastReview : undefined
     const brief: Brief = {
       role,
       task: { id, title, description, acceptanceCriteria },
       turn: this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn,
       phase: this.s.phase,
       changeRequest: this.s.changeRequest,
+      ...(previous ? { previousReview: previous } : {}),
       repos: this.developmentRepos().map((repo) => {
         const { path, branch } = this.workspace(repo)
-        return { repo, path, branch, baseSha: this.diffBase(repo) }
+        const reviewFrom = previous?.heads[repo]
+        return { repo, path, branch, baseSha: this.diffBase(repo), ...(reviewFrom ? { reviewFrom } : {}) }
       }),
     }
     if (this.multiLeg) {
@@ -1578,6 +1606,47 @@ function namesRepo(finding: Finding, repo: string): boolean {
     || new RegExp(`\\bin ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(finding.title)
 }
 
+/**
+ * The coordinator may merge or add findings, but it cannot lower a reviewer's MUST-FIX: when it
+ * keeps a finding in the same file with a lower severity, the engine keeps the reviewer's. A
+ * finding the coordinator drops entirely stays dropped: it judged it contradicted by the code.
+ */
+function keepReviewerMustFix(findings: Finding[], reviews: Array<{ role: WorkerRole; report: ReviewReport }>): Finding[] {
+  const merged = [...findings]
+  for (const { report } of reviews) {
+    for (const finding of report.findings) {
+      if (finding.severity !== "MUST-FIX") continue
+      const same = merged.filter((kept) => sameFile(kept.location, finding.location))
+      if (same.some((kept) => kept.severity === "MUST-FIX" && sameLocation(kept.location, finding.location))) continue
+      if (same.length > 0) merged.push(finding)
+    }
+  }
+  return merged
+}
+
+/** The repository-relative path of a finding: "repo: src/x.ts:12" and "src/x.ts:12" agree. */
+function locationPath(location: string | undefined): string | undefined {
+  if (!location) return undefined
+  const raw = location.replace(/\\/g, "/").trim()
+  // A multi-repository run prefixes the location with "<repo>: "; the repository name may hold a slash.
+  const prefix = raw.indexOf(": ")
+  const path = (prefix >= 0 ? raw.slice(prefix + 2) : raw).trim()
+  return path || undefined
+}
+
+/** Two findings point at the same file. */
+function sameFile(a: string | undefined, b: string | undefined): boolean {
+  const file = (location: string | undefined): string | undefined => locationPath(location)?.replace(/:\d+(?::\d+)?$/, "").trim()
+  const left = file(a)
+  return left !== undefined && left === file(b)
+}
+
+/** Two findings point at the same line, or at the same file when neither names one. */
+function sameLocation(a: string | undefined, b: string | undefined): boolean {
+  const left = locationPath(a)
+  return left !== undefined && left === locationPath(b)
+}
+
 function selectActionable(findings: Finding[], gate: DevRoverConfig["run"]["review_gate"]): Finding[] {
   if (gate === "none") return []
   if (gate === "all") return findings
@@ -1637,9 +1706,12 @@ function describeCleanup(what: string, workspace: Workspace): string {
   return what
 }
 
-function reviewReport(verdict: ReviewReport, integrity: Finding[], actionable: Finding[]): string {
-  const all = [...verdict.findings, ...integrity]
+function reviewReport(verdict: ReviewReport, findings: Finding[], integrity: Finding[], actionable: Finding[]): string {
+  const all = [...findings, ...integrity]
   const lines = [`Verdict: ${actionable.length === 0 ? "GO" : "changes requested"}`, "", verdict.summary]
+  if (findings.length > verdict.findings.length) {
+    lines.push("", "A reviewer's MUST-FIX stands: the coordinator may merge or drop a finding, not lower it.")
+  }
   if (all.length > 0) lines.push("", ...all.map((f) => `- ${describeFinding(f)}`))
   return lines.join("\n")
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
+import type { LastReview } from "../../src/engine/types.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -73,6 +74,58 @@ describe("loop — review and rework", () => {
     assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
     assert.equal(h.worker.callsOf("reviewer.code").length, 3, "a development turn that changes the content is reviewed again")
     assert.equal(h.tracker.written().filter((m) => m === "Change request").length, 2)
+  })
+
+  it("keeps a reviewer's MUST-FIX when the coordinator lowers it to a note", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", findings(note("Missing header row")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && comment.body.includes("A reviewer's MUST-FIX stands")))
+  })
+
+  it("lets the coordinator drop a reviewer's MUST-FIX the code contradicts", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 1)
+  })
+
+  it("gives the next review the previous findings and the commit they saw", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row"), note("Rename variable")), go())
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.worker.callsOf("reviewer.code")[0]!.brief.previousReview, undefined)
+    const next = h.worker.callsOf("reviewer.code")[1]!.brief
+    assert.deepEqual(next.previousReview!.findings.map((f) => f.title), ["Missing header row", "Rename variable"])
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(next.repos[0]!.reviewFrom, "base0")
+    assert.deepEqual(h.worker.callsOf("coordinator")[1]!.brief.previousReview!.findings.map((f) => f.title), ["Missing header row", "Rename variable"])
+  })
+
+  it("writes the review to verify into the checkpoint before the next development turn", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.max_dev_turns = 1 }) })
+    h.worker.script("coordinator", findings(mustFix("Missing header row")))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.deepEqual(state.lastReview?.findings.map((f) => f.title), ["Missing header row"])
+    const checkpoint = h.tracker.comments.find((comment) => comment.marker === "Review report")!
+    const saved = checkpoint.data!.lastReview as LastReview
+    assert.deepEqual(saved.findings.map((f) => f.title), ["Missing header row"])
+    assert.equal(saved.heads["."], "base0")
   })
 
   it("stops when the review still asks for changes after the last allowed turn", async () => {

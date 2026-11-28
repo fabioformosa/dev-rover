@@ -226,6 +226,10 @@ export class GitCli implements GitPort {
     return this.git(workspace.path, ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", fromSha], false)
   }
 
+  async head(workspace: Workspace): Promise<string> {
+    return this.git(workspace.path, ["rev-parse", "HEAD"])
+  }
+
   /**
    * Fast-forward when the branch already contains main; otherwise a merge commit with main as first
    * parent. The branch is moved to the result, so later fixes build on what is pushed. Idempotent:
