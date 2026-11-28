@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { RunLockedError, resumeRun, startRun, STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
+import { HookRejected, type WorkerInput } from "../../src/engine/types.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -671,9 +672,40 @@ describe("loop — the configured commit message", () => {
     assert.equal(state.status, "done")
     const reword = h.git.rewords[0]!
     assert.equal(reword.message, "[ABC-1] task: Export invoices as CSV")
-    assert.ok(h.git.publishLog.some((entry) => entry.sha === reword.head), "the reworded head is the one published")
+    assert.ok(h.git.publishLog.length > 1, "the checkpoints published the branch before the merge")
+    assert.ok(h.git.publishLog.every((entry) => entry.sha === h.git.rewords.at(-1)!.head), "every push, the checkpoints' and the merge's, carries the reworded head")
     assert.equal(h.ci.calls[0], reword.head)
     assert.ok(h.journal.indexOf("reword") < h.journal.indexOf("merge:fast-forward"), "the rewrite comes before the merge and the push")
+  })
+
+  it("rewords again when the check-fixer commits after a checkpoint published the branch", async () => {
+    const h = harness({ config: testConfig((c) => {
+      c.vcs.commit_message = template
+      c.run.ci.run_on = ["branch", "main"]
+    }) })
+    // The pre-push hook refuses the merge's own push: every checkpoint before it passed, so the
+    // branch was already shaped and published when the fixer commits.
+    const publish = h.git.publish.bind(h.git)
+    let refused = false
+    h.git.publish = async (workspace) => {
+      if (!refused && h.tracker.written().includes("Review report")) {
+        refused = true
+        throw new HookRejected("the pre-push hook wants a changelog entry")
+      }
+      return publish(workspace)
+    }
+    h.worker.script("check-fixer", async (input: WorkerInput) => {
+      await h.git.commitFile(input.workspaces[0]!, "CHANGELOG.md", (current) => `${current ?? ""}- fixed\n`, "add the changelog entry")
+      return done()
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const shaped = h.git.rewords.filter((reword) => reword.message === "[ABC-1] task: Export invoices as CSV")
+    assert.equal(shaped.length, 2, "the fix commit, made after the branch was shaped, is reworded too")
+    assert.ok(h.journal.indexOf("commit:CHANGELOG.md") < h.journal.lastIndexOf("reword"), "the second rewrite comes after the fix commit")
+    assert.equal(h.git.publishLog.at(-1)!.sha, shaped.at(-1)!.head, "the pushed head carries the fix")
   })
 })
 

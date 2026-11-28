@@ -399,11 +399,6 @@ function sameRepos(a: Leg, b: Leg | undefined): boolean {
 
 class Run {
   private mergeApproved = false
-  /**
-   * The task branches already carrying the rendered subject, by repository: a checkpoint written
-   * before new development does not rewrite their history again, and `publish` stays a fast-forward.
-   */
-  private shaped = new Set<string>()
   /** The layer of the last development turn: the reviews of that change never go below it. */
   private devLayer: DriveLayer | undefined
   private deps: EngineDeps
@@ -619,7 +614,6 @@ class Run {
   }
 
   private async setup() {
-    let pinned = false
     for (const repo of this.leg.repos) {
       const progress = this.repo(repo)
       const input = {
@@ -630,7 +624,7 @@ class Run {
       }
       try {
         progress.workspace ??= await this.deps.git.createWorkspace(input)
-        pinned = (await this.pinAnswers(repo)) || pinned
+        await this.pinAnswers(repo)
       } catch (error) {
         // A git failure names no repository by itself, and a route can span many.
         throw new Error(`${repo === DEFAULT_REPO ? "the project" : repo}: ${error instanceof Error ? error.message : String(error)}`)
@@ -642,10 +636,6 @@ class Run {
     // re-fetched an edited tracker item would otherwise render another subject and rewrite the
     // commits the branch already published.
     this.commitMessage(this.leg.repos[0] ?? DEFAULT_REPO)
-    // A branch nobody has committed to yet is already shaped: the Started checkpoint need not
-    // rewrite it, and the first real rewrite happens before the review report is published.
-    this.shaped.clear()
-    if (!pinned) for (const repo of this.leg.repos) this.shaped.add(repo)
     await this.transition("in_progress")
     this.emit({ type: "leg", leg: this.at + 1, status: "started" })
     const { id, title } = this.state.task
@@ -659,7 +649,6 @@ class Run {
   }
 
   private async dev() {
-    this.shaped.clear()
     const role: WorkerRole = this.s.phase === "post-merge" ? "ci-fixer" : "dev"
     const repos = this.developmentRepos()
     const width = Math.max(1, this.config.run.parallel?.repos ?? 1)
@@ -678,7 +667,6 @@ class Run {
    * none; a repository with nothing to address waits.
    */
   private async devInParallel(repos: string[], width: number) {
-    this.shaped.clear()
     const findings = new Map(repos.map((repo) => [repo, this.s.changeRequest.filter((finding) => {
       const named = repos.filter((r) => namesRepo(finding, r))
       return named.length === 0 || named.includes(repo)
@@ -746,10 +734,9 @@ class Run {
     // pushed SHA named by CI cannot be rewritten later without a force-push.
     for (const repo of repos) {
       if (this.repo(repo).pullRequest) continue
-      // Already shaped for this content: a checkpoint rewrote the history and nothing since.
-      if (this.shaped.has(repo)) continue
+      // Idempotent by construction: a branch already carrying the rendered subject keeps its SHAs,
+      // so a rework pushes a fast-forward. Running it again is cheaper than caching what was done.
       await this.deps.git.reword(this.workspace(repo), this.commitMessage(repo), this.mainBranch(repo))
-      this.shaped.add(repo)
     }
     const heads = new Map<string, string>()
     for (const repo of repos) {
@@ -1329,10 +1316,7 @@ class Run {
           try {
             // A checkpoint published before the merge must carry the team's message too: the branch
             // CI and the merge wait on the SHA this push sends, and it cannot change afterwards.
-            if (!this.shaped.has(repo)) {
-              await this.deps.git.reword(progress.workspace, this.commitMessage(repo), this.mainBranch(repo))
-              this.shaped.add(repo)
-            }
+            await this.deps.git.reword(progress.workspace, this.commitMessage(repo), this.mainBranch(repo))
             await this.deps.git.publish(progress.workspace, this.mainBranch(repo))
           } catch (error) {
             // Work in progress may not pass the hook yet: the checkpoint is written all the same,

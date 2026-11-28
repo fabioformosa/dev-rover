@@ -179,7 +179,7 @@ export class FakeGit implements GitPort {
 
   /** Each entry refuses one publish of the task branch, as a pre-push hook does, with that output. */
   publishRefusals: string[] = []
-  /** The head the branch has after the last reword: what publish sends. */
+  /** The head of the project's branch after the last commit or reword: what a repository with no head of its own publishes. */
   taskHead = "task1"
   /** The head each repository's branch has after its own reword. */
   heads: Record<string, string> = {}
@@ -187,14 +187,38 @@ export class FakeGit implements GitPort {
   messages: Record<string, string> = {}
   rewords: Array<{ repo: string; message: string; head: string }> = []
   publishLog: Array<{ repo: string; sha: string }> = []
+  /** The head the remote holds per repository: a later push must contain it, as a non-forced push does. */
+  publishedHeads: Record<string, string> = {}
+  /** The head the last reword produced per repository: a commit after it makes another rewrite due. */
+  private shapedHeads: Record<string, string> = {}
+  /** The commit each head of the fake branch was made on top of. */
+  private parent = new Map<string, string>()
+  private newHeads = 0
+
+  /** A new head on top of what the repository's branch holds. */
+  private advance(repo: string): string {
+    const from = this.heads[repo] ?? this.taskHead
+    const head = `head${++this.newHeads}`
+    this.parent.set(head, from)
+    this.heads[repo] = head
+    this.taskHead = head
+    return head
+  }
+
+  private contains(head: string, ancestor: string): boolean {
+    for (let cursor: string | undefined = head; cursor !== undefined; cursor = this.parent.get(cursor)) {
+      if (cursor === ancestor) return true
+    }
+    return false
+  }
 
   async reword(workspace: Workspace, message: string, _mainBranch: string): Promise<string> {
-    // Idempotent, as the port promises: the same message on an unchanged branch keeps the same head.
+    // Idempotent, as the port promises: a head already shaped with this message and no commit since
+    // stays as it is.
     const known = this.heads[workspace.repo]
-    if (known !== undefined && this.messages[workspace.repo] === message) return known
-    const head = `reworded${this.rewords.length + 1}`
-    this.taskHead = head
-    this.heads[workspace.repo] = head
+    if (known !== undefined && known === this.shapedHeads[workspace.repo] && this.messages[workspace.repo] === message) return known
+    const head = this.advance(workspace.repo)
+    this.shapedHeads[workspace.repo] = head
     this.messages[workspace.repo] = message
     this.rewords.push({ repo: workspace.repo, message, head })
     this.journal.push("reword")
@@ -207,8 +231,14 @@ export class FakeGit implements GitPort {
       this.journal.push("publish:hook")
       throw new HookRejected(refusal)
     }
-    this.published++
     const sha = this.heads[workspace.repo] ?? this.taskHead
+    const published = this.publishedHeads[workspace.repo]
+    // A non-forced push that does not carry what the remote holds is refused, as git refuses it.
+    if (published !== undefined && !this.contains(sha, published)) {
+      throw new Error(`git push rejected: ${sha} does not contain the published ${published} of ${workspace.branch}`)
+    }
+    this.published++
+    this.publishedHeads[workspace.repo] = sha
     this.publishLog.push({ repo: workspace.repo, sha })
     return sha
   }
@@ -261,6 +291,8 @@ export class FakeGit implements GitPort {
     files[file] = next
     this.commits.push({ repo: workspace.repo, file, message })
     this.journal.push(`commit:${file}`)
+    // A commit moves the branch: the next publish must carry it, and a reword is due again.
+    this.advance(workspace.repo)
   }
 }
 
