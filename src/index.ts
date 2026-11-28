@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import { registerComms } from "./comms/index.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -15,6 +16,12 @@ const PLAN_INPUT = {
   properties: {
     title: { type: "string", description: "Title of the work item." },
     sections: SECTIONS,
+    repos: {
+      type: "array",
+      minItems: 1,
+      items: { type: "string" },
+      description: "Every repository the change modifies, even when the work item has no Route section. Use the names discovery found; use \".\" for the project itself. The engine checks their check readiness before the plan is approved.",
+    },
     amendment: { type: "string", description: "Only after a stopped run: the gap the plan closes and the decisions taken." },
     mentions: {
       type: "array",
@@ -22,7 +29,7 @@ const PLAN_INPUT = {
       description: "Every repository name exactly as the work item writes it, before any correction (e.g. \"onboarding-service\"). The engine resolves them against the repositories found on disk, corrects the exact ones in the written text, and asks about the ambiguous or misspelled ones.",
     },
   },
-  required: ["title", "sections"],
+  required: ["title", "sections", "repos"],
   additionalProperties: false,
 } as const
 
@@ -75,6 +82,10 @@ function runResult(message: { content?: unknown }): string | undefined {
 export default Plugin.define({
   id: "dev-rover",
   async setup(ctx) {
+    // Comms first: its context hook has to run before the branches below, which replace `event.system`
+    // wholesale to render a card or a run request verbatim. Those turns are not a free reply, so the
+    // comms rules must not shape them.
+    const comms = await registerComms(ctx)
     const rover = new DevRover(ctx)
 
     await ctx.session.hook("context", async (event) => {
@@ -195,6 +206,9 @@ export default Plugin.define({
       }
     })
 
-    return () => rover.dispose()
+    return async () => {
+      await comms()
+      await rover.dispose()
+    }
   },
 })

@@ -1,4 +1,5 @@
 import type { DevRoverConfig } from "../config/index.ts"
+import { getPath, setPath } from "../config/merge.ts"
 import type { Checkpoint, MarkerComment, RunState, Task } from "./types.ts"
 
 /**
@@ -25,13 +26,26 @@ export function toCheckpoint(state: RunState, config: Pick<DevRoverConfig, "run"
   return { v: 1, ...structuredClone(progress), policy: structuredClone(config.run), drive_mode: config.drive_mode.default }
 }
 
-/** The configuration a resumed run goes on with: the run settings and the drive mode it started with. */
-export function frozenConfig(config: DevRoverConfig, checkpoint: Checkpoint): DevRoverConfig {
+const RUN_PREFIX = "run."
+
+/**
+ * The configuration a resumed run goes on with: the run settings and the drive mode it started with.
+ * `overridden` are the paths a resume sets again with its flags: those keep the value of this machine.
+ */
+export function frozenConfig(config: DevRoverConfig, checkpoint: Checkpoint, overridden: readonly string[] = []): DevRoverConfig {
+  const run = structuredClone({ ...config.run, ...checkpoint.policy })
+  for (const at of overridden) {
+    if (!at.startsWith(RUN_PREFIX)) continue
+    const path = at.slice(RUN_PREFIX.length)
+    const value = getPath(config.run, path)
+    if (value !== undefined) setPath(run as unknown as Record<string, unknown>, path, value, "resume flag", {})
+  }
+  const drive = checkpoint.drive_mode && !overridden.includes("drive_mode.default") ? checkpoint.drive_mode : undefined
   return {
     ...config,
+    run,
     // A checkpoint written before a setting existed takes it from the current configuration.
-    run: { ...config.run, ...checkpoint.policy },
-    ...(checkpoint.drive_mode ? { drive_mode: { ...config.drive_mode, default: checkpoint.drive_mode } } : {}),
+    ...(drive ? { drive_mode: { ...config.drive_mode, default: drive } } : {}),
   }
 }
 

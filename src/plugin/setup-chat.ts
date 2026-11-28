@@ -61,10 +61,17 @@ export class SetupChat {
 
 function formatQuestion({ header, question, options }: SetupQuestion): string {
   const text = question.replaceAll("Use “Type your own answer”", "Enter your own value")
+  const commands = [
+    "Reply in this session with",
+    options.length
+      ? "`/dev-rover setup answer #1` - use the number of your choice (#1, #2, etc), or type a value for free-text questions"
+      : "`/dev-rover setup answer <value>` - type the value for a free-text question",
+    "`/dev-rover setup cancel` - exit without saving",
+  ].join("\n")
   return [
     `**dev-rover setup · ${header === "dev-rover setup" ? "Choose a section" : header}**`,
     text,
     ...(options.length ? [options.map(({ label, description }, index) => `- **#${index + 1} · ${label}** — ${description}`).join("\n")] : []),
-    `Reply in this session with \`/dev-rover setup answer ${options.length ? "#1" : "<value>"}\`${options.length ? " (use the number of your choice, or type a value for free-text questions)" : ""}. To exit without saving: \`/dev-rover setup cancel\`.`,
+    commands,
   ].join("\n\n")
 }

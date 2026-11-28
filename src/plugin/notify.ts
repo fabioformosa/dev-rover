@@ -1,8 +1,9 @@
 import type { Plugin } from "@opencode/plugin"
 import { formatModelRef } from "../config/index.ts"
-import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
-import type { RunEvent, Step } from "../engine/types.ts"
+import { describeTally, STOPPED_BY_HUMAN } from "../engine/engine.ts"
+import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY } from "./prompts.ts"
+import type { WorkerNotice } from "./worker.ts"
 
 type Context = Pick<Plugin.Context, "session">
 
@@ -93,6 +94,7 @@ export class Notifier {
   /** The run's events, one milestone line each, and the live state in the session title. Fire-and-forget: the run never waits. */
   observer(taskId: string, options: { title?: boolean } = {}): (event: RunEvent) => void {
     return (event) => {
+      this.track(taskId, event)
       const text = describeEvent(taskId, event)
       if (text) void this.say(text)
       if (options.title === false) return
@@ -100,6 +102,18 @@ export class Notifier {
       if (beacon) void this.beacon(taskId, beacon.state, beacon.detail)
     }
   }
+
+  /** What the run is doing now, from its events: only a live card shows it. */
+  protected track(_taskId: string, _event: RunEvent): void {}
+
+  /** The fixed block a live card opens with: the work item and the run's parameters. */
+  header(_text: string): void {}
+
+  /** Something the run is doing now (`what`), or done with it (undefined). Only a live card shows it. */
+  activity(_key: string, _what: string | undefined): void {}
+
+  /** Stops whatever the notifier keeps running for a live card. */
+  dispose(): void {}
 
   /** The work item's title, shortened: it stays in the beacon of every later state. */
   label(taskId: string, title: string) {
@@ -130,28 +144,150 @@ export class ToolNotifier extends Notifier {
   readonly lines: string[] = []
   private progress: (update: Record<string, unknown>) => Promise<void>
   private pending: Promise<void> = Promise.resolve()
+  private head = ""
+  /** What the run does now, by key, with when it started: the card's live block. */
+  private doing = new Map<string, { what: string; since: number }>()
+  private lastLine: number
+  private heartbeat: ReturnType<typeof setInterval> | undefined
+  private now: () => number
+  private quiet: number
 
-  constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>) {
+  constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>, options: CardOptions = {}) {
     super(ctx, sessionID)
     this.progress = progress
+    this.now = options.now ?? Date.now
+    this.quiet = options.quiet ?? QUIET_LINE
+    this.lastLine = this.now()
+    if (options.tick !== 0) {
+      this.heartbeat = setInterval(() => this.beat(), options.tick ?? TICK)
+      this.heartbeat.unref?.()
+    }
   }
 
   override say(text: string): Promise<void> {
-    const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    const stamp = new Date(this.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     this.lines.push(text.includes("\n") ? text : `${stamp} ${text.trim()}`)
-    const output = this.lines.slice(-MAX_CARD_LINES).join("\n")
-    const title = text.split("\n")[0]!.replace(/\*\*/g, "").trim()
-    this.pending = this.pending.then(() => this.progress({ title, output, status: "running" }).catch(() => {}))
-    return this.pending
+    this.lastLine = this.now()
+    return this.render(text.split("\n")[0]!)
   }
 
   override tell(_invocation: string, report: string): Promise<void> {
     return this.say(report)
   }
+
+  override header(text: string): void {
+    this.head = text.trim()
+    void this.render()
+  }
+
+  override activity(key: string, what: string | undefined): void {
+    this.set(key, what, false)
+    void this.render()
+  }
+
+  /** The live block, from the run's events: what starts sets a line, what ends clears it. */
+  protected override track(taskId: string, event: RunEvent): void {
+    const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
+    switch (event.type) {
+      case "step": {
+        const label = STEP_LABEL[event.step]
+        if (label) this.set(taskId, `${taskId} · ${label}${turnOf(event)}`, false)
+        break
+      }
+      case "checks-run":
+        if (event.commands.length > 0) this.set(`${taskId}/checks/${event.repo}`, `running checks${where(event.repo)}: ${event.commands.join(" · ")}`, false)
+        break
+      case "checks":
+        this.set(`${taskId}/checks/${event.repo}`, undefined, false)
+        break
+      case "ci-wait":
+        this.set(`${taskId}/ci/${event.repo}`, `CI of ${event.branch}${where(event.repo)}: waiting for the pipeline to start`, false)
+        break
+      case "ci-run":
+        this.set(`${taskId}/ci/${event.repo}`, `CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: running${event.run.url ? ` — ${event.run.url}` : ""}`, true)
+        break
+      case "ci":
+        this.set(`${taskId}/ci/${event.repo}`, undefined, false)
+        break
+      case "worker":
+        if (event.name) this.set(`${taskId}/w/${event.name}`, undefined, false)
+        break
+      case "stopped":
+      case "done":
+        for (const key of [...this.doing.keys()]) if (key === taskId || key.startsWith(`${taskId}/`)) this.doing.delete(key)
+        break
+    }
+  }
+
+  /** Every tick: the elapsed times move on; after a long silence, a line says the run still works. */
+  beat(): void {
+    const latest = [...this.doing.values()].at(-1)
+    if (latest && this.now() - this.lastLine >= this.quiet) {
+      void this.say(`  … ${latest.what}: still going (${elapsed(this.now() - latest.since)})`)
+      return
+    }
+    void this.render()
+  }
+
+  override dispose(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat)
+    this.heartbeat = undefined
+  }
+
+  private set(key: string, what: string | undefined, keepSince: boolean) {
+    if (what === undefined) {
+      this.doing.delete(key)
+      return
+    }
+    const current = this.doing.get(key)
+    if (current?.what === what) return
+    // The block lists what runs in the order it started: an update keeps its place.
+    if (current && keepSince) current.what = what
+    else {
+      this.doing.delete(key)
+      this.doing.set(key, { what, since: this.now() })
+    }
+  }
+
+  private render(line?: string): Promise<void> {
+    const now = this.now()
+    const live = [...this.doing.values()].map(({ what, since }) => `▶ ${what} · ${elapsed(now - since)}`)
+    const output = [this.head, live.join("\n"), this.lines.slice(-MAX_CARD_LINES).join("\n")].filter(Boolean).join("\n\n")
+    const latest = [...this.doing.values()].at(-1)
+    // A collapsed card shows only its title: before the first line, the work item of the header.
+    const title = latest ? `${latest.what} · ${elapsed(now - latest.since)}` : (line ?? this.lines.at(-1) ?? this.head.split("\n")[0] ?? "").replace(/\*\*/g, "").trim()
+    this.pending = this.pending.then(() => this.progress({ title, output, status: "running" }).catch(() => {}))
+    return this.pending
+  }
+}
+
+export interface CardOptions {
+  /** The clock, for tests. */
+  now?: () => number
+  /** How often the card refreshes its elapsed times; 0: never by itself (tests call beat()). */
+  tick?: number
+  /** Silence after which the card writes that the run still works. */
+  quiet?: number
 }
 
 /** The card keeps the recent lines: the full log stays in the tool result's metadata. */
-const MAX_CARD_LINES = 60
+const MAX_CARD_LINES = 40
+const TICK = 30_000
+const QUIET_LINE = 10 * 60_000
+
+/** "<1 min", "12 min", "1 h 05 min". */
+export function elapsed(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return "<1 min"
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`
+}
+
+function turnOf(event: Extract<RunEvent, { type: "step" }>): string {
+  if (event.step !== "dev" && event.step !== "review") return ""
+  const of = event.max && event.step === "dev" ? ` of ${event.max}` : ""
+  return `, ${event.phase === "post-merge" ? "fix" : "turn"} ${event.turn}${of}`
+}
 
 /**
  * Four states and one red. ⚙️ the run works; 🟥 it waits for the human (an approval, a decision,
@@ -178,6 +314,43 @@ export function beaconLabel(title: string): string {
 /** What a gate waits for, as the beacon says it. */
 export function gateDetail(action: string): string {
   return action === "run" ? "launch confirmation" : `${action} approval`
+}
+
+/**
+ * The card's lines for what happens inside the worker turns of a run. `prefix` names the work item
+ * when several run together (a container).
+ */
+export function workerNotices(notifier: Notifier, taskId: string, prefix = ""): (notice: WorkerNotice) => void {
+  return (notice) => {
+    const key = `${taskId}/w/${notice.name}`
+    const name = `${prefix}${notice.name}`
+    switch (notice.type) {
+      case "started":
+        notifier.activity(key, `${name} working${notice.model ? ` · ${notice.model}` : ""} · session ${notice.session}`)
+        void notifier.say(`  ▶ ${name} started${notice.model ? ` · ${notice.model}` : ""} · session ${notice.session}`)
+        return
+      case "finished":
+        notifier.activity(key, undefined)
+        return
+      case "nudged":
+        void notifier.say(`  ⚠ ${name} ended without its JSON report: asked again (${notice.attempt} of ${notice.max})`)
+        return
+      case "quiet":
+        void notifier.say(`  ⚠ ${name}: nothing new for ${elapsed(notice.silentFor)}; it is interrupted after ${elapsed(notice.idle)} of silence`)
+        return
+      case "stalled":
+        void notifier.say(notice.stall.why === "idle"
+          ? `  ■ ${name} interrupted: nothing new for ${elapsed(notice.stall.silentFor)}`
+          : `  ■ ${name} interrupted: still working after ${elapsed(notice.stall.after)}`)
+        return
+      case "replayed": {
+        const at = new Date(notice.at)
+        const when = Number.isNaN(at.getTime()) ? notice.at : at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        void notifier.say(`  ↺ ${name} ran \`${notice.command}\` again on unchanged content: answered with its green result of ${when}, not run again`)
+        return
+      }
+    }
+  }
 }
 
 function beaconOf(event: RunEvent): { state: BeaconState; detail?: string } | undefined {
@@ -212,33 +385,57 @@ const STEP_LABEL: Partial<Record<Step, string>> = {
 }
 
 export function describeEvent(taskId: string, event: RunEvent): string | undefined {
+  const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
   switch (event.type) {
     case "step": {
       const label = STEP_LABEL[event.step]
       if (!label) return undefined
-      const turn = event.step === "dev" || event.step === "review" ? `, ${event.phase === "post-merge" ? "fix" : "turn"} ${event.turn}` : ""
-      return `▸ ${taskId} · ${label}${turn}`
+      return `▸ ${taskId} · ${label}${turnOf(event)}`
     }
-    case "worker":
-      return `  ${event.role} → ${event.status}${event.model === "inherit" ? "" : ` (${event.model.providerID}/${event.model.id}${event.model.variant ? `#${event.model.variant}` : ""})`}`
+    case "worker": {
+      const outcome = event.review && event.status === "DONE" ? describeTally(event.review) : event.status
+      return `  ${event.name ?? event.role} → ${outcome}${event.model === "inherit" ? "" : ` (${formatModelRef(event.model)})`}`
+    }
     case "routed":
-      return `  model for ${event.role}: ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${event.session ? ` · router session ${event.session}` : ""}`
-    case "checks": {
-      const where = event.repo === "." ? "" : ` in ${event.repo}`
-      return `  checks${where}: ${event.results.map((r) => `${r.id} ${r.ok ? (r.reused ? "✓ (unchanged, not run again)" : "✓") : r.blocking ? "✗" : "✗ (not blocking)"}`).join(" · ") || "none configured"}`
-    }
+      return `  router: ${event.name ?? event.role} → ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${event.session ? ` · router session ${event.session}` : ""}`
+    case "checks-run":
+      return event.commands.length > 0 ? `  running checks${where(event.repo)}: ${event.commands.join(" · ")}` : undefined
+    case "checks":
+      return `  checks${where(event.repo)}: ${event.results.map(describeCheckResult).join(" · ") || "none configured"}`
+    case "check-fix":
+      return `  ✎ check-fixer #${event.attempt} of ${event.max}${where(event.repo)}: fixing ${event.failing.join(", ")}`
+    case "review":
+      return `  ◆ review: ${describeTally(event)} → ${event.actionable > 0 ? `${event.actionable} to address` : "on to the merge"}`
+    case "rework":
+      return `  ↻ ${event.name} of ${event.max}: ${event.why}`
     case "gate":
       return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
+    case "workspace":
+      return `  ⎇ worktree${where(event.repo)} ${event.action}: ${event.path} · branch ${event.branch} (target ${event.target})`
+    case "cleanup":
+      return `  ⌫ cleanup${where(event.repo)}: removed ${event.removed.join(", ")}`
+    case "publish":
+      return `  ↑ pushed branch ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)} — ${event.why}`
     case "merge":
-      return `  merge${event.repo === "." ? "" : ` of ${event.repo}`}: ${event.result.kind}${"sha" in event.result ? ` ${event.result.sha.slice(0, 10)}` : ` in ${event.result.files.join(", ")}`}`
+      return `  merge${where(event.repo)}: ${event.result.kind}${"sha" in event.result ? ` ${event.result.sha.slice(0, 10)}` : ` in ${event.result.files.join(", ")}`}`
     case "push":
-      return `  push${event.repo === "." ? "" : ` of ${event.repo}`}: ${event.ok ? `${event.sha.slice(0, 10)} pushed` : "refused"}`
-    case "ci":
-      return `  CI${event.repo === "." ? "" : ` of ${event.repo}`}: ${event.result.result}${event.result.url ? ` ${event.result.url}` : ""}`
+      return `  ↑ push to ${event.branch ?? "the target branch"}${where(event.repo)}: ${event.ok ? `${event.sha.slice(0, 10)} pushed` : "refused"}`
+    case "landed":
+      return `  ${event.commits.length} commit${event.commits.length === 1 ? "" : "s"} now on ${event.branch}${where(event.repo)}`
+    case "ci-wait":
+      return `  ⏳ CI of ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)}: waiting for the pipeline to start`
+    case "ci-run":
+      return `  ⏳ CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: ${event.run.url ? `running — ${event.run.url}` : "found, no link yet"}`
+    case "ci": {
+      const icon = event.result.result === "success" ? "✓" : event.result.result === "failure" ? "✗" : "?"
+      return `  CI${event.branch ? ` of ${event.branch}` : ""}${where(event.repo)}: ${icon} ${event.result.result}${event.result.url ? ` — ${event.result.url}` : ""}`
+    }
     case "release":
       return `  release of ${event.repo}: ${event.publication.status} — ${event.publication.summary}`
+    case "transition":
+      return `  tracker: ${taskId} → ${event.state}`
     case "comment":
-      return event.url ? `  tracker: ${event.marker} ${event.url}` : `  tracker: ${event.marker}`
+      return `  tracker: ${event.marker} comment${event.why ? ` — ${event.why}` : ""}${event.url ? ` · ${event.url}` : ""}`
     case "board":
       return event.text
     case "warning":
@@ -252,4 +449,9 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
     default:
       return undefined
   }
+}
+
+function describeCheckResult(result: CheckResult): string {
+  if (result.ok) return `${result.id} ${result.reused ? "✓ (unchanged, not run again)" : "✓"}`
+  return `${result.id} ✗${result.blocking ? "" : " (not blocking)"}${result.logPath ? ` (log ${result.logPath})` : ""}`
 }

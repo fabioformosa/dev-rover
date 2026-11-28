@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { resumeRun, startRun } from "../../src/engine/engine.ts"
 import { changedSections, PlanRefusedError, startPlan, submitPlan } from "../../src/engine/plan.ts"
 import { SessionKindError } from "../../src/engine/sessions.ts"
@@ -38,7 +39,7 @@ describe("plan — refining a work item", () => {
 
     await submitPlan(h.deps, refined)
 
-    assert.match(h.gate.summaries[0]!, /^Update ABC-1: Export invoices as CSV\n\n## Summary/)
+    assert.match(h.gate.summaries[0]!, /^Update ABC-1: Export invoices as CSV\n\nRepositories to modify: \.\n\n## Summary/)
     assert.ok(h.gate.summaries[0]!.endsWith(h.tracker.updates[0]!.description))
   })
 
@@ -78,7 +79,7 @@ describe("plan — refining a work item", () => {
     const h = planHarness()
     await startPlan(h.deps, "ABC-1")
 
-    const outcome = await submitPlan(h.deps, { title: "Export", sections: { Summary: "TBD", Risks: "none" } })
+    const outcome = await submitPlan(h.deps, { title: "Export", repos: ["."], sections: { Summary: "TBD", Risks: "none" } })
 
     assert.equal(outcome.status, "rejected")
     assert.ok(outcome.status === "rejected" && outcome.problems.some((p) => /Acceptance criteria" is missing/.test(p)))
@@ -217,7 +218,7 @@ describe("plan — the repository names written in the work item", () => {
 
     await submitPlan(h.deps, withMentions(["onboarding-service"]))
 
-    assert.match(h.gate.summaries[0]!, /Repositories: onboarding-service → s-onboarding-service/)
+    assert.match(h.gate.summaries[0]!, /Repositories renamed: onboarding-service → s-onboarding-service/)
   })
 
   it("asks instead of editing when a mention could be two repositories", async () => {
@@ -249,7 +250,8 @@ describe("plan — the repository names written in the work item", () => {
     assert.equal(outcome.status, "written")
     assert.match(h.tracker.updates[0]!.description, /Change s-onboarding-service\./)
     assert.doesNotMatch(h.tracker.updates[0]!.description, /s-s-onboarding-service/)
-    assert.equal(h.tracker.comments.at(-1)!.data, undefined)
+    assert.equal(h.tracker.comments.at(-1)!.data?.repositories, undefined)
+    assert.deepEqual(h.tracker.comments.at(-1)!.data?.repos, ["."])
   })
 
   it("uses a configured alias for the prose, and rewrites it too", async () => {
@@ -384,5 +386,49 @@ describe("plan and run — separate phases, separate sessions", () => {
     const other = planHarness({ store, sessionId: "ses_2" })
 
     await assert.rejects(submitPlan(other.deps, refined), /no plan in progress in this session/)
+  })
+})
+
+describe("plan - the repository-entry check gate", () => {
+  const draft = { ...refined, sections: { ...refined.sections, Route: "1. billing-model: adds the model" } }
+
+  it("rejects a plan whose named repository has no ready check", async () => {
+    const missing = (repo: string): CheckReadiness => ({
+      repo, status: "missing", checks: [], derived: [], source: "default", blocking: true,
+      message: `no check for ${repo}`,
+    })
+    const h = planHarness({ repos: ["billing-model"], readiness: missing })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, draft)
+
+    assert.ok(outcome.status === "rejected" && outcome.problems.includes("no check for billing-model"))
+    assert.deepEqual(h.tracker.updates, [])
+  })
+
+  it("writes the plan when the named repository is ready", async () => {
+    const ready = (repo: string): CheckReadiness => ({
+      repo, status: "ready", checks: [{ id: "test", run: "npm test" }], derived: [{ id: "test", run: "npm test" }],
+      source: ".dev-rover/repo.jsonc", blocking: false, message: `checks of ${repo} are current`,
+    })
+    const h = planHarness({ repos: ["billing-model"], readiness: ready })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, draft)
+
+    assert.equal(outcome.status, "written")
+  })
+
+  it("rejects a repos list naming a repository discovery did not find, without asking the repository for a check", async () => {
+    const readiness = (repo: string): CheckReadiness => {
+      throw new Error(`readiness asked for ${repo}`)
+    }
+    const h = planHarness({ repos: ["billing-model"], readiness })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, { ...refined, repos: ["ledger"] })
+
+    assert.ok(outcome.status === "rejected" && outcome.problems.some((problem) => /"ledger" matches no repository under repos\.discovery\.roots/.test(problem)))
+    assert.deepEqual(h.tracker.updates, [])
   })
 })

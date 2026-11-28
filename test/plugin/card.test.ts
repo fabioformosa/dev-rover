@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
 import type { RunState } from "../../src/engine/types.ts"
-import { runCard } from "../../src/plugin/card.ts"
+import { abstractOf, runCard, runHeader } from "../../src/plugin/card.ts"
 
 function state(extra: Partial<RunState>): RunState {
   return {
@@ -73,5 +73,43 @@ describe("run card", () => {
     assert.match(card, /^\*\*Pull requests\*\* — https:\/\/example\.test\/pr\/1$/m)
     assert.match(card, /^\*\*Route of ABC-1\*\*/m)
     assert.match(card, /^\*\*Next\*\* — nothing/m)
+  })
+
+  it("closes with the repositories, the commits on the target branch and the time, at a glance", () => {
+    const card = runCard(state({
+      status: "done", devTurn: 2,
+      workflows: { ".": { pushBranch: true, mergeMode: "local-merge", mainBranch: "main", ciAdapter: "none", ciTargets: [] } },
+      legs: [{ status: "done", repos: { ".": { landed: [{ sha: "0123456789abcdef", subject: "ABC-1: add the export" }, { sha: "fedcba9876543210", subject: "ABC-1: fix the header" }] } } }],
+    } as Partial<RunState>), "halt", { elapsed: 65 * 60_000 })
+    const lines = card.split("\n")
+    assert.equal(lines[0], "✅ **DONE** · ABC-1 · Say hello to the world")
+    assert.match(card, /^\*\*Repositories\*\* — the project · 2 development turns\.$/m)
+    assert.match(card, /^\*\*Commits on the target branch\*\*\n\n- main · `0123456789` ABC-1: add the export\n- main · `fedcba9876` ABC-1: fix the header$/m)
+    assert.match(card, /^\*\*Time\*\* — 1 h 05 min in this session\.$/m)
+  })
+
+  it("names what already reached the target branch when the run stops after it", () => {
+    const card = runCard(state({
+      stopReason: "CI failed on main", mainRed: true,
+      legs: [{ status: "active", repos: { api: { landed: [{ sha: "0123456789abcdef", subject: "ABC-1: add" }] } } }],
+    } as Partial<RunState>), "halt")
+    assert.match(card, /- api → main · `0123456789` ABC-1: add/)
+  })
+})
+
+describe("run header", () => {
+  it("opens with the work item, its summary and the parameters", () => {
+    const header = runHeader(
+      { id: "ABC-1", title: "Export invoices", status: "Ready", url: "https://t/ABC-1", description: "## Summary\n\nAccountants copy\nthe list by hand.\n\n## Context\n\nMore." },
+      "--legs=halt (default)", "Drive mode: manual",
+    )
+    assert.equal(header, "ABC-1 · Export invoices\nReady · https://t/ABC-1\n\nAccountants copy the list by hand.\n\n--legs=halt (default)\nDrive mode: manual")
+  })
+
+  it("takes the first paragraph without a Summary section, and cuts a long one", () => {
+    assert.equal(abstractOf("Users need a CSV export.\n\nDetails follow."), "Users need a CSV export.")
+    assert.equal(abstractOf("## Context\n\nSome context."), "Some context.")
+    const long = abstractOf(`## Summary\n\n${"word ".repeat(200)}`)
+    assert.ok(long.length <= 300 && long.endsWith("…"))
   })
 })

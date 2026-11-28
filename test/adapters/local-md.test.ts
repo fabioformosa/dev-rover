@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
 import { loadTemplates } from "../../src/template/index.ts"
+import { tempDir } from "../support/temp.ts"
 
 const templates = loadTemplates({ "*": "builtin:work-item", bug: "builtin:bug" }, { projectDir: ".", requireAcceptanceCriteria: true })
 
 function tracker() {
-  const dir = path.join(mkdtempSync(path.join(tmpdir(), "dev-rover-md-")), "tasks")
+  const dir = path.join(tempDir("dev-rover-md-"), "tasks")
   return { dir, tracker: new LocalMdTracker({ dir, prefix: "DR", templates }) }
 }
 

@@ -56,8 +56,8 @@ describe("route — a chain of legs", () => {
     assert.deepEqual(h.ci.repos, ["billing-model", "billing-service", "web-portal"])
     assert.deepEqual(h.tracker.transitions, ["In Progress", "In Review", "In Progress", "In Review", "Done"])
     assert.deepEqual(h.tracker.written(), [
-      "Started", "Review report", "Merge ready", "Merged", "Leg done",
-      "Started", "Review report", "Merge ready", "Merged", "Closed",
+      "Started", "Reviews", "Review report", "Merge ready", "Merged", "Leg done",
+      "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed",
     ])
     assert.deepEqual(h.git.cleaned, ["billing-model", "billing-service", "web-portal"])
   })

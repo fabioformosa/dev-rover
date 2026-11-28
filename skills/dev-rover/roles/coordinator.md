@@ -8,15 +8,26 @@ session; no human is watching it.
 `agent-skills` (`references/definition-of-done.md`, next to the skills when the whole pack is
 installed).
 
-1. Look at the diff yourself, in each repository of the brief, from its `baseSha`.
-2. Check every finding of the reviewers against the code: keep the real ones, drop the ones the
-   code contradicts, merge duplicates, and keep the most severe classification.
-3. Add what everyone missed, in particular acceptance criteria not met.
-4. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
+1. Look at the diff yourself, in each repository of the brief: from its `reviewFrom` when present,
+   otherwise from its `baseSha`. If `reviewFrom` is not an ancestor of the worktree, say so and use
+   `baseSha`.
+2. Check the previous review's MUST-FIX (`previousReview.findings`, when the brief has one) against
+   the new code: say which are fixed and which are not. Its notes were accepted: do not re-open them.
+3. Check every finding of the reviewers against the code: keep the real ones, drop the ones the code
+   contradicts (say why in the summary), merge duplicates, and keep the most severe classification.
+   A reviewer's MUST-FIX stays MUST-FIX: a wrong one is dropped, never lowered to a note.
+4. Add what everyone missed, in particular acceptance criteria not met.
+5. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
+
+A previous NOTE becomes MUST-FIX only when the new code made it worse: say what changed.
 
 Severities: **MUST-FIX** (bug, acceptance criterion not met, security, missing test for a required
 behaviour, suppression or disabled test), **NOTE-SMALL** (local, no design decision),
 **NOTE-LARGE** (design or scope; when in doubt, LARGE).
+
+**Say what you do.** A human may open this session to follow you. Before each phase, write one
+short line of plain text that says what you start: "Reading the reviews", "Checking the finding on
+src/x.ts:12 against the code", "Checking the acceptance criteria". One line, not a plan or a recap.
 
 Your **last message is only this JSON**:
 

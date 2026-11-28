@@ -1,28 +1,31 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { parseCommand, RUN_FLAGS, USAGE, type Command } from "../command/parse.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { isCredentialPath } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
+import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
-import { resumeRun, startRun, STOPPED_BY_HUMAN, type EngineDeps } from "../engine/engine.ts"
+import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState } from "../engine/types.ts"
+import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
-import { doctor, doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
+import { captureQuestions } from "./capture-questions.ts"
+import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
-import { askChecks, askPipelines, missingChecks, pipelineGaps, type LaunchAnswers } from "./launch-settings.ts"
-import { gateDetail, Notifier, ToolNotifier } from "./notify.ts"
-import { runCard } from "./card.ts"
+import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
+import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
 import { SetupChat } from "./setup-chat.ts"
@@ -36,10 +39,18 @@ import { SessionWorker } from "./worker.ts"
 
 export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
+/**
+ * How long an aborted run may take to unwind before its lock is released anyway. A run whose turn is
+ * gone can hang in a session update that never returns: the lock it holds must not outlive the turn.
+ */
+const STOP_GRACE_MS = 15_000
+
 /** What a phase hands back to the human when it cannot go on: a message, never a crash. */
 class Refusal extends Error {}
 /** The human said no to the launch: nothing waits for them afterwards. */
 class NotConfirmed extends Refusal {}
+/** The human stopped the turn before the launch was confirmed: not a refusal, and not their "no". */
+class Stopped extends Refusal {}
 
 interface ActiveSetup {
   controller: AbortController
@@ -93,7 +104,7 @@ export class DevRover {
 
   /** Stops every run of this location when the plugin unloads; they resume from the tracker. */
   dispose() {
-    for (const controller of this.active.values()) controller.abort()
+    for (const controller of this.active.values()) controller.abort(PLUGIN_RELOADED)
     for (const { controller } of this.setups.values()) controller.abort()
   }
 
@@ -124,10 +135,9 @@ export class DevRover {
         try {
           report = await this.diagnose(await this.project(sessionID, { onSubstitution: trackSubstitution }), sessionID)
         } catch (error) {
-          const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
-            ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
-            : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
-          report = doctorFailure(describeError(error), action)
+          // The project did not load: name the setting that stops it, rather than the loader's message alone.
+          const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
+          report = projectFailure(dir, error, { onSubstitution: trackSubstitution })
         }
         return reply(`**dev-rover doctor**\n\n${renderDoctorReport(report)}`)
       }
@@ -137,14 +147,23 @@ export class DevRover {
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
         const controller = this.active.get(`${project.key}/${command.task}`)
         if (!controller) return reply(`No run of ${command.task} is active in this OpenCode: \`/dev-rover status ${command.task}\` shows where it is.`)
-        controller.abort()
+        controller.abort(STOPPED_BY_HUMAN)
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
       case "capture": {
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-        const result = await capture({ config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }) }, command.description)
+        const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
+        const main = await this.ctx.session.get({ sessionID })
+        const ask = await captureQuestions(this.ctx, sessionID, main.agent ?? "build")
+        const result = await capture({
+          config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID }),
+          trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
+        }, command.description)
         if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
-        return reply(`Created **${result.id}**${result.url ? ` (${result.url})` : ""}. It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`)
+        const created = `Created **${result.id}**${result.url ? ` (${result.url})` : ""}.`
+        const next = `It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
+        const warnings = result.warnings?.length ? `\n\n${result.warnings.map((warning) => `⚠ ${warning}`).join("\n")}\n\n` : " "
+        return reply(`${created}${warnings}${next}`)
       }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)
@@ -180,21 +199,23 @@ export class DevRover {
     const { command, substitutions, onSubstitution } = request
     const card = new ToolNotifier(this.ctx, call.sessionID, call.progress)
     const invocation = `/dev-rover ${command.kind} ${task}`
-    const options = { overrides: command.kind === "run" ? command.overrides : [], onSubstitution }
+    const options = { overrides: command.overrides, onSubstitution }
     const preview = (lines: string[]) => redactSubstitutions(lines.join("\n"), substitutions)
     const source = { messageID: call.messageID, id: call.id }
     let report: string
     try {
       report = await this.isContainerTask(call.sessionID, task)
         ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
-        : await this.launch(call.sessionID, task, card, invocation, async (deps, project) => {
-          if (command.kind === "resume") return resumeRun(deps, task)
-          const launch = await this.confirm(deps, project, task, preview, command.yes, call.sessionID)
+        : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
+          if (command.kind === "resume") return resumeRun(deps, task, command.overrides)
+          const launch = await this.confirm(deps, project, task, preview, command.yes)
           return startRun(deps, task, launch)
         }, options, source, call.signal)
     } catch (error) {
       await card.beacon(task, "waiting", "did not start")
       report = `🟥 **DID NOT START** · ${task}\n\n${describeError(error)}`
+    } finally {
+      card.dispose()
     }
     return { content: redactSubstitutions(report, substitutions), metadata: { devRover: { log: card.lines } } }
   }
@@ -353,6 +374,7 @@ export class DevRover {
     return {
       config: project.config, templates: project.templates, tracker: project.tracker, store: this.store(project), sessionId: sessionID,
       repos: project.repos,
+      readiness: (repo) => this.readiness(project, repo),
       gate: new PermissionGate(this.ctx, { sessionID, ...(source ? { source } : {}) }),
     }
   }
@@ -366,22 +388,41 @@ export class DevRover {
 
   // ── run: inside the dev_rover_run tool call, reporting to its card ──────
 
+  /**
+   * The stop of a run's turn: abort it, then release its lock even if it cannot unwind. A run whose
+   * turn is gone can wait forever on a session update that never returns, and a lock that outlives
+   * the turn refuses every following `/dev-rover run` of the work item while `/dev-rover status`
+   * knows nothing about it: nothing was ever written, so there is nothing to resume either.
+   */
+  private stopWith(key: string, controller: AbortController, reason: string = TURN_INTERRUPTED, also: () => void = () => {}): () => void {
+    return () => {
+      controller.abort(reason)
+      const timer = setTimeout(() => {
+        also()
+        if (this.active.get(key) === controller) this.active.delete(key)
+      }, STOP_GRACE_MS)
+      timer.unref()
+    }
+  }
+
   /** Runs one work item to its stop or its end, and answers with the card for the human. */
   private async launch(
     sessionID: string,
     taskId: string,
     notifier: Notifier,
     invocation: string,
+    kind: "run" | "resume",
     start: (deps: EngineDeps, project: Project) => Promise<RunState>,
     options: OpenOptions,
     source: ToolSource,
     turn: AbortSignal,
   ): Promise<string> {
+    const startedAt = Date.now()
     const controller = new AbortController()
     const worker = new SessionWorker(this.ctx, {
       mainSessionID: sessionID,
       signal: controller.signal,
-      started: (role, n, id) => void notifier.say(`  ${role} #${n} working in session ${id}`),
+      notice: workerNotices(notifier, taskId),
       replay: this.replay,
     })
     const project = await this.project(sessionID, { ...options, signal: controller.signal, skillRunner: worker })
@@ -390,23 +431,47 @@ export class DevRover {
     // Registered before anything else is awaited, so that a second command cannot start it twice.
     this.active.set(key, controller)
     // Stopping the turn (Esc) stops the run at its next step, like /dev-rover stop.
-    const stopTurn = () => controller.abort()
+    const stopTurn = this.stopWith(key, controller)
     turn.addEventListener("abort", stopTurn, { once: true })
+    // The turn may already be aborted: a stop that arrived while the project was opening.
+    if (turn.aborted) stopTurn()
     const store = this.store(project)
+    // The flags of this resume: their paths keep their own value instead of the one frozen at the launch.
+    const changed = new Map((options.overrides ?? []).map((override) => [override.path, override.source]))
     let stopped = false
     let deps: EngineDeps | undefined
     const run = (async (): Promise<string> => {
       try {
         await checkSession(store, sessionID, "run")
-        deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, notifier.observer(taskId), () => (stopped = true), source)
-        await project.tracker.fetch(taskId).then((task) => notifier.label(taskId, task.title), () => {})
+        let task: Task | undefined
+        const observe = notifier.observer(taskId)
+        deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, (event) => {
+          // A resumed run goes on with the settings it was launched with, unless this resume sets them again.
+          if (event.type === "resumed" && event.config && task) {
+            const sourceOf = (at: string) => changed.get(at) ?? "frozen at the launch"
+            notifier.header(runHeader(task, headerParameters(event.config, sourceOf), driveLine(event.config.drive_mode, sourceOf("drive_mode.default"))))
+            void notifier.say(parametersNote(taskId, event.config, sourceOf))
+          }
+          observe(event)
+        }, () => (stopped = true), source)
+        await project.tracker.fetch(taskId).then((fetched) => {
+          task = fetched
+          notifier.label(taskId, fetched.title)
+          if (kind === "run") {
+            const sourceOf = (at: string) => project.sources[at] ?? "default"
+            notifier.header(runHeader(fetched, headerParameters(project.config, sourceOf), driveModeLine(project)))
+            void notifier.say(parametersNote(taskId, project.config, sourceOf))
+          } else {
+            notifier.header(runHeader(fetched, "Parameters: the ones frozen at the launch, once the checkpoint is read."))
+          }
+        }, () => {})
         await notifier.beacon(taskId, "running", "starting")
         const state = await start(deps, project)
         if (state.status === "stopped" && !stopped) {
           await notifier.beacon(taskId, "waiting", "did not start")
           return didNotStart(taskId, state.stopReason ?? "")
         }
-        return runCard(state, project.config.run.legs)
+        return runCard(state, project.config.run.legs, { elapsed: Date.now() - startedAt })
       } catch (error) {
         const crashed = deps ? (await deps.store.load(taskId))?.status === "active" : false
         if (crashed) {
@@ -414,9 +479,16 @@ export class DevRover {
           return [`🟥 **BROKEN OFF** · ${taskId}`, "", `**What happened** — ${describeError(error)}`, "",
             `**To go on** — the run stopped at its last checkpoint; \`/dev-rover resume ${taskId}\` goes on from there.`].join("\n")
         }
-        if (error instanceof NotConfirmed) {
+        if (error instanceof Stopped || error instanceof NotConfirmed) {
+          const stopped = error instanceof Stopped
           await notifier.beacon(taskId, "paused")
-          return `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+          return stopped
+            ? `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed. Run \`${invocation}\` when you are ready.`
+            : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+        }
+        if (controller.signal.aborted) {
+          await notifier.beacon(taskId, "paused")
+          return `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed. Run \`${invocation}\` when you are ready.`
         }
         await notifier.beacon(taskId, "waiting", "did not start")
         return didNotStart(taskId, describeError(error))
@@ -444,9 +516,12 @@ export class DevRover {
       ...(project.release ? { release: project.release } : {}),
       templates: project.templates,
       repoConfig: project.repoConfig,
+      readiness: (repo) => this.readiness(project, repo),
       repos: project.repos,
       store,
       sessionId: sessionID,
+      directory: project.dir,
+      hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)),
       signal,
       gate: new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) }),
       worker,
@@ -474,8 +549,13 @@ export class DevRover {
     const key = `${project.key}/${id}`
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
     this.active.set(key, controller)
-    const stopTurn = () => controller.abort()
+    // The work items of the container are aborted with it (see below): their locks go with the turn.
+    const stopTurn = this.stopWith(key, controller, TURN_INTERRUPTED, () => {
+      for (const taskId of children.keys()) this.active.delete(`${project.key}/${taskId}`)
+    })
     turn.addEventListener("abort", stopTurn, { once: true })
+    // The turn may already be aborted: a stop that arrived while the project was opening.
+    if (turn.aborted) stopTurn()
     const store = this.store(project)
     let plan: ContainerPlan
     let router: ModelRouter
@@ -500,7 +580,7 @@ export class DevRover {
       this.active.set(`${project.key}/${taskId}`, child)
       const worker = new SessionWorker(this.ctx, {
         mainSessionID: sessionID, signal: child.signal,
-        started: (role, turn, session) => void notifier.say(`  ${taskId} ${role} #${turn} working in session ${session}`),
+        notice: workerNotices(notifier, taskId, `${taskId} `),
         replay: this.replay,
       })
       const observe = notifier.observer(taskId, { title: false })
@@ -508,7 +588,7 @@ export class DevRover {
         config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
-        templates: project.templates, repoConfig: project.repoConfig, store, sessionId: sessionID, signal: child.signal, worker, router,
+        templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), store, sessionId: sessionID, directory: project.dir, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
         gate: new PermissionGate(this.ctx, {
           sessionID, source, signal: child.signal, announce: (text) => notifier.say(text),
           asking: (action) => notifier.beacon(id, "waiting", `${taskId} ${gateDetail(action)}`),
@@ -520,6 +600,9 @@ export class DevRover {
       }
     }
     notifier.label(id, plan.container.title)
+    notifier.header(runHeader(plan.container, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project)))
+    void notifier.say(parametersNote(id, project.config, (at) => project.sources[at] ?? "default"))
+    const startedAt = Date.now()
     const title = () => notifier.beacon(id, "running", `${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
 
     const run = (async (): Promise<string> => {
@@ -543,6 +626,7 @@ export class DevRover {
         if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
         if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
         if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
+        lines.push("", `**Time** — ${elapsed(Date.now() - startedAt)} in this session.`)
         const byHuman = controller.signal.aborted || (outcome.stopped.length > 0 && outcome.stopped.every((s) => s.reason === STOPPED_BY_HUMAN))
         const label = plan.container.title
         if (byHuman) {
@@ -556,9 +640,16 @@ export class DevRover {
         await notifier.beacon(id, "done")
         return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
       } catch (error) {
-        if (error instanceof NotConfirmed) {
+        if (error instanceof Stopped || error instanceof NotConfirmed) {
+          const stopped = error instanceof Stopped
           await notifier.beacon(id, "paused")
-          return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+          return stopped
+            ? `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+            : `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+        }
+        if (controller.signal.aborted) {
+          await notifier.beacon(id, "paused")
+          return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
         }
         await notifier.beacon(id, "waiting", "did not start")
         return didNotStart(id, describeError(error))
@@ -591,7 +682,7 @@ export class DevRover {
     if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
     lines.push("", "Every work item stops at its own merge gate, as the policy says.")
     const gate = new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) })
-    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw new NotConfirmed(`${container.id} not started: the launch was not confirmed`)
+    if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw this.unstarted(signal, `${container.id} not started: the launch was not confirmed`)
   }
 
   /** Whether a run command names a container, whose work items are then run together. */
@@ -631,44 +722,27 @@ export class DevRover {
   }
 
   /**
-   * The launch confirmation: the work item as read, the route, and the effective run parameters.
-   * First, the repository settings nothing states are asked; their answers go to the run.
+   * The launch confirmation: the work item as read, the route if any, and the effective run
+   * parameters. It asks nothing about checks or repositories: the run's repository-entry gate reads
+   * them from the committed files, and a hub without a route discovers its repositories first.
    */
-  private async confirm(deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean, sessionID: string): Promise<LaunchInput> {
+  private async confirm(
+    deps: EngineDeps, project: Project, taskId: string, preview: RunPreview, yes: boolean,
+  ): Promise<LaunchInput> {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
     const task = await project.tracker.fetch(taskId)
     const route = routeOf(templateFor(project.templates, task.type), task.description)
-    const repos = route && route.legs.length > 0 ? route.legs.flatMap((leg) => leg.repos) : [DEFAULT_REPO]
-    const missing = missingChecks(project, repos)
-    const gaps = await pipelineGaps(project, repos)
-    let answers: LaunchAnswers | undefined
-    if (missing.length > 0 || gaps.length > 0) {
-      const main = await this.ctx.session.get({ sessionID })
-      const ask = setupQuestions(this.ctx, sessionID, main.agent ?? "build", deps.signal ?? new AbortController().signal)
-      answers = await askChecks(missing, project.dir, ask)
-      if (!answers) throw new NotConfirmed(`${taskId} not started: the checks of ${missing.map((m) => m.label).join(", ")} were not given`)
-      answers = await askPipelines(gaps, project.dir, ask, answers)
-      if (!answers) throw new NotConfirmed(`${taskId} not started: the CI pipelines of ${gaps.map((g) => g.label).join(", ")} were not given`)
-    }
-    const launch: LaunchInput = {
-      ...(answers && Object.keys(answers.answers).length ? { answers: answers.answers } : {}),
-      ...(answers && Object.keys(answers.pin).length ? { pin: answers.pin } : {}),
-    }
-    const keep = () => {
-      for (const { file, text } of answers?.hubWrites ?? []) {
-        mkdirSync(path.dirname(file), { recursive: true })
-        writeFileSync(file, text)
-      }
-    }
-    if (yes) {
-      keep()
-      return launch
-    }
+    // A hub without a route has no repositories yet: the run's recon discovers them before any
+    // worktree. The preview has no hook lines for repositories it does not know.
+    const repos = route && route.legs.length > 0
+      ? route.legs.flatMap((leg) => leg.repos)
+      : (deps.hub ? [] : [DEFAULT_REPO])
+    const launch: LaunchInput = {}
+    if (yes) return launch
     const lines = [
       `**${task.id}** · ${task.title}`, `${task.status}${task.url ? ` · ${task.url}` : ""}`,
       "", runParameters(project), "", driveModeLine(project),
-      ...(answers?.lines.length ? ["", ...answers.lines] : []),
     ]
     const hooks = await hookLines(project, repos)
     if (hooks.length) lines.push("", ...hooks)
@@ -679,9 +753,16 @@ export class DevRover {
         lines.push("", `legs: ${project.config.run.legs} (default): a human gate at every leg. To merge the legs without stopping, answer no and relaunch with --legs=nonstop.`)
       }
     }
-    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw new NotConfirmed(`${taskId} not started: the launch was not confirmed`)
-    keep()
+    if (!(await deps.gate.approve({ action: "run", taskId, summary: preview(lines) }))) throw this.unstarted(deps.signal, `${taskId} not started: the launch was not confirmed`)
     return launch
+  }
+
+  /**
+   * Why a launch did not begin, as the card must say it: a stopped turn is the human's choice, not a
+   * refusal, and calling it "not confirmed" sends them to retry the very path they just stopped.
+   */
+  private unstarted(signal: AbortSignal | undefined, why: string): Refusal {
+    return signal?.aborted ? new Stopped(why) : new NotConfirmed(why)
   }
 
   private async status(project: Project, taskId?: string): Promise<string> {
@@ -707,11 +788,43 @@ export class DevRover {
 
   private async project(sessionID: string, options: Omit<OpenOptions, "tools"> = {}): Promise<Project> {
     const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
-    return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID) })
+    return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID, options.signal ? { signal: options.signal } : {}) })
   }
 
   private store(project: Project): PluginStore {
     return new PluginStore(this.ctx.storage as never, project.key)
+  }
+
+  /** The check readiness of a repository, read from its main checkout before any worktree exists. */
+  private readiness(project: Project, repo: string): CheckReadiness {
+    const readiness = checkReadiness({
+      repo,
+      label: repo === DEFAULT_REPO ? "the project" : repo,
+      dir: project.repoDir(repo),
+      checks: project.repoConfig(repo).checks,
+      source: project.repoSources(repo).checks,
+    })
+    if (readiness.status !== "ready" && readiness.status !== "disabled") return readiness
+    // The worktree starts from the base commit: a file present only in the main working tree is
+    // not enough. The full base-commit read is next; this at least rejects uncommitted changes.
+    const file = path.isAbsolute(readiness.source) ? readiness.source : path.resolve(project.dir, readiness.source)
+    if (this.committed(file)) return readiness
+    return {
+      ...readiness,
+      status: "uncommitted",
+      blocking: true,
+      message: `The check file ${readiness.source} exists but is not committed (or has uncommitted changes). Commit it on the base branch, then run the command again. The run never creates or edits it.`,
+    }
+  }
+
+  private committed(file: string): boolean {
+    try {
+      const cwd = path.dirname(file)
+      const root = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      return execFileSync("git", ["-C", root, "status", "--porcelain", "--", file], { encoding: "utf8" }).trim() === ""
+    } catch {
+      return false
+    }
   }
 }
 
@@ -733,6 +846,12 @@ export interface RunCall extends ToolSource {
 
 function didNotStart(id: string, reason: string): string {
   return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again."].join("\n")
+}
+
+/** Why a launch was stopped, in the card's words: the human's own stop, or whatever aborted the turn. */
+function stoppedWhy(signal: AbortSignal): string {
+  const reason = typeof signal.reason === "string" && signal.reason ? signal.reason : STOPPED_BY_HUMAN
+  return reason === STOPPED_BY_HUMAN ? "You stopped the launch" : `${reason[0]!.toUpperCase()}${reason.slice(1)}`
 }
 
 /** Before a gate asks, the beacon says the run now waits for the human. */
@@ -776,8 +895,10 @@ async function hookLines(project: Project, repos: string[]): Promise<string[]> {
 
 /** The drive mode of the run and the models it may use, for the launch confirmation. */
 function driveModeLine(project: Project): string {
-  const modes = project.config.drive_mode
-  const source = project.sources["drive_mode.default"] ?? "default"
+  return driveLine(project.config.drive_mode, project.sources["drive_mode.default"] ?? "default")
+}
+
+function driveLine(modes: DevRoverConfig["drive_mode"], source: string): string {
   if (modes.default === "manual") return `Drive mode: **manual** (${source}) — every role uses the model of this session, no router.`
   const layers = allowedLayers(modes).map((layer) => `${layer} ${modes[layer]}`)
   return layers.length > 1
@@ -788,18 +909,27 @@ function driveModeLine(project: Project): string {
 const FLAG_BY_PATH = new Map(Object.entries(RUN_FLAGS).map(([flag, { path, kind }]) => [path, { flag, kind }]))
 
 function runParameters(project: Project): string {
+  const { flags, other } = parameterRows(project.config, (at) => project.sources[at] ?? "default")
+  const width = Math.min(48, Math.max(...flags.map(([value]) => value.length)))
+  const table = (entries: Array<[string, string]>) => entries.map(([value, source]) => `${value.padEnd(width)}  ${source}`).join("\n")
+  return `**Effective run parameters** (value · source)\n\n\`\`\`text\n${table(flags)}\n\`\`\``
+    + (other.length ? `\n\nOther run settings:\n\n\`\`\`text\n${table(other)}\n\`\`\`` : "")
+}
+
+/** The run's parameters as `--flag=value`, with where each value comes from; the settings no flag sets apart. */
+function parameterRows(config: Pick<DevRoverConfig, "run" | "drive_mode"> & { release?: DevRoverConfig["release"] }, sourceOf: (at: string) => string) {
   const flags: Array<[string, string]> = []
   const other: Array<[string, string]> = []
   const rows: Array<[string, unknown]> = [
-    ["drive_mode.default", project.config.drive_mode.default],
-    ...configEntries(project.config.run, "run"),
-    ...Object.entries(project.config.release.params).flatMap(([name, value]) => configEntries(value, `release.params.${name}`)),
+    ["drive_mode.default", config.drive_mode.default],
+    ...configEntries(config.run, "run"),
+    ...Object.entries(config.release?.params ?? {}).flatMap(([name, value]) => configEntries(value, `release.params.${name}`)),
   ]
   for (const [at, value] of rows) {
     const definition = FLAG_BY_PATH.get(at)
     const release = /^release\.params\.([^.]+)$/.exec(at)
     const flag = definition?.flag ?? (release ? `--release.${release[1]}` : undefined)
-    const source = project.sources[at] ?? "default"
+    const source = sourceOf(at)
     let rendered = redactCredentialFields(at, value)
     if (!flag) {
       other.push([`${at} = ${rendered}`, source])
@@ -809,10 +939,30 @@ function runParameters(project: Project): string {
     else if (typeof value === "string" && /^[\w.,/-]+$/.test(value) && rendered !== "[redacted]") rendered = value
     flags.push([`${flag}=${rendered}`, source])
   }
-  const width = Math.min(48, Math.max(...flags.map(([value]) => value.length)))
-  const table = (entries: Array<[string, string]>) => entries.map(([value, source]) => `${value.padEnd(width)}  ${source}`).join("\n")
-  return `**Effective run parameters** (value · source)\n\n\`\`\`text\n${table(flags)}\n\`\`\``
-    + (other.length ? `\n\nOther run settings:\n\n\`\`\`text\n${table(other)}\n\`\`\`` : "")
+  return { flags, other }
+}
+
+/** The parameters for the card's header: one `--flag=value (source)` each, a few to a line. */
+function headerParameters(config: Pick<DevRoverConfig, "run" | "drive_mode"> & { release?: DevRoverConfig["release"] }, sourceOf: (at: string) => string): string {
+  const { flags } = parameterRows(config, sourceOf)
+  return packLines(flags.map(([value, source]) => `${value} (${source})`))
+}
+
+/** The run's parameters as one compact inbox message: the flag, its value and where it comes from. */
+export function parametersNote(taskId: string, config: Pick<DevRoverConfig, "run" | "drive_mode">, sourceOf: (at: string) => string): string {
+  const { flags } = parameterRows(config, sourceOf)
+  return `**Run parameters** · ${taskId}\n${packLines(flags.map(([value, source]) => `\`${value}\` ${source}`))}`
+}
+
+/** A few items to a line, about 100 columns wide. */
+function packLines(items: string[]): string {
+  const lines: string[] = []
+  for (const item of items) {
+    const last = lines.at(-1)
+    if (last !== undefined && last.length + item.length + 3 <= 100) lines[lines.length - 1] = `${last} · ${item}`
+    else lines.push(item)
+  }
+  return lines.join("\n")
 }
 
 function configEntries(value: unknown, at = ""): Array<[string, unknown]> {
@@ -835,9 +985,9 @@ function configTable(project: Project, key: string | undefined, renderValue: (at
 }
 
 function redactCredentialFields(at: string, value: unknown): string {
-  return /(?:^|[._-])(?:password|token|secret|api[_-]?key|authorization|credential)s?(?:$|\.)/i.test(at)
+  return isCredentialPath(at)
     ? "[redacted]"
-    : JSON.stringify(value, (key, item) => /^(?:password|token|secret|api[_-]?key|authorization|credential)s?$/i.test(key) ? "[redacted]" : item)
+    : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
 function describePlan(outcome: PlanOutcome): string {

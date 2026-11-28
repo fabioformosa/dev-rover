@@ -22,6 +22,8 @@ export interface WatchdogOptions {
   /** Total time a turn may run, even while it works: the guard against an agent busy doing nothing. */
   ceiling: number
   onStall: (stall: Stall) => void
+  /** Told once a silence reaches half of `idle`, so the human sees a stall coming; again after new progress. */
+  onQuiet?: (silentFor: number) => void
   /** The clock, for tests. */
   now?: () => number
   /** How often the session is looked at. A third of the idle window, at most a minute. */
@@ -36,6 +38,8 @@ export class Watchdog {
   private readonly idle: number
   private readonly ceiling: number
   private readonly onStall: (stall: Stall) => void
+  private readonly onQuiet: ((silentFor: number) => void) | undefined
+  private warned = false
   private readonly now: () => number
   private readonly interval: number
   private startedAt = 0
@@ -50,6 +54,7 @@ export class Watchdog {
     this.idle = options.idle
     this.ceiling = options.ceiling
     this.onStall = options.onStall
+    this.onQuiet = options.onQuiet
     this.now = options.now ?? Date.now
     this.interval = options.interval ?? Math.max(1_000, Math.min(POLL_MAX, Math.floor(this.idle / 3)))
   }
@@ -82,14 +87,20 @@ export class Watchdog {
     // A running tool owns the wait: it has its own timeout, and its silence is not inactivity.
     if (progress.tool) {
       this.lastProgress = now
+      this.warned = false
       return
     }
     if (progress.key !== this.key) {
       this.key = progress.key
       this.lastProgress = now
+      this.warned = false
       return
     }
-    if (now - this.lastProgress >= this.idle) this.stall({ why: "idle", silentFor: now - this.lastProgress })
+    if (now - this.lastProgress >= this.idle) return this.stall({ why: "idle", silentFor: now - this.lastProgress })
+    if (!this.warned && now - this.lastProgress >= this.idle / 2) {
+      this.warned = true
+      this.onQuiet?.(now - this.lastProgress)
+    }
   }
 
   private stall(stall: Stall): void {

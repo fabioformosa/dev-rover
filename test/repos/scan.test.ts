@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { originOf, scanRepos, slugOf } from "../../src/repos/scan.ts"
 import { git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 
 /** A workspace that holds the clones of two projects, like a hub. */
 function workspace() {
-  const root = mkdtempSync(path.join(tmpdir(), "dev-rover-ws-"))
+  const root = tempDir("dev-rover-ws-")
   const repos = path.join(root, "repos")
   mkdirSync(repos, { recursive: true })
   const billing = gitFixture("billing-service")
@@ -37,7 +37,7 @@ describe("repos/scan: the project root", () => {
 
   it("reports a directory without .git as no repository at all", () => {
     const fx = gitFixture("app")
-    const empty = mkdtempSync(path.join(tmpdir(), "dev-rover-plain-"))
+    const empty = tempDir("dev-rover-plain-")
 
     assert.deepEqual(scanRepos(empty), [])
     assert.equal(originOf(empty), undefined)

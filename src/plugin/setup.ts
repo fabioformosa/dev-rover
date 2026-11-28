@@ -3,16 +3,16 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { resolveAdapter, type Port } from "../adapters/registry.ts"
 import { ConfigError, DRIVE_LAYERS, parseModelRef, type ResolvedConfig } from "../config/index.ts"
+import { deriveChecks } from "../config/derive.ts"
 import { configSourceLabel } from "../config/load.ts"
 import { getPath } from "../config/merge.ts"
-import { deriveChecks } from "../config/derive.ts"
 import { migrateText, takeRepositoryKeys, type MigrationKind } from "../config/migrate.ts"
 import { parse } from "jsonc-parser"
 import { pinRepoSettings } from "../config/pin.ts"
+import { availableTemplates, templateProblem, templateProblems, type TemplateProblem } from "../template/index.ts"
 import { detectMainBranch, type OfferedModel } from "./init.ts"
-import { doctorFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
+import { projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { SetupDraft } from "./setup-draft.ts"
-import { GITHUB_ISSUES_MCP_SETUP } from "./tools.ts"
 
 type Choice = readonly [label: string, description: string]
 export interface SetupQuestion {
@@ -37,32 +37,50 @@ interface SetupInput {
 }
 
 const SECTIONS = [
-  ["Tracker", "Where dev-rover reads and updates tickets or Markdown tasks."],
+  ["Task Tracker", "Where dev-rover reads and updates tickets or Markdown tasks."],
   ["Repository", "How task branches are named and how they merge. Each repository's main branch and checks are read from it."],
   ["CI", "Whether dev-rover also waits for checks on a remote build service after a push."],
   ["Release", "Whether to publish artifacts from stages explicitly marked for release."],
   ["Run", "When dev-rover waits for you and what must pass before it merges."],
-  ["Models", "Which AI models dev-rover can use to implement and review changes."],
-  ["Templates", "Which sections dev-rover writes or reads when drafting and planning a task."],
+  ["AI Models", "Which AI models dev-rover can use to implement and review changes."],
+  ["Task Templates", "Which sections dev-rover writes or reads when drafting and planning a task."],
 ] as const
 type Section = (typeof SECTIONS)[number][0]
+
+/** Doctor areas are single words ("tracker", "models"); a section label may add a qualifier ("Task Tracker"). */
+function doctorArea(section: Section): string {
+  return section.toLowerCase().split(" ").pop()!
+}
+
+interface TemplateField {
+  key: string
+  title: string
+  help: string
+}
+
+const TEMPLATE_FIELDS: readonly TemplateField[] = [
+  { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover." },
+  { key: "explore.templates.item", title: "Explore draft template", help: "Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover." },
+  { key: "plan.templates.*", title: "Default plan template", help: "Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template." },
+  { key: "plan.templates.bug", title: "Bug plan template", help: "A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug." },
+]
 
 const KEEP = "Keep current"
 const RECOMMENDED = "Use suggested value"
 export const FULL_SETUP_OPTION = "Full setup: all options (Recommended)"
 const WARNINGS = "Start from warnings"
-const SAVE = "Save and run doctor"
-const MORE = "Edit another section"
-const CANCEL = "Discard draft"
+const SAVE = "✓ Save and run doctor"
+const MORE = "← Edit another section"
+const CANCEL = "✕ Discard draft"
 class Cancelled extends Error {}
 
 const TRACKER_STATES = {
-  draft: ["an idea has been written up but not planned", "To Do"],
-  ready: ["the plan is approved and the task can be implemented", "Ready for Development"],
-  in_progress: ["a run starts implementing the task", "In Progress"],
-  in_review: ["the resulting change is being reviewed", "In Review"],
-  done: ["the change has been delivered", "Done"],
-  blocked: ["the run cannot continue and needs attention", "Blocked"],
+  draft: ["drafted but not planned", "To Do"],
+  ready: ["ready to be implemented", "Ready for Development"],
+  in_progress: ["being implemented by a run", "In Progress"],
+  in_review: ["under review", "In Review"],
+  done: ["delivered", "Done"],
+  blocked: ["blocked and needing attention", "Blocked"],
 } as const
 
 interface FieldBase {
@@ -87,10 +105,24 @@ function question(header: string, text: string, choices: readonly Choice[]): Set
   return { header, question: text, options: choices.map(([label, description]) => ({ label, description })) }
 }
 
-function keepChoice(value: string, source?: string): Choice {
+/** The description of the option that already holds a value, so "Keep current" explains what it keeps. */
+function choiceHolding(choices: readonly Choice[] | undefined, current: unknown, parse?: (value: string) => unknown): string | undefined {
+  const holds = (label: string) => {
+    if (isDeepStrictEqual(label, current)) return true
+    if (!parse) return false
+    try {
+      return isDeepStrictEqual(parse(label), current)
+    } catch {
+      return false
+    }
+  }
+  return choices?.find(([label]) => holds(label))?.[1]
+}
+
+function keepChoice(value: string, source?: string, help?: string): Choice {
   const compact = value.replace(/\s+/g, " ")
   const label = `${KEEP}: ${compact.length > 45 ? `${compact.slice(0, 44)}…` : compact}`
-  return [label, `Current value: ${value}.${source ? ` Managed by ${source}; edit that file to change it.` : ""}`]
+  return [label, `${help ?? `Current value: ${value}.`}${source ? ` Managed by ${source}; edit that file to change it.` : ""}`]
 }
 
 export async function setup(input: SetupInput): Promise<string> {
@@ -221,33 +253,33 @@ async function configure(input: SetupInput, migrated: string): Promise<string> {
       for (const section of sections) await wizard.section(section)
     }
     const changes = draft.summary(input.render)
-    const next = await wizard.choose("Review setup", changes.length > 0
-      ? `These changes are not yet saved. Choose “${SAVE}” to save them and run doctor:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
-      : "No files will change. Run doctor to check the current setup or edit another section.",
-    [[SAVE, "Validate the configuration, save the draft, then check integrations."], [MORE, "Keep the draft and return to the section menu."], [CANCEL, "Exit without saving any part of this draft."]])
+    const next = await wizard.choose("Unsaved changes", changes.length > 0
+      ? `These changes are not saved yet. Pick one:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
+      : "No files will change. Run doctor to check the current setup, or edit another section.",
+    [[SAVE, "writes the files, then checks them"], [MORE, "keep the draft, back to the sections"], [CANCEL, "exit, nothing is written"]])
     if (next === CANCEL) throw new Cancelled()
     if (next === MORE) {
       mode = await wizard.menu()
       continue
     }
+    // Validation is advisory: whatever it raises is reported after the write, never instead of it.
+    const failures: string[] = []
     try {
       input.validate(draft)
     } catch (error) {
-      const followUp = await wizard.choose("Cannot save", errorMessage(error),
-        [[MORE, "Keep the draft and correct the problem."], [CANCEL, "Leave all files unchanged."]])
-      if (followUp === CANCEL) throw new Cancelled()
-      mode = await wizard.menu()
-      continue
+      failures.push(errorMessage(error))
     }
     input.signal?.throwIfAborted()
     const files = draft.save()
+    const problems = savedProblems(draft)
+    const errors = failures.filter((message) => !problems.some(({ reason }) => message.includes(reason)))
     let diagnostics: DoctorReport
     try {
       diagnostics = await input.diagnose()
     } catch (error) {
-      diagnostics = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again.")
+      diagnostics = projectFailure(draft.dir, error, draft.options)
     }
-    return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${migrated}${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
+    return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${migrated}${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}${problemsReport(problems, errors)}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
   }
 }
 
@@ -280,14 +312,14 @@ class Wizard {
   }
 
   async menu(): Promise<Section | typeof FULL_SETUP_OPTION | typeof WARNINGS | undefined> {
-    const review = [FULL_SETUP_OPTION, "Go through every section step by step: Tracker, Repository, CI, Release, Run, Models, and Templates. You can keep the suggested or current values."] as const
+    const review = [FULL_SETUP_OPTION, "Go through every section step by step: Task Tracker, Repository, CI, Release, Run, AI Models, and Task Templates. You can keep the suggested or current values."] as const
     const preview = ["Review and save", "Skip the questions and preview the current draft before saving."] as const
     const warnings = [WARNINGS, "Run doctor and open the sections linked to its warnings and errors."] as const
-    const workflow = "You start with a task. Explore can break an idea into tasks; plan defines what a task must deliver; run implements it in a separate checkout, checks and reviews the change, and merges it if your policy allows."
-    const mode = await this.choose("dev-rover setup", this.draft.fresh
-      ? `${workflow}\n\nNo project configuration found in ${this.draft.dir}. Choose the first option for the complete guided setup, or skip straight to a preview of the detected defaults. Nothing is written until you confirm.`
-      : `${workflow}\n\nConfigure ${this.draft.dir}. The first option goes through all settings covered by the wizard; choose an individual section if you only want to change one part.`,
-    [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "Leave all files unchanged."]])
+    const goal = this.draft.fresh
+      ? "This is the dev-rover setup wizard: it writes the project configuration in .dev-rover/config.jsonc when you save. You can commit that file and edit it by hand; personal overrides for this project live in .dev-rover/config.local.jsonc (gitignored). Nothing is written until you confirm."
+      : "This is the dev-rover setup wizard: it edits the project configuration in .dev-rover/config.jsonc when you save. You can commit that file and edit it by hand; personal overrides for this project live in .dev-rover/config.local.jsonc (gitignored)."
+    const mode = await this.choose("dev-rover setup", goal,
+      [review, ...(this.draft.fresh ? [preview] : [warnings]), ...SECTIONS, ...(this.draft.fresh ? [] : [preview]), [CANCEL, "leave every file unchanged"]])
     if (mode === CANCEL) throw new Cancelled()
     if (mode === preview[0]) return undefined
     return mode
@@ -298,12 +330,12 @@ class Wizard {
     try {
       report = await this.input.diagnose(this.draft)
     } catch (error) {
-      report = doctorFailure(errorMessage(error), "**Doctor could not complete its checks.** Look at the reported setting or integration.")
+      report = projectFailure(this.draft.dir, error, this.draft.options)
     }
-    const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === section.toLowerCase())).map(([section]) => section)
+    const sections = SECTIONS.filter(([section]) => report.findings.some(({ area }) => area === doctorArea(section))).map(([section]) => section)
     const findings = report.lines.filter((line) => /^[⚠✗]/.test(line))
     const next = await this.choose("Doctor findings", findings.length ? findings.join("\n") : "No warnings or errors found.",
-      [["Continue", sections.length ? `Review ${sections.join(", ")}. Warnings such as missing skills or authentication may still need a manual fix.` : "No matching settings to edit. You can still edit a section at the preview."], [CANCEL, "Leave all files unchanged."]])
+      [["Continue", sections.length ? `Review ${sections.join(", ")}. Warnings such as missing skills or authentication may still need a manual fix.` : "No matching settings to edit. You can still edit a section at the preview."], [CANCEL, "leave every file unchanged"]])
     if (next === CANCEL) throw new Cancelled()
     return sections
   }
@@ -313,13 +345,13 @@ class Wizard {
       const restore = this.draft.checkpoint()
       try {
         switch (section) {
-          case "Tracker": await this.tracker(); break
+          case "Task Tracker": await this.tracker(); break
           case "Repository": await this.repository(); break
           case "CI": await this.ci(); break
           case "Release": await this.release(); break
           case "Run": await this.runRules(); break
-          case "Models": await this.models(); break
-          case "Templates": await this.templates(); break
+          case "AI Models": await this.models(); break
+          case "Task Templates": await this.templates(); break
         }
         this.draft.resolve()
         return
@@ -329,7 +361,7 @@ class Wizard {
         const next = await this.choose(`${section}: not applied`, errorMessage(error), [
           ["Try again", `Retry the ${section.toLowerCase()} section.`],
           ["Skip section", "Leave this section as it was before this attempt."],
-          [CANCEL, "Leave all files unchanged."],
+          [CANCEL, "leave every file unchanged"],
         ])
         if (next === CANCEL) throw new Cancelled()
         if (next === "Skip section") return
@@ -344,7 +376,7 @@ class Wizard {
       const source = this.draft.override(view, field.key, field.scope ?? "project")
       const unset = current === undefined || current === ""
       const display = unset ? "not set" : this.input.redact(this.input.render(field.key, current))
-      const keep = keepChoice(display, source)
+      const keep = keepChoice(display, source, choiceHolding(field.choices, current, field.parse))
       const fallback: Choice[] = field.fallback === undefined || isDeepStrictEqual(field.fallback, current)
         ? [] : [[RECOMMENDED, this.input.render(field.key, field.fallback)]]
       const choices: Choice[] = source ? [keep] : [
@@ -353,13 +385,14 @@ class Wizard {
       ]
       const origin = view.sources[field.key]
       const help = source ? `${field.help} Managed by ${source}; setup will not overwrite this value.`
-        : `${field.help}${field.example ? ` Use “Type your own answer”. Example: ${field.example}.` : ""}`
+        : `${field.help}${field.example ? ` Example: ${field.example}.` : ""}`
       return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
     })
     if (prompts.length === 0) return
     const answers = await this.ask(prompts.map(({ prompt }) => prompt))
     for (const [index, { field, current, unset, source, keep }] of prompts.entries()) {
-      const raw = answers[index]?.[0]?.trim()
+      const answer = answers[index]?.[0]?.trim()
+      const raw = answer ? unquote(answer) : answer
       if (source || raw === keep || !raw) {
         if (unset && field.required) throw new Error(`${field.title} is required.${source ? ` Set it in ${source}.` : ""}`)
         continue
@@ -416,7 +449,7 @@ class Wizard {
           if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) throw new Error("Use letters, digits, dashes or underscores for the ID prefix.")
           return value
         } },
-        option("initial_status", "Initial status", "Status written to a newly created Markdown task before explore moves it to its configured draft status. Keep the default unless your project needs a different initial value.", "new", "new"),
+        option("initial_status", "Initial status", "Status a newly created Markdown task gets. Keep the default unless your project needs another starting value.", "new", "new"),
       ])
     } else if (name === "jira") {
       await this.fields(view, [
@@ -428,7 +461,7 @@ class Wizard {
       await this.fields(this.draft.resolve(), [
         { key: "tracker.hierarchy.container_types", title: "Jira container types", help: "These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names.", example: "Epic, Initiative", parse: csv },
         ...Object.entries(TRACKER_STATES).map(([state, [when, example]]): Field => ({
-          key: `tracker.states.${state}`, title: `Jira: ${state}`, help: `When ${when}, dev-rover can move the issue to a Jira status. Enter the exact status name or “none” to leave Jira's status unchanged.`, example,
+          key: `tracker.states.${state}`, title: `Jira status: ${state.replaceAll("_", " ")}`, help: `Jira status for issues that are ${when}. Enter the exact name, or “none” to leave the status unchanged.`, example,
           parse: (text) => text === "none" ? null : text,
         })),
       ])
@@ -436,15 +469,15 @@ class Wizard {
       await this.fields(view, [
         option("owner", "GitHub owner", "GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path.", "acme", undefined, true),
         option("repo", "GitHub repository", "The repository whose issues dev-rover reads and creates. Use the name without the owner.", "web-app", undefined, true),
-        option("server", "GitHub MCP server", `Enter the connection's name in OpenCode. ${GITHUB_ISSUES_MCP_SETUP}`, "github", "github"),
+        option("server", "GitHub MCP server", "The connection OpenCode uses to reach GitHub Issues. It must expose the `issues` toolset and the `issue_dependencies` feature; `doctor` and docs/integration-presets.md give the exact setting if it is missing.", "github", "github"),
       ])
       await this.fields(this.draft.resolve(), (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
-        option(`state_labels.${state}`, `GitHub: ${state}`, `Dev-rover uses issue labels to record progress. Enter an existing GitHub label for when ${TRACKER_STATES[state][0]}. Done closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
+        option(`state_labels.${state}`, `GitHub label: ${state.replaceAll("_", " ")}`, `Existing GitHub label for issues that are ${TRACKER_STATES[state][0]}. The done state closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
     }
     // Never load a custom script or run an arbitrary command as part of the guided tracker test.
     if (["local-md", "jira", "github-issues"].includes(name)) {
       const example = name === "github-issues" ? "42" : name === "jira" ? "APP-42" : "DR-1"
-      const [[id] = []] = await this.ask([question("Test tracker (optional)", `Try reading one existing task before your first run. You'll see its status and how many requirements for completing the task (acceptance criteria) dev-rover recognizes. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
+      const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
       if (id?.trim() && id !== "Skip test") {
         let result: string
         try {
@@ -452,7 +485,7 @@ class Wizard {
         } catch (error) {
           result = `Could not read the work item: ${errorMessage(error)}`
         }
-        if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "Leave all files unchanged."]]) === CANCEL) throw new Cancelled()
+        if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "leave every file unchanged"]]) === CANCEL) throw new Cancelled()
       }
     }
   }
@@ -555,6 +588,8 @@ class Wizard {
         if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error("Enter a whole number for max development turns.")
         return Number(text)
       } },
+      { key: "run.turn_idle_timeout", title: "Stalled turn timeout", help: "A worker turn that produces nothing for this long is stopped: a model that stopped answering, a session stuck. A command that is running counts as work, however long it stays silent.", example: "15m (fifteen minutes)" },
+      { key: "run.turn_ceiling", title: "Longest turn", help: "The hard limit on one worker turn, even while it works, so that an agent busy doing nothing cannot run forever. Keep it well above a normal turn.", example: "6h (six hours)" },
     ])
   }
 
@@ -563,8 +598,8 @@ class Wizard {
     const scope = (key: string) => view.sources[key] === this.draft.projectSource ? "project" as const : "user" as const
     await this.fields(view, [
       { key: "drive_mode.default", title: "Default drive mode", help: "Dev-rover can use different AI models for coding and review. A drive mode sets the highest model tier it can use for a run, trading off cost and capability. New settings go in your user config unless the project already sets them.", scope: scope("drive_mode.default"), choices: [
-        ["manual", "Use the current session model and skip routing."], ["eco", "Use the eco model."],
-        ["cruise", "Allow eco and cruise models."], ["expedition", "Allow all mapped models."],
+        ["manual", "Use the current session model and skip routing."], ["eco", "Allow only the eco model: the cheapest tier."],
+        ["cruise", "Allow the eco and cruise models."], ["expedition", "Allow every mapped model."],
       ] },
     ])
     const updated = this.draft.resolve()
@@ -595,12 +630,49 @@ class Wizard {
   }
 
   private async templates() {
-    await this.fields(this.draft.resolve(), [
-      { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover.", example: "builtin:initiative or templates/initiative.md" },
-      { key: "explore.templates.item", title: "Explore draft template", help: "Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover.", example: "builtin:draft or templates/draft.md" },
-      { key: "plan.templates.*", title: "Default plan template", help: "Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template.", example: "builtin:work-item or templates/story.md" },
-      { key: "plan.templates.bug", title: "Bug plan template", help: "A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug.", example: "builtin:bug or templates/bug.md" },
-    ])
+    const view = this.draft.resolve()
+    const offers = templateChoices(this.draft.dir)
+    const prompts = TEMPLATE_FIELDS.map((field) => this.templatePrompt(view, field, offers))
+    const answers = await this.ask(prompts.map(({ prompt }) => prompt))
+    for (const [index, { field, current, keep, source }] of prompts.entries()) {
+      const raw = answers[index]?.[0]?.trim()
+      if (source || !raw || raw === keep || raw === current) continue
+      await this.templateValue(field, raw, offers)
+    }
+  }
+
+  private templatePrompt(view: ResolvedConfig, field: TemplateField, offers: readonly Choice[]) {
+    const current = String(getPath(view.config, field.key) ?? "")
+    const source = this.draft.override(view, field.key, "project")
+    const keep = keepChoice(current, source, choiceHolding(offers, current))
+    const choices: Choice[] = source ? [keep] : [keep, ...offers.filter(([label]) => label !== current)]
+    const help = source ? `${field.help} Managed by ${source}; setup will not change this value.`
+      : `${field.help} Choose one of the templates listed, or type another value.`
+    return { field, current, keep: keep[0], source, prompt: question(field.title, `${help}\nCurrent: ${current}`, choices) }
+  }
+
+  /** Warns when the typed value resolves to nothing, then keeps it: the result reports it after the save. */
+  private async templateValue(field: TemplateField, initial: string, offers: readonly Choice[]) {
+    let value = initial
+    for (;;) {
+      const reason = templateProblem(value, this.draft.dir)
+      if (!reason) {
+        this.draft.set(field.key, value)
+        return
+      }
+      const next = await this.choose(`${field.title}: unresolved`, `“${value}”: ${reason}.\n\nThis value is saved as typed and flagged in the result after saving, so the rest of the setup is not lost. Correct it now, or afterwards in the configuration file.`, [
+        ["Continue", "Save it as typed and flag it in the result."],
+        ["Change", "Type a different value for this template."],
+      ])
+      if (next === "Continue") {
+        this.draft.set(field.key, value)
+        return
+      }
+      const prompt = this.templatePrompt(this.draft.resolve(), field, offers)
+      const [[answer = ""] = []] = await this.ask([prompt.prompt])
+      value = answer.trim()
+      if (!value || answer === prompt.keep) return
+    }
   }
 
   private resolveAdapter(port: Port) {
@@ -611,6 +683,45 @@ class Wizard {
 
 function csv(text: string): string[] {
   return text === "none" ? [] : text.split(",").map((item) => item.trim()).filter(Boolean)
+}
+
+/** The wizard shows strings quoted, so a free-text answer often arrives quoted too: keep what is inside one matching pair. */
+function unquote(value: string): string {
+  const pairs: Array<[open: string, close: string]> = [['"', '"'], ["'", "'"], ["“", "”"], ["‘", "’"]]
+  const pair = pairs.find(([open, close]) => value.length >= open.length + close.length
+    && value.startsWith(open) && value.endsWith(close))
+  return pair ? value.slice(pair[0].length, value.length - pair[1].length) : value
+}
+
+const TEMPLATE_HELP: Record<string, string> = {
+  "builtin:initiative": "The parent item that holds the others: the outcome of an exploration, never developed itself.",
+  "builtin:draft": "A short sketch written by explore, before anyone plans the implementation.",
+  "builtin:work-item": "The standard spec: summary, context, acceptance criteria, tasks, testability.",
+  "builtin:bug": "The standard spec plus how to reproduce the problem, expected and actual.",
+}
+
+/** The template values a project can name: the built-ins and its own Markdown files under .dev-rover/. */
+function templateChoices(dir: string): Choice[] {
+  return availableTemplates(dir).map((ref) => [ref, TEMPLATE_HELP[ref] ?? "Markdown file under .dev-rover/."] as const)
+}
+
+/** The template references the saved draft leaves unresolved, with the file and key that hold each. */
+function savedProblems(draft: SetupDraft): TemplateProblem[] {
+  try {
+    const { config, sources } = draft.resolve()
+    return templateProblems(config, sources, draft.dir)
+  } catch {
+    return []
+  }
+}
+
+function problemsReport(problems: TemplateProblem[], errors: string[]): string {
+  if (problems.length === 0 && errors.length === 0) return ""
+  const lines = [
+    ...problems.map(({ file, key, reason }) => `- \`${file}\` · \`${key}\`: ${reason}`),
+    ...errors.map((message) => `- ${message}`),
+  ]
+  return `\n\n**Saved, with problems**\n\n${lines.join("\n")}\n\nThe files were written exactly as chosen. Correct the values above by hand, then run \`/dev-rover doctor\`.`
 }
 
 function errorMessage(error: unknown): string {

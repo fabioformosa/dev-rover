@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { doctor, renderDoctorReport } from "../../src/plugin/doctor.ts"
+import { doctor, projectFailure, renderDoctorReport } from "../../src/plugin/doctor.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 
 function project(policy: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const fx = gitFixture("app")
@@ -103,10 +103,134 @@ describe("doctor: adapters", () => {
   })
 })
 
+/** The operations of a `command` tracker preset: shell commands instead of MCP tools. */
+function commandOperations(extra: Record<string, unknown>): Record<string, unknown> {
+  return {
+    create: { run: "tool create" },
+    fetch: { run: "tool get" },
+    transition: { run: "tool move" },
+    comment: { run: "tool say" },
+    comments: { run: "tool said" },
+    ...extra,
+  }
+}
+
+describe("doctor: capture fields", () => {
+  const captureLine = (lines: string[]) => lines.find((line) => line.includes("capture fields"))!
+
+  it("says a tracker declares no placement field", async () => {
+    const { lines } = await doctor({ project: project({}), models: [], skills: [] })
+    assert.equal(captureLine(lines), "✓ capture fields: none")
+  })
+
+  it("lists the fields a preset declares, in declaration order", async () => {
+    const p = project({}, { tracker: { adapter: "jira", options: { cloudId: "acme.atlassian.net", project: "APP" } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+    assert.equal(captureLine(lines), "✓ capture fields (jira): parent, assignee, sprint")
+  })
+
+  it("warns when an operation adapter declares a key none of its create arguments writes", async () => {
+    const p = project({}, { tracker: { adapter: "mcp", options: {
+      server: "issues",
+      capture: { fields: [{ key: "parent", prompt: "Parent" }, { key: "sprint", prompt: "Sprint" }] },
+      operations: {
+        create: { tool: "create_issue", args: { parent: "{parent}" } },
+        fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" },
+      },
+    } } })
+    const { lines, findings } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.match(captureLine(lines), /^⚠ capture fields \(mcp\): parent, sprint — no create argument cites: sprint$/)
+    assert.ok(findings.some((finding) => finding.area === "tracker" && finding.severity === "warning" && finding.action.includes("`{sprint}`")))
+  })
+
+  it("accepts an expression argument that cites the declared key", async () => {
+    const p = project({}, { tracker: { adapter: "mcp", options: {
+      server: "issues",
+      capture: { fields: [{ key: "sprint", prompt: "Sprint" }] },
+      operations: {
+        create: { tool: "create_issue", args: { sprint: "{= $sprint }" } },
+        fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" },
+      },
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.equal(captureLine(lines), "✓ capture fields (mcp): sprint")
+  })
+
+  it("does not read an expression on another value as citing the key", async () => {
+    const p = project({}, { tracker: { adapter: "mcp", options: {
+      server: "issues",
+      capture: { fields: [{ key: "sprint", prompt: "Sprint" }] },
+      operations: {
+        create: { tool: "create_issue", args: { sprint: "{= options.sprint }" } },
+        fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" },
+      },
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.match(captureLine(lines), /no create argument cites: sprint$/)
+  })
+
+  it("accepts a command adapter that writes the field in its command line", async () => {
+    const p = project({}, { tracker: { adapter: "command", options: {
+      capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      operations: commandOperations({ create: { run: "tool create --assignee {assignee}" } }),
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.equal(captureLine(lines), "✓ capture fields (command): assignee")
+  })
+
+  it("accepts a command adapter that names no stdin, since the whole scope goes there", async () => {
+    const p = project({}, { tracker: { adapter: "command", options: {
+      capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      operations: commandOperations({ create: { run: "tool create" } }),
+    } } })
+    const { lines } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.equal(captureLine(lines), "✓ capture fields (command): assignee")
+  })
+
+  it("warns a command adapter whose own stdin writes another key, and points at its run", async () => {
+    const p = project({}, { tracker: { adapter: "command", options: {
+      capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      operations: commandOperations({ create: { run: "tool create", stdin: "{\"title\": \"{title}\"}" } }),
+    } } })
+    const { lines, findings } = await doctor({ project: p, models: [], skills: [] })
+
+    assert.match(captureLine(lines), /no create argument cites: assignee$/)
+    assert.ok(findings.some((finding) => finding.action.includes("create.run")))
+  })
+})
+
 describe("doctor: work item templates", () => {
   it("shows the fallback as any and keeps the type-specific mapping", async () => {
     const { lines } = await doctor({ project: project({}), models: [], skills: [] })
     assert.ok(lines.includes("✓ work item templates: any: builtin:work-item · bug: builtin:bug"))
+  })
+
+  it("names the file and the setting key when a template reference stops the project from loading", () => {
+    const dir = tempDir("dev-rover-doctor-template-")
+    mkdirSync(path.join(dir, ".dev-rover"))
+    writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      plan: { templates: { "*": "builtin:does-not-exist" } },
+    }))
+    const options = { userConfigPath: path.join(dir, "no-user-config.jsonc") }
+    let failure: unknown
+    try {
+      openProject(dir, options)
+    } catch (error) {
+      failure = error
+    }
+
+    const report = projectFailure(dir, failure, options)
+
+    assert.match(report.lines.join("\n"), /^✗ config +\.dev-rover\/config\.jsonc · plan\.templates\.\*: no built-in template "does-not-exist"$/)
+    const rendered = renderDoctorReport(report)
+    assert.match(rendered, /Fix `plan\.templates\.\*` in `\.dev-rover\/config\.jsonc`/)
+    assert.match(rendered, /no built-in template "does-not-exist"/)
   })
 })
 
@@ -193,7 +317,7 @@ describe("doctor: the repositories discovery found", () => {
 
 /** A project that is not a repository, with two clones under repos/: one configured, one not. */
 function repositoryHub(extra: Record<string, unknown> = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-doctor-"))
+  const dir = tempDir("dev-rover-doctor-")
   const billing = gitFixture("billing-service")
   const onboarding = gitFixture("s-onboarding-service")
   mkdirSync(path.join(dir, "repos"), { recursive: true })

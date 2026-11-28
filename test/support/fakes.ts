@@ -1,9 +1,10 @@
 import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
+import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
-  CheckResult, CiPort, CiResult, ChecksPort, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
+  CheckResult, ChecksPort, CiPort, CiResult, CiRun, Commit, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
@@ -50,7 +51,9 @@ export class FakeTracker implements TrackerPort {
   comments: Array<{ id: string; marker: Marker; body: string; data?: Record<string, unknown> }> = []
   transitions: string[] = []
   moves: Array<{ id: string; state: string }> = []
-  created: Array<{ id: string; type?: string; title: string; description: string; parent?: string }> = []
+  created: Array<CreateInput & { id: string }> = []
+  /** Warnings returned by the next `create` calls, in order. */
+  createWarnings: string[][] = []
   updates: Array<{ id: string; title: string; description: string; parent?: string }> = []
   links: Array<[string, string]> = []
   journal: Journal
@@ -74,12 +77,13 @@ export class FakeTracker implements TrackerPort {
     return [...this.items.values()].filter((task) => task.parent === id).map((task) => structuredClone(task))
   }
 
-  async create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }> {
+  async create(input: CreateInput): Promise<{ id: string; status: string; url?: string; warnings?: string[] }> {
     const id = `NEW-${++this.next}`
     this.created.push({ id, ...input })
     this.items.set(id, { id, title: input.title, status: "Backlog", description: input.description, acceptanceCriteria: [], ...(input.type ? { type: input.type } : {}), ...(input.parent ? { parent: input.parent } : {}) })
     this.journal.push(`create:${id}`)
-    return { id, status: "Backlog", url: `https://tracker.test/${id}` }
+    const warnings = this.createWarnings.shift() ?? []
+    return { id, status: "Backlog", url: `https://tracker.test/${id}`, ...(warnings.length > 0 ? { warnings } : {}) }
   }
 
   async update(id: string, input: { title: string; description: string; parent?: string }): Promise<void> {
@@ -181,7 +185,7 @@ export class FakeGit implements GitPort {
   publishRefusals: string[] = []
   /** The head of the project's branch after the last commit or reword: what a repository with no head of its own publishes. */
   taskHead = "task1"
-  /** The head each repository's branch has after its own reword. */
+  /** The head each repository's branch has after its last commit or reword; `head()` answers the same. */
   heads: Record<string, string> = {}
   /** The message each repository's branch was last reworded to. */
   messages: Record<string, string> = {}
@@ -247,6 +251,11 @@ export class FakeGit implements GitPort {
     return this.diffText
   }
 
+  /** The head each repository reports; defaults to the commit its workspace started from. */
+  async head(workspace: Workspace): Promise<string> {
+    return this.heads[workspace.repo] ?? workspace.baseSha
+  }
+
   async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
     this.mergeBranches[workspace.repo] = mainBranch
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }
@@ -278,6 +287,17 @@ export class FakeGit implements GitPort {
 
   async fingerprint(workspace: Workspace): Promise<string> {
     return this.trees[workspace.repo] ?? "tree0"
+  }
+
+  /** Every log() question, and what it answers: one commit per question unless told otherwise. */
+  logQueries: Array<{ repo: string; to: string; from?: string }> = []
+  logAnswers: Array<Commit[] | Error> = []
+
+  async log(workspace: Workspace, to: string, from?: string): Promise<Commit[]> {
+    this.logQueries.push({ repo: workspace.repo, to, ...(from ? { from } : {}) })
+    const answer = this.logAnswers.shift() ?? [{ sha: to, subject: `change of ${workspace.repo}` }]
+    if (answer instanceof Error) throw answer
+    return answer
   }
 
   /** Files of the task branches by repository and path, as commitFile left them. */
@@ -334,12 +354,15 @@ export class FakeCi implements CiPort {
 
   /** The pipelines each wait was given, undefined when none. */
   pipelines: Array<string[] | undefined> = []
+  /** Runs announced through onRun before each answer, by default one with the answer's link. */
+  runs: CiRun[][] = []
 
-  async waitFor(input: { repo: string; sha: string; pipelines?: string[] }): Promise<CiResult> {
+  async waitFor(input: { repo: string; sha: string; pipelines?: string[]; onRun?: (run: CiRun) => void }): Promise<CiResult> {
     this.calls.push(input.sha)
     this.pipelines.push(input.pipelines)
     this.repos.push(input.repo)
     const next = this.queue.shift() ?? { result: "success", url: `https://ci.test/${input.sha}` }
+    for (const run of this.runs.shift() ?? (next instanceof Error ? [] : [{ name: "build", ...(next.url ? { url: next.url } : {}) }])) input.onRun?.(run)
     if (next instanceof Error) throw next
     this.journal.push(`ci:${next.result}`)
     return next
@@ -485,6 +508,7 @@ export class ScriptedWorker implements WorkerPort {
 /** A plan that fits the built-in work item template. */
 export const refined = {
   title: "Export invoices as CSV",
+  repos: ["."],
   sections: {
     Summary: "Accountants copy the invoice list by hand. A CSV export saves them the work.",
     Context: "The invoice list page already loads every invoice of the period.",
@@ -505,6 +529,12 @@ interface HarnessOptions {
   sessionId?: string
   /** Effective configuration per repository of a route. */
   repoConfig?: (repo: string) => DevRoverConfig
+  /** Check readiness per repository: a blocking result stops before the worktree. */
+  readiness?: (repo: string) => CheckReadiness
+  /** The project/hub root the recon role reads. */
+  directory?: string
+  /** A workspace hub: a work item without a route discovers its repositories. */
+  hub?: boolean
   /** The repositories discovery found: what a route can name. */
   repos?: Array<string | RepoRef>
   /** Offer a release preview at the gate. */
@@ -537,9 +567,10 @@ export function harness(options: HarnessOptions = {}) {
   const sessionId = options.sessionId ?? "ses_run"
   const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const deps = {
-    config, tracker, git, checks, ci, gate, store, worker, sessionId, templates, release,
+    config, tracker, git, checks, ci, gate, store, worker, sessionId, directory: options.directory ?? ".", hub: options.hub ?? false, templates, release,
     repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
+    ...(options.readiness ? { readiness: options.readiness } : {}),
     observe: (event: RunEvent) => events.push(event),
   }
   return { deps, journal, events, tracker, git, checks, ci, gate, release, store, worker, config }
@@ -558,6 +589,7 @@ export function planHarness(options: HarnessOptions = {}) {
   const deps: PlanDeps = {
     config, templates, tracker, gate, store,
     repos: repoRefs(options.repos),
+    ...(options.readiness ? { readiness: options.readiness } : {}),
     sessionId: options.sessionId ?? "ses_plan",
     observe: (event: PlanEvent) => events.push(event),
   }

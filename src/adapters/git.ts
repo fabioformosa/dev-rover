@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { HookRejected, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
+import { HookRejected, type Commit, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
 import { exec, tail } from "./exec.ts"
 import { contentFingerprint } from "./fingerprint.ts"
 import { prePushHook } from "./hooks.ts"
@@ -79,6 +79,7 @@ export class GitCli implements GitPort {
     const result = await this.run(repoDir, ["ls-remote", "--symref", this.remote, "HEAD", "refs/heads/main", "refs/heads/master"])
     if (result.code !== 0) throw new GitError("ls-remote", tail(result.stderr || result.stdout, 3))
     const named = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(result.stdout)?.[1]
+    if (named) await this.checkMainBranch(repoDir, named)
     const exists = (branch: string) => new RegExp(`^[0-9a-f]+\\trefs/heads/${branch}$`, "m").test(result.stdout)
     if (named && (!["main", "master"].includes(named) || exists(named))) return named
     const known = ["main", "master"].filter(exists)
@@ -132,6 +133,21 @@ export class GitCli implements GitPort {
     return contentFingerprint(workspace.path, this.options.signal)
   }
 
+  /**
+   * Read in the repository, not the worktree: the commits stay after the worktree is removed. Without
+   * `from`, a merge commit brings what its other parents hold that its first parent does not; any
+   * other commit (a squash, a rebase) is itself the change.
+   */
+  async log(workspace: Workspace, to: string, from?: string): Promise<Commit[]> {
+    const repoDir = this.options.repoDir(workspace.repo)
+    const range = from ? [`${from}..${to}`] : (await this.git(repoDir, ["rev-list", "--parents", "-n", "1", to])).split(" ").length > 2 ? [`${to}^1..${to}`] : ["-1", to]
+    const log = await this.git(repoDir, ["log", "--reverse", "--format=%H%x09%s", ...range, "--"])
+    return log.split("\n").filter(Boolean).map((line) => {
+      const [sha, ...subject] = line.split("\t")
+      return { sha: sha!, subject: subject.join("\t") }
+    })
+  }
+
   async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
     const target = path.resolve(workspace.path, file)
     const relative = path.relative(workspace.path, target)
@@ -154,6 +170,7 @@ export class GitCli implements GitPort {
     const repoDir = this.options.repoDir(input.repo)
     if (input.branch === input.mainBranch) throw new GitError("branch", "the task branch must differ from the target branch")
     await this.checkBranch(repoDir, input.branch)
+    await this.checkMainBranch(repoDir, input.mainBranch)
     await this.requireRemote(repoDir)
     await this.git(repoDir, ["fetch", "--quiet", this.remote, input.mainBranch])
     const base = this.remoteRef(input.mainBranch)
@@ -195,6 +212,7 @@ export class GitCli implements GitPort {
   private async restoreIntegrated(workspace: Workspace, mainBranch: string, sha: string): Promise<Workspace> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha)) throw new GitError("worktree", "invalid integrated commit SHA")
     const repoDir = this.options.repoDir(workspace.repo)
+    await this.checkMainBranch(repoDir, mainBranch)
     await this.git(repoDir, ["fetch", "--quiet", this.remote, mainBranch])
     if (!(await this.isAncestor(repoDir, sha, this.remoteRef(mainBranch)))) {
       throw new GitError("worktree", `commit ${sha} is not on ${this.remote}/${mainBranch}`)
@@ -221,6 +239,10 @@ export class GitCli implements GitPort {
     return this.git(workspace.path, ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", fromSha], false)
   }
 
+  async head(workspace: Workspace): Promise<string> {
+    return this.git(workspace.path, ["rev-parse", "HEAD"])
+  }
+
   /**
    * Fast-forward when the branch already contains main; otherwise a merge commit with main as first
    * parent. The branch is moved to the result, so later fixes build on what is pushed. Idempotent:
@@ -228,6 +250,7 @@ export class GitCli implements GitPort {
    */
   private async mergeInto(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult> {
     await this.requireOwned(workspace)
+    await this.checkMainBranch(this.options.repoDir(workspace.repo), mainBranch)
     await this.commitPending(workspace)
     await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
     await this.git(workspace.path, ["fetch", "--quiet", this.remote, mainBranch])
@@ -236,9 +259,9 @@ export class GitCli implements GitPort {
     if (expectedHead && head !== expectedHead) throw new GitError("merge", `the head changed from ${expectedHead} to ${head} after branch CI`)
     if (await this.isAncestor(workspace.path, head, main)) {
       await this.git(workspace.path, ["reset", "--quiet", "--hard", main])
-      return { kind: "fast-forward", sha: main }
+      return { kind: "fast-forward", sha: main, base: main }
     }
-    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head }
+    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head, base: main }
 
     await this.git(workspace.path, ["checkout", "--quiet", "--detach", main])
     const merged = await this.run(workspace.path, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${workspace.branch}`, workspace.branch])
@@ -250,7 +273,7 @@ export class GitCli implements GitPort {
       return { kind: "conflict", files }
     }
     await this.git(workspace.path, ["checkout", "--quiet", "-B", workspace.branch])
-    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]) }
+    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]), base: main }
   }
 
   private async pushTo(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
@@ -343,20 +366,33 @@ export class GitCli implements GitPort {
   }
 
   /** A task id can be any text, and a team can configure the branch name: git must accept it as a branch. */
-  private async checkBranch(repoDir: string, branch: string) {
-    const refused = () => new GitError("branch", `"${branch}" is not a valid branch name: change vcs.branch or the work item id`)
+  private checkBranch(repoDir: string, branch: string): Promise<void> {
+    return this.checkBranchName(repoDir, branch, "branch", "change vcs.branch or the work item id")
+  }
+
+  /**
+   * The main branch goes into `git fetch` as a positional argument, and a ref name may begin with
+   * "-": a remote can publish `refs/heads/--upload-pack=payload` and name it HEAD, which git would
+   * then read as an option and run. Every main branch spliced into argv passes through here.
+   */
+  private checkMainBranch(repoDir: string, mainBranch: string): Promise<void> {
+    return this.checkBranchName(repoDir, mainBranch, "main branch", "change vcs.main_branch")
+  }
+
+  private async checkBranchName(repoDir: string, branch: string, what: "branch" | "main branch", hint: string) {
+    const refused = () => new GitError("branch", `"${branch}" is not a valid ${what} name: ${hint}`)
     if (branch.startsWith("-")) throw refused()
     const checked = await this.run(repoDir, ["check-ref-format", "--branch", branch])
     if (checked.code === 0) return
     // A check that never answered says nothing about the name: a stopped, timed-out or broken git
     // must not be reported as an invalid branch, or the run hides its real cause behind the wrong message.
     if (checked.killed) {
-      throw new GitError("branch", `the branch name "${branch}" could not be verified in ${repoDir}: git ${checked.killed === "timeout" ? "timed out" : "was stopped before it answered"}`)
+      throw new GitError("branch", `the ${what} name "${branch}" could not be verified in ${repoDir}: git ${checked.killed === "timeout" ? "timed out" : "was stopped before it answered"}`)
     }
     const why = tail(checked.stderr || checked.stdout, 3)
     // git names the refusal itself ("is not a valid branch name"); anything else is about the folder.
     if (why && !/is not a valid branch name/i.test(why)) {
-      throw new GitError("branch", `the branch name "${branch}" could not be verified in ${repoDir}: ${why}`)
+      throw new GitError("branch", `the ${what} name "${branch}" could not be verified in ${repoDir}: ${why}`)
     }
     throw refused()
   }

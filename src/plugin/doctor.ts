@@ -3,10 +3,13 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
-import { resolveAdapter, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
-import { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type DevRoverConfig } from "../config/index.ts"
+import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
+import { captureFields, type CaptureField } from "../config/capture-fields.ts"
+import { isPlainObject } from "../config/jsonc.ts"
+import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
+import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
 import { hubRepoFile } from "../config/load.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
@@ -49,15 +52,48 @@ function issue(severity: DoctorFinding["severity"], area: string, line: string, 
   return { line: `${severity === "error" ? "✗" : "⚠"} ${line}`, finding: { severity, area, action } }
 }
 
+function sentence(text: string): string {
+  return text.endsWith(".") ? text : `${text}.`
+}
+
 /** What `origin`'s HEAD names: the target branch of a repository whose configuration leaves it open. */
 async function remoteDefaultBranch(dir: string): Promise<string | undefined> {
   const head = await exec("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: dir, timeout: 30_000 })
   return head.code === 0 ? /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] : undefined
 }
 
-export function doctorFailure(detail: string, action: string): DoctorReport {
-  const check = issue("error", "config", `doctor        ${detail}`, action)
-  return { lines: [check.line], findings: check.finding ? [check.finding] : [] }
+/** The report of a doctor that could not check the project; unresolved template references are named one by one. */
+export function doctorFailure(detail: string, action: string, problems: TemplateProblem[] = []): DoctorReport {
+  const checks = problems.length > 0
+    ? problems.map(({ file, key, reason }) => issue("error", "config", `config        ${file} · ${key}: ${reason}`,
+      `**Fix \`${key}\` in \`${file}\`.** ${sentence(reason)} Choose a built-in template name (\`builtin:<name>\`) or a Markdown file under \`.dev-rover/\`, then run \`/dev-rover doctor\` again.`))
+    : [issue("error", "config", `doctor        ${detail}`, action)]
+  return { lines: checks.map(({ line }) => line), findings: checks.flatMap(({ finding }) => finding ? [finding] : []) }
+}
+
+/**
+ * The report when the project does not load. A template reference that does not resolve is named with
+ * the file and the setting key that hold it, instead of failing with the template loader's message.
+ */
+export function projectFailure(
+  dir: string,
+  error: unknown,
+  options: Pick<LoadOptions, "userConfigPath" | "onSubstitution" | "fileContents"> = {},
+): DoctorReport {
+  const message = error instanceof ConfigError ? `dev-rover configuration problems:\n${error.message}`
+    : error instanceof Error ? error.message : String(error)
+  const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
+    ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
+    : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
+  let problems: TemplateProblem[] = []
+  try {
+    // The configuration alone loads without the templates: it names the references that do not resolve.
+    const { config, sources } = loadConfig({ projectDir: dir, repoDir: dir, ...options })
+    problems = templateProblems(config, sources, dir)
+  } catch {
+    // The configuration does not load for another reason: report that error instead.
+  }
+  return doctorFailure(message, action, problems)
 }
 
 export function renderDoctorReport(report: DoctorReport): string {
@@ -76,7 +112,7 @@ async function describeAdapter(port: "tracker" | "ci" | "release", label: string
   const origin = resolved.source === "built-in" ? "" : ` (preset ${resolved.source})`
   const head = `${prefix} ${resolved.name}${resolved.base !== resolved.name ? ` → ${resolved.base}` : ""}${origin}`
   const githubIssues = port === "tracker" && resolved.base === "script"
-    && resolved.options.module === fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url))
+    && sameModule(resolved.options.module, fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url)))
   if (resolved.base !== "mcp" && !githubIssues) return ok(head)
   const server = String(resolved.options.server ?? "")
   if (!tools) return ok(`${head} · MCP server ${server}`)
@@ -120,8 +156,9 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     const line = `tracker       local-md in ${dir}`
     results.push(existsSync(path.resolve(project.dir, dir)) ? ok(line)
       : issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
-        `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Tracker at their folder.`))
+        `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Task Tracker at their folder.`))
   } else results.push(await describeAdapter("tracker", "tracker", tracker, tools))
+  results.push(describeCaptureFields(tracker))
 
   if (config.repos?.catalog || config.repos?.resolve) {
     results.push(issue("warning", "config", "config        repos.catalog / repos.resolve are ignored: repository paths come from discovery",
@@ -245,19 +282,69 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
   return { lines: results.map(({ line }) => line), findings: results.flatMap(({ finding }) => finding ? [finding] : []) }
 }
 
+/** The placement fields `capture` will ask, and for an operation adapter the ones no argument writes. */
+function describeCaptureFields(tracker: ResolvedAdapter): DoctorCheck {
+  let fields: CaptureField[]
+  try {
+    fields = captureFields(tracker.options, tracker.name)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    return issue("error", "tracker", `capture fields  ${detail}`,
+      `**The capture fields of \`${tracker.name}\` are invalid.** Fix \`tracker.options.capture.fields\` in its preset or in the project configuration.`)
+  }
+  if (fields.length === 0) return ok("capture fields: none")
+  const line = `capture fields (${tracker.name}): ${fields.map((field) => field.key).join(", ")}`
+  // A script adapter validates its own keys when it loads; an operation adapter writes templates.
+  if (tracker.base !== "mcp" && tracker.base !== "command") return ok(line)
+  const command = tracker.base === "command"
+  const unused = fields.filter((field) => !citesField(tracker.options.operations, field.key, command))
+  if (unused.length === 0) return ok(line)
+  const keys = unused.map((field) => `"${field.key}"`).join(", ")
+  return issue("warning", "tracker", `${line} — no create argument cites: ${unused.map((field) => field.key).join(", ")}`,
+    `**The \`${tracker.name}\` preset asks ${keys} but its \`create\` operation never writes them.** Add \`{${unused[0]!.key}}\` to \`options.operations.create.${command ? "run" : "args"}\`, or remove the field from \`capture.fields\`.`)
+}
+
+/**
+ * Whether a step of the `create` operation cites the field: `{key}`, or an expression using it.
+ * Templates live in `args`, `run` and `stdin` alike. A command step that names no `stdin` gets the
+ * whole scope as JSON there, so it receives every declared key whatever its command line says.
+ */
+function citesField(operations: unknown, key: string, command: boolean): boolean {
+  if (!isPlainObject(operations) || !isPlainObject(operations.create)) return false
+  const create = operations.create
+  const steps = Array.isArray(create.steps) ? create.steps : [create]
+  const needle = `{${key}}`
+  // An `{= expression }` cites the scope entry as `key` or `$key`: `options.key` is another value.
+  const expression = new RegExp(`(^|[^A-Za-z0-9_.])${key}(?![A-Za-z0-9_])`)
+  let found = false
+  const walk = (value: unknown) => {
+    if (found) return
+    if (typeof value === "string") found = value.includes(needle) || (value.includes("{=") && expression.test(value))
+    else if (Array.isArray(value)) value.forEach(walk)
+    else if (isPlainObject(value)) Object.values(value).forEach(walk)
+  }
+  for (const step of steps) {
+    if (!isPlainObject(step)) continue
+    walk([step.args, step.run, step.stdin])
+    // No `stdin`: the command gets the whole scope as JSON, so every declared key arrives.
+    if (command && step.stdin === undefined) return true
+  }
+  return found
+}
+
 /** The models of every layer mapped, checked against what OpenCode offers, and the default drive mode. */
 function describeModels(config: DevRoverConfig, models: string[]): DoctorCheck {
   const modes = config.drive_mode
   const problem = driveModeProblem(modes)
   if (problem) return issue("error", "models", `models        default ${problem}`,
-    `**No model is set for the default drive mode \`${modes.default}\`.** Open \`/dev-rover setup\` → Models and map that tier, or select \`manual\` to use the session model.`)
+    `**No model is set for the default drive mode \`${modes.default}\`.** Open \`/dev-rover setup\` → AI Models and map that tier, or select \`manual\` to use the session model.`)
   const mapped = DRIVE_LAYERS.filter((layer) => modes[layer])
   const missing = mapped.flatMap((layer) => {
     const model = layerModel(modes, layer)!
     return models.includes(`${model.providerID}/${model.id}`) ? [] : [`${layer} ${model.providerID}/${model.id}`]
   })
   if (missing.length > 0) return issue("error", "models", `models        not offered by OpenCode: ${missing.join(", ")}`,
-    "**One or more configured models are unavailable.** Open `/dev-rover setup` → Models and replace the mappings listed above with models available in OpenCode.")
+    "**One or more configured models are unavailable.** Open `/dev-rover setup` → AI Models and replace the mappings listed above with models available in OpenCode.")
   const listed = mapped.map((layer) => `${layer} ${modes[layer]}`).join(", ")
   return modes.default === "manual"
     ? ok(`models        default drive mode "manual": every role uses the model of the session${listed ? ` (mapped: ${listed})` : ""}`)
@@ -272,6 +359,6 @@ function describeRouter(config: DevRoverConfig, models: string[]): DoctorCheck {
   const model = routerModel(config)
   const name = formatModelRef(model)
   if (model !== "inherit" && !models.includes(`${model.providerID}/${model.id}`)) return issue("error", "models", `router        ${name} is not offered by OpenCode: set router.model`,
-    "**The model that picks a tier is unavailable.** In Setup → Models, set Router model to an available model or `inherit` to use the session model.")
+    "**The model that picks a tier is unavailable.** In Setup → AI Models, set Router model to an available model or `inherit` to use the session model.")
   return ok(`router        ${name} picks among ${offered.join(", ")} for each assignment`)
 }

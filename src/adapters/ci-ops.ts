@@ -1,7 +1,28 @@
 import type { CiPort, CiResult } from "../engine/types.ts"
+import { duration } from "../config/duration.ts"
 import { runOperation, type Invoker, type Operation } from "./operations.ts"
 
 type CiInput = Parameters<CiPort["waitFor"]>[0]
+/** What the operations see of a wait: everything but the engine's callback. */
+type Scope = Omit<CiInput, "onRun">
+type Announce = (run: RunInfo, pipeline?: string) => void
+
+/**
+ * Tells the engine of every run once, as soon as it is found; once more when a run found without a
+ * link gets one (a queued build has no page yet).
+ */
+function announcer(onRun: CiInput["onRun"]): Announce {
+  const told = new Map<string, boolean>()
+  return (run, pipeline) => {
+    if (!onRun) return
+    const key = String(run.id ?? run.url ?? pipeline ?? "")
+    const link = typeof run.url === "string" && run.url.length > 0
+    if (told.has(key) && (told.get(key) || !link)) return
+    told.set(key, link)
+    const name = typeof run.name === "string" && run.name ? run.name : pipeline || undefined
+    onRun({ ...(name ? { name } : {}), ...(link ? { url: run.url as string } : {}) })
+  }
+}
 
 /** A CI run as the operations answer it, after select/map. */
 interface RunInfo {
@@ -96,14 +117,17 @@ export class OperationCi implements CiPort {
   }
 
   async waitFor(input: CiInput): Promise<CiResult> {
-    let pipelines = input.pipelines ?? this.pipelines()
-    if (!input.pipelines && this.operations.exists && pipelines !== "triggered") {
+    // The callback is the engine's, not a field of the operations' scope.
+    const { onRun, ...scope } = input
+    const announce = announcer(onRun)
+    let pipelines = scope.pipelines ?? this.pipelines()
+    if (!scope.pipelines && this.operations.exists && pipelines !== "triggered") {
       // A rule nothing matched is still waited for: its timeout names it, instead of a silent pass.
       const resolution = await this.resolve()
       pipelines = resolution.pipelines === "triggered" ? resolution.pipelines : [...resolution.pipelines, ...resolution.missing]
     }
-    if (pipelines === "triggered") return this.waitTriggered(input)
-    const results = await Promise.all(pipelines.map((pipeline) => this.waitOne({ ...input, pipeline })))
+    if (pipelines === "triggered") return this.waitTriggered(scope, announce)
+    const results = await Promise.all(pipelines.map((pipeline) => this.waitOne({ ...scope, pipeline }, announce)))
     return combine(pipelines, results)
   }
 
@@ -172,7 +196,7 @@ export class OperationCi implements CiPort {
     return matches.length === 1 ? matches[0] : undefined
   }
 
-  private async waitOne(input: CiInput & { pipeline: string }): Promise<CiResult> {
+  private async waitOne(input: Scope & { pipeline: string }, announce: Announce): Promise<CiResult> {
     const started = this.clock.now()
     let running: number | undefined
     let run: RunInfo | undefined
@@ -180,6 +204,7 @@ export class OperationCi implements CiPort {
       if (this.signal?.aborted) return { result: "unknown", ...url(run) }
       run = run?.id !== undefined && this.operations.status ? await this.status(run, input) : await this.find(input)
       if (run?.sha !== undefined && String(run.sha) !== input.sha) run = undefined
+      if (run) announce(run, input.pipeline)
       const status = run ? statusOf(run) : "missing"
       if (status === "completed") return this.finish(run!, input)
       const now = this.clock.now()
@@ -194,7 +219,7 @@ export class OperationCi implements CiPort {
    * Every run the push started for the commit, whatever its pipeline. The set is taken as complete
    * when all its runs are completed and one more look finds no new one.
    */
-  private async waitTriggered(input: CiInput): Promise<CiResult> {
+  private async waitTriggered(input: Scope, announce: Announce): Promise<CiResult> {
     const started = this.clock.now()
     let running: number | undefined
     let settled: string | undefined
@@ -202,6 +227,7 @@ export class OperationCi implements CiPort {
       if (this.signal?.aborted) return { result: "unknown" }
       const answer = await this.run(this.operations.find_all ? "find_all" : "find", { ...input, pipeline: "" })
       const runs = ((Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]).filter((run) => run.sha !== undefined && String(run.sha) === input.sha)
+      for (const run of runs) announce(run)
       const now = this.clock.now()
       if (runs.length > 0 && runs.every((run) => statusOf(run) === "completed")) {
         const key = runs.map((run) => String(run.id)).sort().join(",")
@@ -220,7 +246,7 @@ export class OperationCi implements CiPort {
     }
   }
 
-  private async find(input: CiInput & { pipeline: string }): Promise<RunInfo | undefined> {
+  private async find(input: Scope & { pipeline: string }): Promise<RunInfo | undefined> {
     const answer = await this.run("find", input)
     const runs = (Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]
     return runs.find((run) => run.sha !== undefined && String(run.sha) === input.sha)
@@ -339,8 +365,4 @@ function url(run: RunInfo | undefined): { url?: string } {
 }
 
 /** "90s", "10m", "1h" in milliseconds. */
-export function duration(text: string): number {
-  const match = /^(\d+)(s|m|h)$/.exec(text)
-  if (!match) throw new Error(`invalid duration "${text}"`)
-  return Number(match[1]) * { s: 1000, m: 60_000, h: 3_600_000 }[match[2] as "s" | "m" | "h"]
-}
+export { duration }

@@ -38,6 +38,8 @@ export function defaults(): Record<string, unknown> {
       review_gate: "must-fix",
       reviewers: ["code", "security", "test"],
       max_dev_turns: 3,
+      turn_idle_timeout: "15m",
+      turn_ceiling: "6h",
       max_check_fixes: 3,
       local_checks: "on",
       parallel: { work_items: 1, legs: 1, repos: 1 },

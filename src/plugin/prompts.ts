@@ -54,8 +54,8 @@ export function workerContext(role: WorkerRole, brief: Brief, workspaces: Worksp
   return [
     playbook(roleFile(role)),
     ...(skills ? [skills] : []),
-    "## Your worktrees",
-    where,
+    // The recon role has no worktree: it reads the project root, which is the session's directory.
+    ...(where ? ["## Your worktrees", where] : []),
     "## Brief",
     "```json",
     JSON.stringify(brief, null, 2),

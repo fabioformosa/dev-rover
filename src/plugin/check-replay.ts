@@ -13,6 +13,8 @@ export interface WorkerChecks {
   workspaces: Workspace[]
   /** The session's directory: the cwd of a `shell` call that names none. */
   directory: string
+  /** Told when a check is answered with its earlier green result instead of running. */
+  onReplay?: (command: string, at: string) => void
 }
 
 interface Pending {
@@ -81,6 +83,7 @@ export class CheckReplay {
     if (green) {
       event.tool = REPLAY_TOOL
       event.input = { command: input.command, answer: replayAnswer(input.command, green.at, green.tail) }
+      checks.onReplay?.(input.command, green.at)
       return
     }
     this.pending.set(event.id, { ledger: checks.ledger, repo: workspace.repo, dir: workspace.path, command: input.command, fingerprint })

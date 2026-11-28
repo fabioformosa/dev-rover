@@ -155,10 +155,13 @@ function closestRepos(mention: string, hits: RepoHit[], aliases: Record<string, 
 
 /**
  * An unmapped state means "do not transition" for a tracker with its own workflow. In local-md the
- * state is just a field of the file: there, an unmapped state is written with its logical name.
+ * state is just a field of the file, and in GitHub Issues it is the key an issue label is chosen by
+ * (`state_labels`): there, an unmapped state keeps its logical name.
  */
+const LOGICAL_STATE_TRACKERS = new Set(["local-md", "github-issues"])
+
 function withTrackerDefaults(config: DevRoverConfig): DevRoverConfig {
-  if (config.tracker.adapter !== "local-md") return config
+  if (!LOGICAL_STATE_TRACKERS.has(config.tracker.adapter)) return config
   const states = Object.fromEntries(LOGICAL_STATES.map((state) => [state, config.tracker.states[state] ?? state]))
   return { ...config, tracker: { ...config.tracker, states } }
 }
