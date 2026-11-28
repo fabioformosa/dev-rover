@@ -138,19 +138,18 @@ export default Plugin.define({
     // OpenCode allows every action unless a rule says otherwise. A dev-rover gate is requested by the
     // policy of the run, so it always asks; a team can still deny one with an explicit rule.
     // Nobody watches a worker session: a request that would wait for an answer is denied at once,
-    // with the reason, instead of blocking the run forever.
+    // with the reason, instead of blocking the run forever. That includes the dev-rover gates.
     const workers = new Map<string, boolean>()
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.action.startsWith("dev-rover.")) {
-        if (event.effect === "allow") event.effect = "ask"
-        return
-      }
-      if (event.effect !== "ask") return
+      const gate = event.action.startsWith("dev-rover.")
+      if (!gate && event.effect !== "ask") return
       if (!workers.has(event.sessionID)) workers.set(event.sessionID, await isWorkerSession(ctx, event.sessionID))
       if (workers.get(event.sessionID)) {
         event.effect = "deny"
         event.message = `dev-rover worker sessions run unattended: nobody can approve "${event.action}" here. If the work needs it, allow it in the OpenCode permissions; otherwise report BLOCKED with what is missing.`
+        return
       }
+      if (gate && event.effect === "allow") event.effect = "ask"
     })
 
     return () => rover.dispose()

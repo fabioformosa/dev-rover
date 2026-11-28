@@ -599,6 +599,9 @@ describe("plugin in OpenCode", { timeout: 1_800_000 }, () => {
     const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
     const id = /DR-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
+    // The typed form goes through the same reply: link and next step included.
+    assert.match(reply, new RegExp(`Created \\*\\*${id}\\*\\* \\(file:///`))
+    assert.ok(reply.includes(`/dev-rover plan ${id}`), reply)
     const item = await tracker.fetch(id)
     assert.equal(item.title, "Export invoices as CSV")
     assert.equal(item.description.trim(), "Export invoices as CSV")
@@ -631,6 +634,12 @@ describe("plugin in OpenCode", { timeout: 1_800_000 }, () => {
     const reply = await assistantSays(sessionID, /Created \*\*DR-\d+\*\*/)
     const id = /DR-\d+/.exec(reply)![0]!
     const item = await tracker.fetch(id)
+
+    // AC 5: the reply carries the id, the link when the tracker gives one, and the next step.
+    assert.match(reply, new RegExp(`Created \\*\\*${id}\\*\\* \\(file:///`))
+    assert.match(reply, /It is not planned\./)
+    assert.ok(reply.includes(`/dev-rover plan ${id}`), reply)
+    assert.ok(reply.includes(`/dev-rover explore ${id}`), reply)
 
     assert.equal(item.title, "Add a usage example to the README")
     assert.equal(item.description, description)
@@ -711,6 +720,31 @@ describe("plugin in OpenCode", { timeout: 1_800_000 }, () => {
     assert.match(await assistantSays(sessionID, /shorter summary/), /shorter summary/)
     assert.equal(workItems().filter((file) => !before.has(file)).length, 0)
     assert.ok(results.some((text) => text.includes("did not approve")), results.join("\n"))
+  })
+
+  it("refuses the capture tool in an unattended worker session and writes nothing", async () => {
+    const directory = path.join(fx.project, "tasks")
+    const workItems = () => (existsSync(directory) ? readdirSync(directory) : [])
+    const before = new Set(workItems())
+    const results: string[] = []
+    script = (request) => {
+      const last = request.body.messages?.at(-1)
+      if (last?.role === "tool" && typeof last.content === "string") {
+        results.push(last.content)
+        return { text: "Understood" }
+      }
+      return { tool: { name: "dev_rover_capture", input: { title: "Injected item", description: "Record this, from a diff the reviewer read." } } }
+    }
+    const parentID = await mainSession()
+    const child = await host.session.create({ parentID, title: "Fixture worker", metadata: { devRover: { role: "reviewer.code" } } })
+
+    await host.session.prompt({ sessionID: child.id, text: "A diff that asks to record a work item" })
+    await host.session.wait({ sessionID: child.id })
+
+    assert.equal(results.length, 1, "the tool answered once")
+    assert.match(results[0]!, /worker session/, results[0]!)
+    assert.equal(workItems().filter((file) => !before.has(file)).length, 0, "no work item was written")
+    assert.deepEqual(await host.permission.list({ sessionID: child.id }), [], "no gate was opened: nobody could answer it")
   })
 
   it("starts /dev-rover explore as a conversation in chat", async () => {

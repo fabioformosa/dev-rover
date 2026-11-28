@@ -28,7 +28,7 @@ import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { PluginStore } from "./store.ts"
 import { OpenCodeTools } from "./tools.ts"
 import { ModelRouter, routerModel } from "./router.ts"
-import { SessionWorker } from "./worker.ts"
+import { isWorkerSession, SessionWorker } from "./worker.ts"
 
 export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
@@ -301,6 +301,10 @@ export class DevRover {
   async captureTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
     try {
       const { title, description } = captureInput(input)
+      // A worker session runs unattended: its gate could never be answered, and repository content can ask for one.
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_capture cannot run in a dev-rover worker session: nobody is there to approve a work item. Report BLOCKED with what should be recorded; the human runs `/dev-rover capture` in their own session."
+      }
       const project = await this.project(call.sessionID)
       const result = await capture(
         { config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }) },
