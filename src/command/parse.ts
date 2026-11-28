@@ -1,4 +1,5 @@
 import type { ConfigOverride } from "../config/index.ts"
+import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS, type FlagKind } from "./flags.ts"
 
 export type Command =
   | { kind: "capture"; description: string }
@@ -43,34 +44,6 @@ export const USAGE = `Usage:
   /dev-rover help [<topic>]             help
 
 Explore, plan and run each need a session of their own.`
-
-type FlagKind = "string" | "integer" | "list"
-
-/** Run flags: kebab-case config keys. Values are validated by the config schema, like any other layer. */
-export const RUN_FLAGS: Readonly<Record<string, { path: string; kind: FlagKind }>> = {
-  "--drive-mode": { path: "drive_mode.default", kind: "string" },
-  "--human-review-point": { path: "run.human_review_point", kind: "string" },
-  "--legs": { path: "run.legs", kind: "string" },
-  "--review-gate": { path: "run.review_gate", kind: "string" },
-  "--reviewers": { path: "run.reviewers", kind: "list" },
-  "--max-dev-turns": { path: "run.max_dev_turns", kind: "integer" },
-  "--turn-idle-timeout": { path: "run.turn_idle_timeout", kind: "string" },
-  "--turn-ceiling": { path: "run.turn_ceiling", kind: "string" },
-  "--max-check-fixes": { path: "run.max_check_fixes", kind: "integer" },
-  "--local-checks": { path: "run.local_checks", kind: "string" },
-  "--max-fix-turns": { path: "run.ci.max_fix_turns", kind: "integer" },
-  "--on-red-main": { path: "run.ci.on_red_main", kind: "string" },
-  "--parallel-work-items": { path: "run.parallel.work_items", kind: "integer" },
-  "--parallel-legs": { path: "run.parallel.legs", kind: "integer" },
-  "--parallel-repos": { path: "run.parallel.repos", kind: "integer" },
-}
-
-/**
- * `--release.<name>=<value>`: a parameter for the release logic. dev-rover does not know the names:
- * the value is handed over as a string, untouched.
- */
-const RELEASE_FLAG = "--release."
-const PARAM_NAME = /^[a-z0-9][a-z0-9_-]*$/
 
 export function parseCommand(text: string): Command {
   const words = tokenize(text)

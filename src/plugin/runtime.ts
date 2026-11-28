@@ -5,9 +5,10 @@ import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
-import { parseCommand, RUN_FLAGS, USAGE, type Command } from "../command/parse.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type DevRoverConfig, type ModelRef } from "../config/index.ts"
-import { isCredentialPath } from "../config/redact.ts"
+import { RUN_FLAGS } from "../command/flags.ts"
+import { parseCommand, USAGE, type Command } from "../command/parse.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
@@ -865,13 +866,6 @@ function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
 }
 
-function redactSubstitutions(report: string, values: Set<string>): string {
-  if (values.size === 0) return report
-  const escaped = [...values].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
-  const pattern = escaped.sort((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
-  return report.replace(new RegExp(pattern, "g"), "[redacted]")
-}
-
 function describeState(state: RunState, live: boolean): string {
   const leg = state.route.length > 1 ? ` · leg ${state.leg + 1} of ${state.route.length}` : ""
   const where = state.status === "done" ? "done" : `${state.status} at ${state.step}${leg} · turn ${state.devTurn}${state.fixTurns ? ` · fix ${state.fixTurns}` : ""}`
@@ -982,12 +976,6 @@ function configTable(project: Project, key: string | undefined, renderValue: (at
   const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
   const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
   return `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n\`\`\`text\n${table}\n\`\`\``
-}
-
-function redactCredentialFields(at: string, value: unknown): string {
-  return isCredentialPath(at)
-    ? "[redacted]"
-    : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
 function describePlan(outcome: PlanOutcome): string {

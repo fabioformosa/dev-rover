@@ -1,0 +1,233 @@
+import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS, type FlagValueHelp } from "./flags.ts"
+
+/** One positional argument of a command, as the help lists and edits it. */
+export interface HelpPositional {
+  /** The slot among the command's positional arguments, from 0. */
+  index: number
+  label: string
+  description: string
+  required: boolean
+  /** Finite accepted values, when the argument has one. */
+  values?: readonly FlagValueHelp[]
+}
+
+/** One flag of a command, as the help lists and edits it. */
+export interface HelpFlag {
+  /** The flag as it is typed, e.g. `--drive-mode`, or `--release.<name>` for the open parameter form. */
+  name: string
+  description: string
+  kind: "string" | "integer" | "list" | "boolean" | "release"
+  /** Config path whose effective value the help shows, for a configuration-backed flag. */
+  configPath?: string
+  values?: readonly FlagValueHelp[]
+  format?: string
+  /** False for a flag that takes no value, such as `--yes`. */
+  takesValue: boolean
+}
+
+export interface CommandHelp {
+  name: string
+  summary: string
+  usage: string
+  positionals: readonly HelpPositional[]
+  flags: readonly HelpFlag[]
+  /** A draft the parser accepts, used to prove the catalog matches it. */
+  sample: string
+  note?: string
+}
+
+const yesFlag: HelpFlag = {
+  name: "--yes",
+  description: "Skips the launch confirmation only, not later approvals.",
+  kind: "boolean",
+  takesValue: false,
+}
+
+const releaseFlag: HelpFlag = {
+  name: `${RELEASE_FLAG}<name>`,
+  description:
+    "Passes a parameter to the release logic for stages marked [release]. The release logic supplies the names; " +
+    "a name starts with a lowercase letter or digit and may also contain dashes and underscores.",
+  kind: "release",
+  takesValue: true,
+  format: `Name matching ${PARAM_NAME.source}; the value is a string.`,
+}
+
+function runFlags(): readonly HelpFlag[] {
+  const flags: HelpFlag[] = Object.entries(RUN_FLAGS).map(([name, definition]) => ({
+    name,
+    description: definition.description,
+    kind: definition.kind,
+    configPath: definition.path,
+    takesValue: true,
+    ...(definition.values ? { values: definition.values } : {}),
+    ...(definition.format ? { format: definition.format } : {}),
+  }))
+  return [...flags, releaseFlag, yesFlag]
+}
+
+const task: HelpPositional = {
+  index: 0,
+  label: "<TASK-ID>",
+  description: "The work item or container to work on.",
+  required: true,
+}
+
+export const COMMANDS: readonly CommandHelp[] = [
+  {
+    name: "explore",
+    summary: "Shape an idea into work items, or break a work item that is too large for one run.",
+    usage: "/dev-rover explore new [<idea>]  ·  /dev-rover explore <TASK-ID>",
+    sample: "explore new Export invoices as CSV",
+    positionals: [
+      {
+        index: 0,
+        label: "new | <TASK-ID>",
+        description: "Start from an idea, or shape a work item that already exists.",
+        required: true,
+        values: [{ value: "new", description: "Start from an idea; follow it with the idea, or answer the interview." }],
+      },
+      {
+        index: 1,
+        label: "[<idea>]",
+        description: "Free text after new. Without it, explore asks for the idea in its interview.",
+        required: false,
+      },
+    ],
+    flags: [],
+    note: "Explore takes no flags.",
+  },
+  {
+    name: "plan",
+    summary: "Refine one work item until a run can develop it.",
+    usage: "/dev-rover plan <TASK-ID>",
+    sample: "plan ABC-1",
+    positionals: [task],
+    flags: [],
+    note: "Plan takes no flags.",
+  },
+  {
+    name: "run",
+    summary: "Develop a planned work item.",
+    usage: "/dev-rover run <TASK-ID> [flags]",
+    sample: "run ABC-1",
+    positionals: [task],
+    flags: runFlags(),
+    note: "Flags override the configuration for this run only. The project's limits still apply.",
+  },
+  {
+    name: "resume",
+    summary: "Resume a stopped run, from any machine.",
+    usage: "/dev-rover resume <TASK-ID>",
+    sample: "resume ABC-1",
+    positionals: [task],
+    flags: [],
+    note: "Resume takes no flags: the run policy is frozen when the run starts.",
+  },
+  {
+    name: "status",
+    summary: "Show the status board.",
+    usage: "/dev-rover status [<TASK-ID>]",
+    sample: "status",
+    positionals: [{ ...task, label: "[<TASK-ID>]", required: false }],
+    flags: [],
+  },
+  {
+    name: "stop",
+    summary: "Stop a run cleanly.",
+    usage: "/dev-rover stop <TASK-ID>",
+    sample: "stop ABC-1",
+    positionals: [task],
+    flags: [],
+  },
+  {
+    name: "setup",
+    summary: "Create or revise configuration interactively.",
+    usage: "/dev-rover setup  ·  /dev-rover setup chat|cancel  ·  /dev-rover setup answer <value>",
+    sample: "setup",
+    positionals: [
+      {
+        index: 0,
+        label: "[chat | cancel]",
+        description: "Use the wizard in chat when a form is not visible, or discard the open draft.",
+        required: false,
+        values: [
+          { value: "chat", description: "Ask the setup questions in chat." },
+          { value: "cancel", description: "Discard the open setup draft." },
+        ],
+      },
+      {
+        index: 2,
+        label: "[answer <value>]",
+        description: "Answer the current chat question. Use #1, #2, … to select a numbered choice.",
+        required: false,
+      },
+    ],
+    flags: [],
+    note: "Without arguments, setup opens the form.",
+  },
+  {
+    name: "init",
+    summary: "Generate starter configuration without questions.",
+    usage: "/dev-rover init [--repo <path>]",
+    sample: "init",
+    positionals: [],
+    flags: [
+      {
+        name: "--repo",
+        description: "Write configuration for one repository at this path instead of the project.",
+        kind: "string",
+        takesValue: true,
+        format: "A path.",
+      },
+    ],
+    note: "Run /dev-rover doctor afterwards.",
+  },
+  {
+    name: "doctor",
+    summary: "Check configuration and integrations.",
+    usage: "/dev-rover doctor",
+    sample: "doctor",
+    positionals: [],
+    flags: [],
+    note: "Doctor takes no arguments.",
+  },
+  {
+    name: "config",
+    summary: "Show the effective configuration and its sources.",
+    usage: "/dev-rover config [<key>]",
+    sample: "config",
+    positionals: [
+      {
+        index: 0,
+        label: "[<key>]",
+        description: "A dotted configuration key, such as run.review_gate. Without it, config lists everything.",
+        required: false,
+      },
+    ],
+    flags: [],
+  },
+  {
+    name: "help",
+    summary: "Show help.",
+    usage: "/dev-rover help [<topic>]",
+    sample: "help",
+    positionals: [
+      {
+        index: 0,
+        label: "[<topic>]",
+        description: "A subcommand to describe.",
+        required: false,
+        values: ["explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"].map((value) => ({
+          value,
+          description: `Help for /dev-rover ${value}.`,
+        })),
+      },
+    ],
+    flags: [],
+  },
+]
+
+export function commandHelp(name: string | undefined): CommandHelp | undefined {
+  return name === undefined ? undefined : COMMANDS.find((command) => command.name === name)
+}
