@@ -56,6 +56,17 @@ describe("resume — from the tracker", () => {
     assert.deepEqual(b.gate.calls, ["merge"])
   })
 
+  it("applies the parameters a resume names, and leaves the others as they were launched", async () => {
+    const a = await stoppedAtGate()
+    // The configuration the plugin opens from the command line already carries the flags of the resume.
+    const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.run.human_review_point = "never" }), sessionId: "ses_b" })
+
+    const state = await resumeRun(b.deps, "ABC-1", [{ path: "run.human_review_point", value: "never", source: "flag --human-review-point" }])
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(b.gate.calls, [], "no merge approval: the flag of this resume wins over the frozen policy")
+  })
+
   it("uses the local copy while it matches the tracker, and the tracker when another machine moved on", async () => {
     const a = await stoppedAtGate()
     const sameMachine = harness({ tracker: a.tracker, store: a.store, sessionId: "ses_a2" })

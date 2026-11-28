@@ -39,3 +39,37 @@ describe("checkpoint: the drive mode", () => {
     assert.deepEqual(frozenConfig(here, old).drive_mode, here.drive_mode)
   })
 })
+
+describe("checkpoint: the parameters a resume sets again", () => {
+  function stopped() {
+    const started = testConfig((c) => {
+      c.drive_mode = { default: "cruise", eco: "p/cheap", cruise: "p/strong" }
+      c.run.max_dev_turns = 5
+      c.run.ci.max_fix_turns = 4
+    })
+    return toCheckpoint({ taskId: "ABC-1", task: testTask(), status: "stopped", step: "dev", seq: 3 } as unknown as RunState, started)
+  }
+
+  it("keeps the launch value of the settings the resume does not name", () => {
+    const checkpoint = stopped()
+    const here = testConfig((c) => {
+      c.drive_mode = { default: "manual", eco: "q/cheap" }
+      c.run.max_dev_turns = 2
+      c.run.ci.max_fix_turns = 1
+    })
+
+    const config = frozenConfig(here, checkpoint, ["run.max_dev_turns"])
+
+    assert.equal(config.run.max_dev_turns, 2, "the flag of this resume wins")
+    assert.equal(config.run.ci.max_fix_turns, 4, "the other setting stays frozen")
+    assert.equal(config.drive_mode.default, "cruise", "the drive mode stays frozen")
+    assert.equal(config.drive_mode.eco, "q/cheap", "the models are the ones of this machine")
+  })
+
+  it("lets the resume change the drive mode too", () => {
+    const checkpoint = stopped()
+    const here = testConfig((c) => (c.drive_mode = { default: "manual" }))
+
+    assert.equal(frozenConfig(here, checkpoint, ["drive_mode.default"]).drive_mode.default, "manual")
+  })
+})

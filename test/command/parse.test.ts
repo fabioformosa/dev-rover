@@ -201,7 +201,7 @@ describe("parseCommand — subcommands", () => {
   })
 
   it("parses resume with its task", () => {
-    assert.deepEqual(parseCommand("resume ABC-12"), { kind: "resume", task: "ABC-12" })
+    assert.deepEqual(parseCommand("resume ABC-12"), { kind: "resume", task: "ABC-12", overrides: [] })
   })
 
   it("requires a task for resume and stop", () => {
@@ -209,8 +209,21 @@ describe("parseCommand — subcommands", () => {
     assert.throws(() => parseCommand("stop"), /stop needs a task id/)
   })
 
-  it("does not accept policy flags on resume, because the run policy is frozen", () => {
-    assert.throws(() => parseCommand("resume ABC-12 --drive-mode=eco"), /frozen/)
+  it("sets the run parameters again on resume", () => {
+    assert.deepEqual(parseCommand("resume ABC-12 --drive-mode=cruise --max-dev-turns 2 --reviewers=none"), {
+      kind: "resume",
+      task: "ABC-12",
+      overrides: [
+        { path: "drive_mode.default", value: "cruise", source: "flag --drive-mode" },
+        { path: "run.max_dev_turns", value: 2, source: "flag --max-dev-turns" },
+        { path: "run.reviewers", value: [], source: "flag --reviewers" },
+      ],
+    })
+  })
+
+  it("keeps a resume out of the release plan and out of the launch confirmation", () => {
+    assert.throws(() => parseCommand("resume ABC-12 --release.kind=release"), /cannot change on resume/)
+    assert.throws(() => parseCommand("resume ABC-12 --yes"), /resume takes no --yes/)
   })
 
   it("parses status with or without a task", () => {

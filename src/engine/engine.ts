@@ -1,4 +1,4 @@
-import { allowedLayers, driveModeProblem, duration, layerModel, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, driveModeProblem, duration, layerModel, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
@@ -130,14 +130,15 @@ export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchI
 /**
  * Resumes from the tracker's latest checkpoint, so it works from any machine. The local copy is used
  * instead only while it is the same run at the same checkpoint: it then knows the steps done since.
+ * The settings of the launch win, except `overrides`: the flags this resume gives again.
  */
-export async function resumeRun(deps: EngineDeps, taskId: string): Promise<RunState> {
+export async function resumeRun(deps: EngineDeps, taskId: string, overrides: readonly ConfigOverride[] = []): Promise<RunState> {
   await checkSession(deps.store, deps.sessionId, "run")
   const markers = await deps.tracker.markers(taskId)
   const latest = latestCheckpoint(markers)
   const local = await deps.store.load(taskId)
   if (!local && !latest) throw new Error(`no run to resume for ${taskId}`)
-  const config = latest ? frozenConfig(deps.config, latest.checkpoint) : deps.config
+  const config = latest ? frozenConfig(deps.config, latest.checkpoint, overrides.map((override) => override.path)) : deps.config
   if (driveModeProblem(config.drive_mode)) {
     const drive = config.drive_mode.default
     throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
@@ -266,7 +267,7 @@ function routeProblem(task: Task, legs: Leg[], deps: EngineDeps): string | undef
   return undefined
 }
 
-/** Frozen at the start, like the policy: resume takes no flags. */
+/** Frozen at the start, like the policy: a resume cannot change them. */
 function releaseParams(deps: EngineDeps, legs: Leg[]): Record<string, Record<string, unknown>> {
   const params: Record<string, Record<string, unknown>> = {}
   for (const repo of legs.filter((leg) => leg.release).flatMap((leg) => leg.repos)) {

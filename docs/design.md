@@ -574,7 +574,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, or run) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ |
 | Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore` and `plan` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
-| Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open; chat notices (`ctx.session.synthetic`) would only reach the session after the call, all at once, so a run does not post them. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch), what runs now with its elapsed time (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev #2 of 3`) and why they start, the checks run and the ones not run again, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes that the run still works. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
+| Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open; chat notices (`ctx.session.synthetic`) would only reach the session after the call, all at once, so a run does not post them. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch, with the values its own flags set again), what runs now with its elapsed time (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev #2 of 3`) and why they start, the checks run and the ones not run again, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes that the run still works. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
 | Models and skills | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` also returns each skill's **content** | ✅ |
@@ -605,7 +605,9 @@ There is one slash command. The first argument is always a subcommand:
   quotation marks. If there is no idea, the interview starts by asking for it. `plan` always
   takes one work item: `plan new` and free text point to `explore new`.
 - Run flags are the config keys in kebab case (`--drive-mode`, `--human-review-point`, `--legs`,
-  `--review-gate`, `--max-dev-turns`, …), plus `--yes` to skip startup confirmation.
+  `--review-gate`, `--max-dev-turns`, …), plus `--yes` to skip startup confirmation. `resume`
+  accepts the same run flags and makes them win over the values frozen at the launch; `--yes` and
+  `--release.<name>` are launch-only.
 - `--release.<name>=<value>` passes a parameter to the release logic (§5.10). dev-rover knows
   neither its name nor its meaning; it passes it through unchanged.
 - Team `limits` apply (§5.4): a flag outside the limits is an error, not silently ignored.
@@ -669,7 +671,7 @@ they live in OpenCode's MCP/integration authentication or in environment variabl
 | `<project>/.dev-rover/config.local.jsonc` | you | no (gitignored) | your overrides for the project |
 | `<project>/.dev-rover/repos/<repo>.jsonc` | team | yes, in the project | exceptions for a repository the team cannot commit to (same schema as `repo.jsonc`); not the normal home of a check for a modified repository |
 | `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | the check contract of a repository the run modifies (a command or `[]`), plus main branch, pipelines, stricter merge rules, a repository-specific release; the developer creates/updates it in the main checkout and commits it on the base branch; the run never writes it (§7) |
-| command flags | you, for one run | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never --local-checks=off` |
+| command flags | you, for one run, or for a resume to change it | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never --local-checks=off`, then `/dev-rover resume ABC-12 --drive-mode=cruise` |
 
 `opencode.json` contains **only** OpenCode settings: plugin loading, MCP servers (Jira, Jenkins…),
 and permissions. dev-rover does not duplicate these settings; an adapter refers to an MCP server
@@ -1239,8 +1241,8 @@ handles **how** (§6.5) and is configured like the other ports, per project or r
   values. Values from `--release.<name>=<value>` arrive as strings.
 - They follow the same layering as any other key (default < user < team < local < repo < flag),
   with their sources in the startup confirmation table, and are subject to team `limits`.
-- They are **frozen** for each repository at startup, like the run settings. `resume` takes no flags,
-  and another machine uses the same parameters.
+- They are **frozen** for each repository at startup. `resume` cannot set them again (its release
+  flags are refused), and another machine uses the same parameters.
 - Release logic receives them unchanged in `check`, `preview`, and `publish`.
 - A release preset can declare a parameter schema (`params.schema.json`). The resolver then
   validates parameters, and the startup confirmation asks for any missing required ones.
@@ -1588,8 +1590,8 @@ The drive mode is a **model and effort profile**, independent of autonomy (which
   the mapping to `~/.config/dev-rover/config.jsonc` if the file does not exist, otherwise it displays it.
 - **Choose the drive mode for each run** with `--drive-mode=<value>`. Without that flag, use the
   configured `drive_mode.default`, or `eco` if unset. If the selected mode has no model, the run
-  refuses to start and explains why. The checkpoint freezes the drive mode so `resume` uses the
-  one selected at startup.
+  refuses to start and explains why. The checkpoint freezes the drive mode, so `resume` keeps the
+  one selected at startup unless it names another with `--drive-mode`.
 - `manual` = no router: every role uses the main session's model.
 - **Each drive mode can use its own model and effort setting, or those of lower drive modes.**
   For each assignment (one turn of a role), a **router** picks the lowest tier adequate for

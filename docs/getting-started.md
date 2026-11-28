@@ -322,6 +322,7 @@ Niente `init`.
 | Cosa | Dove | Esempio |
 |---|---|---|
 | Un parametro per un solo run | flag | `/dev-rover run ABC-118 --human-review-point=never` |
+| Cambiare un parametro a run fermo | flag su `resume` | `/dev-rover resume ABC-118 --drive-mode=cruise` (gli altri restano quelli del lancio) |
 | Fermarsi a ogni tappa o no | `run.legs` o flag | `--legs=nonstop` |
 | Come si rilascia un repository | `release` in `.dev-rover/config.jsonc` o nel `repo.jsonc`: un comando (`command`) o una skill del team (`skill`) | vedi [design §5.10](design.md#510-tappe-e-rilasci) |
 | Un parametro del rilascio | `release.params` o flag | `--release.kind=release` |

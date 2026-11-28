@@ -136,7 +136,10 @@ a container. Pass the work item or container ID, followed by any overrides for t
 no comment, and the run answers in chat that the work item has not been planned.
 
 Before the native launch approval, chat shows the work item or container title and the effective
-run parameters as `--flag=value`, with their sources, including defaults.
+run parameters as `--flag=value`, with their sources, including defaults. When the run starts, and
+again when a resume reads its checkpoint, the session inbox receives the same list as one compact
+message: each active parameter with where it comes from (a flag, a configuration file, the default,
+or the launch the run goes on with).
 
 The command acknowledges the request and returns while the run continues. Watch progress, answer
 approval requests, and see the outcome in that chat. Use OpenCode's native child-session navigation
@@ -176,7 +179,8 @@ without per-repository configuration.
 
 Use `--flag=value` or `--flag value` for flags that take a value. Pass comma-separated lists as
 one argument. The defaults below apply when no configuration file sets a different value.
-The project’s `limits` still apply.
+The project’s `limits` still apply. `resume` accepts the same flags, except `--yes` and
+`--release.<name>`: only the parameters it names change, the others stay as the run was launched with.
 
 | Flag | Values | Effect |
 |---|---|---|
@@ -193,15 +197,17 @@ The project’s `limits` still apply.
 | `--parallel-work-items` | Integer `1`–`10` (default: `1`) | Limits how many eligible work items from a container run at once. Dependencies still apply. |
 | `--parallel-legs` | Integer `1`–`10` (default: `1`) | Limits how many independent stages of a multi-repo route run at once. |
 | `--parallel-repos` | Integer `1`–`10` (default: `1`) | Limits how many repositories in a stage have separate development sessions running at once. |
-| `--release.<name>` | A value string, e.g. `--release.kind=snapshot` | Passes a parameter to the configured release logic for stages marked `[release]`. Names start with a lowercase letter or digit and may also contain dashes and underscores. The adapter defines their meaning. |
-| `--yes` | No value | Skips the launch confirmation only, not later approvals. |
+| `--release.<name>` | A value string, e.g. `--release.kind=snapshot` | Passes a parameter to the configured release logic for stages marked `[release]`. Names start with a lowercase letter or digit and may also contain dashes and underscores. The adapter defines their meaning. `run` only: a resume keeps the parameters of the launch. |
+| `--yes` | No value | Skips the launch confirmation only, not later approvals. `run` only. |
 
 ### `resume`
 
-Use `resume` to pick up a stopped run from its last checkpoint without starting over. It takes
-one argument and no flags: the run settings are saved when the run starts. Progress and approvals appear
-in the chat that issued `resume`. New workers are children of that chat; earlier workers remain
-under the chat that started them.
+Use `resume` to pick up a stopped run from its last checkpoint without starting over. The run
+settings and the drive mode saved when the run started stay in force; the flags you pass override
+only the parameters they name, and from then on the run keeps the new values. `resume` takes no
+`--yes` and cannot change `--release.<name>` parameters. Progress and approvals appear in the chat
+that issued `resume`. New workers are children of that chat; earlier workers remain under the chat
+that started them.
 
 The target branch of each repository is saved with the rest of the workflow, but a repository whose
 worktree was never created is resolved again from its remote when the run resumes: a run that

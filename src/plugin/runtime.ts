@@ -199,7 +199,7 @@ export class DevRover {
     const { command, substitutions, onSubstitution } = request
     const card = new ToolNotifier(this.ctx, call.sessionID, call.progress)
     const invocation = `/dev-rover ${command.kind} ${task}`
-    const options = { overrides: command.kind === "run" ? command.overrides : [], onSubstitution }
+    const options = { overrides: command.overrides, onSubstitution }
     const preview = (lines: string[]) => redactSubstitutions(lines.join("\n"), substitutions)
     const source = { messageID: call.messageID, id: call.id }
     let report: string
@@ -207,7 +207,7 @@ export class DevRover {
       report = await this.isContainerTask(call.sessionID, task)
         ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
         : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
-          if (command.kind === "resume") return resumeRun(deps, task)
+          if (command.kind === "resume") return resumeRun(deps, task, command.overrides)
           const launch = await this.confirm(deps, project, task, preview, command.yes)
           return startRun(deps, task, launch)
         }, options, source, call.signal)
@@ -436,6 +436,8 @@ export class DevRover {
     // The turn may already be aborted: a stop that arrived while the project was opening.
     if (turn.aborted) stopTurn()
     const store = this.store(project)
+    // The flags of this resume: their paths keep their own value instead of the one frozen at the launch.
+    const changed = new Map((options.overrides ?? []).map((override) => [override.path, override.source]))
     let stopped = false
     let deps: EngineDeps | undefined
     const run = (async (): Promise<string> => {
@@ -444,18 +446,24 @@ export class DevRover {
         let task: Task | undefined
         const observe = notifier.observer(taskId)
         deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, (event) => {
-          // A resumed run goes on with the settings it was launched with: the header shows those.
+          // A resumed run goes on with the settings it was launched with, unless this resume sets them again.
           if (event.type === "resumed" && event.config && task) {
-            notifier.header(runHeader(task, headerParameters(event.config, () => "frozen at the launch"), driveLine(event.config.drive_mode, "frozen at the launch")))
+            const sourceOf = (at: string) => changed.get(at) ?? "frozen at the launch"
+            notifier.header(runHeader(task, headerParameters(event.config, sourceOf), driveLine(event.config.drive_mode, sourceOf("drive_mode.default"))))
+            void notifier.say(parametersNote(taskId, event.config, sourceOf))
           }
           observe(event)
         }, () => (stopped = true), source)
         await project.tracker.fetch(taskId).then((fetched) => {
           task = fetched
           notifier.label(taskId, fetched.title)
-          notifier.header(kind === "run"
-            ? runHeader(fetched, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project))
-            : runHeader(fetched, "Parameters: the ones frozen at the launch, once the checkpoint is read."))
+          if (kind === "run") {
+            const sourceOf = (at: string) => project.sources[at] ?? "default"
+            notifier.header(runHeader(fetched, headerParameters(project.config, sourceOf), driveModeLine(project)))
+            void notifier.say(parametersNote(taskId, project.config, sourceOf))
+          } else {
+            notifier.header(runHeader(fetched, "Parameters: the ones frozen at the launch, once the checkpoint is read."))
+          }
         }, () => {})
         await notifier.beacon(taskId, "running", "starting")
         const state = await start(deps, project)
@@ -593,6 +601,7 @@ export class DevRover {
     }
     notifier.label(id, plan.container.title)
     notifier.header(runHeader(plan.container, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project)))
+    void notifier.say(parametersNote(id, project.config, (at) => project.sources[at] ?? "default"))
     const startedAt = Date.now()
     const title = () => notifier.beacon(id, "running", `${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
 
@@ -936,7 +945,17 @@ function parameterRows(config: Pick<DevRoverConfig, "run" | "drive_mode"> & { re
 /** The parameters for the card's header: one `--flag=value (source)` each, a few to a line. */
 function headerParameters(config: Pick<DevRoverConfig, "run" | "drive_mode"> & { release?: DevRoverConfig["release"] }, sourceOf: (at: string) => string): string {
   const { flags } = parameterRows(config, sourceOf)
-  const items = flags.map(([value, source]) => `${value} (${source})`)
+  return packLines(flags.map(([value, source]) => `${value} (${source})`))
+}
+
+/** The run's parameters as one compact inbox message: the flag, its value and where it comes from. */
+export function parametersNote(taskId: string, config: Pick<DevRoverConfig, "run" | "drive_mode">, sourceOf: (at: string) => string): string {
+  const { flags } = parameterRows(config, sourceOf)
+  return `**Run parameters** · ${taskId}\n${packLines(flags.map(([value, source]) => `\`${value}\` ${source}`))}`
+}
+
+/** A few items to a line, about 100 columns wide. */
+function packLines(items: string[]): string {
   const lines: string[] = []
   for (const item of items) {
     const last = lines.at(-1)
