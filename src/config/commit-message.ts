@@ -20,10 +20,18 @@ function isPlaceholder(name: string): name is Placeholder {
 
 /** Why a template cannot be rendered, naming the placeholders it may use; undefined when it can. */
 export function commitMessageProblem(template: string): string | undefined {
+  // A subject is one line: a template that spans two can never match the first line of a commit,
+  // so every rewrite would rewrite the history again and the next non-forced push would be refused.
+  if (/[\r\n]/.test(template)) return "vcs.commit_message must be a single line: a commit subject holds no line break"
   const unknown = [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]!).filter((name) => !isPlaceholder(name)))]
   if (unknown.length === 0) return undefined
   const names = unknown.map((name) => `{${name}}`).join(", ")
   return `${names} ${unknown.length === 1 ? "is not a placeholder" : "are not placeholders"} of vcs.commit_message: use only {id}, {type} and {summary}`
+}
+
+/** A value on one line: a tracker title can hold a line break, and the subject cannot. */
+function oneLine(text: string): string {
+  return text.replace(/\s*(?:\r\n|\r|\n)\s*/g, " ")
 }
 
 /** The subject of every commit of the branch, rendered from the run's work item snapshot. */
@@ -31,9 +39,9 @@ export function renderCommitMessage(template: string, task: CommitMessageTask): 
   const problem = commitMessageProblem(template)
   if (problem) throw new Error(problem)
   const values: Record<Placeholder, string> = {
-    id: task.id,
-    type: task.type?.trim() || "task",
-    summary: task.title,
+    id: oneLine(task.id),
+    type: oneLine(task.type?.trim() ?? "") || "task",
+    summary: oneLine(task.title),
   }
   return template.replace(PLACEHOLDER, (_whole, name: Placeholder) => values[name])
 }

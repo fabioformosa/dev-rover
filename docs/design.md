@@ -482,7 +482,9 @@ rewrite runs before the push and the PR title is the rendered message instead of
 message of a squash merge the forge performs remains the forge's choice, because dev-rover cannot
 force it without pushing to a protected branch. Only the project sets this key; `repo.jsonc` has no
 `commit_message` and cannot override it. A template with an unknown placeholder fails configuration
-loading with an error naming `{id}`, `{type}`, and `{summary}`.
+loading with an error naming `{id}`, `{type}`, and `{summary}`; a template that spans more than one
+line fails too, because a commit subject is a single line, and a line break inside the title is folded
+onto one line before rendering.
 
 CI remains optional: `ci.adapter: "none"` disables monitoring. `doctor` flags incompatible
 settings, identifies the repository and branch pattern that need a trigger, and reports a missing

@@ -256,6 +256,17 @@ describe("loadConfig — validation", () => {
     )
   })
 
+  it("rejects a commit message template with a line break: a commit subject is one line", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, vcs: { commit_message: "[{id}] {type}: {summary}\n" } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "vcs.commit_message",
+      "single line",
+    )
+  })
+
   it("accepts the default commit message template", () => {
     const ws = workspace()
     ws.project(minimalProject)

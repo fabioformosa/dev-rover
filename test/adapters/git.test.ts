@@ -393,6 +393,23 @@ describe("git adapter — reword", { concurrency: true }, () => {
     assert.equal(git(ws.path, "rev-parse", "HEAD"), first)
   })
 
+  it("publishes between two rewrites: a commit made after the push is reworded and the next push fast-forwards", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    commitFile(ws.path, "a.txt", "a\n", "first: add a")
+    const first = await cli.reword(ws, message, "main")
+    assert.equal(await cli.publish(ws), first)
+    commitFile(ws.path, "b.txt", "b\n", "a fix after the push")
+
+    const second = await cli.reword(ws, message, "main")
+
+    assert.notEqual(second, first)
+    assert.equal(git(ws.path, "rev-parse", `${second}^`), first, "the fix commit is rewritten on top of the published head")
+    assert.ok(git(ws.path, "show", "-s", "--format=%B", second).startsWith(`${message}\n\na fix after the push`))
+    assert.equal(await cli.publish(ws), second)
+    assert.equal(git(fx.origin, "rev-parse", "dev-rover/DR-1-x"), second, "the second push carries the reworded head")
+  })
+
   it("commits pending work before rewording, so nothing escapes the rewrite", async () => {
     const { cli, workspace } = setup()
     const ws = await workspace()

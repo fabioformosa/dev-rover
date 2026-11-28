@@ -18,6 +18,17 @@ describe("vcs.commit_message rendering", () => {
     assert.equal(renderCommitMessage("{summary}", { id: "ABC-7", title: "read {foo} as text" }), "read {foo} as text")
   })
 
+  it("rejects a template that spans more than one line", () => {
+    const problem = commitMessageProblem("[{id}] {type}: {summary}\n")
+
+    assert.ok(problem)
+    assert.match(problem, /single line/)
+  })
+
+  it("folds a line break in the title onto one line", () => {
+    assert.equal(renderCommitMessage("{type}: {summary}", { id: "ABC-7", title: "first line\nsecond line" }), "task: first line second line")
+  })
+
   it("names the allowed placeholders when the template holds another one", () => {
     const problem = commitMessageProblem("{type}({foo}): {summary}")
 
