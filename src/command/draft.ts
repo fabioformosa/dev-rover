@@ -137,23 +137,28 @@ export function applyPositionalValue(text: string, slot: number, value: string):
   if (analysis.restriction) return { ok: false, reason: analysis.restriction }
   const command = analysis.command!
   if (value.trim() === "") return { ok: false, reason: "A value is required." }
-  const encoded = encodeValue(value)
-  if (!encoded.ok) return encoded
 
   if (command.subcommand === "setup") {
     if (command.tokens[2]?.value === "answer") {
       if (slot !== 2) return { ok: false, reason: "setup answer takes one value after the answer keyword." }
+      const answer = setupAnswerValue(value)
+      if (!answer.ok) return answer
       const first = command.tokens[3]
-      if (first) return verifyEdit(splice(text, first.start, command.end, encoded.text))
-      return verifyEdit(splice(text, command.end, command.end, ` ${encoded.text}`))
+      if (first) return verifyEdit(splice(text, first.start, command.end, answer.text))
+      return verifyEdit(splice(text, command.end, command.end, ` ${answer.text}`))
     }
     if (slot === 2) {
+      const answer = setupAnswerValue(value)
+      if (!answer.ok) return answer
       if (command.tokens[2] !== undefined) {
         return { ok: false, reason: "Clear the setup mode first: the answer follows /dev-rover setup answer." }
       }
-      return verifyEdit(splice(text, command.end, command.end, ` answer ${encoded.text}`))
+      return verifyEdit(splice(text, command.end, command.end, ` answer ${answer.text}`))
     }
   }
+
+  const encoded = encodeValue(value)
+  if (!encoded.ok) return encoded
 
   if (command.subcommand === "explore" && slot === 1 && command.tokens[2]?.value !== "new") {
     return { ok: false, reason: "An idea follows /dev-rover explore new <idea>." }
@@ -223,6 +228,17 @@ function verifyEdit(text: string): EditResult {
     const message = error instanceof Error ? error.message.split("\n\n")[0]! : "the command would not parse."
     return { ok: false, reason: `That change would make the command invalid: ${message}` }
   }
+}
+
+/**
+ * The setup answer is the text after `answer`, which the parser keeps verbatim: quotes would become
+ * part of the answer the wizard receives, so the value goes in raw. A multi-line answer is refused
+ * because it would not stay one command; emptiness is rejected by the caller.
+ */
+function setupAnswerValue(value: string): { ok: true; text: string } | { ok: false; reason: string } {
+  const text = value.trim()
+  if (/[\r\n]/.test(text)) return { ok: false, reason: "An answer cannot span more than one line." }
+  return { ok: true, text }
 }
 
 function encodeValue(value: string): { ok: true; text: string } | { ok: false; reason: string } {

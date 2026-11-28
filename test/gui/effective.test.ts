@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { describe, it } from "node:test"
 import { ConfigError } from "../../src/config/errors.ts"
-import type { ResolvedConfig } from "../../src/config/load.ts"
+import { loadConfig, type ResolvedConfig } from "../../src/config/load.ts"
 import { effectiveFor, resolveEffectiveConfig } from "../../src/gui/effective.ts"
 
 function resolved(config: Record<string, unknown>, sources: Record<string, string> = {}): ResolvedConfig {
@@ -72,5 +75,63 @@ describe("resolveEffectiveConfig", () => {
       load: () => resolved({ release: { params: { kind: "snapshot" } } }),
     })
     assert.deepEqual(effective.releaseParams, { kind: "snapshot" })
+  })
+
+  it("redacts substituted secrets from effective values and release parameters", () => {
+    const effective = resolveEffectiveConfig({
+      projectDir: "C:/repo",
+      repoDir: "C:/repo",
+      load: (options) => {
+        options.onSubstitution?.("super-secret-token-value")
+        return resolved({
+          drive_mode: { default: "super-secret-token-value" },
+          release: { params: { token: "super-secret-token-value", api_key: "plain-credential", kind: "snapshot" } },
+        })
+      },
+    })
+
+    assert.doesNotMatch(JSON.stringify([...effective.values]), /super-secret-token-value/)
+    assert.doesNotMatch(JSON.stringify(effective.releaseParams), /super-secret-token-value|plain-credential/)
+    assert.equal(effective.releaseParams.kind, "snapshot")
+  })
+
+  it("redacts a secret echoed in the reason an invalid configuration is unavailable", () => {
+    const effective = resolveEffectiveConfig({
+      projectDir: "C:/repo",
+      repoDir: "C:/repo",
+      load: (options) => {
+        options.onSubstitution?.("super-secret-token-value")
+        throw new ConfigError([
+          { source: ".dev-rover/config.jsonc", path: "release.params.token", message: `"super-secret-token-value" is not allowed` },
+        ])
+      },
+    })
+
+    const value = effectiveFor(effective, "drive_mode.default")
+    assert.equal(value.available, false)
+    assert.doesNotMatch(value.available ? "" : value.reason, /super-secret-token-value/)
+  })
+
+  it("redacts an environment substitution read from a real configuration file", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "dev-rover-effective-"))
+    const projectDir = path.join(root, "project")
+    const userConfigPath = path.join(root, "home", ".config", "dev-rover", "config.jsonc")
+    mkdirSync(path.join(projectDir, ".dev-rover"), { recursive: true })
+    writeFileSync(
+      path.join(projectDir, ".dev-rover", "config.jsonc"),
+      JSON.stringify({
+        tracker: { adapter: "local-md" },
+        release: { params: { token: "{env:MY_FAKE_SECRET}" } },
+      }),
+    )
+
+    const effective = resolveEffectiveConfig({
+      projectDir,
+      repoDir: projectDir,
+      load: (options) => loadConfig({ ...options, userConfigPath, env: { MY_FAKE_SECRET: "super-secret-token-value" } }),
+    })
+
+    assert.doesNotMatch(JSON.stringify(effective), /super-secret-token-value/)
+    assert.equal(effective.releaseParams.token, "[redacted]")
   })
 })

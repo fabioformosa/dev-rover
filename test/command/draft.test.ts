@@ -166,12 +166,28 @@ describe("applyFlagValue", () => {
     }
   })
 
-  it("adds the setup answer value after the subcommand", () => {
+  it("adds the setup answer value raw, so the wizard receives the text not the quotes", () => {
     const result = applyPositionalValue("/dev-rover setup answer", 2, "npm run check")
-    assert.equal(result.ok && result.text, `/dev-rover setup answer "npm run check"`)
+    assert.equal(result.ok && result.text, "/dev-rover setup answer npm run check")
+    assert.deepEqual(parseCommand(commandBody(result.ok ? result.text : "")), { kind: "setup-answer", answer: "npm run check" })
 
     const fromPlain = applyPositionalValue("/dev-rover setup", 2, "npm run check")
-    assert.equal(fromPlain.ok && fromPlain.text, `/dev-rover setup answer "npm run check"`)
+    assert.equal(fromPlain.ok && fromPlain.text, "/dev-rover setup answer npm run check")
+  })
+
+  it("replaces an existing setup answer with the raw text too", () => {
+    const result = applyPositionalValue(`/dev-rover setup answer "old answer"`, 2, "new answer")
+    assert.equal(result.ok && result.text, "/dev-rover setup answer new answer")
+    assert.equal(result.ok ? (parseCommand(commandBody(result.text)) as { answer?: string }).answer : undefined, "new answer")
+  })
+
+  it("rejects an empty or multi-line setup answer instead of writing it", () => {
+    const empty = applyPositionalValue("/dev-rover setup answer", 2, "   ")
+    assert.equal(empty.ok, false)
+
+    const multiLine = applyPositionalValue("/dev-rover setup answer", 2, "one\ntwo")
+    assert.equal(multiLine.ok, false)
+    assert.match(multiLine.ok ? "" : multiLine.reason, /line/)
   })
 
   it("rejects an empty value for a value-taking flag", () => {

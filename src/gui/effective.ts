@@ -2,6 +2,7 @@ import { RUN_FLAGS } from "../command/flags.ts"
 import { ConfigError } from "../config/errors.ts"
 import { loadConfig, type LoadOptions, type ResolvedConfig } from "../config/load.ts"
 import { getPath } from "../config/merge.ts"
+import { redactConfiguredValue, redactSubstitutions } from "../config/redact.ts"
 import type { Sources } from "../config/types.ts"
 
 /** The effective value the current configuration gives a configuration-backed flag. */
@@ -48,19 +49,25 @@ export function resolveEffectiveConfig(input: EffectiveInput): EffectiveConfig {
   }
 
   let resolved: ResolvedConfig
+  // The same redaction the runtime applies to reports: no resolved secret reaches the composer.
+  const substitutions = new Set<string>()
   try {
     resolved = (input.load ?? loadConfig)({
       projectDir: input.projectDir,
       repoDir: input.repoDir,
       env: typeof process === "undefined" ? {} : process.env,
+      onSubstitution: (value) => {
+        if (value) substitutions.add(value)
+      },
     })
   } catch (error) {
+    const message = error instanceof ConfigError
+      ? `The configuration is invalid: ${error.issues.map((issue) => `${issue.source}: ${issue.path ? `${issue.path}: ` : ""}${issue.message}`).join("; ")}`
+      : `The configuration could not be read: ${error instanceof Error ? error.message : String(error)}`
     return {
       values: new Map(),
       releaseParams: {},
-      unavailable: error instanceof ConfigError
-        ? `The configuration is invalid: ${error.issues.map((issue) => `${issue.source}: ${issue.path ? `${issue.path}: ` : ""}${issue.message}`).join("; ")}`
-        : `The configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      unavailable: redactSubstitutions(message, substitutions),
     }
   }
 
@@ -68,12 +75,15 @@ export function resolveEffectiveConfig(input: EffectiveInput): EffectiveConfig {
   for (const [name, definition] of Object.entries(RUN_FLAGS)) {
     const value = getPath(resolved.config, definition.path)
     if (value === undefined) continue
-    values.set(definition.path, { value: display(value), source: sourceOf(resolved.sources, definition.path) })
+    values.set(definition.path, {
+      value: display(redactConfiguredValue(value, definition.path, substitutions)),
+      source: sourceOf(resolved.sources, definition.path),
+    })
   }
 
   return {
     values,
-    releaseParams: (resolved.config.release?.params ?? {}) as Record<string, unknown>,
+    releaseParams: redactConfiguredValue(resolved.config.release?.params ?? {}, "release.params", substitutions) as Record<string, unknown>,
   }
 }
 

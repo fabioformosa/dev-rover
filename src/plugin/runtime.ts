@@ -4,6 +4,7 @@ import type { Plugin } from "@opencode/plugin"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type ModelRef } from "../config/index.ts"
+import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
 import { resumeRun, startRun, type EngineDeps } from "../engine/engine.ts"
@@ -590,13 +591,6 @@ function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
 }
 
-function redactSubstitutions(report: string, values: Set<string>): string {
-  if (values.size === 0) return report
-  const escaped = [...values].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
-  const pattern = escaped.sort((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
-  return report.replace(new RegExp(pattern, "g"), "[redacted]")
-}
-
 function describeState(state: RunState, live: boolean): string {
   const leg = state.route.length > 1 ? ` · leg ${state.leg + 1} of ${state.route.length}` : ""
   const where = state.status === "done" ? "done" : `${state.status} at ${state.step}${leg} · turn ${state.devTurn}${state.fixTurns ? ` · fix ${state.fixTurns}` : ""}`
@@ -631,12 +625,6 @@ export function configTable(project: Project, key?: string, heading = true, rend
   const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
   const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
   return `${heading ? `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n` : ""}\`\`\`text\n${table}\n\`\`\``
-}
-
-function redactCredentialFields(at: string, value: unknown): string {
-  return /(?:^|[._-])(?:password|token|secret|api[_-]?key|authorization|credential)s?(?:$|\.)/i.test(at)
-    ? "[redacted]"
-    : JSON.stringify(value, (key, item) => /^(?:password|token|secret|api[_-]?key|authorization|credential)s?$/i.test(key) ? "[redacted]" : item)
 }
 
 function describePlan(outcome: PlanOutcome): string {
