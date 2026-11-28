@@ -932,7 +932,9 @@ describe("plugin in OpenCode", { timeout: 1_800_000 }, () => {
     await launch(sessionID, `run ${epic.id} --parallel-work-items=2`)
 
     assert.match(await chatReply(sessionID, `/dev-rover run ${epic.id} --parallel-work-items=2`), /run request .* is being handled in the background/)
-    await until("the container to finish", async () => ((await host.session.get({ sessionID })).title === `dev-rover · ${epic.id} · done` ? true : undefined))
+    // Two runs at a time, each with its own worktrees and children: a single run already needs
+    // minutes on a loaded machine, so this wait is longer than one step of a single run.
+    await until("the container to finish", async () => ((await host.session.get({ sessionID })).title === `dev-rover · ${epic.id} · done` ? true : undefined), 600_000)
     for (const id of ids) assert.equal((await tracker.fetch(id)).status, "done")
     const children = await childrenOf(sessionID)
     assert.equal(children.length, 4)
