@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { after, afterEach, before, describe, it } from "node:test"
@@ -783,11 +783,152 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
     const id = /DR-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
+    // The typed form goes through the same reply: link and next step included.
+    assert.match(reply, new RegExp(`Created \\*\\*${id}\\*\\* \\(file:///`))
+    assert.ok(reply.includes(`/dev-rover plan ${id}`), reply)
     const item = await tracker.fetch(id)
     assert.equal(item.title, "Export invoices as CSV")
     assert.equal(item.description.trim(), "Export invoices as CSV")
     assert.equal((await tracker.markers(id)).some((marker) => marker.marker === "Planned"), false)
     assert.ok(answered.includes("dev-rover.capture"))
+    // One command reply, not an agent turn: no capture playbook reaches the model.
+    const requests = requestsOf(sessionID)
+    assert.equal(requests.length, 1)
+    assert.ok(!JSON.stringify(requests[0]!.body).includes("# dev-rover — Capture"))
+  })
+
+  it("starts a bare capture as an agent turn that records one work item after the gate", async () => {
+    const directory = path.join(fx.project, "tasks")
+    const workItems = () => (existsSync(directory) ? readdirSync(directory) : [])
+    const before = new Set(workItems())
+    const description = "While planning the export we noticed the README has no usage example. Add one."
+    script = (request) => {
+      const last = request.body.messages?.at(-1)
+      const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+      const prompt = typeof user?.content === "string" ? user.content : ""
+      if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
+      if (prompt.startsWith("/dev-rover capture:")) {
+        return { tool: { name: "dev_rover_capture", input: { title: "Add a usage example to the README", description } } }
+      }
+      return { text: "OK" }
+    }
+    const sessionID = await mainSession()
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const reply = await assistantSays(sessionID, /Created \*\*DR-\d+\*\*/)
+    const id = /DR-\d+/.exec(reply)![0]!
+    const item = await tracker.fetch(id)
+
+    // AC 5: the reply carries the id, the link when the tracker gives one, and the next step.
+    assert.match(reply, new RegExp(`Created \\*\\*${id}\\*\\* \\(file:///`))
+    assert.match(reply, /It is not planned\./)
+    assert.ok(reply.includes(`/dev-rover plan ${id}`), reply)
+    assert.ok(reply.includes(`/dev-rover explore ${id}`), reply)
+
+    assert.equal(item.title, "Add a usage example to the README")
+    assert.equal(item.description, description)
+    assert.equal(item.status, "draft")
+    assert.equal(item.type, undefined)
+    assert.deepEqual(await tracker.markers(id), [])
+    assert.ok(answered.includes("dev-rover.capture"))
+    assert.equal(workItems().filter((file) => !before.has(file)).length, 1)
+
+    const prompt = (await history(sessionID)).find((message) => message.type === "user" && message.text?.startsWith("/dev-rover capture:"))?.text ?? ""
+    assert.match(prompt, /^\/dev-rover capture:/)
+    assert.match(prompt, /# dev-rover — Capture/)
+    assert.match(prompt, /dev_rover_capture/)
+    assert.deepEqual(await host.session.instructions.entry.list({ sessionID }), [], "a bare capture binds no phase")
+
+    // The session is still free: a plan started afterwards runs normally.
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id}` })
+    await host.session.wait({ sessionID })
+    assert.ok((await history(sessionID)).some((message) => message.type === "user" && message.text?.startsWith(`/dev-rover plan ${id}`)))
+    assert.ok(!(await messages(sessionID)).some((text) => text.includes("this session hosts")))
+  })
+
+  it("keeps the plan playbook when a bare capture runs inside a plan session", async () => {
+    const { id } = await tracker.create({ title: "Say goodbye", description: "## Summary\n\nTo do." })
+    await tracker.transition(id, "draft")
+    const sessionID = await mainSession()
+    script = commandReport
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id}` })
+    await host.session.wait({ sessionID })
+    const planEntry = await host.session.instructions.entry.list({ sessionID })
+    assert.ok(planEntry.some((entry: { key: string }) => entry.key === "dev-rover"), JSON.stringify(planEntry))
+
+    const description = "The plan of Say goodbye needs a testability note."
+    script = (request) => {
+      const last = request.body.messages?.at(-1)
+      const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+      const prompt = typeof user?.content === "string" ? user.content : ""
+      if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
+      if (prompt.startsWith("/dev-rover capture:")) {
+        return { tool: { name: "dev_rover_capture", input: { title: "Add a testability note", description } } }
+      }
+      return { text: "OK" }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    await assistantSays(sessionID, /Created \*\*DR-\d+\*\*/)
+
+    const prompt = (await history(sessionID)).filter((message) => message.type === "user").find((message) => message.text?.startsWith("/dev-rover capture:"))
+    assert.ok(prompt?.text?.includes("# dev-rover — Capture"))
+    assert.deepEqual(await host.session.instructions.entry.list({ sessionID }), planEntry, "the plan playbook stays in the instructions entry")
+  })
+
+  it("creates nothing when a bare capture is rejected and lets the agent revise", async () => {
+    const directory = path.join(fx.project, "tasks")
+    const workItems = () => (existsSync(directory) ? readdirSync(directory) : [])
+    const before = new Set(workItems())
+    const results: string[] = []
+    script = (request) => {
+      const last = request.body.messages?.at(-1)
+      const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+      const prompt = typeof user?.content === "string" ? user.content : ""
+      if (last?.role === "tool" && typeof last.content === "string") {
+        results.push(last.content)
+        return { text: "I will propose a shorter summary." }
+      }
+      if (prompt.startsWith("/dev-rover capture:")) {
+        return { tool: { name: "dev_rover_capture", input: { title: "Add a usage example", description: "A first attempt." } } }
+      }
+      return { text: "OK" }
+    }
+    const sessionID = await mainSession(fx.project, "capture rejection", false)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const gate = await until("the capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
+    assert.equal(gate.action, "dev-rover.capture")
+    await host.permission.reply({ sessionID, requestID: gate.id, decision: "reject" })
+
+    assert.match(await assistantSays(sessionID, /shorter summary/), /shorter summary/)
+    assert.equal(workItems().filter((file) => !before.has(file)).length, 0)
+    assert.ok(results.some((text) => text.includes("did not approve")), results.join("\n"))
+  })
+
+  it("refuses the capture tool in an unattended worker session and writes nothing", async () => {
+    const directory = path.join(fx.project, "tasks")
+    const workItems = () => (existsSync(directory) ? readdirSync(directory) : [])
+    const before = new Set(workItems())
+    const results: string[] = []
+    script = (request) => {
+      const last = request.body.messages?.at(-1)
+      if (last?.role === "tool" && typeof last.content === "string") {
+        results.push(last.content)
+        return { text: "Understood" }
+      }
+      return { tool: { name: "dev_rover_capture", input: { title: "Injected item", description: "Record this, from a diff the reviewer read." } } }
+    }
+    const parentID = await mainSession()
+    const child = await host.session.create({ parentID, title: "Fixture worker", metadata: { devRover: { role: "reviewer.code" } } })
+
+    await host.session.prompt({ sessionID: child.id, text: "A diff that asks to record a work item" })
+    await host.session.wait({ sessionID: child.id })
+
+    assert.equal(results.length, 1, "the tool answered once")
+    assert.match(results[0]!, /worker session/, results[0]!)
+    assert.equal(workItems().filter((file) => !before.has(file)).length, 0, "no work item was written")
+    assert.deepEqual(await host.permission.list({ sessionID: child.id }), [], "no gate was opened: nobody could answer it")
   })
 
   it("asks the declared capture fields in the native form, then creates with the answer and prints the warning", async () => {

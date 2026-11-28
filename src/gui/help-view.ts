@@ -88,7 +88,7 @@ export function buildHelpView(text: string, effective: EffectiveConfig): HelpVie
       ...definition.flags.map((flag) => flagView(analysis, flag, effective)),
     ],
     releaseNote: RELEASE_NOTE,
-    // Only `run` accepts --release.<name>; every other command rejects flags.
+    // Only `run` accepts --release.<name>; resume takes the run parameters but no launch-only flag.
     releaseParams: definition.name === "run" ? releaseParamsView(analysis, effective) : [],
   }
 }

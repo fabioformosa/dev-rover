@@ -7,8 +7,8 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 `run` phases in a fresh session; `capture` does not bind the session to a phase.
 
 Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
-conversation; `setup` posts a startup message and asks questions through OpenCode's interactive forms
-or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
+conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
+startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
 one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
 the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
 for any tool), and the run answers when it stops or is done with a card that says why and what to do

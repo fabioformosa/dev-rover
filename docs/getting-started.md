@@ -158,9 +158,21 @@ descrizione. Mostra entrambi per l'approvazione: se rifiuti, non crea nulla e pu
 comando con un testo corretto. Se approvi, crea un solo work item nel tracker e ne restituisce l'ID
 e il link, se disponibile. Non aggiunge requisiti e non lo pianifica.
 
+Se la richiesta emerge durante il lavoro — in mezzo a un piano o a una conversazione di explore —
+scrivi solo `/dev-rover capture`, senza descrizione: dev-rover legge la conversazione della
+sessione, riassume le richieste espresse e non ancora registrate, e propone un titolo (al massimo
+120 caratteri) e una descrizione. Lascia fuori le risposte del rover, le notifiche dei run, il
+codice e ciò che è già scritto in un work item, e non aggiunge requisiti che la conversazione non
+ha espresso. Se la conversazione non contiene nulla di utile chiede una sola domanda («cosa devo
+registrare?»); se contiene due richieste indipendenti chiede quale registrare. Crea un solo work
+item, solo dopo che approvi il testo esatto mostrato dal gate: un rifiuto non crea nulla e il rover
+corregge il riassunto prima di riproporlo. Scrive nella lingua della conversazione. Questa forma non
+vincola la sessione a una fase e lascia intatto il playbook di un piano già in corso.
+
 Puoi poi usare `plan <ID>` per prepararlo allo sviluppo, oppure `explore <ID>` se serve chiarirlo o
-suddividerlo. `capture` non vincola la sessione a una fase; le fasi explore, plan e run richiedono
-ciascuna una sessione separata.
+suddividerlo. Il work item usa il tipo predefinito del tracker e uno stato accettato da `plan`, non
+ha il marcatore `Planned` e non è pianificato: `capture` non vincola la sessione a una fase; le fasi
+explore, plan e run richiedono ciascuna una sessione separata.
 
 ### 7. Da un'idea: explore (facoltativo)
 

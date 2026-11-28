@@ -2,7 +2,7 @@ import type { ConfigOverride } from "../config/index.ts"
 import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS, type FlagKind } from "./flags.ts"
 
 export type Command =
-  | { kind: "capture"; description: string }
+  | { kind: "capture"; description?: string }
   | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
   | { kind: "plan"; task: string }
   | { kind: "run"; task: string; overrides: ConfigOverride[]; yes: boolean }
@@ -26,7 +26,7 @@ export class CommandError extends Error {
 export const SUBCOMMANDS = ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"] as const
 
 export const USAGE = `Usage:
-  /dev-rover capture <description>      quickly record one work item
+  /dev-rover capture [<description>]  quickly record one work item
   /dev-rover explore new [<idea>]       shape an idea into work items (or drop it)
   /dev-rover explore <TASK-ID>          shape a work item too large for one run
   /dev-rover plan <TASK-ID>             refine one work item until a run can develop it
@@ -43,6 +43,7 @@ export const USAGE = `Usage:
   /dev-rover config [<key>]             show the effective configuration and its sources
   /dev-rover help [<topic>]             help
 
+Without a description, capture records what this conversation has raised.
 Explore, plan and run each need a session of their own.`
 
 export function parseCommand(text: string): Command {
@@ -53,8 +54,7 @@ export function parseCommand(text: string): Command {
   switch (first) {
     case "capture": {
       const description = text.replace(/^\s*capture(?:\s+|$)/, "").trim()
-      if (!description) throw new CommandError("capture needs a description")
-      return { kind: "capture", description }
+      return { kind: "capture", ...(description ? { description } : {}) }
     }
     case "explore":
       return parseExplore(rest)

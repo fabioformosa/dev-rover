@@ -33,6 +33,16 @@ const PLAN_INPUT = {
   additionalProperties: false,
 } as const
 
+const CAPTURE_INPUT = {
+  type: "object",
+  properties: {
+    title: { type: "string", minLength: 1, description: "Title of the work item, at most 120 characters." },
+    description: { type: "string", minLength: 1, description: "What to record, summarised from the conversation: the wishes expressed and not yet recorded." },
+  },
+  required: ["title", "description"],
+  additionalProperties: false,
+} as const
+
 const WORK_ITEM = {
   type: "object",
   properties: {
@@ -151,6 +161,13 @@ export default Plugin.define({
 
     await ctx.tool.transform((editor) => {
       editor.add({
+        name: "dev_rover_capture",
+        description: "Record the one work item summarised during a bare /dev-rover capture in this session. The engine asks the human to approve the exact title and description, then writes the item. Use only during /dev-rover capture without a description.",
+        input: CAPTURE_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.captureTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
         name: "dev_rover_plan",
         description: "Submit the refined work item of the dev-rover plan in progress in this session. The engine validates it against the template, asks the human to approve the exact text, then writes it. Use only during /dev-rover plan.",
         input: PLAN_INPUT,
@@ -191,19 +208,18 @@ export default Plugin.define({
     // OpenCode allows every action unless a rule says otherwise. A dev-rover gate is requested by the
     // policy of the run, so it always asks; a team can still deny one with an explicit rule.
     // Nobody watches a worker session: a request that would wait for an answer is denied at once,
-    // with the reason, instead of blocking the run forever.
+    // with the reason, instead of blocking the run forever. That includes the dev-rover gates.
     const workers = new Map<string, boolean>()
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.action.startsWith("dev-rover.")) {
-        if (event.effect === "allow") event.effect = "ask"
-        return
-      }
-      if (event.effect !== "ask") return
+      const gate = event.action.startsWith("dev-rover.")
+      if (!gate && event.effect !== "ask") return
       if (!workers.has(event.sessionID)) workers.set(event.sessionID, await isWorkerSession(ctx, event.sessionID))
       if (workers.get(event.sessionID)) {
         event.effect = "deny"
         event.message = `dev-rover worker sessions run unattended: nobody can approve "${event.action}" here. If the work needs it, allow it in the OpenCode permissions; otherwise report BLOCKED with what is missing.`
+        return
       }
+      if (gate && event.effect === "allow") event.effect = "ask"
     })
 
     return async () => {

@@ -112,6 +112,8 @@ Approve the specification, then let dev-rover take care of implementation, testi
 
 By default, nothing is merged into your main branch without your approval.
 
+Run `/dev-rover capture` with no description when the wish surfaces inside a plan or an explore conversation: dev-rover summarises what that session has raised, you approve the title and description, and it records one work item. It binds the session to no phase.
+
 **That's it. You've just run your first agentic development workflow.**
 
 ## Workflow
@@ -151,7 +153,7 @@ The issue tracker connects these phases, providing a persistent record of requir
 
 The workflow consists of four phases:
 
-- [**`capture`**](docs/reference.md#capture) (optional) — Quickly capture an idea, bug or feature request as a work item, without interrupting your current work to refine it.
+- [**`capture [<description>]`**](docs/reference.md#capture) (optional) — Quickly capture an idea, bug or feature request as a work item, without interrupting your current work to refine it. Without a description, it summarises the wish the current conversation has raised.
 
 - [**`explore`**](docs/reference.md#explore) (optional) — Explore ideas, clarify requirements and break down complex initiatives into manageable work items.
 

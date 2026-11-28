@@ -30,11 +30,12 @@ export interface CaptureDeps {
 export async function capture(
   deps: CaptureDeps,
   input: string,
+  options: { title?: string } = {},
 ): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string; warnings?: string[] }> {
   const description = input.trim()
   if (!description) throw new Error("capture needs a description")
-  const firstLine = description.split(/\r?\n/)[0]!.trim()
-  const title = firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
+  const title = options.title === undefined ? titleFrom(description) : titleFrom(options.title)
+  if (!title) throw new Error("capture needs a title")
   const fields = captureFields(deps.trackerOptions, deps.adapter)
   const answers = fields.length > 0 ? await askFields(deps, fields) : {}
   if (!answers) return { status: "not-approved" }
@@ -105,4 +106,10 @@ function problemOf(field: CaptureField, answer: string): string | undefined {
 
 function normalize(answer: string | undefined): string {
   return (answer ?? "").trim()
+}
+
+/** The title of a quick capture: the first line, capped at 120 characters. */
+function titleFrom(text: string): string {
+  const firstLine = text.split(/\r?\n/)[0]!.trim()
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
 }

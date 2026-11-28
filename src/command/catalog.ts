@@ -53,17 +53,29 @@ const releaseFlag: HelpFlag = {
   format: `Name matching ${PARAM_NAME.source}; the value is a string.`,
 }
 
-function runFlags(): readonly HelpFlag[] {
-  const flags: HelpFlag[] = Object.entries(RUN_FLAGS).map(([name, definition]) => ({
+/**
+ * The run parameters `run` and `resume` share. `resume` hides the configuration entry: the run keeps
+ * the values of its launch, so the current configuration is not what would take effect.
+ */
+function parameterFlags(options: { configPath?: boolean } = {}): readonly HelpFlag[] {
+  return Object.entries(RUN_FLAGS).map(([name, definition]) => ({
     name,
     description: definition.description,
     kind: definition.kind,
-    configPath: definition.path,
     takesValue: true,
+    ...(options.configPath === false ? {} : { configPath: definition.path }),
     ...(definition.values ? { values: definition.values } : {}),
     ...(definition.format ? { format: definition.format } : {}),
   }))
-  return [...flags, releaseFlag, yesFlag]
+}
+
+function runFlags(): readonly HelpFlag[] {
+  return [...parameterFlags(), releaseFlag, yesFlag]
+}
+
+/** `--yes` and `--release.<name>` are settled at the launch and cannot change on resume. */
+function resumeFlags(): readonly HelpFlag[] {
+  return parameterFlags({ configPath: false })
 }
 
 const task: HelpPositional = {
@@ -74,6 +86,22 @@ const task: HelpPositional = {
 }
 
 export const COMMANDS: readonly CommandHelp[] = [
+  {
+    name: "capture",
+    summary: "Quickly record one work item from a description or the current conversation.",
+    usage: "/dev-rover capture [<description>]",
+    sample: "capture Export invoices as CSV",
+    positionals: [
+      {
+        index: 0,
+        label: "[<description>]",
+        description: "What to record. Without it, capture summarises the wish the current conversation has raised.",
+        required: false,
+      },
+    ],
+    flags: [],
+    note: "Creates one work item only, after your approval.",
+  },
   {
     name: "explore",
     summary: "Shape an idea into work items, or break a work item that is too large for one run.",
@@ -118,11 +146,11 @@ export const COMMANDS: readonly CommandHelp[] = [
   {
     name: "resume",
     summary: "Resume a stopped run, from any machine.",
-    usage: "/dev-rover resume <TASK-ID>",
+    usage: "/dev-rover resume <TASK-ID> [flags]",
     sample: "resume ABC-1",
     positionals: [task],
-    flags: [],
-    note: "Resume takes no flags: the run policy is frozen when the run starts.",
+    flags: resumeFlags(),
+    note: "A flag sets that run parameter again for the rest of the run; the others keep the values of the launch. Resume takes no --yes and cannot change --release.<name> parameters.",
   },
   {
     name: "status",
@@ -218,7 +246,7 @@ export const COMMANDS: readonly CommandHelp[] = [
         label: "[<topic>]",
         description: "A subcommand to describe.",
         required: false,
-        values: ["explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"].map((value) => ({
+        values: ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"].map((value) => ({
           value,
           description: `Help for /dev-rover ${value}.`,
         })),

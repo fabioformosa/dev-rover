@@ -43,6 +43,20 @@ describe("command catalog", () => {
     assert.ok(flags.has("--yes"))
   })
 
+  it("offers resume the run parameters, without the launch-only flags", () => {
+    const run = commandHelp("run")
+    const resume = commandHelp("resume")
+    assert.ok(run)
+    assert.ok(resume)
+    const launchOnly = new Set([`${RELEASE_FLAG}<name>`, "--yes"])
+    assert.deepEqual(
+      resume.flags.map((flag) => flag.name),
+      run.flags.map((flag) => flag.name).filter((name) => !launchOnly.has(name)),
+    )
+    assert.ok(resume.flags.every((flag) => flag.configPath === undefined), "resume must not claim a configuration value")
+    assert.match(resume.usage, /\[flags\]/)
+  })
+
   it("publishes accepted values for the enumerated flags", () => {
     const run = commandHelp("run")
     assert.ok(run)
@@ -91,6 +105,7 @@ const REQUIRED_POSITIONALS: Record<string, { complete: string; incomplete: strin
 
 /** Drafts for the commands with an optional positional: one omitting it, one using it. */
 const OPTIONAL_POSITIONALS: Record<string, { without: string; with: string }> = {
+  capture: { without: "capture", with: "capture Export invoices as CSV" },
   explore: { without: "explore new", with: "explore new an idea" },
   status: { without: "status", with: "status ABC-1" },
   setup: { without: "setup", with: "setup chat" },
@@ -110,7 +125,8 @@ describe("catalog and parser agree", () => {
   })
 
   it("rejects a flag for every command documented as flagless", () => {
-    for (const help of COMMANDS.filter((entry) => entry.flags.length === 0)) {
+    // Capture's text is free-form: a flag-looking word is part of the description, not a flag.
+    for (const help of COMMANDS.filter((entry) => entry.flags.length === 0 && entry.name !== "capture")) {
       assert.throws(() => parseCommand(`${help.sample} --unknown`), `${help.name} should reject an unknown flag`)
     }
   })
