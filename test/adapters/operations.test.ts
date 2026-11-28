@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { OperationCi, type Clock } from "../../src/adapters/ci-ops.ts"
@@ -11,6 +10,7 @@ import { startRun } from "../../src/engine/engine.ts"
 import type { Task } from "../../src/engine/types.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { harness, testTask } from "../support/fakes.ts"
+import { tempDir } from "../support/temp.ts"
 
 const templates = loadTemplates({ "*": "builtin:work-item" }, { projectDir: ".", requireAcceptanceCriteria: true })
 
@@ -64,7 +64,7 @@ describe("operations", () => {
   })
 
   it("runs commands with plain words only on the command line, everything on stdin", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-cmd-"))
+    const dir = tempDir("dev-rover-cmd-")
     writeFileSync(path.join(dir, "echo.mjs"), `let raw = ""; for await (const c of process.stdin) raw += c; console.log(JSON.stringify({ argv: process.argv[2], input: JSON.parse(raw) }))`)
     const command = new CommandInvoker(dir)
     const answer = await command.invoke({ run: "node echo.mjs {id}" }, { scope: { id: "ABC-1", title: "a; rm -rf /" } })

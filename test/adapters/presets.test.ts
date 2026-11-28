@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import type { Clock, OperationCi } from "../../src/adapters/ci-ops.ts"
@@ -9,6 +8,7 @@ import { createCi, createTracker, resolveAdapter, type AdapterContext } from "..
 import { captureFields } from "../../src/config/capture-fields.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
+import { tempDir } from "../support/temp.ts"
 
 /**
  * The built-in presets against answers recorded from the real MCP servers (Atlassian Rovo MCP and
@@ -74,7 +74,7 @@ function recorder(answers: Record<string, unknown | ((args: Record<string, unkno
 }
 
 function context(edit: Parameters<typeof testConfig>[0], tools: ToolCaller): AdapterContext {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-presets-"))
+  const dir = tempDir("dev-rover-presets-")
   const config = testConfig(edit)
   return { projectDir: dir, repoDir: () => dir, templates: loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: true }), config, tools }
 }
@@ -267,7 +267,7 @@ describe("preset jenkins", () => {
       get_build: (args: Record<string, unknown>) => ({ number: 7, building: false, result: String(args.fullname).startsWith("Sonar/") ? "FAILURE" : "SUCCESS", url: `https://ci.test/${String(args.fullname)}/7/` }),
       get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained Jenkinsfile from" ? console(SHA) : { result: "Quality gate failed" }),
     })
-    const repoDir = mkdtempSync(path.join(tmpdir(), "dev-rover-origin-"))
+    const repoDir = tempDir("dev-rover-origin-")
     mkdirSync(path.join(repoDir, ".git"))
     writeFileSync(path.join(repoDir, ".git", "config"), `[remote "origin"]\n\turl = git@bitbucket.acme.com:billing/billing-service.git\n`)
     const ctx = context((c) => {
@@ -284,7 +284,7 @@ describe("preset jenkins", () => {
   })
 
   function originDir(url: string) {
-    const repoDir = mkdtempSync(path.join(tmpdir(), "dev-rover-origin-"))
+    const repoDir = tempDir("dev-rover-origin-")
     mkdirSync(path.join(repoDir, ".git"))
     writeFileSync(path.join(repoDir, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`)
     return repoDir
@@ -404,7 +404,7 @@ describe("preset github-actions", () => {
 
   it("takes the owner and the repository from origin", async () => {
     const { caller, calls } = recorder({ actions_list: { workflow_runs: [{ id: 5, head_sha: sha, status: "completed", conclusion: "success" }] } })
-    const repoDir = mkdtempSync(path.join(tmpdir(), "dev-rover-origin-"))
+    const repoDir = tempDir("dev-rover-origin-")
     mkdirSync(path.join(repoDir, ".git"))
     writeFileSync(path.join(repoDir, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/acme/web-app.git\n`)
     const ctx = context((c) => { c.ci.adapter = "github-actions" }, caller)

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { doctor, projectFailure, renderDoctorReport } from "../../src/plugin/doctor.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 
 function project(policy: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const fx = gitFixture("app")
@@ -211,7 +211,7 @@ describe("doctor: work item templates", () => {
   })
 
   it("names the file and the setting key when a template reference stops the project from loading", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-doctor-template-"))
+    const dir = tempDir("dev-rover-doctor-template-")
     mkdirSync(path.join(dir, ".dev-rover"))
     writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
       tracker: { adapter: "local-md" },
@@ -317,7 +317,7 @@ describe("doctor: the repositories discovery found", () => {
 
 /** A project that is not a repository, with two clones under repos/: one configured, one not. */
 function repositoryHub(extra: Record<string, unknown> = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-doctor-"))
+  const dir = tempDir("dev-rover-doctor-")
   const billing = gitFixture("billing-service")
   const onboarding = gitFixture("s-onboarding-service")
   mkdirSync(path.join(dir, "repos"), { recursive: true })

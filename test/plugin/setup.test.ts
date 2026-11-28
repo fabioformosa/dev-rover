@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { it } from "node:test"
 import { loadConfig } from "../../src/config/index.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { setup, type SetupQuestion } from "../../src/plugin/setup.ts"
+import { tempDir } from "../support/temp.ts"
 
 type Input = Parameters<typeof setup>[0]
 type Step = [header: string, answers?: Array<string | undefined>, inspect?: (questions: SetupQuestion[]) => void]
@@ -16,7 +16,7 @@ const skillsWarning = {
 }
 
 function fixture(project?: string, local?: string) {
-  const root = mkdtempSync(path.join(tmpdir(), "dev-rover-setup-"))
+  const root = tempDir("dev-rover-setup-")
   const dir = path.join(root, "project")
   const config = path.join(dir, ".dev-rover", "config.jsonc")
   const override = path.join(dir, ".dev-rover", "config.local.jsonc")

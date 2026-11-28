@@ -1,13 +1,13 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { ConfigError, loadConfig } from "../../src/config/index.ts"
 import { rejectedValue, validateLayer } from "../../src/config/validate.ts"
+import { tempDir } from "../support/temp.ts"
 
 function workspace() {
-  const root = mkdtempSync(path.join(tmpdir(), "dev-rover-config-"))
+  const root = tempDir("dev-rover-config-")
   const projectDir = path.join(root, "project")
   const userConfigPath = path.join(root, "home", ".config", "dev-rover", "config.jsonc")
   mkdirSync(path.join(projectDir, ".dev-rover"), { recursive: true })

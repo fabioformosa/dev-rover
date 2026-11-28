@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { ShellChecks } from "../../src/adapters/checks.ts"
 import { shell } from "../../src/adapters/exec.ts"
 import { CommandRelease, ReleaseByRepo, SkillRelease, type SkillRun } from "../../src/adapters/release.ts"
 import type { Workspace } from "../../src/engine/types.ts"
+import { tempDir } from "../support/temp.ts"
 
 function scratch() {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-cmd-"))
+  const dir = tempDir("dev-rover-cmd-")
   const script = (name: string, body: string) => {
     writeFileSync(path.join(dir, name), body)
     return `node ${name}`

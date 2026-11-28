@@ -1792,11 +1792,28 @@ responses in tests). `engine/` imports nothing from OpenCode.
 
 | Level | What it verifies | How | When it runs |
 |---|---|---|---|
-| **1. Unit** | config resolver (precedence, merges, `limits`, sources), state machine transitions, counters and budgets, report parsing and validation, fast-forward vs. merge commit decision, JSONata mapping, diff integrity guard | pure functions, `vitest`/`bun test` | every commit, seconds |
-| **2. Contract** | each adapter and preset meets its port's contract: `fetch` normalizes, `transition` is idempotent, `markers` returns markers with their `data`, `fetch` reads back links and parents, `find_run` matches the SHA… | **one suite per port** runs against each adapter: real `local-md`; `mcp` against a fake MCP server; `command` against stub scripts; presets against recorded responses (record/replay) | every commit |
-| **3. Scenarios** | the full loop, deterministically | engine with fake in-memory ports (tracker, Git, checks, CI, gate, store) and scripted workers; the real Git port has its own contract tests on temporary repositories with a bare `origin` | every commit, milliseconds |
-| **4. Plugin** | OpenCode V2 wiring: command registration, session creation and waiting, worker permissions, gates via `permission.assert`, storage, worktrees | `@opencode/sdk` hosts OpenCode **inside the test's Node process**, with a temporary database, config, and worktree directory; `policies` block real providers; a fake OpenAI-compatible provider (registered with `ctx.provider.transform`) points to a local HTTP server that records requests; a fake MCP server over stdio acts as the tracker. Verified in the spike: 0.3 s startup | every PR |
+| **1. Unit** | config resolver (precedence, merges, `limits`, sources), state machine transitions, counters and budgets, report parsing and validation, fast-forward vs. merge commit decision, JSONata mapping, diff integrity guard | pure functions, `node:test` | every edit, `npm run test:unit` — 5 s |
+| **2. Contract** | each adapter and preset meets its port's contract: `fetch` normalizes, `transition` is idempotent, `markers` returns markers with their `data`, `fetch` reads back links and parents, `find_run` matches the SHA… | **one suite per port** runs against each adapter: real `local-md`; `mcp` against a fake MCP server; `command` against stub scripts; presets against recorded responses (record/replay) | `npm run test:changed` while editing an adapter, `npm run test:contract` before a push — real `git` forks cost ~0.4 s each on Windows, so this tier is minutes, not seconds |
+| **3. Scenarios** | the full loop, deterministically | engine with fake in-memory ports (tracker, Git, checks, CI, gate, store) and scripted workers; the real Git port has its own contract tests on temporary repositories with a bare `origin` | every edit, inside `npm run test:unit` |
+| **4. Plugin** | OpenCode V2 wiring: command registration, session creation and waiting, worker permissions, gates via `permission.assert`, storage, worktrees | `@opencode/sdk` hosts OpenCode **inside the test's Node process**, with a temporary database, config, and worktree directory; `policies` block real providers; a fake OpenAI-compatible provider (registered with `ctx.provider.transform`) points to a local HTTP server that records requests; a fake MCP server over stdio acts as the tracker. Verified in the spike: 0.3 s startup | `npm run test:plugin` before a push, `npm test` before a PR — minutes |
 | **5. Eval** | quality of LLM behavior: playbooks, briefs, skill selection | repository fixtures + real tasks and real models; compare outcomes, not text | on demand / nightly |
+
+Three things keep that table honest instead of aspirational:
+
+- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts` and
+  runs only those, falling back to the full suite when the change is shared (schema, templates,
+  presets, docs, `package.json`, `types.ts`). It is how a commit gets the tier it touches in seconds,
+  which is what makes "every commit" true for levels 1-3.
+- `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
+  over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
+  is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests.
+- `scripts/test-suite.ts` is the only way a suite starts. It reaps temp folders left by an interrupted
+  run, refuses two suites on one checkout, and refuses to run while a dev-rover worktree has
+  uncommitted changes: under load a check can cross its own timeout, and a timed-out check is recorded
+  as a red and stops the work item. `--force` skips the guards.
+
+Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
+removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.
 
 ### 14.3 Minimum scenarios (level 3)
 

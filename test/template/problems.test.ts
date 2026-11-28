@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { loadConfig } from "../../src/config/index.ts"
 import { templateProblems } from "../../src/template/index.ts"
+import { tempDir } from "../support/temp.ts"
 
 /** A project whose plan and explore templates come from `plan` and from files under .dev-rover/. */
 function project(plan: Record<string, string>, explore: Record<string, string> = {}, files: Record<string, string> = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-template-problems-"))
+  const dir = tempDir("dev-rover-template-problems-")
   mkdirSync(path.join(dir, ".dev-rover"), { recursive: true })
   writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md" },

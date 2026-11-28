@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DEFAULT_REPO } from "../../src/engine/types.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 
 /** A project directory that is not a repository, with other people's clones under repos/. */
 function hub(roots: string[] = ["repos"], extra: Record<string, unknown> = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-hub-"))
+  const dir = tempDir("dev-rover-hub-")
   const billing = gitFixture("billing-service")
   const onboarding = gitFixture("s-onboarding-service")
   mkdirSync(path.join(dir, "repos"), { recursive: true })
@@ -85,7 +85,7 @@ describe("project — resolving a repository name", () => {
 
 describe("project — tracker states", () => {
   function projectWith(tracker: Record<string, unknown>) {
-    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-states-"))
+    const dir = tempDir("dev-rover-states-")
     mkdirSync(path.join(dir, ".dev-rover"))
     writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({ tracker }))
     return openProject(dir, { userConfigPath: path.join(dir, "no-user-config.jsonc") })

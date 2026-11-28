@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { after, afterEach, before, describe, it } from "node:test"
@@ -12,6 +11,7 @@ import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { startFakeLlm, type LlmAnswer, type LlmRequest } from "../support/fake-llm.ts"
 import { commitFile, git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 
 /**
  * The plugin loaded in a real OpenCode, hosted in this process with its own database and
@@ -120,7 +120,7 @@ const fakeQuestion = Plugin.define({
 })
 
 const fx = gitFixture("app")
-const root = mkdtempSync(path.join(tmpdir(), "dev-rover-host-"))
+const root = tempDir("dev-rover-host-")
 const fixtureRoots = [fx.root, root]
 const originalXdg = process.env.XDG_CONFIG_HOME
 process.env.XDG_CONFIG_HOME = path.join(root, "xdg")

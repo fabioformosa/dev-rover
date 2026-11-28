@@ -20,11 +20,19 @@
     "presets"
   ],
   "scripts": {
-    "test": "node --test --no-warnings \"test/**/*.test.ts\"",
-    "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
+    "test": "node scripts/test-suite.ts \"test/**/*.test.ts\"",
+    "test:unit": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
+    "test:fast": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
+    "test:contract": "node scripts/test-suite.ts \"test/adapters/*.test.ts\" \"test/repos/*.test.ts\"",
+    "test:plugin": "node scripts/test-suite.ts \"test/plugin/*.test.ts\"",
+    "test:changed": "node scripts/test-changed.ts",
+    "test:clean": "node scripts/test-clean.ts",
+    "test:budget": "node scripts/test-budget.ts",
     "typecheck": "tsc --noEmit",
     "docs:setup": "node scripts/setup-screens.ts",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "check:changed": "npm run typecheck && npm run test:changed",
+    "check:budget": "npm run typecheck && npm run test:budget"
   },
   "dependencies": {
     "@opencode/plugin": "2.3.2",

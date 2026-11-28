@@ -5,16 +5,19 @@ import path from "node:path"
 /**
  * Temporary directories belong to the process that creates them, and die with it.
  *
- * Every fixture goes through `tempDir`: a test run that is interrupted (a killed command, a failing
- * assertion, Ctrl-C) still leaves nothing behind, because the `exit` hook runs on every way out.
- * A fixture that creates its own `mkdtempSync` is a leak waiting for the next run.
+ * Two guarantees, because one was not enough:
+ *
+ * 1. the directory carries its owner's pid in the name, so a cleanup can tell an abandoned folder
+ *    from one a live suite is still using. Deleting by age alone removes a fixture under a slow
+ *    suite, and that suite hangs instead of failing;
+ * 2. the `exit` hook removes what this process created, on every way out.
  */
 const created = new Set<string>()
 let hooked = false
 
 export function tempDir(prefix = "dev-rover-"): string {
-  const name = prefix.startsWith("dev-rover-") ? prefix : `dev-rover-${prefix}`
-  const dir = mkdtempSync(path.join(tmpdir(), name))
+  const name = prefix.startsWith("dev-rover-") ? prefix.slice("dev-rover-".length) : prefix
+  const dir = mkdtempSync(path.join(tmpdir(), `dev-rover-${process.pid}-${name}`))
   created.add(dir)
   if (!hooked) {
     hooked = true
@@ -30,28 +33,72 @@ function remove(dir: string): void {
     // Windows keeps a handle for a moment after a git process dies: retry instead of leaking.
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   } catch {
-    // A directory that cannot be removed now is reaped by the next run: never fail a test for this.
+    // A directory that cannot be removed now is reaped by a later run: never fail a test for this.
+  }
+}
+
+type Leftover = { dir: string; ageMs: number; owner: number | undefined }
+
+/** Every `dev-rover-*` folder in the temp directory. One readdir, then a stat per entry. */
+function leftovers(): Leftover[] {
+  const now = Date.now()
+  const entries: Leftover[] = []
+  for (const entry of readdirSync(tmpdir(), { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith("dev-rover-")) continue
+    const dir = path.join(tmpdir(), entry.name)
+    const owner = /^dev-rover-(\d+)-/.exec(entry.name)?.[1]
+    try {
+      entries.push({ dir, ageMs: now - statSync(dir).mtimeMs, owner: owner === undefined ? undefined : Number(owner) })
+    } catch {
+      // Vanished between readdir and stat: nothing to do.
+    }
+  }
+  return entries
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
   }
 }
 
 /**
- * Removes what a hard-killed run left behind: `dev-rover-*` directories in the temp folder that no
- * live process can own any more. Runs before every suite, so the temp folder cannot grow forever.
+ * A folder is abandoned when its owner is gone. Folders created before the pid was part of the name
+ * (no owner) fall back to age, which is why the explicit command needs an old enough folder.
  */
-export function reapStale(maxAgeMs = 60 * 60_000): number {
+function abandoned(entry: Leftover, legacyAgeMs: number): boolean {
+  if (entry.owner === undefined) return entry.ageMs > legacyAgeMs
+  return entry.owner !== process.pid && !alive(entry.owner)
+}
+
+/**
+ * The safety net at suite start: removes a bounded batch of folders whose owner died, so the guard
+ * costs milliseconds even when the temp folder is already full.
+ */
+export function reapStale(options: { legacyAgeMs?: number; max?: number } = {}): { removed: number; remaining: number } {
+  const legacyAgeMs = options.legacyAgeMs ?? 60 * 60_000
+  const max = options.max ?? 500
+  const orphans = leftovers().filter((entry) => abandoned(entry, legacyAgeMs))
+  const batch = orphans.slice(0, max)
+  for (const entry of batch) remove(entry.dir)
+  return { removed: batch.length, remaining: orphans.length - batch.length }
+}
+
+/**
+ * Removes every abandoned folder: the command the suite's bounded reaper points at. It never takes a
+ * folder a live process owns, however old it looks.
+ */
+export function cleanStale(options: { legacyAgeMs?: number } = {}): { removed: number; remaining: number } {
+  const orphans = leftovers().filter((entry) => abandoned(entry, options.legacyAgeMs ?? 5 * 60_000))
   let removed = 0
-  for (const entry of readdirSync(tmpdir(), { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith("dev-rover-")) continue
-    const dir = path.join(tmpdir(), entry.name)
-    try {
-      if (Date.now() - statSync(dir).mtimeMs < maxAgeMs) continue
-      remove(dir)
-      removed++
-    } catch {
-      // Vanished between readdir and stat: nothing to reap.
-    }
+  for (const entry of orphans) {
+    remove(entry.dir)
+    removed++
   }
-  return removed
+  return { removed, remaining: leftovers().length }
 }
 
 /** Removes the directories of this process now, instead of at exit. */

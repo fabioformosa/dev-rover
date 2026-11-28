@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
+import {  } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { parse } from "jsonc-parser"
@@ -8,6 +7,7 @@ import { DEFAULT_REPO } from "../../src/engine/types.ts"
 import { askChecks, askPipelines, missingChecks, NO_CHECKS, pipelineGaps, USE_FOUND } from "../../src/plugin/launch-settings.ts"
 import type { Project } from "../../src/plugin/project.ts"
 import type { SetupQuestion } from "../../src/plugin/setup.ts"
+import { tempDir } from "../support/temp.ts"
 
 function project(settings: Record<string, { checks: unknown[]; source?: string }>, localChecks = "on"): Project {
   const dir = (repo: string) => (repo === DEFAULT_REPO ? "/hub" : `/hub/repos/${repo}`)
@@ -58,7 +58,7 @@ describe("launch: repository settings nothing states", () => {
   })
 
   it("accepts no checks, and keeps the answer in the project for a repository the team does not own", async () => {
-    const hub = mkdtempSync(path.join(tmpdir(), "dev-rover-launch-"))
+    const hub = tempDir("dev-rover-launch-")
     const { ask } = answering([[NO_CHECKS], ["In the project"]])
 
     const result = await askChecks([{ repo: "legacy", label: "legacy", hubName: "legacy" }], hub, ask)
@@ -128,7 +128,7 @@ describe("launch: repository settings nothing states", () => {
   })
 
   it("uses the pipelines a search found, and keeps them with the checks of the same repository", async () => {
-    const hub = mkdtempSync(path.join(tmpdir(), "dev-rover-launch-"))
+    const hub = tempDir("dev-rover-launch-")
     const { asked, ask } = answering([[NO_CHECKS], ["In the project"]], [[USE_FOUND], ["In the project"]])
     const settings = { repo: "billing", label: "billing", hubName: "billing" }
 
