@@ -4,10 +4,15 @@ Use [GitHub Issues](https://github.com/fabioformosa/dev-rover/issues) for bug re
 
 ## Local development
 
-Use Node.js 24+. TypeScript runs directly through Node’s type stripping, with no build step. Stick to erasable TypeScript syntax.
+Use Node.js 24+. The sources run directly through Node’s type stripping, and the tests import them as they are; OpenCode instead loads the built artifact in `dist/`. That is deliberate: OpenCode watches every file of the plugin’s module graph and reloads the plugin when one changes, which aborts a run in progress — a plugin loaded from `src/` would kill the very run that edits it.
+
+`npm run build` writes `dist/`: the compiled sources, plus the templates, skills, presets and schema the plugin reads from disk. It is never automatic. Run it by hand while no run is active, because the files it rewrites are the ones OpenCode watches, and the reload that follows aborts the runs of that OpenCode instance. The running plugin keeps the previous build until the next `/reload`.
+
+Stick to erasable TypeScript syntax.
 
 ```sh
 npm install
+npm run build         # dist/, the plugin OpenCode loads
 npm run test:unit     # quick feedback: levels 1-3, seconds
 npm run test:changed  # while editing an adapter or the plugin: only the tests that cover the diff
 npm run check         # typecheck and full test suite

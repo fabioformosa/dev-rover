@@ -99,6 +99,15 @@ export function presetRoots(projectDir: string, packages: readonly string[]): st
   return roots
 }
 
+/**
+ * Whether a preset's `options.module` names the given adapter module. The sources and the build
+ * (`dist/`) name the same file with a different extension.
+ */
+export function sameModule(configured: unknown, module: string): boolean {
+  const stem = (file: string) => file.replace(/\.(?:ts|js|mjs|cjs)$/, "")
+  return typeof configured === "string" && stem(configured) === stem(module)
+}
+
 interface Preset {
   port: Port
   extends: string
@@ -173,7 +182,7 @@ export function createTracker(context: AdapterContext): TrackerPort {
  * dropped. The built-in GitHub Issues module is known here, so a wrong declaration fails at load.
  */
 function assertScriptCaptureFields(resolved: ResolvedAdapter): void {
-  if (resolved.options.module !== fileURLToPath(new URL("./github-issues.ts", import.meta.url))) return
+  if (!sameModule(resolved.options.module, fileURLToPath(new URL("./github-issues.ts", import.meta.url)))) return
   const unknown = captureFields(resolved.options, resolved.name)
     .find((field) => !(GITHUB_ISSUES_CAPTURE_FIELDS as readonly string[]).includes(field.key))
   if (unknown) {
