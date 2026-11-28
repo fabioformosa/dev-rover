@@ -38,9 +38,37 @@ it("shows the exact localized draft before writing and moves it from a plan-acce
   assert.deepEqual(h.journal, ["prepare", "gate:capture:yes", "create:NEW-1", "transition:Bozza"])
   const description = `> ${draft.draftNotice}\n\n${draft.description}`
   assert.deepEqual(h.tracker.created, [{ id: "NEW-1", title: draft.title, description }])
-  assert.deepEqual(h.gate.summaries, [`Create one work item\n\nTitle:\n\n\`\`\`\n${draft.title}\n\`\`\`\n\nDescription:\n${description}`])
+  assert.deepEqual(h.gate.summaries, [`Create one work item\n\nTitle:\n\n\`\`\`\n${draft.title}\n\`\`\`\n\nDescription:\n\`\`\`\n${description}\n\`\`\``])
   assert.equal((await h.tracker.fetch("NEW-1")).status, "Bozza")
   assert.deepEqual(await h.tracker.markers("NEW-1"), [])
+})
+
+it("shows the whole description as literal text that its own fences cannot close", async () => {
+  const description = "Keep this.\n<!-- hidden from a reader -->\n[link](https://tracker.test/hidden)\n```\nconst code = true\n```"
+  const h = fixture({ ...draft, description })
+
+  await capture(h.deps, request)
+
+  const body = `> ${draft.draftNotice}\n\n${description}`
+  assert.deepEqual(h.tracker.created, [{ id: "NEW-1", title: draft.title, description: body }])
+  assert.deepEqual(h.gate.summaries, [`Create one work item\n\nTitle:\n\n\`\`\`\n${draft.title}\n\`\`\`\n\nDescription:\n\`\`\`\`\n${body}\n\`\`\`\``])
+})
+
+it("previews the tracker's normalized description after awaiting it", async () => {
+  const h = fixture()
+  Object.assign(h.tracker, {
+    async normalizeDescription(description: string) {
+      h.journal.push("normalize")
+      return description.replace(draft.description, "Esporta le fatture pagate.")
+    },
+  })
+
+  await capture(h.deps, request)
+
+  const description = `> ${draft.draftNotice}\n\nEsporta le fatture pagate.`
+  assert.deepEqual(h.journal.slice(0, 3), ["prepare", "normalize", "gate:capture:yes"])
+  assert.deepEqual(h.tracker.created, [{ id: "NEW-1", title: draft.title, description }])
+  assert.ok(h.gate.summaries[0]?.includes(description))
 })
 
 it("writes nothing when approval is denied", async () => {

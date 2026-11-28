@@ -21,7 +21,7 @@ export async function capture(
   if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
   const target = mapping ?? logical
   const { title, description } = await prepareDraft(deps, request)
-  const summary = `Create one work item\n\nTitle:\n\n${literalTitle(title)}\n\nDescription:\n${description}`
+  const summary = `Create one work item\n\nTitle:\n\n${literalBlock(title)}\n\nDescription:\n${literalBlock(description)}`
   const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
   const created = await deps.tracker.create({ title, description })
@@ -48,7 +48,8 @@ async function prepareDraft(deps: CaptureDeps, request: string) {
     }
     if (!description) throw new Error("the model did not return a description")
     const body = `> ${literalNotice(notice)}\n\n${description}`
-    return { title, description: deps.tracker.normalizeDescription?.(body) ?? body }
+    const normalized = await deps.tracker.normalizeDescription?.(body)
+    return { title, description: normalized ?? body }
   } catch (error) {
     throw new Error(`Could not prepare capture; nothing was created. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
@@ -62,10 +63,12 @@ function singleLine(text: string): boolean {
   return !/[\p{Cc}\u2028\u2029]/u.test(text)
 }
 
-function literalTitle(title: string): string {
-  const longestRun = Math.max(2, ...Array.from(title.matchAll(/`+/g), ([run]) => run.length))
+/** A fence longer than any backtick run inside, so the contents cannot close it. */
+function literalBlock(text: string): string {
+  let longestRun = 2
+  for (const [run] of text.matchAll(/`+/g)) longestRun = Math.max(longestRun, run.length)
   const fence = "`".repeat(longestRun + 1)
-  return `${fence}\n${title}\n${fence}`
+  return `${fence}\n${text}\n${fence}`
 }
 
 /** The notice is text, not markup inside the draft's blockquote. */

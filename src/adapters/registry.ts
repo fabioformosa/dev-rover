@@ -152,7 +152,7 @@ export function createTracker(context: AdapterContext): TrackerPort {
         ...(typeof options.initial_status === "string" ? { initialStatus: options.initial_status } : {}),
       })
     case "script":
-      return lazyPort<TrackerPort>(resolved, context, ["fetch", "children", "create", "update", "link", "transition", "comment", "markers"])
+      return lazyPort<TrackerPort>(resolved, context, ["fetch", "children", "create", "update", "normalizeDescription", "link", "transition", "comment", "markers"], ["normalizeDescription"])
     default:
       return new OperationTracker({ adapter: resolved.name, options, invoker: invokerFor(resolved, context, context.projectDir), templates: context.templates })
   }
@@ -226,7 +226,7 @@ export interface ScriptContext {
  * its options: `export default function (options, context) { return { fetch… } }`. It is loaded on
  * first use.
  */
-function lazyPort<T extends object>(resolved: ResolvedAdapter, context: AdapterContext, methods: string[]): T {
+function lazyPort<T extends object>(resolved: ResolvedAdapter, context: AdapterContext, methods: string[], optional: readonly string[] = []): T {
   if (typeof resolved.options.module !== "string") throw new AdapterError(`adapter "${resolved.name}": options.module must be the path of the module`)
   const file = path.resolve(context.projectDir, resolved.options.module)
   let loaded: Promise<Record<string, unknown>> | undefined
@@ -247,6 +247,7 @@ function lazyPort<T extends object>(resolved: ResolvedAdapter, context: AdapterC
       const impl = await load()
       const fn = impl[method]
       if (typeof fn !== "function") {
+        if (optional.includes(method)) return undefined
         if (method === "check") return undefined
         if (method === "preview") return ""
         throw new AdapterError(`adapter "${resolved.name}": ${file} does not implement ${method}`)

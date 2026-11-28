@@ -87,6 +87,23 @@ describe("adapter creation", () => {
     assert.throws(() => release("mcp", { operations: { publish: { tool: "release" } } }), /options\.server must name the MCP server/)
   })
 
+  it("forwards the optional description normalization of a script tracker, and leaves it absent otherwise", async () => {
+    const { dir, preset, local } = project()
+    preset(local, "normalizing", { port: "tracker", extends: "script", options: { module: "./tracker.mjs" } })
+    writeFileSync(path.join(local, "normalizing", "tracker.mjs"), `
+      export default () => ({
+        normalizeDescription: async (description) => description.trim() + "\\nnormalized",
+      })`)
+    preset(local, "plain", { port: "tracker", extends: "script", options: { module: "./tracker.mjs" } })
+    writeFileSync(path.join(local, "plain", "tracker.mjs"), `export default () => ({ fetch: async (id) => ({ id }) })`)
+
+    const normalizing = createTracker(context(dir, (c) => { c.tracker.adapter = "normalizing" }))
+    const plain = createTracker(context(dir, (c) => { c.tracker.adapter = "plain" }))
+
+    assert.equal(await normalizing.normalizeDescription?.(" body "), "body\nnormalized")
+    assert.equal(await plain.normalizeDescription?.("body"), undefined)
+  })
+
   it("loads a script adapter on first use, with its options and the tools of OpenCode", async () => {
     const { dir, preset, local } = project()
     preset(local, "in-house", { port: "tracker", extends: "script", options: { module: "./tracker.mjs", prefix: "IH" } })
