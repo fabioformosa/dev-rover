@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { GitCli } from "../../src/adapters/git.ts"
@@ -44,7 +44,9 @@ describe("pre-push hooks", () => {
     const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees") })
     const ws = await cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "main" })
     const sha = commitFile(ws.path, "a.txt", "a\n")
-    writeFileSync(path.join(fx.project, ".git", "hooks", "pre-push"), REFUSING)
+    const hook = path.join(fx.project, ".git", "hooks", "pre-push")
+    writeFileSync(hook, REFUSING)
+    chmodSync(hook, 0o755)
 
     await assert.rejects(cli.publish(ws), (error: unknown) => error instanceof HookRejected && /tests failed: 2/.test(error.detail))
     const pushed = await cli.push(ws, sha, "main")
@@ -52,7 +54,7 @@ describe("pre-push hooks", () => {
     assert.equal(!pushed.ok && pushed.reason, "hook")
     assert.equal(fx.remoteMain(), git(fx.project, "rev-parse", "origin/main"), "nothing reached the remote")
 
-    writeFileSync(path.join(fx.project, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n")
+    writeFileSync(hook, "#!/bin/sh\nexit 0\n")
     assert.equal(await cli.publish(ws), sha)
   })
 })

@@ -156,7 +156,11 @@ describe("the live card", () => {
     tell({ type: "nudged", name: "dev #1", attempt: 1, max: 2 })
     tell({ type: "quiet", name: "dev #1", silentFor: 8 * 60_000, idle: 15 * 60_000 })
     tell({ type: "stalled", name: "dev #1", stall: { why: "idle", silentFor: 15 * 60_000 } })
-    const lines = c.notifier.lines.map((text) => text.replace(/^\S+ /, ""))
+    const stamp = new Date(0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    const lines = c.notifier.lines.map((text) => {
+      assert.ok(text.startsWith(`${stamp} `), text)
+      return text.slice(stamp.length + 1)
+    })
     assert.deepEqual(lines, [
       "↺ dev #1 ran `npm test` again on unchanged content: answered with its green result of not a date, not run again",
       "⚠ dev #1 ended without its JSON report: asked again (1 of 2)",
