@@ -1,19 +1,38 @@
+import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import type { DevRoverConfig } from "../config/index.ts"
 import type { GatePort, TrackerPort } from "./types.ts"
 
-interface CaptureDeps {
+/** One question of the native form: a field of the preset. */
+export interface CaptureQuestion {
+  header: string
+  question: string
+  options: Array<{ label: string; description: string }>
+}
+
+export interface CaptureDeps {
   config: DevRoverConfig
   tracker: TrackerPort
   gate: GatePort
+  /** The tracker's options after its preset: `capture.fields` lives here. Arrays replace. */
+  trackerOptions: Record<string, unknown>
+  /** The name of the tracker adapter, for the errors of a wrong declaration. */
+  adapter: string
+  /** The native question form; absent when OpenCode offers none. */
+  ask?: (questions: CaptureQuestion[]) => Promise<string[][] | undefined>
   /** Generate localized draft fields; the model's answer is validated before approval. */
   prepare(input: { request: string; language: string }): Promise<unknown>
 }
 
-/** Prepare and approve the draft before creating anything in the tracker. */
+/**
+ * Capture prepares a concise title and a faithful description in the configured tracker language,
+ * with a visible unplanned-draft notice. When the tracker declares placement fields, it asks them
+ * once in its native form, before the approval, and hands each answer to `create` under its own key:
+ * the preset decides where it lands. The human approves the exact text that is written.
+ */
 export async function capture(
   deps: CaptureDeps,
   input: string,
-): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string }> {
+): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string; warnings?: string[] }> {
   const request = input.trim()
   if (!request) throw new Error("capture needs a description")
   const logical = deps.config.explore.target_state
@@ -21,17 +40,35 @@ export async function capture(
   if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
   const target = mapping ?? logical
   const { title, description } = await prepareDraft(deps, request)
-  const summary = `Create one work item\n\nTitle:\n\n${literalBlock(title)}\n\nDescription:\n${literalBlock(description)}`
+  const fields = captureFields(deps.trackerOptions, deps.adapter)
+  const answers = fields.length > 0 ? await askFields(deps, fields) : {}
+  if (!answers) return { status: "not-approved" }
+  const summary = [
+    "Create one work item",
+    "",
+    "Title:",
+    "",
+    literalBlock(title),
+    "",
+    "Description:",
+    literalBlock(description),
+    ...(Object.keys(answers).length > 0 ? ["", ...Object.entries(answers).map(([key, value]) => `${key}: ${value}`)] : []),
+  ].join("\n")
   const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
-  const created = await deps.tracker.create({ title, description })
+  const created = await deps.tracker.create({ title, description, ...answers })
   try {
     const status = created.status || (await deps.tracker.fetch(created.id)).status
     if (status !== target) await deps.tracker.transition(created.id, target)
   } catch (error) {
     throw new Error(`Work item ${created.id} was created${created.url ? ` (${created.url})` : ""}, but its state could not be set to ${target}. Do not repeat capture; fix its state before planning. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
-  return { status: "written", id: created.id, ...(created.url ? { url: created.url } : {}) }
+  return {
+    status: "written",
+    id: created.id,
+    ...(created.url ? { url: created.url } : {}),
+    ...(created.warnings && created.warnings.length > 0 ? { warnings: created.warnings } : {}),
+  }
 }
 
 async function prepareDraft(deps: CaptureDeps, request: string) {
@@ -55,12 +92,56 @@ async function prepareDraft(deps: CaptureDeps, request: string) {
   }
 }
 
+/** Asks every declared field in one form, then re-asks only the fields whose answer is not valid. */
+async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<Record<string, string> | undefined> {
+  if (!deps.ask) {
+    throw new Error(`tracker adapter "${deps.adapter}" declares capture fields (${fields.map((field) => field.key).join(", ")}), but this OpenCode offers no interactive question tool: run capture from OpenCode with the question tool available`)
+  }
+  const ask = deps.ask
+  const answers = await ask(fields.map((field) => inputFor(field)))
+  if (!answers) return undefined
+  const values: Record<string, string> = {}
+  for (const [index, field] of fields.entries()) {
+    let answer = normalize(answers[index]?.[0])
+    for (;;) {
+      const problem = problemOf(field, answer)
+      if (!problem) break
+      const again = await ask([inputFor(field, problem)])
+      if (!again) return undefined
+      answer = normalize(again[0]?.[0])
+    }
+    if (answer) values[field.key] = answer
+  }
+  return values
+}
+
+function inputFor(field: CaptureField, problem?: string): CaptureQuestion {
+  return {
+    header: field.key,
+    question: problem ? `${field.prompt}\n\n${problem}` : field.prompt,
+    options: (field.values ?? []).map((value) => ({ label: value, description: "" })),
+  }
+}
+
+/** Empty when the answer is acceptable; otherwise the reason shown in the question asked again. */
+function problemOf(field: CaptureField, answer: string): string | undefined {
+  if (!answer) return field.required ? "This field is required." : undefined
+  if (field.values && !field.values.includes(answer)) return `"${answer}" is not one of: ${field.values.join(", ")}.`
+  if (field.pattern && !new RegExp(field.pattern).test(answer)) return `"${answer}" does not match the expected format (${field.pattern}).`
+  return undefined
+}
+
+function normalize(answer: string | undefined): string {
+  return (answer ?? "").trim()
+}
+
 function draftText(value: unknown): string {
   return typeof value === "string" ? value.trim().toWellFormed() : ""
 }
 
+/** Visible single-line text: no C0/C1 controls, no line/paragraph separators, no bidi or zero-width. */
 function singleLine(text: string): boolean {
-  return !/[\p{Cc}\u2028\u2029]/u.test(text)
+  return !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text)
 }
 
 /** A fence longer than any backtick run inside, so the contents cannot close it. */

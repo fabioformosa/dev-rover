@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import type { Marker, MarkerComment, Task, TrackerPort } from "../engine/types.ts"
+import type { CreateInput, CreatedItem, Marker, MarkerComment, Task, TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, templateFor, type Templates } from "../template/index.ts"
 
 export interface LocalMdOptions {
@@ -48,7 +48,7 @@ export class LocalMdTracker implements TrackerPort {
     return this.all().filter((item) => item.fields.parent === parent).map((item) => this.toTask(item))
   }
 
-  async create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }> {
+  async create(input: CreateInput): Promise<CreatedItem> {
     const numbers = this.all().map((item) => Number(/-(\d+)$/.exec(String(item.fields.id))?.[1] ?? 0))
     const id = `${this.options.prefix}-${Math.max(0, ...numbers) + 1}`
     const status = this.options.initialStatus ?? "new"

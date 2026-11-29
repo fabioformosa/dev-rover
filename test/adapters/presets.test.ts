@@ -1,13 +1,14 @@
 import assert from "node:assert/strict"
-import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import type { Clock } from "../../src/adapters/ci-ops.ts"
+import type { Clock, OperationCi } from "../../src/adapters/ci-ops.ts"
 import type { ToolCaller } from "../../src/adapters/invokers.ts"
 import { createCi, createTracker, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
+import { captureFields } from "../../src/config/capture-fields.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
+import { tempDir } from "../support/temp.ts"
 
 /**
  * The built-in presets against answers recorded from the real MCP servers (Atlassian Rovo MCP and
@@ -73,7 +74,7 @@ function recorder(answers: Record<string, unknown | ((args: Record<string, unkno
 }
 
 function context(edit: Parameters<typeof testConfig>[0], tools: ToolCaller): AdapterContext {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-presets-"))
+  const dir = tempDir("dev-rover-presets-")
   const config = testConfig(edit)
   return { projectDir: dir, repoDir: () => dir, templates: loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: true }), config, tools }
 }
@@ -156,6 +157,52 @@ describe("preset jira", () => {
   it("needs the site and the project from the configuration", () => {
     assert.throws(() => resolveAdapter("tracker", { adapter: "jira", options: {} }, { projectDir: ".", packages: [] }), /needs options\.cloudId, options\.project/)
   })
+
+  it("declares parent, assignee and sprint for capture, and the project config replaces the list", () => {
+    const resolve = (capture?: unknown) => resolveAdapter("tracker", {
+      adapter: "jira",
+      options: { cloudId: CLOUD, project: "MOSS", ...(capture === undefined ? {} : { capture }) },
+    }, { projectDir: ".", packages: [] })
+
+    assert.deepEqual(captureFields(resolve().options, "jira").map((field) => field.key), ["parent", "assignee", "sprint"])
+    assert.deepEqual(captureFields(resolve({ fields: [{ key: "sprint", prompt: "Sprint" }] }).options, "jira").map((field) => field.key), ["sprint"])
+  })
+
+  it("places a created issue with parent, assignee and the sprint by name, and reports a failed assignment", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Draft" } }, sprintAssignment: { assigned: false } } },
+    })
+
+    const created = await jira(caller).create({
+      title: "Export", description: "## Summary\n\nX.", parent: "MOSS-2789", assignee: "joe@acme.test", sprint: "Sprint 7",
+    })
+
+    assert.deepEqual(created, { id: "MOSS-3000", status: "Draft", warnings: ["sprint not assigned"] })
+    assert.deepEqual(calls[0]!.args, {
+      cloudId: CLOUD, projectKey: "MOSS", summary: "Export", issueType: "Story", description: "## Summary\n\nX.",
+      parent: "MOSS-2789", assignee: "joe@acme.test", assignToSprint: "Sprint 7",
+    })
+  })
+
+  it("does not warn when the sprint was assigned, and omits the answers nobody gave", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3001", fields: { status: { name: "Draft" } }, sprintAssignment: { assigned: true } } },
+    })
+
+    assert.deepEqual(await jira(caller).create({ title: "Export", description: "X" }), { id: "MOSS-3001", status: "Draft" })
+    assert.equal("parent" in calls[0]!.args, false)
+    assert.equal("assignee" in calls[0]!.args, false)
+    assert.equal("assignToSprint" in calls[0]!.args, false)
+  })
+
+  it("reports a failed sprint assignment that the response places beside the issue data", async () => {
+    const { caller } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3002", fields: { status: { name: "Draft" } } }, sprintAssignment: { assigned: false } },
+    })
+
+    assert.deepEqual(await jira(caller).create({ title: "Export", description: "X", sprint: "Sprint 7" }),
+      { id: "MOSS-3002", status: "Draft", warnings: ["sprint not assigned"] })
+  })
 })
 
 describe("preset jenkins", () => {
@@ -177,10 +224,11 @@ describe("preset jenkins", () => {
         return { number: build.number, building: build.building, result: build.result, url: `https://ci.test/job/admin-ui/job/master/${build.number}/` }
       },
       get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained Jenkinsfile from" ? console(builds.find((b) => b.number === args.number)!.sha) : { result: log }),
+      get_item: { name: "admin-ui" },
     })
     const ctx = context((c) => {
       c.ci.adapter = "jenkins"
-      c.ci.options = { job: JOB }
+      c.ci.options = { pipelines: [JOB] }
     }, caller)
     return { port: createCi({ ...ctx }, ctx.config, ctx.projectDir, clock())!, calls }
   }
@@ -195,7 +243,8 @@ describe("preset jenkins", () => {
     const result = await port.waitFor({ repo: ".", sha: SHA, branch: "master" })
 
     assert.deepEqual(result, { result: "success", url: "https://ci.test/job/admin-ui/job/master/137/" })
-    assert.deepEqual(calls[0]!.args, { fullname: `${JOB}/master` })
+    assert.deepEqual(calls[0]!, { server: "jenkins", tool: "get_item", args: { fullname: JOB } }, "the job is looked up first")
+    assert.deepEqual(calls[1]!.args, { fullname: `${JOB}/master` })
     assert.ok(calls.some((call) => call.tool === "get_build" && call.args.number === 137), "then it follows that build by number")
   })
 
@@ -206,11 +255,84 @@ describe("preset jenkins", () => {
 
     assert.equal(result.result, "failure")
     assert.equal(result.logTail, "ERROR: 2 tests failed\nFinished: FAILURE")
-    assert.equal(calls[0]!.args.fullname, `${JOB}/release%2F1.0`)
+    assert.equal(calls[1]!.args.fullname, `${JOB}/release%2F1.0`)
   })
 
-  it("needs the job from the configuration", () => {
-    assert.throws(() => resolveAdapter("ci", { adapter: "jenkins", options: {} }, { projectDir: ".", packages: [] }), /needs options\.job/)
+  it("needs the jobs from the configuration", () => {
+    assert.throws(() => resolveAdapter("ci", { adapter: "jenkins", options: {} }, { projectDir: ".", packages: [] }), /needs options\.pipelines/)
+  })
+
+  it("waits for every job of the repository, and names the red one", async () => {
+    const { caller, calls } = recorder({
+      get_build: (args: Record<string, unknown>) => ({ number: 7, building: false, result: String(args.fullname).startsWith("Sonar/") ? "FAILURE" : "SUCCESS", url: `https://ci.test/${String(args.fullname)}/7/` }),
+      get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained Jenkinsfile from" ? console(SHA) : { result: "Quality gate failed" }),
+    })
+    const repoDir = tempDir("dev-rover-origin-")
+    mkdirSync(path.join(repoDir, ".git"))
+    writeFileSync(path.join(repoDir, ".git", "config"), `[remote "origin"]\n\turl = git@bitbucket.acme.com:billing/billing-service.git\n`)
+    const ctx = context((c) => {
+      c.ci.adapter = "jenkins"
+      c.ci.options = { pipelines: ["Platform/{repo}", "Sonar/{owner}-{repo}"] }
+    }, caller)
+
+    const result = await createCi(ctx, ctx.config, repoDir, clock())!.waitFor({ repo: "billing-service", sha: SHA, branch: "main" })
+
+    assert.equal(result.result, "failure")
+    assert.equal(result.url, "https://ci.test/Sonar/billing-billing-service/main/7/")
+    assert.equal(result.logTail, "Sonar/billing-billing-service: Quality gate failed")
+    assert.deepEqual([...new Set(calls.filter((c) => c.tool === "get_build").map((c) => c.args.fullname))].sort(), ["Platform/billing-service/main", "Sonar/billing-billing-service/main"])
+  })
+
+  function originDir(url: string) {
+    const repoDir = tempDir("dev-rover-origin-")
+    mkdirSync(path.join(repoDir, ".git"))
+    writeFileSync(path.join(repoDir, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`)
+    return repoDir
+  }
+
+  function searching(search: boolean) {
+    const { caller, calls } = recorder({
+      get_item: (args: Record<string, unknown>) => {
+        if (args.fullname === "Platform/billing-service") throw new Error("item not found")
+        return { name: args.fullname }
+      },
+      query_items: { result: [{ fullName: "Billing Team/billing-service" }, { fullName: "Billing Team/billing-service-tools" }, { fullName: "Other/web" }] },
+      get_item_config: (args: Record<string, unknown>) => ({
+        result: `<scm><remote>git@bitbucket.acme.com:billing/${args.fullname === "Billing Team/billing-service" ? "billing-service" : "billing-service-tools"}.git</remote></scm>`,
+      }),
+    })
+    const ctx = context((c) => {
+      c.ci.adapter = "jenkins"
+      c.ci.options = { pipelines: ["Platform/{repo}", "Sonar/{repo}"], search_if_no_match: search }
+    }, caller)
+    return { ci: createCi(ctx, ctx.config, originDir("git@bitbucket.acme.com:billing/billing-service.git"), clock()) as OperationCi, calls }
+  }
+
+  it("finds the job of a repository off the rule: the one whose configuration builds its origin", async () => {
+    const { ci, calls } = searching(true)
+
+    assert.deepEqual(await ci.resolve(), { pipelines: ["Billing Team/billing-service", "Sonar/billing-service"], searched: ["Billing Team/billing-service"], missing: [] })
+    assert.deepEqual(calls.filter((c) => c.tool === "get_item_config").map((c) => c.args.fullname), ["Billing Team/billing-service", "Billing Team/billing-service-tools"])
+  })
+
+  it("leaves a rule nothing matches as missing, without searching unless asked", async () => {
+    const { ci, calls } = searching(false)
+
+    assert.deepEqual(await ci.resolve(), { pipelines: ["Sonar/billing-service"], searched: [], missing: ["Platform/billing-service"] })
+    assert.equal(calls.some((c) => c.tool === "query_items"), false)
+  })
+
+  it("is green only when every job is", async () => {
+    const { caller } = recorder({
+      get_build: () => ({ number: 7, building: false, result: "SUCCESS", url: "https://ci.test/7/" }),
+      get_build_console_output: () => console(SHA),
+    })
+    const ctx = context((c) => {
+      c.ci.adapter = "jenkins"
+      c.ci.options = { pipelines: ["A/app", "B/app"] }
+    }, caller)
+
+    assert.deepEqual(await createCi(ctx, ctx.config, ctx.projectDir, clock())!.waitFor({ repo: ".", sha: SHA, branch: "main" }), { result: "success", url: "https://ci.test/7/" })
   })
 })
 
@@ -218,7 +340,7 @@ describe("preset github-actions", () => {
   const sha = "27c95cf84a3991eea16c940287c72d70b985ecd0"
   const clock: Clock = { now: () => 0, sleep: async () => {} }
 
-  it("follows the selected workflow's push run for the exact commit", async () => {
+  it("follows a listed workflow's push run for the exact commit", async () => {
     const { caller, calls } = recorder({
       actions_list: { workflow_runs: [
         { id: 4, head_sha: "other", status: "completed", conclusion: "success" },
@@ -228,7 +350,7 @@ describe("preset github-actions", () => {
     })
     const ctx = context((c) => {
       c.ci.adapter = "github-actions"
-      c.ci.options = { owner: "acme", repo: "app", workflow: "ci.yml" }
+      c.ci.options = { owner: "acme", repo: "app", pipelines: ["ci.yml"] }
     }, caller)
     const result = await createCi(ctx, ctx.config, ctx.projectDir, clock)!.waitFor({ repo: ".", sha, branch: "main" })
     assert.deepEqual(result, { result: "success", url: "https://github.com/acme/app/actions/runs/5" })
@@ -246,23 +368,72 @@ describe("preset github-actions", () => {
     })
     const ctx = context((c) => {
       c.ci.adapter = "github-actions"
-      c.ci.options = { owner: "acme", repo: "app", workflow: "ci.yml" }
+      c.ci.options = { owner: "acme", repo: "app", pipelines: ["ci.yml"] }
     }, caller)
     assert.deepEqual(await createCi(ctx, ctx.config, ctx.projectDir, clock)!.waitFor({ repo: ".", sha, branch: "main" }), {
       result: "failure", logTail: "tests failed",
     })
   })
 
-  it("requires an explicit workflow", () => {
-    assert.throws(() => resolveAdapter("ci", { adapter: "github-actions", options: { owner: "acme", repo: "app" } }, { projectDir: ".", packages: [] }), /options\.workflow/)
+  it("waits for every run the push started for the commit, by default, once no new one appears", async () => {
+    let look = 0
+    const { caller, calls } = recorder({
+      actions_list: () => {
+        look++
+        const runs = [
+          { id: 5, name: "CI", head_sha: sha, status: look < 2 ? "in_progress" : "completed", conclusion: look < 2 ? null : "success", html_url: "https://github.com/acme/app/actions/runs/5" },
+          { id: 3, name: "Old", head_sha: "other", status: "completed", conclusion: "failure" },
+        ]
+        // A second workflow appears late: the set is not complete until a look finds nothing new.
+        if (look >= 2) runs.push({ id: 6, name: "CodeQL", head_sha: sha, status: "completed", conclusion: look < 4 ? "failure" : "failure", html_url: "https://github.com/acme/app/actions/runs/6" })
+        return { workflow_runs: runs }
+      },
+      get_job_logs: { logs: [{ logs_content: "1 alert" }] },
+    })
+    const ctx = context((c) => {
+      c.ci.adapter = "github-actions"
+      c.ci.options = { owner: "acme", repo: "app" }
+    }, caller)
+
+    const result = await createCi(ctx, ctx.config, ctx.projectDir, clock)!.waitFor({ repo: ".", sha, branch: "main" })
+
+    assert.deepEqual(result, { result: "failure", url: "https://github.com/acme/app/actions/runs/6", logTail: "CodeQL: 1 alert" })
+    assert.equal(calls[0]!.args.resource_id, undefined)
+    assert.equal(calls.filter((c) => c.tool === "actions_list").length, 3)
+  })
+
+  it("takes the owner and the repository from origin", async () => {
+    const { caller, calls } = recorder({ actions_list: { workflow_runs: [{ id: 5, head_sha: sha, status: "completed", conclusion: "success" }] } })
+    const repoDir = tempDir("dev-rover-origin-")
+    mkdirSync(path.join(repoDir, ".git"))
+    writeFileSync(path.join(repoDir, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/acme/web-app.git\n`)
+    const ctx = context((c) => { c.ci.adapter = "github-actions" }, caller)
+
+    await createCi(ctx, ctx.config, repoDir, clock)!.waitFor({ repo: ".", sha, branch: "main" })
+
+    assert.equal(calls[0]!.args.owner, "acme")
+    assert.equal(calls[0]!.args.repo, "web-app")
   })
 })
 
 describe("preset github-issues", () => {
+  /**
+   * The GitHub MCP server wraps issue_read payloads in an object that also carries the method name
+   * (`{ issue }`, `{ comments }`, `{ sub_issues }`, `{ parent }`), so the fakes wrap them too.
+   */
+  function wrapRead(method: unknown, value: unknown) {
+    if (method === "get") return { method, issue: value }
+    if (method === "get_comments") return { method, comments: value }
+    if (method === "get_sub_issues") return { method, sub_issues: value }
+    if (method === "get_parent") return { method, parent: value ?? null }
+    return { method, payload: value }
+  }
   function tracker(answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>, options: Record<string, unknown> = {}) {
     const read = answers.issue_read
     const recorded = recorder({ ...answers, ...(read ? { issue_read: (args: Record<string, unknown>) =>
-      args.method === "get_parent" ? { parent: null } : typeof read === "function" ? read(args) : read } : {}) })
+      args.method === "get_parent"
+        ? wrapRead("get_parent", null)
+        : wrapRead(args.method, typeof read === "function" ? read(args) : read) } : {}) })
     const ctx = context((c) => {
       c.tracker.adapter = "github-issues"
       c.tracker.options = { owner: "acme", repo: "app", ...options }
@@ -305,14 +476,42 @@ describe("preset github-issues", () => {
     assert.deepEqual((await port.markers("12")).map((m) => m.marker), ["Planned"])
   })
 
+  it("names the operation when a payload drifts from the MCP contract", async () => {
+    const { port } = tracker({ issue_read: (args: Record<string, unknown>) => args.method === "get" ? issue : { comments: [] } })
+    await assert.rejects(port.markers("12"), /issue_read#get_comments did not return a list in "comments"/)
+  })
+
   it("creates, comments and links issues using numeric IDs", async () => {
-    const { port, calls } = tracker({ issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" }, add_issue_comment: {}, issue_dependency_write: {} })
+    const { port, calls } = tracker({ issue_write: { method: "create", issue: { id: "1234567", url: "https://github.com/acme/app/issues/20" } }, add_issue_comment: {}, issue_dependency_write: {} })
     assert.deepEqual(await port.create({ title: "A", description: "B", parent: "12" }), { id: "20", status: "draft", url: "https://github.com/acme/app/issues/20" })
     await port.comment("20", "Planned", "**[dev-rover] Planned**", { seq: 1 })
     await port.link("12", "20", "blocks")
     assert.equal(calls[0]!.args.parent_issue_number, 12)
     assert.match(String(calls[1]!.args.body), /dev-rover-data/)
     assert.deepEqual(calls[2]!.args, { owner: "acme", repo: "app", method: "add", type: "blocking", issue_number: 12, related_issue_number: 20 })
+  })
+
+  it("declares assignee for capture and sends it as assignees", async () => {
+    const resolved = resolveAdapter("tracker", { adapter: "github-issues", options: { owner: "acme", repo: "app" } }, { projectDir: ".", packages: [] })
+    assert.deepEqual(captureFields(resolved.options, "github-issues").map((field) => field.key), ["assignee"])
+    const { port, calls } = tracker({ issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" } })
+
+    await port.create({ title: "A", description: "B", assignee: "octocat" })
+
+    assert.deepEqual(calls[0]!.args.assignees, ["octocat"])
+    assert.equal("assignees" in calls[0]!.args, true)
+  })
+
+  it("rejects at load a capture field it does not consume, and local-md rejects any capture field", () => {
+    assert.throws(
+      () => tracker({}, { capture: { fields: [{ key: "sprint", prompt: "Sprint" }] } }),
+      /tracker adapter "github-issues": capture field "sprint" is not supported: GitHub Issues consumes only assignee/,
+    )
+    const local = context((c) => {
+      c.tracker.adapter = "local-md"
+      c.tracker.options = { capture: { fields: [{ key: "assignee", prompt: "Assignee" }] } }
+    }, recorder({}).caller)
+    assert.throws(() => createTracker(local), /tracker adapter "local-md": options\.capture\.fields is not supported/)
   })
 
   it("refuses cross-repository dependencies instead of using the wrong issue number", async () => {

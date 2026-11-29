@@ -31,6 +31,10 @@ guess.
      Mention them in `notes` when the skill would do them.
    - **Never** force-push, rewrite history, move or delete an existing tag.
 
+**Say what you do.** A human may open this session to follow you. Before each phase, write one
+short line of plain text that says what you start: "Bumping the version to 34.1.0", "Pushing the
+tag v34.1.0", "Waiting for the publishing pipeline: <link>". One line, not a plan or a recap.
+
 ## Answer
 
 Your **last message is only the JSON** of the operation, without anything around it:

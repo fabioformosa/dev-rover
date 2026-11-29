@@ -1,8 +1,10 @@
 import type { DevRoverConfig } from "../config/index.ts"
-import { conform, parseRoute, renderWorkItem, splitSections, templateFor, type Leg, type SectionContent, type Template, type Templates } from "../template/index.ts"
+import { matchRepo, normalize } from "../repos/index.ts"
+import { conform, parseRoute, renderWorkItem, splitSections, templateFor, type Leg, type SectionContent, type Template, type TemplateSection, type Templates } from "../template/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { bindSession, checkSession } from "./sessions.ts"
-import type { GatePort, Marker, PlanEvent, StorePort, Task, TrackerPort } from "./types.ts"
+import { DEFAULT_REPO, type GatePort, type Marker, type PlanEvent, type RepoRef, type StorePort, type Task, type TrackerPort } from "./types.ts"
+import type { CheckReadiness } from "./check-readiness.ts"
 import { isContainer, lastIndexOf, stateName, stateNames } from "./work-items.ts"
 
 /**
@@ -19,6 +21,10 @@ export interface PlanDeps {
   store: StorePort
   /** The OpenCode session the command was given in: it must not have hosted another phase. */
   sessionId: string
+  /** The repositories the project found on disk: what a Route and a mention can name. */
+  repos?: RepoRef[]
+  /** Check readiness of a repository the plan names; a blocking repository stops the plan. */
+  readiness?: (repo: string) => CheckReadiness
   observe?: (event: PlanEvent) => void
 }
 
@@ -38,7 +44,7 @@ export interface PlanBrief {
   targetState: string
   /** Language of the work item content. */
   language: string
-  /** Repositories a route can name: the keys of repos.catalog. Empty in a single-repository project. */
+  /** Repositories a route can name: the ones found under the discovery roots. Empty in a single-repository project. */
   repos: string[]
 }
 
@@ -47,8 +53,12 @@ export interface PlanDraft {
   title: string
   /** Section title -> markdown content, as in the template. */
   sections: Record<string, string>
+  /** Every repository the change modifies, without requiring a Route section. */
+  repos: string[]
   /** Required for an amendment: the gap it closes and the decisions taken. */
   amendment?: string
+  /** Repository names exactly as the work item writes them: resolved here, never guessed. */
+  mentions?: string[]
 }
 
 export type PlanOutcome =
@@ -90,7 +100,7 @@ export async function startPlan(deps: PlanDeps, id: string): Promise<PlanBrief> 
     blockedBy: await Promise.all((task.blockedBy ?? []).map((blocker) => summary(tracker, blocker))),
     targetState: stateName(config, config.plan.target_state),
     language: config.tracker.language,
-    repos: Object.keys(config.repos?.catalog ?? {}),
+    repos: (deps.repos ?? []).map((repo) => repo.name),
   }
   if (task.parent) {
     const [parent, children] = await Promise.all([tracker.fetch(task.parent), tracker.children(task.parent)])
@@ -119,18 +129,38 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
   const { draft } = parsed
   const template = templateFor(deps.templates, task.type)
   const conformed = conform(template, Object.entries(draft.sections).map(([title, content]): SectionContent => ({ title, content })))
-  const problems = [...conformed.problems]
-  const route = conformed.sections.find(({ section }) => section.route)
-  if (route) problems.push(...catalogProblems(parseRoute(route.content).legs, config))
+  const requestedRepos = draft.repos
+  const resolved = applyRenames(conformed.sections, resolveMentions(deps, [...(draft.mentions ?? []), ...requestedRepos]))
+  const problems = [...conformed.problems, ...resolved.problems]
+  const canonicalRepos = [...new Set(requestedRepos.map((repo) => isProjectName(repo) ? DEFAULT_REPO : resolved.renames.find(([from]) => normalize(from) === normalize(repo))?.[1] ?? repo))]
+  const readinessNotes: string[] = []
+  const route = resolved.sections.find(({ section }) => section.route)
+  const parsedRoute = route ? parseRoute(route.content) : undefined
+  const routeRepos = parsedRoute ? parsedRoute.legs.flatMap((leg) => leg.repos) : []
+  if (parsedRoute) problems.push(...repoProblems(parsedRoute.legs, deps.repos ?? []))
+  // The plan names the repositories it will modify, with or without a Route section: they must be
+  // able to enter a run. A blocking readiness is fixed in the repository's main checkout.
+  for (const repo of [...new Set([...canonicalRepos, ...routeRepos])]) {
+    // An unknown name is already a problem: the readiness of a repository discovery did not find is undefined.
+    if (!knowsRepo(repo, deps.repos ?? [])) continue
+    const readiness = deps.readiness?.(repo)
+    if (readiness?.blocking) problems.push(readiness.message)
+    else if (readiness && (readiness.status === "custom" || readiness.status === "disabled")) readinessNotes.push(readiness.message)
+  }
   if (amending && !draft.amendment) {
     problems.push(`a run already started on ${task.id}: "amendment" must say which gap the plan closes and the decisions taken`)
   }
   if (problems.length > 0) return { status: "rejected", problems }
 
-  const description = renderWorkItem(conformed.sections)
+  const description = renderWorkItem(resolved.sections)
   const changed = changedSections(task.description, description)
   const heading = amending ? `Amend the plan of ${task.id} (changed: ${changed.join(", ") || "nothing"})` : `Update ${task.id}`
-  const approved = await deps.gate.approve({ action: "plan", taskId: task.id, summary: `${heading}: ${draft.title}\n\n${description}` })
+  const mapping = resolved.renames.map(([from, to]) => `${from} → ${to}`)
+  const repositoryLine = mapping.length > 0 ? `Repositories renamed: ${mapping.join(", ")}\n\n` : ""
+  const reposLine = `Repositories to modify: ${canonicalRepos.join(", ")}\n\n`
+  const reposNote = `\n\nRepositories to modify: ${canonicalRepos.join(", ")}.`
+  const checkNotes = readinessNotes.length > 0 ? `\n\nChecks:\n\n${readinessNotes.join("\n\n")}` : ""
+  const approved = await deps.gate.approve({ action: "plan", taskId: task.id, summary: `${heading}: ${draft.title}\n\n${reposLine}${repositoryLine}${description}${checkNotes}` })
   deps.observe?.({ type: "gate", action: "plan", approved })
   if (!approved) return { status: "not-approved" }
 
@@ -138,7 +168,7 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
   let state = task.status
   if (amending) {
     // The run keeps its state: resume picks the amendment up as a rework turn.
-    await comment(deps, task.id, "Plan amendment", `${draft.amendment}\n\nSections changed: ${changed.join(", ") || "none"}.`, { sections: changed })
+    await comment(deps, task.id, "Plan amendment", `${draft.amendment}\n\nSections changed: ${changed.join(", ") || "none"}.${repositoryNote(mapping)}${reposNote}`, { sections: changed, repos: canonicalRepos, ...(mapping.length > 0 ? { repositories: Object.fromEntries(resolved.renames) } : {}) })
   } else {
     const target = config.plan.target_state
     if (!stateNames(config, config.tracker.entry_states).includes(state)) {
@@ -146,7 +176,7 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
       await tracker.transition(task.id, state)
       deps.observe?.({ type: "transition", id: task.id, to: target, state })
     }
-    await comment(deps, task.id, "Planned", `Planned with the template ${template.name}. Next: \`/dev-rover run ${task.id}\` in a new session.`)
+    await comment(deps, task.id, "Planned", `Planned with the template ${template.name}. Next: \`/dev-rover run ${task.id}\` in a new session.${repositoryNote(mapping)}${reposNote}`, { repos: canonicalRepos, ...(mapping.length > 0 ? { repositories: Object.fromEntries(resolved.renames) } : {}) })
   }
 
   delete record.activePlan
@@ -171,14 +201,100 @@ export function changedSections(before: string, after: string): string[] {
   return [...titles].filter(([key]) => old.get(key)?.content !== now.get(key)?.content).map(([, title]) => title)
 }
 
-/** A route names repositories of the catalog, so that a run can find them. */
-function catalogProblems(legs: Leg[], config: DevRoverConfig): string[] {
-  const catalog = Object.keys(config.repos?.catalog ?? {})
-  const named = legs.flatMap((leg) => leg.repos)
-  if (named.length === 0) return []
-  if (catalog.length === 0) return ["the route names repositories, but the project has no repos.catalog: a work item on one repository needs no route"]
-  const unknown = named.filter((repo) => !catalog.includes(repo))
-  return unknown.length > 0 ? [`the route names repositories that are not in the catalog: ${unknown.join(", ")}; the catalog has: ${catalog.join(", ")}`] : []
+/** A route names repositories found under the discovery roots, so that a run can find them. */
+function repoProblems(legs: Leg[], repos: RepoRef[]): string[] {
+  const problem = unknownReposProblem(legs.flatMap((leg) => leg.repos), repos, "the route", "fix the route")
+  return problem ? [problem] : []
+}
+
+/** The repositories a plan names must be ones discovery found: a name the run cannot resolve is a question for the human. */
+function unknownReposProblem(named: string[], repos: RepoRef[], subject: string, fix: string): string | undefined {
+  const unknown = named.filter((repo) => !knowsRepo(repo, repos))
+  if (unknown.length === 0) return undefined
+  const found = repos.map((repo) => repo.name)
+  return `${subject} names repositories that were not found under repos.discovery.roots: ${unknown.join(", ")}; `
+    + (found.length > 0 ? `found: ${found.join(", ")}` : "the project found none")
+    + `. Clone them, add their root to repos.discovery.roots, or ${fix}`
+}
+
+/** The project itself: `"."`, or the words the work item uses for it. */
+function isProjectName(repo: string): boolean {
+  return repo === DEFAULT_REPO || /^the project$/i.test(repo.trim())
+}
+
+/** Whether discovery found this repository: the project itself, a canonical name, or a name it answers to. */
+function knowsRepo(repo: string, repos: RepoRef[]): boolean {
+  if (isProjectName(repo)) return true
+  const name = repo.toLowerCase()
+  return repos.some((candidate) => [candidate.name, ...(candidate.names ?? [])].some((known) => known.toLowerCase() === name))
+}
+
+/**
+ * The repository names the work item writes, resolved against what discovery found. An exact name,
+ * an organizational prefix or a configured alias is corrected in the text; a typo, an ambiguity or
+ * a name that matches nothing is a question for the human, never an implicit edit.
+ */
+function resolveMentions(deps: PlanDeps, mentions: string[]): ResolvedMentions {
+  const repos = deps.repos ?? []
+  const aliases = deps.config.repos?.discovery?.aliases
+  const renames: Array<[string, string]> = []
+  const problems: string[] = []
+  const seen = new Set<string>()
+  for (const raw of mentions) {
+    const mention = raw.trim()
+    if (!mention || seen.has(mention.toLowerCase())) continue
+    seen.add(mention.toLowerCase())
+    // The project itself, in a single-repository setup: a known target, never a typo.
+    if (mention === DEFAULT_REPO || /^the project$/i.test(mention)) continue
+    const result = matchRepo(mention, repos, aliases ? { aliases } : {})
+    if (result.status === "matched") {
+      if (result.hit.rule === "typo") {
+        problems.push(`"${mention}" is not the name of a repository under repos.discovery.roots: did you mean "${result.hit.target.name}"? Write that name in the work item and submit again`)
+      } else if (normalize(mention) !== normalize(result.hit.target.name)) {
+        renames.push([mention, result.hit.target.name])
+      }
+    } else if (result.status === "ambiguous") {
+      problems.push(`"${mention}" matches more than one repository: ${result.candidates.map((hit) => hit.target.name).join(", ")}. Ask the human which one, then write its exact name`)
+    } else {
+      const nearest = result.nearest.map(({ target }) => target.name)
+      problems.push(repos.length === 0
+        ? `"${mention}" names a repository, but none was found under repos.discovery.roots: clone it or add its root`
+        : `"${mention}" matches no repository under repos.discovery.roots${nearest.length > 0 ? `; closest: ${nearest.join(", ")}` : ""}`)
+    }
+  }
+  return { renames, problems }
+}
+
+interface ResolvedMentions {
+  renames: Array<[string, string]>
+  problems: string[]
+}
+
+/** Rewrites the resolved mentions in the sections, on word boundaries, so a canonical name is never rewritten again. */
+function applyRenames(sections: Array<{ section: TemplateSection; content: string }>, resolved: ResolvedMentions): { sections: Array<{ section: TemplateSection; content: string }>; renames: Array<[string, string]>; problems: string[] } {
+  if (resolved.renames.length === 0) return { sections, renames: [], problems: resolved.problems }
+  const next = sections.map(({ section, content }) => ({
+    section,
+    content: resolved.renames.reduce((text, [from, to]) => text.replace(mentionPattern(from), (match) => sameCase(match, to)), content),
+  }))
+  return { sections: next, renames: resolved.renames, problems: resolved.problems }
+}
+
+function mentionPattern(mention: string): RegExp {
+  const escaped = mention.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "gi")
+}
+
+/** Keeps the capital of the first letter, so a name at the start of a sentence stays a sentence. */
+function sameCase(match: string, name: string): string {
+  const first = match.charAt(0)
+  return first && first === first.toUpperCase() && first !== first.toLowerCase()
+    ? name.charAt(0).toUpperCase() + name.slice(1)
+    : name
+}
+
+function repositoryNote(mapping: string[]): string {
+  return mapping.length > 0 ? `\n\nRepositories renamed in the work item: ${mapping.join(", ")}.` : ""
 }
 
 async function summary(tracker: TrackerPort, id: string): Promise<Summary> {
@@ -192,18 +308,26 @@ function pick(task: Task): Summary {
 function parseDraft(raw: unknown): { draft: PlanDraft } | { problems: string[] } {
   const value = parseJson(raw)
   if (typeof value === "string") return { problems: [value] }
-  const { type, title, sections, amendment } = value
+  const { type, title, sections, repos, amendment, mentions } = value
   const problems: string[] = []
   if (type !== undefined) problems.push("the plan does not change the type of a work item: leave \"type\" out")
   if (typeof title !== "string" || title.trim() === "") problems.push("title must be a non-empty string")
   if (!isSections(sections)) problems.push("sections must be an object: section title -> markdown content")
+  if (!Array.isArray(repos) || repos.length === 0 || !repos.every((repo) => typeof repo === "string" && repo.trim() !== "")) {
+    problems.push("repos must be a non-empty array of repository names: every repository the change modifies, even without a Route section (use \".\" for the project itself)")
+  }
   if (amendment !== undefined && (typeof amendment !== "string" || amendment.trim() === "")) problems.push("amendment must be a non-empty string")
+  if (mentions !== undefined && (!Array.isArray(mentions) || !mentions.every((mention) => typeof mention === "string"))) {
+    problems.push("mentions must be an array of repository names, exactly as the work item writes them")
+  }
   if (problems.length > 0) return { problems }
   return {
     draft: {
       title: (title as string).trim(),
       sections: sections as Record<string, string>,
+      repos: (repos as string[]).map((repo) => repo.trim()).filter(Boolean),
       ...(typeof amendment === "string" ? { amendment: amendment.trim() } : {}),
+      ...(Array.isArray(mentions) ? { mentions: (mentions as string[]).map((mention) => mention.trim()).filter(Boolean) } : {}),
     },
   }
 }

@@ -1,0 +1,81 @@
+import { isPlainObject } from "./jsonc.ts"
+
+/**
+ * A placement field a tracker preset declares for `/dev-rover capture`: the question asked before
+ * the approval, and the key under which the answer joins the scope of `create`.
+ */
+export interface CaptureField {
+  key: string
+  prompt: string
+  required: boolean
+  /** A closed list of answers; absent means free text. */
+  values?: string[]
+  /** The regular expression the answer must match. */
+  pattern?: string
+}
+
+/** Keys the engine builds itself: an answer may not overwrite them. */
+export const RESERVED_CAPTURE_KEYS = ["title", "description", "type", "options"] as const
+const PROPERTIES = ["key", "prompt", "required", "values", "pattern"]
+const KEY = /^[a-z][a-z0-9_]*$/
+
+/**
+ * The capture fields of a tracker's resolved options (`capture.fields`), validated. The project
+ * config replaces the preset's array, it does not merge with it. Every problem names the field.
+ */
+export function captureFields(options: Record<string, unknown>, adapter: string): CaptureField[] {
+  const capture = options.capture
+  if (capture === undefined) return []
+  const at = `tracker adapter "${adapter}"`
+  if (!isPlainObject(capture)) throw new Error(`${at}: options.capture must be an object`)
+  const list = capture.fields
+  if (list === undefined) return []
+  if (!Array.isArray(list)) throw new Error(`${at}: options.capture.fields must be a list`)
+  const seen = new Set<string>()
+  return list.map((value, index) => {
+    if (!isPlainObject(value)) throw new Error(`${at}: capture field ${index + 1} must be an object`)
+    const rawKey = value.key
+    const name = typeof rawKey === "string" && rawKey ? `capture field "${rawKey}"` : `capture field ${index + 1}`
+    const fail = (why: string): never => {
+      throw new Error(`${at}: ${name} ${why}`)
+    }
+    for (const property of Object.keys(value)) {
+      if (!PROPERTIES.includes(property)) fail(`has an unknown property "${property}" (allowed: ${PROPERTIES.join(", ")})`)
+    }
+    if (typeof rawKey !== "string" || !KEY.test(rawKey)) fail("needs a lowercase identifier as key")
+    const key = rawKey as string
+    if ((RESERVED_CAPTURE_KEYS as readonly string[]).includes(key)) fail(`is reserved: the engine writes ${key} itself`)
+    if (seen.has(key)) fail("repeats another field")
+    seen.add(key)
+    if (typeof value.prompt !== "string" || !value.prompt.trim()) fail("needs a non-empty prompt")
+    if (value.required !== undefined && typeof value.required !== "boolean") fail("has a required that is not a boolean")
+    let values: string[] | undefined
+    if (value.values !== undefined) {
+      if (!Array.isArray(value.values) || value.values.length === 0) fail("needs a non-empty values list")
+      for (const item of value.values as unknown[]) {
+        if (typeof item !== "string") fail("has a value that is not a string")
+      }
+      const items = value.values as string[]
+      const repeated = items.find((item, position) => items.indexOf(item) !== position)
+      if (repeated !== undefined) fail(`repeats the value "${repeated}"`)
+      values = [...items]
+    }
+    let pattern: string | undefined
+    if (value.pattern !== undefined) {
+      if (typeof value.pattern !== "string") fail("has a pattern that is not a string")
+      try {
+        new RegExp(value.pattern as string)
+      } catch {
+        fail("has a pattern that is not a valid regular expression")
+      }
+      pattern = value.pattern as string
+    }
+    return {
+      key,
+      prompt: value.prompt as string,
+      required: value.required === true,
+      ...(values ? { values } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+    }
+  })
+}

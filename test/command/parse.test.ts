@@ -48,20 +48,37 @@ describe("parseCommand — run", () => {
       yes: false,
       overrides: [
         { path: "drive_mode.default", value: "eco", source: "flag --drive-mode" },
-        { path: "policy.human_review_point", value: "never", source: "flag --human-review-point" },
-        { path: "policy.review_gate", value: "all", source: "flag --review-gate" },
+        { path: "run.human_review_point", value: "never", source: "flag --human-review-point" },
+        { path: "run.review_gate", value: "all", source: "flag --review-gate" },
       ],
     })
   })
 
   it("parses integer flags as numbers", () => {
-    const command = parseCommand("run ABC-12 --max-dev-turns=2 --max-fix-turns 1")
+    const command = parseCommand("run ABC-12 --max-dev-turns=2 --max-fix-turns 1 --max-check-fixes=0")
 
     assert.equal(command.kind, "run")
     assert.deepEqual(command.kind === "run" && command.overrides, [
-      { path: "policy.max_dev_turns", value: 2, source: "flag --max-dev-turns" },
-      { path: "policy.ci.max_fix_turns", value: 1, source: "flag --max-fix-turns" },
+      { path: "run.max_dev_turns", value: 2, source: "flag --max-dev-turns" },
+      { path: "run.ci.max_fix_turns", value: 1, source: "flag --max-fix-turns" },
+      { path: "run.max_check_fixes", value: 0, source: "flag --max-check-fixes" },
     ])
+  })
+
+  it("turns the turn limits into run settings", () => {
+    const command = parseCommand("run ABC-12 --turn-idle-timeout 5m --turn-ceiling=2h")
+
+    assert.equal(command.kind, "run")
+    assert.deepEqual(command.kind === "run" && command.overrides, [
+      { path: "run.turn_idle_timeout", value: "5m", source: "flag --turn-idle-timeout" },
+      { path: "run.turn_ceiling", value: "2h", source: "flag --turn-ceiling" },
+    ])
+  })
+
+  it("turns --local-checks into run.local_checks", () => {
+    const command = parseCommand("run ABC-12 --local-checks=off")
+
+    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "run.local_checks", value: "off", source: "flag --local-checks" }])
   })
 
   it("parses the reviewer list, with none meaning no independent reviewer", () => {
@@ -114,7 +131,7 @@ describe("parseCommand — run", () => {
   it("turns --legs into the legs policy", () => {
     const command = parseCommand("run ABC-12 --legs=nonstop")
 
-    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "policy.legs", value: "nonstop", source: "flag --legs" }])
+    assert.deepEqual(command.kind === "run" && command.overrides, [{ path: "run.legs", value: "nonstop", source: "flag --legs" }])
   })
 
   it("hands release parameters over as strings, whatever their name", () => {
@@ -184,7 +201,7 @@ describe("parseCommand — subcommands", () => {
   })
 
   it("parses resume with its task", () => {
-    assert.deepEqual(parseCommand("resume ABC-12"), { kind: "resume", task: "ABC-12" })
+    assert.deepEqual(parseCommand("resume ABC-12"), { kind: "resume", task: "ABC-12", overrides: [] })
   })
 
   it("requires a task for resume and stop", () => {
@@ -192,8 +209,21 @@ describe("parseCommand — subcommands", () => {
     assert.throws(() => parseCommand("stop"), /stop needs a task id/)
   })
 
-  it("does not accept policy flags on resume, because the run policy is frozen", () => {
-    assert.throws(() => parseCommand("resume ABC-12 --drive-mode=eco"), /frozen/)
+  it("sets the run parameters again on resume", () => {
+    assert.deepEqual(parseCommand("resume ABC-12 --drive-mode=cruise --max-dev-turns 2 --reviewers=none"), {
+      kind: "resume",
+      task: "ABC-12",
+      overrides: [
+        { path: "drive_mode.default", value: "cruise", source: "flag --drive-mode" },
+        { path: "run.max_dev_turns", value: 2, source: "flag --max-dev-turns" },
+        { path: "run.reviewers", value: [], source: "flag --reviewers" },
+      ],
+    })
+  })
+
+  it("keeps a resume out of the release plan and out of the launch confirmation", () => {
+    assert.throws(() => parseCommand("resume ABC-12 --release.kind=release"), /cannot change on resume/)
+    assert.throws(() => parseCommand("resume ABC-12 --yes"), /resume takes no --yes/)
   })
 
   it("parses status with or without a task", () => {

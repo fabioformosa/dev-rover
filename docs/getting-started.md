@@ -76,7 +76,7 @@ dire a dev-rover sito, progetto, stati e job.
     "states": { "ready": "Ready for Development", "in_progress": "In Progress", "in_review": "Developer review", "done": "Ready to Test" },
     "hierarchy": { "container_types": ["Epic"] }
   },
-  "ci": { "adapter": "jenkins", "options": { "job": "Team/billing-service" } }   // o nel repo.jsonc di ogni repository
+  "ci": { "adapter": "jenkins", "options": { "pipelines": ["Team/{repo}"] } }   // {repo}: il nome di ogni repository; eccezioni nel suo repo.jsonc
 }
 ```
 
@@ -264,7 +264,7 @@ chiamare il modello:
 
 ### 10. Un work item su più repository: le tappe
 
-Se il work item tocca più repository del catalogo, il plan te lo fa notare e scrive con te la
+Se il work item tocca più repository trovati dalla discovery, il plan te lo fa notare e scrive con te la
 **route**: le **tappe** in cui verrà sviluppato, in ordine.
 
 ```markdown
@@ -331,18 +331,19 @@ Niente `init`.
 | Cosa | Dove | Esempio |
 |---|---|---|
 | Un parametro per un solo run | flag | `/dev-rover run ABC-118 --human-review-point=never` |
-| Fermarsi a ogni tappa o no | `policy.legs` o flag | `--legs=nonstop` |
+| Cambiare un parametro a run fermo | flag su `resume` | `/dev-rover resume ABC-118 --drive-mode=cruise` (gli altri restano quelli del lancio) |
+| Fermarsi a ogni tappa o no | `run.legs` o flag | `--legs=nonstop` |
 | Come si rilascia un repository | `release` in `.dev-rover/config.jsonc` o nel `repo.jsonc`: un comando (`command`) o una skill del team (`skill`) | vedi [design §5.10](design.md#510-tappe-e-rilasci) |
 | Un parametro del rilascio | `release.params` o flag | `--release.kind=release` |
 | Il drive mode di un solo run | flag | `/dev-rover run ABC-118 --drive-mode=cruise` (`manual`: il modello di questa sessione, nessun router) |
 | I tuoi default sul progetto | `.dev-rover/config.local.jsonc` | `{ "drive_mode": { "default": "cruise" } }` |
 | I modelli dei drive mode | `drive_mode` in `~/.config/dev-rover/config.jsonc`, proposto da `init` | `{ "drive_mode": { "eco": "github-copilot/claude-haiku-5.5#low", "cruise": "…#medium", "expedition": "…#high" } }`, vedi [design §8](design.md#8-drive-mode-e-router-dei-modelli) |
 | Il modello del router (drive mode diverso da `manual`) | `router.model` | `{ "router": { "model": "github-copilot/claude-haiku-5.5#medium" } }`; default: il modello del livello mappato più basso |
-| Sviluppare insieme i work item di un contenitore | `policy.parallel.work_items` o flag | `/dev-rover run EPIC-7 --parallel-work-items=3` |
-| Sviluppare insieme le tappe indipendenti | `policy.parallel.legs` o flag | `--parallel-legs=2` (la route dice `(after …)`) |
-| Una sessione di dev per repository della stessa tappa | `policy.parallel.repos` o flag | `--parallel-repos=2` (il plan scrive il contratto tra i repository) |
+| Sviluppare insieme i work item di un contenitore | `run.parallel.work_items` o flag | `/dev-rover run EPIC-7 --parallel-work-items=3` |
+| Sviluppare insieme le tappe indipendenti | `run.parallel.legs` o flag | `--parallel-legs=2` (la route dice `(after …)`) |
+| Una sessione di dev per repository della stessa tappa | `run.parallel.repos` o flag | `--parallel-repos=2` (il plan scrive il contratto tra i repository) |
 | Un tracker o una CI che non sono built-in | un preset in `.dev-rover/adapters/<nome>/preset.jsonc` | vedi sotto e [design §5.8](design.md#58-adapter-preset-e-integrazioni-nuove) |
-| I comandi di check di un repo | `<repo>/.dev-rover/repo.jsonc` | `/dev-rover init --repo <path>` |
+| I comandi di check di un repo | ricavati dai file di build; solo se servono altri: `<repo>/.dev-rover/repo.jsonc` (o `.dev-rover/repos/<repo>.jsonc` nel progetto) | `/dev-rover init --repo <path>` |
 | Il [work item template](reference.md#work-item-templates) di `plan` | `.dev-rover/templates/*.md` + `plan.templates` | `{ "plan": { "templates": { "*": "templates/work-item-template.md" } } }` (`*`: qualsiasi tipo senza una voce propria) |
 | I work item template di `explore` | `explore.templates` | `{ "explore": { "templates": { "container": "templates/epic.md" } } }` |
 | I tipi che contengono altri work item | `tracker.hierarchy.container_types` | `["Epic"]` |
@@ -449,8 +450,8 @@ leggendo i tool del server MCP.)*
 | Il run si ferma all'avvio con "stato non ammesso" | il task non è in uno degli `entry_states` | sposta il task, o rivedi `tracker.entry_states` |
 | I check falliscono subito anche senza modifiche | comando sbagliato o main già rosso | `/dev-rover init --repo <path>`, oppure sistema main |
 | Il push su main viene rifiutato | branch protection | Imposta `vcs.merge.mode: "pull-request"` e `forge.adapter: "github"`. Un umano esegue il merge; poi usa `/dev-rover resume <ID>`. Vedi [i requisiti del preset](reference.md#branch-ci-and-pull-requests). |
-| `doctor` segnala la CI sul branch ma non parte alcuna build | La pipeline non si attiva su `push` per il pattern di `vcs.branch` | Aggiungi il filtro sul branch di lavoro. Se il team vuole monitorare la CI solo dopo il merge, imposta `policy.ci.run_on: ["main"]`. |
-| Il run si ferma all'avvio: "names repositories that are not in repos.catalog" | la route nomina un repository che il progetto non conosce | correggi la route con `/dev-rover plan <ID>`, o aggiungi il repository al catalogo |
+| `doctor` segnala la CI sul branch ma non parte alcuna build | La pipeline non si attiva su `push` per il pattern di `vcs.branch` | Aggiungi il filtro sul branch di lavoro. Se il team vuole monitorare la CI solo dopo il merge, imposta `run.ci.run_on: ["main"]`. |
+| Il run si ferma all'avvio: "names repositories that were not found under repos.discovery.roots" | la route nomina un repository che la discovery non ha trovato | correggi la route con `/dev-rover plan <ID>`, clona il repository, o aggiungi la sua cartella a `repos.discovery.roots` |
 | Il run si ferma all'avvio: "no release adapter is configured" | una tappa `[release]` su un repository senza logica di rilascio | configura `release` nel `repo.jsonc` di quel repository o nel progetto |
 | Il run si ferma all'avvio: "the release logic refuses" | la logica di rilascio non può pubblicare come chiesto (es. niente snapshot su main) | rilancia con altri `--release.*`, come suggerisce il messaggio |
 | Il run si ferma con "the release of … failed" | la pubblicazione non è andata | verifica cosa è stato pubblicato, poi `resume`: richiama il rilascio sullo stesso commit |

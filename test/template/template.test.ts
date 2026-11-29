@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
+import { tempDir } from "../support/temp.ts"
 import {
   acceptanceCriteria, conform, dependsOn, loadTemplate, loadTemplates, parseRoute, parseTemplate, renderWorkItem, routeOf, templateFor, TemplateError,
 } from "../../src/template/index.ts"
@@ -45,7 +45,7 @@ describe("templates — built-in", () => {
 
 describe("templates — project files", () => {
   function project(files: Record<string, string>) {
-    const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-template-"))
+    const dir = tempDir("dev-rover-template-")
     for (const [name, content] of Object.entries(files)) {
       const file = path.join(dir, ".dev-rover", name)
       mkdirSync(path.dirname(file), { recursive: true })

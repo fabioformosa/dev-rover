@@ -26,8 +26,8 @@ that covers it.
 ## Route
 <!-- dev-rover: optional, route -->
 Only when the work item changes more than one repository. The legs it is developed in, in order,
-one item per leg: `<repo>[, <repo>…] [release] [(after <n>, …)]: <what the leg delivers>`. Repositories are keys of
-the project's catalog. Repositories that can be merged together (a backend and its frontend) share
+one item per leg: `<repo>[, <repo>…] [release] [(after <n>, …)]: <what the leg delivers>`. Repositories are the ones discovery
+found in the project. Repositories that can be merged together (a backend and its frontend) share
 a leg; a repository that another one builds against goes in an earlier leg, marked `[release]`
 when the later legs need it published. The same change applied to a list of repositories can also
 go one leg per repository, so each one is reviewed on its own. A run reviews and merges every leg

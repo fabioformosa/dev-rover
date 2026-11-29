@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { resumeRun, startRun } from "../../src/engine/engine.ts"
 import { changedSections, PlanRefusedError, startPlan, submitPlan } from "../../src/engine/plan.ts"
 import { SessionKindError } from "../../src/engine/sessions.ts"
@@ -38,7 +39,7 @@ describe("plan — refining a work item", () => {
 
     await submitPlan(h.deps, refined)
 
-    assert.match(h.gate.summaries[0]!, /^Update ABC-1: Export invoices as CSV\n\n## Summary/)
+    assert.match(h.gate.summaries[0]!, /^Update ABC-1: Export invoices as CSV\n\nRepositories to modify: \.\n\n## Summary/)
     assert.ok(h.gate.summaries[0]!.endsWith(h.tracker.updates[0]!.description))
   })
 
@@ -78,7 +79,7 @@ describe("plan — refining a work item", () => {
     const h = planHarness()
     await startPlan(h.deps, "ABC-1")
 
-    const outcome = await submitPlan(h.deps, { title: "Export", sections: { Summary: "TBD", Risks: "none" } })
+    const outcome = await submitPlan(h.deps, { title: "Export", repos: ["."], sections: { Summary: "TBD", Risks: "none" } })
 
     assert.equal(outcome.status, "rejected")
     assert.ok(outcome.status === "rejected" && outcome.problems.some((p) => /Acceptance criteria" is missing/.test(p)))
@@ -145,19 +146,19 @@ describe("plan — what it accepts", () => {
 })
 
 describe("plan — a route over several repositories", () => {
-  const catalog = { "billing-model": { path: "../billing-model" }, "billing-service": { path: "../billing-service" } }
+  const REPOS = ["billing-model", "billing-service"]
   const withRoute = (route: string) => ({ ...refined, sections: { ...refined.sections, Route: route } })
 
-  it("gives the planner the repositories a route can name", async () => {
-    const h = planHarness({ config: testConfig((c) => { c.repos = { catalog } }) })
+  it("gives the planner the repositories discovery found", async () => {
+    const h = planHarness({ repos: REPOS })
 
     const brief = await startPlan(h.deps, "ABC-1")
 
     assert.deepEqual(brief.repos, ["billing-model", "billing-service"])
   })
 
-  it("writes a route of catalog repositories, in the template's place", async () => {
-    const h = planHarness({ config: testConfig((c) => { c.repos = { catalog } }) })
+  it("writes a route of discovered repositories, in the template's place", async () => {
+    const h = planHarness({ repos: REPOS })
     await startPlan(h.deps, "ABC-1")
 
     const outcome = await submitPlan(h.deps, withRoute("1. billing-model [release]: adds the currency\n2. billing-service: shows it"))
@@ -166,25 +167,104 @@ describe("plan — a route over several repositories", () => {
     assert.ok(h.tracker.updates[0]!.description.includes("## Acceptance criteria\n\n- The invoice list has an Export CSV button\n- The file contains one row per invoice\n\n## Route\n\n1. billing-model [release]: adds the currency\n2. billing-service: shows it\n\n## Tasks"))
   })
 
-  it("rejects a malformed route, or one naming repositories outside the catalog", async () => {
-    const h = planHarness({ config: testConfig((c) => { c.repos = { catalog } }) })
+  it("rejects a malformed route, or one naming repositories discovery did not find", async () => {
+    const h = planHarness({ repos: REPOS })
     await startPlan(h.deps, "ABC-1")
 
     const malformed = await submitPlan(h.deps, withRoute("1. billing-model"))
     const unknown = await submitPlan(h.deps, withRoute("1. billing-model: x\n2. ledger: y"))
 
     assert.ok(malformed.status === "rejected" && /section "Route": leg 1: expected/.test(malformed.problems[0]!))
-    assert.ok(unknown.status === "rejected" && /not in the catalog: ledger; the catalog has: billing-model, billing-service/.test(unknown.problems[0]!))
+    assert.ok(unknown.status === "rejected" && /not found under repos\.discovery\.roots: ledger; found: billing-model, billing-service/.test(unknown.problems[0]!))
     assert.deepEqual(h.tracker.updates, [])
   })
 
-  it("rejects a route in a project without a catalog", async () => {
+  it("rejects a route when discovery found no repository", async () => {
     const h = planHarness()
     await startPlan(h.deps, "ABC-1")
 
     const outcome = await submitPlan(h.deps, withRoute("1. billing-model: x"))
 
-    assert.ok(outcome.status === "rejected" && /no repos\.catalog: a work item on one repository needs no route/.test(outcome.problems[0]!))
+    assert.ok(outcome.status === "rejected" && /not found under repos\.discovery\.roots: billing-model; the project found none/.test(outcome.problems[0]!))
+  })
+})
+
+describe("plan — the repository names written in the work item", () => {
+  const REPOS = [{ name: "s-onboarding-service", names: ["s-onboarding-service"] }, { name: "onboarding-ui" }, { name: "billing-service" }]
+  const withMentions = (mentions: string[], text = "Change the onboarding-service export and the billing-service one.") => ({
+    ...refined,
+    mentions,
+    sections: { ...refined.sections, Context: text },
+  })
+
+  it("corrects a mention that resolved through an organizational prefix, and records it", async () => {
+    const h = planHarness({ repos: REPOS })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withMentions(["onboarding-service", "billing-service"]))
+
+    assert.equal(outcome.status, "written")
+    const written = h.tracker.updates[0]!.description
+    assert.match(written, /the s-onboarding-service export and the billing-service one/)
+    const planned = h.tracker.comments.at(-1)!
+    assert.equal(planned.marker, "Planned")
+    assert.match(planned.body, /s-onboarding-service/)
+    assert.deepEqual(planned.data?.repositories, { "onboarding-service": "s-onboarding-service" })
+  })
+
+  it("shows the mapping before the approval, in the text the human reads", async () => {
+    const h = planHarness({ repos: REPOS })
+    await startPlan(h.deps, "ABC-1")
+
+    await submitPlan(h.deps, withMentions(["onboarding-service"]))
+
+    assert.match(h.gate.summaries[0]!, /Repositories renamed: onboarding-service → s-onboarding-service/)
+  })
+
+  it("asks instead of editing when a mention could be two repositories", async () => {
+    const h = planHarness({ repos: [{ name: "billing-service" }, { name: "billing-ui" }] })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withMentions(["billing"], "The billing change."))
+
+    assert.ok(outcome.status === "rejected" && /"billing" matches no repository/.test(outcome.problems[0]!))
+    assert.deepEqual(h.tracker.updates, [])
+  })
+
+  it("asks instead of editing when the name looks like a typo", async () => {
+    const h = planHarness({ repos: REPOS })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withMentions(["onbaording-service"], "Fix onbaording-service."))
+
+    assert.ok(outcome.status === "rejected" && /did you mean "s-onboarding-service"/.test(outcome.problems[0]!))
+    assert.deepEqual(h.tracker.updates, [])
+  })
+
+  it("leaves a name that is already canonical alone", async () => {
+    const h = planHarness({ repos: REPOS })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withMentions(["s-onboarding-service"], "Change s-onboarding-service."))
+
+    assert.equal(outcome.status, "written")
+    assert.match(h.tracker.updates[0]!.description, /Change s-onboarding-service\./)
+    assert.doesNotMatch(h.tracker.updates[0]!.description, /s-s-onboarding-service/)
+    assert.equal(h.tracker.comments.at(-1)!.data?.repositories, undefined)
+    assert.deepEqual(h.tracker.comments.at(-1)!.data?.repos, ["."])
+  })
+
+  it("uses a configured alias for the prose, and rewrites it too", async () => {
+    const h = planHarness({
+      repos: REPOS,
+      config: testConfig((c) => { c.repos = { discovery: { aliases: { "the portal": "onboarding-ui" } } } }),
+    })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, withMentions(["the portal"], "The portal changes."))
+
+    assert.equal(outcome.status, "written")
+    assert.match(h.tracker.updates[0]!.description, /Onboarding-ui changes\./)
   })
 })
 
@@ -250,7 +330,7 @@ describe("plan and run — separate phases, separate sessions", () => {
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "stopped")
-    assert.match(state.stopReason!, /has not been planned: run \/dev-rover plan ABC-1 in a separate session/)
+    assert.match(state.stopReason!, /has not been planned: its tracker carries no "\[dev-rover\] Planned" comment[\s\S]*\/dev-rover plan ABC-1 in a separate session/)
     assert.equal(h.git.workspaces, 0)
     assert.deepEqual(h.tracker.transitions, [])
   })
@@ -306,5 +386,49 @@ describe("plan and run — separate phases, separate sessions", () => {
     const other = planHarness({ store, sessionId: "ses_2" })
 
     await assert.rejects(submitPlan(other.deps, refined), /no plan in progress in this session/)
+  })
+})
+
+describe("plan - the repository-entry check gate", () => {
+  const draft = { ...refined, sections: { ...refined.sections, Route: "1. billing-model: adds the model" } }
+
+  it("rejects a plan whose named repository has no ready check", async () => {
+    const missing = (repo: string): CheckReadiness => ({
+      repo, status: "missing", checks: [], derived: [], source: "default", blocking: true,
+      message: `no check for ${repo}`,
+    })
+    const h = planHarness({ repos: ["billing-model"], readiness: missing })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, draft)
+
+    assert.ok(outcome.status === "rejected" && outcome.problems.includes("no check for billing-model"))
+    assert.deepEqual(h.tracker.updates, [])
+  })
+
+  it("writes the plan when the named repository is ready", async () => {
+    const ready = (repo: string): CheckReadiness => ({
+      repo, status: "ready", checks: [{ id: "test", run: "npm test" }], derived: [{ id: "test", run: "npm test" }],
+      source: ".dev-rover/repo.jsonc", blocking: false, message: `checks of ${repo} are current`,
+    })
+    const h = planHarness({ repos: ["billing-model"], readiness: ready })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, draft)
+
+    assert.equal(outcome.status, "written")
+  })
+
+  it("rejects a repos list naming a repository discovery did not find, without asking the repository for a check", async () => {
+    const readiness = (repo: string): CheckReadiness => {
+      throw new Error(`readiness asked for ${repo}`)
+    }
+    const h = planHarness({ repos: ["billing-model"], readiness })
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, { ...refined, repos: ["ledger"] })
+
+    assert.ok(outcome.status === "rejected" && outcome.problems.some((problem) => /"ledger" matches no repository under repos\.discovery\.roots/.test(problem)))
+    assert.deepEqual(h.tracker.updates, [])
   })
 })

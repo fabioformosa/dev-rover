@@ -43,12 +43,21 @@ export interface CheckConfig {
   blocking?: boolean
 }
 
-export interface PolicyConfig {
+/** The rules of a run: gates, attempts, parallelism, CI. Formerly `policy`. */
+export interface RunSettings {
   human_review_point: HumanReviewPoint
   legs: LegsPolicy
   review_gate: ReviewGate
   reviewers: ReviewerKind[]
   max_dev_turns: number
+  /** A worker turn that produces nothing for this long is stopped as stalled: "15m". */
+  turn_idle_timeout: string
+  /** A worker turn that runs this long is stopped even while it works: "6h". */
+  turn_ceiling: string
+  /** Check-fixer attempts on red local checks before the run stops. */
+  max_check_fixes: number
+  /** off: no local checks before the push nor after the merge; CI, if any, is the only verification. */
+  local_checks: "on" | "off"
   /** How much runs at the same time; 1 everywhere is one thing after the other. */
   parallel: {
     /** Work items of a container developed together, following their "blocks". */
@@ -90,6 +99,25 @@ export interface ExploreConfig {
   target_state: LogicalState
 }
 
+/**
+ * How dev-rover finds the repositories of the project on disk. The names in work items and routes
+ * are the `origin` slugs; paths are never committed.
+ */
+export interface DiscoveryConfig {
+  /** Directories searched, relative to the project. Default: ["."]. */
+  roots?: string[]
+  /** Levels below each root. Default: 8. A safety valve, not a layout assumption. */
+  depth?: number
+  /** Directory names never searched. Default: node_modules, build, dist, target, .git… */
+  skip?: string[]
+  /** Globs of repository paths, relative to the project, that are not part of the project. */
+  exclude?: string[]
+  /** Find clones nested inside other clones. Default false: it is what keeps the walk cheap. */
+  descend_into_repos?: boolean
+  /** Explicit mention -> repository name, for prose that cannot match a name ("the portal"). */
+  aliases?: Record<string, string>
+}
+
 export type LimitRule = unknown[] | { min?: number; max?: number }
 
 /**
@@ -107,7 +135,10 @@ export interface DevRoverConfig {
   ci: PortConfig
   release: ReleaseConfig
   repos?: {
+    discovery?: DiscoveryConfig
+    /** Deprecated: paths come from discovery. Still accepted so an existing file loads; doctor reports it. */
     catalog?: Record<string, { path: string }>
+    /** Deprecated: never implemented. */
     resolve?: Array<{ from: "field" | "label" | "infer"; field?: string; prefix?: string }>
   }
   vcs: {
@@ -123,7 +154,7 @@ export interface DevRoverConfig {
   checks: CheckConfig[]
   explore: ExploreConfig
   plan: PlanConfig
-  policy: PolicyConfig
+  run: RunSettings
   limits: Record<string, LimitRule>
   drive_mode: DriveModeConfig
   /** After failed turns a role climbs the layers, never above the drive mode of the run. */

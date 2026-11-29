@@ -1,4 +1,4 @@
-import { MARKERS, type Marker, type MarkerComment, type Task, type TrackerPort } from "../engine/types.ts"
+import { MARKERS, type CreateInput, type CreatedItem, type Marker, type MarkerComment, type Task, type TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, templateFor, type Templates } from "../template/index.ts"
 import { runOperation, type Invoker, type Operation } from "./operations.ts"
 
@@ -51,10 +51,19 @@ export class OperationTracker implements TrackerPort {
     return items.map((item) => this.toTask(item))
   }
 
-  async create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }> {
-    const created = (await this.run("create", input)) as { id?: unknown; status?: unknown; url?: unknown } | undefined
+  async create(input: CreateInput): Promise<CreatedItem> {
+    const created = (await this.run("create", input)) as { id?: unknown; status?: unknown; url?: unknown; warnings?: unknown } | undefined
     if (!created || (typeof created.id !== "string" && typeof created.id !== "number")) throw new Error(`tracker adapter "${this.adapter}": create must answer { id }`)
-    return { id: String(created.id), status: typeof created.status === "string" ? created.status : "", ...(typeof created.url === "string" ? { url: created.url } : {}) }
+    if (created.warnings !== undefined && !isWarnings(created.warnings)) {
+      throw new Error(`tracker adapter "${this.adapter}": create must answer warnings as a list of strings`)
+    }
+    const warnings = created.warnings ?? []
+    return {
+      id: String(created.id),
+      status: typeof created.status === "string" ? created.status : "",
+      ...(typeof created.url === "string" ? { url: created.url } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    }
   }
 
   async update(id: string, input: { title: string; description: string; parent?: string }): Promise<void> {
@@ -109,6 +118,11 @@ export class OperationTracker implements TrackerPort {
       ...(blockedBy.length > 0 ? { blockedBy } : {}),
     }
   }
+}
+
+/** What `create` may answer as warnings: a list of strings. */
+function isWarnings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((warning) => typeof warning === "string")
 }
 
 const DATA = /\n*```dev-rover-data[^\n]*\n([\s\S]*?)\n```\s*$/

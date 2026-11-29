@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { OperationCi } from "../../src/adapters/ci-ops.ts"
@@ -9,9 +8,10 @@ import { createCi, createRelease, createTracker, resolveAdapter, toolsOf, type A
 import { OperationTracker } from "../../src/adapters/tracker-ops.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
+import { tempDir } from "../support/temp.ts"
 
 function project() {
-  const dir = mkdtempSync(path.join(tmpdir(), "dev-rover-adapters-"))
+  const dir = tempDir("dev-rover-adapters-")
   const preset = (root: string, name: string, content: unknown) => {
     mkdirSync(path.join(root, name), { recursive: true })
     writeFileSync(path.join(root, name, "preset.jsonc"), `// a preset\n${JSON.stringify(content, null, 2)}`)

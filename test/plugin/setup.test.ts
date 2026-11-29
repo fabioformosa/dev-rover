@@ -1,22 +1,22 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { it } from "node:test"
 import { loadConfig } from "../../src/config/index.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { setup, type SetupQuestion } from "../../src/plugin/setup.ts"
+import { tempDir } from "../support/temp.ts"
 
 type Input = Parameters<typeof setup>[0]
 type Step = [header: string, answers?: Array<string | undefined>, inspect?: (questions: SetupQuestion[]) => void]
-const save = ["Review setup", ["Save and run doctor"]] satisfies Step
+const save = ["Unsaved changes", ["✓ Save and run doctor"]] satisfies Step
 const skillsWarning = {
   lines: ["⚠ skills missing: test-driven-development"],
   findings: [{ severity: "warning" as const, area: "skills", action: "Install the recommended skills." }],
 }
 
 function fixture(project?: string, local?: string) {
-  const root = mkdtempSync(path.join(tmpdir(), "dev-rover-setup-"))
+  const root = tempDir("dev-rover-setup-")
   const dir = path.join(root, "project")
   const config = path.join(dir, ".dev-rover", "config.jsonc")
   const override = path.join(dir, ".dev-rover", "config.local.jsonc")
@@ -27,7 +27,7 @@ function fixture(project?: string, local?: string) {
   if (project !== undefined) writeFileSync(config, project)
   if (local !== undefined) writeFileSync(override, local)
   const read = () => readFileSync(config, "utf8")
-  const resolve = () => loadConfig({ projectDir: dir, userConfigPath: userFile })
+  const resolve = () => loadConfig({ projectDir: dir, repoDir: dir, userConfigPath: userFile })
   const run = async (steps: Step[], options: Partial<Input> = {}) => {
     let index = 0
     const report = await setup({
@@ -62,7 +62,7 @@ it("can initialize with defaults and proposes user models without needing init",
   writeFileSync(path.join(fx.dir, "package.json"), '{"scripts":{"test":"echo test"}}')
   const report = await fx.run([
     ["dev-rover setup", ["Review and save"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => {
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
       assert.match(preview!.question, /Create \.dev-rover\/config\.jsonc/)
       assert.match(preview!.question, /drive_mode.eco: "fake\/fast"/)
       assert.equal(existsSync(fx.config), false)
@@ -73,10 +73,12 @@ it("can initialize with defaults and proposes user models without needing init",
   assert.equal(config.drive_mode.eco, "fake/fast")
   assert.equal(config.tracker.options.dir, "tasks")
   assert.deepEqual(config.checks, [{ id: "test", run: "npm test" }])
+  assert.doesNotMatch(fx.read(), /"checks"|"main_branch"/)
   assert.match(fx.read(), /https:\/\/dev-rover\.ai\/config\.schema\.json/)
   assert.match(readFileSync(fx.userFile, "utf8"), /https:\/\/dev-rover\.ai\/config\.schema\.json/)
   assert.match(report, /Doctor/)
   assert.match(report, /What to fix[\s\S]+Install the recommended skills/)
+  assert.doesNotMatch(report, /Saved, with problems/)
 })
 
 it("puts the recommended full setup first and goes through every section", async () => {
@@ -88,8 +90,7 @@ it("puts the recommended full setup first and goes through every section", async
     ["tracker adapter", ["Keep current"]],
     ["Markdown directory", ["Keep current"]],
     ["Test tracker (optional)", ["Skip test"]],
-    ["Target Git branch", ["Keep current"]],
-    ["Local checks", ["Keep current"]],
+    ["Task branch name", ["Keep current"]],
     ["ci adapter", ["Keep current"]],
     ["release adapter", ["Keep current"]],
     ["Human approval", ["Keep current"]],
@@ -101,14 +102,41 @@ it("puts the recommended full setup first and goes through every section", async
 })
 
 it("can fill a missing tracker in an existing project config", async () => {
-  const fx = fixture('// Existing team choices\n{"policy":{"max_dev_turns":2}}')
+  const fx = fixture('// Existing team choices\n{"run":{"max_dev_turns":2}}')
   await fx.run([
     ["dev-rover setup", ["Review and save"]],
     save,
   ])
   assert.match(fx.read(), /^\/\/ Existing team choices/)
   assert.equal(fx.resolve().config.tracker.adapter, "local-md")
-  assert.equal(fx.resolve().config.policy.max_dev_turns, 2)
+  assert.equal(fx.resolve().config.run.max_dev_turns, 2)
+})
+
+it("migrates the keys of an earlier version first, keeping comments, then goes on with setup", async () => {
+  const fx = fixture('// Team rules\n{"tracker":{"adapter":"local-md"},"policy":{"max_dev_turns":2},"limits":{"policy.legs":["halt"]}}', '{"policy":{"review_gate":"all"}}')
+  const report = await fx.run([
+    ["Migrate configuration", ["Migrate"], ([form]) => {
+      assert.match(form!.question, /\.dev-rover\/config\.jsonc uses keys/)
+      assert.match(form!.question, /`policy` is now `run`/)
+      assert.match(form!.question, /limits on `policy\.\*` keys/)
+    }],
+    ["Migrate configuration", ["Migrate"], ([form]) => assert.match(form!.question, /config\.local\.jsonc/)],
+    ["dev-rover setup", ["Review and save"]],
+    save,
+  ])
+  assert.match(fx.read(), /^\/\/ Team rules\n\{"tracker":\{"adapter":"local-md"\},"run":\{"max_dev_turns":2\},"limits":\{"run\.legs":\["halt"\]\}\}/)
+  const { config } = fx.resolve()
+  assert.equal(config.run.max_dev_turns, 2)
+  assert.equal(config.run.review_gate, "all")
+  assert.match(report, /Migrated:\n- \.dev-rover\/config\.jsonc: `policy` is now `run`/)
+})
+
+it("changes nothing when the migration is declined", async () => {
+  const project = '{"tracker":{"adapter":"local-md"},"policy":{"max_dev_turns":2}}'
+  const fx = fixture(project)
+  const report = await fx.run([["Migrate configuration", ["✕ Discard draft"]]])
+  assert.equal(fx.read(), project)
+  assert.match(report, /setup cancelled\.\*\* No files were changed/)
 })
 
 it("can revise just the Markdown settings and preserves comments, overrides and unrelated values", async () => {
@@ -122,10 +150,10 @@ it("can revise just the Markdown settings and preserves comments, overrides and 
       "prefix": "TEAM",
     },
   },
-  "policy": { "review_gate": "all" },
+  "run": { "review_gate": "all" },
 }\n`, local)
   await fx.run([
-    ["dev-rover setup", ["Tracker"]],
+    ["dev-rover setup", ["Task Tracker"]],
     ["tracker adapter", ["Keep current"]],
     ["Markdown directory", ["notes", "try-to-override"], (questions) => {
       assert.match(questions[0]!.question, /"tasks" \(\.dev-rover\/config\.jsonc\)/)
@@ -153,8 +181,7 @@ it("does not copy a repository override into the project config", async () => {
   writeFileSync(fx.ignore, ".dev-rover/config.local.jsonc\n")
   const report = await fx.run([
     ["dev-rover setup", ["Repository"]],
-    ["Target Git branch", ["Keep current"]],
-    ["Local checks", ["Keep current"], ([form]) => assert.match(form!.question, /managed by \.dev-rover\/repo\.jsonc/)],
+    ["Task branch name", ["Keep current"]],
     save,
   ])
   assert.match(report, /No configuration changes/)
@@ -162,54 +189,83 @@ it("does not copy a repository override into the project config", async () => {
   assert.equal(readFileSync(repo, "utf8"), contents)
 })
 
-it("shows and saves the task branch pattern separately from the merge target", async () => {
-  const fx = fixture('{"tracker":{"adapter":"local-md"},"vcs":{"main_branch":"develop"}}')
+it("shows and saves the task branch pattern, and never asks for the merge target", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   await fx.run([
     ["dev-rover setup", ["Repository"]],
-    ["Target Git branch", ["Keep current", "feature/{id}-{slug}"], ([, branch]) => {
-      assert.equal(branch!.header, "Task branch name")
+    ["Task branch name", ["feature/{id}-{slug}"], ([branch]) => {
       assert.equal(branch!.options[0]!.label, 'Keep current: "dev-rover/{id}-{slug}"')
       assert.match(branch!.question, /Example: feature\/\{id\}-\{slug\}/)
     }],
-    ["Local checks", ["Keep current"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)],
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)],
   ])
   assert.equal(fx.resolve().config.vcs.branch, "feature/{id}-{slug}")
-  assert.equal(fx.resolve().config.vcs.main_branch, "develop")
+  assert.doesNotMatch(fx.read(), /main_branch/)
 })
 
 it("can select manual GitHub PRs and target-only CI in setup", async () => {
   const fx = fixture(JSON.stringify({
     tracker: { adapter: "local-md" },
-    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", workflow: "ci.yml" } },
+    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", pipelines: ["ci.yml"] } },
   }))
   await fx.run([
     ["dev-rover setup", ["Repository"]],
-    ["Target Git branch", [undefined, undefined, undefined, undefined, "pull-request", undefined, "github"]],
-    ["Local checks", ["Keep current"]],
-    ["Review setup", ["Edit another section"]],
+    ["Task branch name", [undefined, undefined, undefined, "pull-request", undefined, "github"]],
+    ["Unsaved changes", ["← Edit another section"]],
     ["dev-rover setup", ["CI"]],
     ["ci adapter", ["Keep current"]],
-    ["GitHub owner", [undefined, undefined, undefined, undefined, "Target only"]],
+    ["Workflows to wait for", [undefined, undefined, "Target only"]],
     save,
   ])
   const { config } = fx.resolve()
   assert.equal(config.vcs.merge.mode, "pull-request")
   assert.equal(config.forge.adapter, "github")
-  assert.deepEqual(config.policy.ci.run_on, ["main"])
+  assert.deepEqual(config.run.ci.run_on, ["main"])
+})
+
+it("stores a quoted free-text answer without the quotes", async () => {
+  const fx = fixture(JSON.stringify({
+    tracker: { adapter: "local-md" },
+    ci: { adapter: "github-actions", options: { pipelines: ["ci.yml"] } },
+  }))
+  await fx.run([
+    ["dev-rover setup", ["CI"]],
+    ["ci adapter", ["Keep current"]],
+    ["Workflows to wait for", [undefined, undefined, undefined, "\"60m\"", "'40m'"]],
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /run\.ci\.queue_timeout: "60m"/)
+      assert.match(preview!.question, /run\.ci\.run_timeout: "40m"/)
+    }],
+  ])
+  assert.equal(fx.resolve().config.run.ci.queue_timeout, "60m")
+  assert.equal(fx.resolve().config.run.ci.run_timeout, "40m")
+  assert.match(fx.read(), /"queue_timeout": "60m"/)
+  assert.match(fx.read(), /"run_timeout": "40m"/)
+})
+
+it("strips matching typographic quotes from a free-text answer", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Task branch name", ["“feature/{id}-{slug}”"]],
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /vcs\.branch: "feature\/\{id\}-\{slug\}"/)
+    }],
+  ])
+  assert.equal(fx.resolve().config.vcs.branch, "feature/{id}-{slug}")
+  assert.match(fx.read(), /"branch": "feature\/\{id\}-\{slug\}"/)
 })
 
 it("reviews and persists a CI change before diagnosing the saved configuration", async () => {
   const fx = fixture(JSON.stringify({
     tracker: { adapter: "local-md" },
-    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", workflow: "ci.yml" } },
+    ci: { adapter: "github-actions", options: { owner: "acme", repo: "app", pipelines: ["ci.yml"] } },
   }))
   const report = await fx.run([
     ["dev-rover setup", ["CI"]],
     ["ci adapter", ["none"]],
-    ["Review setup", ["Save and run doctor"], ([preview]) => {
-      assert.match(preview!.question, /not yet saved/i)
-      assert.match(preview!.question, /Save and run doctor/)
+    ["Unsaved changes", ["✓ Save and run doctor"], ([preview]) => {
+      assert.match(preview!.question, /not saved yet/i)
       assert.match(preview!.question, /ci\.adapter: "none"/)
       assert.match(fx.read(), /github-actions/)
     }],
@@ -224,55 +280,53 @@ it("reviews and persists a CI change before diagnosing the saved configuration",
   assert.match(report, /ci none/)
 })
 
-it("collects individual check commands without asking the user to write JSON", async () => {
+it("derives the checks from the build files instead of writing them into the project", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
-  await fx.run([
-    ["dev-rover setup", ["Repository"]],
-    ["Target Git branch", ["stable"]],
-    ["Local checks", ["Enter check commands"]],
-    ["Check ID", ["lint", "npm run lint"], ([id, command]) => {
-      assert.match(id!.question, /Example: integration-tests/)
-      assert.match(command!.question, /Examples: npm test or .* :app:check/)
-    }],
-    ["Local checks", ["Add another"]],
-    ["Check ID", ["test", "npm test"]],
-    ["Local checks", ["Done"]],
-    save,
-  ])
-  assert.equal(fx.resolve().config.vcs.main_branch, "stable")
-  assert.deepEqual(fx.resolve().config.checks, [{ id: "lint", run: "npm run lint" }, { id: "test", run: "npm test" }])
-})
-
-it("offers detected Gradle checks without requiring the user to enter a command", async () => {
-  const fx = fixture()
   const wrapper = process.platform === "win32" ? "gradlew.bat" : "gradlew"
-  const command = `${process.platform === "win32" ? "" : "./"}${wrapper} check`
   writeFileSync(path.join(fx.dir, wrapper), "")
   await fx.run([
     ["dev-rover setup", ["Repository"]],
-    ["Target Git branch", ["Keep current"]],
-    ["Local checks", ["Keep current"], ([form]) => {
-      assert.match(form!.question, /already match the suggestions/)
-      assert.ok(form!.options[0]!.label.includes(command))
-      assert.ok(!form!.options.some(({ label }) => label === "Use detected checks"))
-    }],
+    ["Task branch name", ["Keep current"]],
     save,
   ])
-  assert.deepEqual(fx.resolve().config.checks, [{ id: "gradle-check", run: command }])
+  const { config, sources } = fx.resolve()
+  assert.deepEqual(config.checks, [{ id: "gradle-check", run: `${process.platform === "win32" ? "" : "./"}${wrapper} check` }])
+  assert.equal(sources.checks, `detected: ${wrapper}`)
+  assert.doesNotMatch(fx.read(), /"checks"/)
 })
 
-it("shows how to enable the GitHub Issues MCP dependency tools in Tracker setup", async () => {
+it("migrates project checks: drops the ones the build files state, moves the others to repo.jsonc", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"},"checks":[{"id":"sonar","run":"./gradlew sonar"}],"run":{"max_dev_turns":2}}', '{"checks":[{"id":"test","run":"npm test"}]}')
+  writeFileSync(path.join(fx.dir, "package.json"), '{"scripts":{"test":"node --test"}}')
+  const repo = path.join(fx.dir, ".dev-rover", "repo.jsonc")
+  await fx.run([
+    ["Migrate configuration", ["Migrate"], ([form]) => {
+      assert.match(form!.question, /`checks` moved to \.dev-rover\/repo\.jsonc/)
+      assert.match(form!.question, /also writes \.dev-rover\/repo\.jsonc/)
+    }],
+    ["Migrate configuration", ["Migrate"], ([form]) => assert.match(form!.question, /`checks` removed: the build files state the same ones/)],
+    ["dev-rover setup", ["Review and save"]],
+    save,
+  ])
+  assert.doesNotMatch(fx.read(), /"checks"/)
+  assert.doesNotMatch(readFileSync(fx.override, "utf8"), /"checks"/)
+  assert.match(readFileSync(repo, "utf8"), /repo\.schema\.json/)
+  const { config, sources } = fx.resolve()
+  assert.deepEqual(config.checks, [{ id: "sonar", run: "./gradlew sonar" }])
+  assert.equal(sources.checks, ".dev-rover/repo.jsonc")
+  assert.equal(config.run.max_dev_turns, 2)
+})
+it("shows how to enable the GitHub Issues MCP dependency tools in Task Tracker setup", async () => {
   const fx = fixture('{"tracker":{"adapter":"local-md"}}')
   await fx.run([
-    ["dev-rover setup", ["Tracker"]],
+    ["dev-rover setup", ["Task Tracker"]],
     ["tracker adapter", ["github-issues"]],
     ["GitHub owner", ["acme", "app", "github-tracker"], ([,, server]) => {
       assert.equal(server!.header, "GitHub MCP server")
       assert.match(server!.question, /issues.*toolset/)
-      assert.match(server!.question, /`"X-MCP-Features": "issue_dependencies"`.*`headers`.*`opencode\.json\(c\)`/)
-      assert.match(server!.question, /`GITHUB_FEATURES=issue_dependencies`/)
+      assert.match(server!.question, /issue_dependencies.*doctor.*integration-presets/)
     }],
-    ["GitHub: draft", ["Keep current"]],
+    ["GitHub label: draft", ["Keep current"]],
     ["Test tracker (optional)", ["Skip test"]],
     save,
   ])
@@ -283,7 +337,7 @@ it("follows the chosen adapter and only saves the new adapter's settings", async
   const fx = fixture('{"tracker":{"adapter":"local-md","options":{"dir":"old"},"states":{"ready":"READY"},"language":"it"}}')
   const calls: string[] = []
   await fx.run([
-    ["dev-rover setup", ["Tracker"]],
+    ["dev-rover setup", ["Task Tracker"]],
     ["tracker adapter", ["jira"]],
     ["Jira site", ["example.atlassian.net", "APP", "company-jira"]],
     ["Jira container types", ["Epic", undefined, "Selected for development"]],
@@ -313,7 +367,7 @@ it("focuses only the sections with actionable doctor warnings and can discard th
     ["dev-rover setup", ["Start from warnings"]],
     ["Doctor findings", ["Continue"], ([form]) => assert.match(form!.question, /missing model/)],
     ["Default drive mode", ["manual"]],
-    ["Review setup", ["Discard draft"], ([form]) => assert.match(form!.question, /drive_mode.default: "manual"/)],
+    ["Unsaved changes", ["✕ Discard draft"], ([form]) => assert.match(form!.question, /drive_mode.default: "manual"/)],
   ], { diagnose: async () => ({
     lines: ["✗ models        missing model", ...skillsWarning.lines],
     findings: [{ severity: "error", area: "models", action: "Set a model." }, ...skillsWarning.findings],
@@ -329,20 +383,90 @@ it("does not write if the configuration changed since the preview", async () => 
   const newer = '{"tracker":{"adapter":"local-md","language":"it"}}'
   await assert.rejects(fx.run([
     ["dev-rover setup", ["Review and save"]],
-    ["Review setup", ["Save and run doctor"], () => writeFileSync(fx.config, newer)],
+    ["Unsaved changes", ["✓ Save and run doctor"], () => writeFileSync(fx.config, newer)],
   ]), /changed during setup/)
   assert.equal(fx.read(), newer)
   assert.equal(existsSync(fx.ignore), false)
 })
 
 it("rolls a section back when its choices violate a team limit", async () => {
-  const config = '{"tracker":{"adapter":"local-md"},"limits":{"policy.human_review_point":["before-merge"]}}'
+  const config = '{"tracker":{"adapter":"local-md"},"limits":{"run.human_review_point":["before-merge"]}}'
   const fx = fixture(config)
   await fx.run([
-    ["dev-rover setup", ["Policy"]],
+    ["dev-rover setup", ["Run"]],
     ["Human approval", ["never"]],
-    ["Policy: not applied", ["Skip section"], ([form]) => assert.match(form!.question, /not allowed by the project limits/)],
+    ["Run: not applied", ["Skip section"], ([form]) => assert.match(form!.question, /not allowed by the project limits/)],
     save,
   ])
   assert.equal(fx.read(), config)
+})
+
+it("saves an unknown template reference and reports its key above the doctor report", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  const report = await fx.run([
+    ["dev-rover setup", ["Task Templates"]],
+    ["Explore container template", ["Keep current", "Keep current", "builtin:does-not-exist", "Keep current"]],
+    ["Default plan template: unresolved", ["Continue"], ([form]) => {
+      assert.match(form!.question, /builtin:does-not-exist/)
+      assert.match(form!.question, /saved as typed and flagged/)
+      assert.deepEqual(form!.options.map((option) => option.label), ["Continue", "Change"])
+    }],
+    save,
+  ])
+  assert.match(fx.read(), /"builtin:does-not-exist"/)
+  assert.match(report, /Saved, with problems[\s\S]*\.dev-rover\/config\.jsonc[\s\S]*plan\.templates\.\*[\s\S]*no built-in template "does-not-exist"[\s\S]*\*\*Doctor\*\*/)
+  assert.doesNotMatch(report, /Cannot save/)
+})
+
+it("offers every built-in template and the Markdown files under .dev-rover", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  mkdirSync(path.join(fx.dir, ".dev-rover", "templates"), { recursive: true })
+  writeFileSync(path.join(fx.dir, ".dev-rover", "templates", "story.md"), "## Goal\n\n## Acceptance criteria\n<!-- dev-rover: acceptance-criteria -->\n- one\n")
+  await fx.run([
+    ["dev-rover setup", ["Task Templates"]],
+    ["Explore container template", ["Keep current", "Keep current", "Keep current", "Keep current"], ([form]) => {
+      const offered = form!.options.map((option) => option.label)
+      for (const ref of ["builtin:work-item", "builtin:bug", "builtin:draft", "builtin:initiative"]) assert.ok(offered.some((label) => label.includes(ref)), ref)
+      assert.ok(offered.includes("templates/story.md"))
+    }],
+    save,
+  ])
+})
+
+it("lets the Task Templates section change an unresolvable value after the warning", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  const report = await fx.run([
+    ["dev-rover setup", ["Task Templates"]],
+    ["Explore container template", ["Keep current", "Keep current", "templates/missing.md", "Keep current"]],
+    ["Default plan template: unresolved", ["Change"]],
+    ["Default plan template", ["builtin:work-item"]],
+    save,
+  ])
+  assert.match(fx.read(), /"builtin:work-item"/)
+  assert.doesNotMatch(report, /Saved, with problems/)
+})
+
+it("writes the draft and reports a validate callback that throws", async () => {
+  const fx = fixture()
+  const report = await fx.run([
+    ["dev-rover setup", ["Review and save"]],
+    save,
+  ], { validate: () => { throw new Error("model list is unavailable") } })
+  assert.equal(existsSync(fx.config), true)
+  assert.equal(existsSync(fx.userFile), true)
+  assert.match(report, /Saved, with problems[\s\S]*model list is unavailable/)
+  assert.match(report, /Saved:[\s\S]+Doctor/)
+  assert.doesNotMatch(report, /Cannot save/)
+})
+
+it("writes the draft and reports an ordinary validation error on an unrelated setting", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  const report = await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Task branch name", ["feature/{id}-{slug}"]],
+    save,
+  ], { validate: () => { throw new Error("tracker.options.dir: must be a string") } })
+  assert.match(fx.read(), /"feature\/\{id\}-\{slug\}"/)
+  assert.match(report, /Saved, with problems[\s\S]*tracker\.options\.dir: must be a string/)
+  assert.doesNotMatch(report, /Cannot save/)
 })

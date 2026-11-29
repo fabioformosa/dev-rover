@@ -1,7 +1,28 @@
 import type { CiPort, CiResult } from "../engine/types.ts"
+import { duration } from "../config/duration.ts"
 import { runOperation, type Invoker, type Operation } from "./operations.ts"
 
 type CiInput = Parameters<CiPort["waitFor"]>[0]
+/** What the operations see of a wait: everything but the engine's callback. */
+type Scope = Omit<CiInput, "onRun">
+type Announce = (run: RunInfo, pipeline?: string) => void
+
+/**
+ * Tells the engine of every run once, as soon as it is found; once more when a run found without a
+ * link gets one (a queued build has no page yet).
+ */
+function announcer(onRun: CiInput["onRun"]): Announce {
+  const told = new Map<string, boolean>()
+  return (run, pipeline) => {
+    if (!onRun) return
+    const key = String(run.id ?? run.url ?? pipeline ?? "")
+    const link = typeof run.url === "string" && run.url.length > 0
+    if (told.has(key) && (told.get(key) || !link)) return
+    told.set(key, link)
+    const name = typeof run.name === "string" && run.name ? run.name : pipeline || undefined
+    onRun({ ...(name ? { name } : {}), ...(link ? { url: run.url as string } : {}) })
+  }
+}
 
 /** A CI run as the operations answer it, after select/map. */
 interface RunInfo {
@@ -12,6 +33,8 @@ interface RunInfo {
   /** success | failure | cancelled | … */
   result?: unknown
   url?: unknown
+  /** The pipeline of the run, when the CI tells it: names it in a log of several. */
+  name?: unknown
 }
 
 export interface Clock {
@@ -32,33 +55,47 @@ export const realClock: Clock = {
 
 /**
  * The CI of a repository described as configuration (an "mcp" or "command" adapter, or a preset).
- * dev-rover waits by itself, without a model: it polls `find` (scope: repo, sha, branch) until the
- * run of exactly that commit completes, then reads its log tail with `logs` on a failure.
+ * dev-rover waits by itself, without a model: it polls `find` (scope: repo, sha, branch, pipeline)
+ * until the run of exactly that commit completes, then reads its log tail with `logs` on a failure.
  *
- * - `find`: the runs of the branch, or the one of the commit: `[{ id, sha?, status, result?, url? }]`;
+ * - `find`: the runs of one pipeline on the branch: `[{ id, sha?, status, result?, url?, name? }]`;
  *   a run without `sha` is taken as the commit's only when the answer has one run;
+ * - `find_all` (optional): every run of the branch, whatever the pipeline, for `pipelines: "triggered"`;
  * - `status` (optional): the same shape for one run (scope: run); without it `find` is asked again;
  * - `logs` (optional): the log text of a run (scope: run).
  *
- * Options: `poll` (seconds between two looks, default 30); the timeouts are `policy.ci.queue_timeout`
- * and `run_timeout`.
+ * Options: `pipelines`, the pipelines that must be green on the commit: a list of names (a job, a
+ * workflow file), where `{repo}` and `{owner}` stand for the repository's `origin`, or "triggered":
+ * every run the push started. Without it, one pipeline that the operations name by themselves.
+ * `poll` (seconds between two looks, default 30); the timeouts are `run.ci.queue_timeout` and
+ * `run_timeout`, for each pipeline.
  */
 export class OperationCi implements CiPort {
   private operations: Record<string, Operation>
   private options: Record<string, unknown>
   private invoker: Invoker
   private adapter: string
+  private identity: RepoIdentity
   private queueTimeout: number
   private runTimeout: number
   private poll: number
   private clock: Clock
   private signal: AbortSignal | undefined
 
-  constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; queueTimeout: string; runTimeout: string; clock?: Clock; signal?: AbortSignal }) {
+  constructor(input: {
+    adapter: string; options: Record<string, unknown>; invoker: Invoker; queueTimeout: string; runTimeout: string
+    identity?: RepoIdentity; clock?: Clock; signal?: AbortSignal
+  }) {
     const operations = input.options.operations as Record<string, Operation> | undefined
     if (!operations?.find) throw new Error(`ci adapter "${input.adapter}": options.operations.find is missing`)
     this.operations = operations
-    this.options = input.options
+    this.identity = input.identity ?? {}
+    // A repository's owner and name default to its origin's: one rule serves every repository.
+    this.options = {
+      ...input.options,
+      ...(input.options.owner == null && this.identity.owner ? { owner: this.identity.owner } : {}),
+      ...(input.options.repo == null && this.identity.repo ? { repo: this.identity.repo } : {}),
+    }
     this.invoker = input.invoker
     this.adapter = input.adapter
     this.queueTimeout = duration(input.queueTimeout)
@@ -68,7 +105,98 @@ export class OperationCi implements CiPort {
     this.signal = input.signal
   }
 
+  /** The pipelines of the configuration, with `{repo}` and `{owner}` replaced. */
+  pipelines(): string[] | "triggered" {
+    const configured = this.options.pipelines
+    if (configured === "triggered") return "triggered"
+    if (configured === undefined || configured === null) return [""]
+    if (!Array.isArray(configured) || configured.length === 0 || configured.some((p) => typeof p !== "string" || !p)) {
+      throw new Error(`ci adapter "${this.adapter}": options.pipelines must be "triggered" or a list of pipeline names`)
+    }
+    return configured.map((rule: string) => expand(rule, this.identity, this.adapter))
+  }
+
   async waitFor(input: CiInput): Promise<CiResult> {
+    // The callback is the engine's, not a field of the operations' scope.
+    const { onRun, ...scope } = input
+    const announce = announcer(onRun)
+    let pipelines = scope.pipelines ?? this.pipelines()
+    if (!scope.pipelines && this.operations.exists && pipelines !== "triggered") {
+      // A rule nothing matched is still waited for: its timeout names it, instead of a silent pass.
+      const resolution = await this.resolve()
+      pipelines = resolution.pipelines === "triggered" ? resolution.pipelines : [...resolution.pipelines, ...resolution.missing]
+    }
+    if (pipelines === "triggered") return this.waitTriggered(scope, announce)
+    const results = await Promise.all(pipelines.map((pipeline) => this.waitOne({ ...scope, pipeline }, announce)))
+    return combine(pipelines, results)
+  }
+
+  private resolution: Promise<PipelineResolution> | undefined
+
+  /**
+   * The pipelines of the repository as they exist: each rule kept when the CI has it (`exists`);
+   * otherwise, with `search_if_no_match`, the pipeline whose configuration (`source`) builds the
+   * repository's origin, among `candidates`. A rule nothing matches is in `missing`.
+   */
+  resolve(): Promise<PipelineResolution> {
+    return (this.resolution ??= this.lookUp())
+  }
+
+  private async lookUp(): Promise<PipelineResolution> {
+    const rules = this.pipelines()
+    if (rules === "triggered" || !this.operations.exists) return { pipelines: rules, searched: [], missing: [] }
+    const resolution: { pipelines: string[]; searched: string[]; missing: string[] } = { pipelines: [], searched: [], missing: [] }
+    let candidates: string[] | undefined
+    for (const name of rules) {
+      if (await this.exists(name)) {
+        resolution.pipelines.push(name)
+        continue
+      }
+      const found = this.options.search_if_no_match === true && this.operations.candidates && this.operations.source
+        ? await this.search(name, (candidates ??= await this.candidates()))
+        : undefined
+      if (found && !resolution.pipelines.includes(found)) {
+        resolution.pipelines.push(found)
+        resolution.searched.push(found)
+      } else if (!found) resolution.missing.push(name)
+    }
+    return resolution
+  }
+
+  private async exists(pipeline: string): Promise<boolean> {
+    try {
+      const answer = await this.run("exists", { pipeline })
+      return answer !== undefined && answer !== null && answer !== false
+    } catch {
+      return false
+    }
+  }
+
+  private async candidates(): Promise<string[]> {
+    const answer = await this.run("candidates", {})
+    const list = Array.isArray(answer) ? answer : answer ? [answer] : []
+    return list.map((item) => (typeof item === "string" ? item : (item as { name?: unknown })?.name)).filter((name): name is string => typeof name === "string" && name.length > 0)
+  }
+
+  /** The one candidate whose configuration names the repository's origin; the likely names first. */
+  private async search(rule: string, candidates: string[]): Promise<string | undefined> {
+    const { owner, repo } = this.identity
+    if (!repo) return undefined
+    const named = candidates.filter((name) => name.toLowerCase().includes(repo.toLowerCase()))
+    const matches: string[] = []
+    for (const name of named.length > 0 ? named : candidates.slice(0, 50)) {
+      if (name === rule) continue
+      try {
+        const source = await this.run("source", { pipeline: name })
+        if (buildsOrigin(typeof source === "string" ? source : JSON.stringify(source), owner, repo)) matches.push(name)
+      } catch {
+        // A job whose configuration cannot be read builds nothing we can prove.
+      }
+    }
+    return matches.length === 1 ? matches[0] : undefined
+  }
+
+  private async waitOne(input: Scope & { pipeline: string }, announce: Announce): Promise<CiResult> {
     const started = this.clock.now()
     let running: number | undefined
     let run: RunInfo | undefined
@@ -76,6 +204,7 @@ export class OperationCi implements CiPort {
       if (this.signal?.aborted) return { result: "unknown", ...url(run) }
       run = run?.id !== undefined && this.operations.status ? await this.status(run, input) : await this.find(input)
       if (run?.sha !== undefined && String(run.sha) !== input.sha) run = undefined
+      if (run) announce(run, input.pipeline)
       const status = run ? statusOf(run) : "missing"
       if (status === "completed") return this.finish(run!, input)
       const now = this.clock.now()
@@ -86,19 +215,50 @@ export class OperationCi implements CiPort {
     }
   }
 
-  private async find(input: CiInput): Promise<RunInfo | undefined> {
+  /**
+   * Every run the push started for the commit, whatever its pipeline. The set is taken as complete
+   * when all its runs are completed and one more look finds no new one.
+   */
+  private async waitTriggered(input: Scope, announce: Announce): Promise<CiResult> {
+    const started = this.clock.now()
+    let running: number | undefined
+    let settled: string | undefined
+    for (;;) {
+      if (this.signal?.aborted) return { result: "unknown" }
+      const answer = await this.run(this.operations.find_all ? "find_all" : "find", { ...input, pipeline: "" })
+      const runs = ((Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]).filter((run) => run.sha !== undefined && String(run.sha) === input.sha)
+      for (const run of runs) announce(run)
+      const now = this.clock.now()
+      if (runs.length > 0 && runs.every((run) => statusOf(run) === "completed")) {
+        const key = runs.map((run) => String(run.id)).sort().join(",")
+        if (settled === key) {
+          const results = await Promise.all(runs.map((run) => this.finish(run, input)))
+          return combine(runs.map((run, i) => (typeof run.name === "string" ? run.name : `run ${String(run.id ?? i + 1)}`)), results)
+        }
+        settled = key
+      } else {
+        settled = undefined
+        if (runs.length > 0) running ??= now
+      }
+      if (running === undefined && settled === undefined && now - started > this.queueTimeout) return { result: "timeout" }
+      if (running !== undefined && now - running > this.runTimeout) return { result: "timeout" }
+      await this.clock.sleep(this.poll, this.signal)
+    }
+  }
+
+  private async find(input: Scope & { pipeline: string }): Promise<RunInfo | undefined> {
     const answer = await this.run("find", input)
     const runs = (Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]
     return runs.find((run) => run.sha !== undefined && String(run.sha) === input.sha)
       ?? (!input.requireSha && runs.length === 1 && runs[0]!.sha === undefined ? runs[0] : undefined)
   }
 
-  private async status(run: RunInfo, input: { repo: string; sha: string; branch: string }): Promise<RunInfo> {
+  private async status(run: RunInfo, input: Record<string, unknown>): Promise<RunInfo> {
     const answer = (await this.run("status", { ...input, run })) as RunInfo | undefined
     return { ...run, ...answer }
   }
 
-  private async finish(run: RunInfo, input: { repo: string; sha: string; branch: string }): Promise<CiResult> {
+  private async finish(run: RunInfo, input: Record<string, unknown>): Promise<CiResult> {
     const result = resultOf(run.result)
     let logTail: string | undefined
     if (result === "failure" && this.operations.logs) {
@@ -117,7 +277,55 @@ export class OperationCi implements CiPort {
   }
 }
 
-/** Each repository can have its own CI options (a job, a workflow): the port picks the adapter of the repository. */
+/** The owner and name of a repository, from its `origin`. */
+export interface RepoIdentity {
+  owner?: string
+  repo?: string
+}
+
+/** What `resolve` found: the pipelines to wait for, the ones a search found, the rules nothing matched. */
+export interface PipelineResolution {
+  pipelines: string[] | "triggered"
+  searched: string[]
+  missing: string[]
+}
+
+/** A configuration that names the repository: `owner/repo` in a URL, or both in their own fields. */
+function buildsOrigin(source: string, owner: string | undefined, repo: string): boolean {
+  const text = source.toLowerCase()
+  const name = repo.toLowerCase()
+  if (owner && text.includes(`${owner.toLowerCase()}/${name}`)) {
+    return new RegExp(`${escape(owner.toLowerCase())}/${escape(name)}(\\.git)?([^a-z0-9._-]|$)`).test(text)
+  }
+  return !!owner && new RegExp(`>\\s*${escape(name)}\\s*<`).test(text) && new RegExp(`>\\s*${escape(owner.toLowerCase())}\\s*<`).test(text)
+}
+
+function escape(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function expand(rule: string, identity: RepoIdentity, adapter: string): string {
+  return rule.replace(/\{(repo|owner)\}/g, (_, key: "repo" | "owner") => {
+    const value = identity[key]
+    if (!value) throw new Error(`ci adapter "${adapter}": the pipeline "${rule}" needs {${key}}, but the repository's origin does not name it`)
+    return value
+  })
+}
+
+/**
+ * One result for several pipelines: green only when all are. A red one wins, with its name on its
+ * log when there are several; then any other result that is not a success.
+ */
+function combine(names: string[], results: CiResult[]): CiResult {
+  const label = (i: number) => (names.length > 1 && names[i] ? `${names[i]}: ` : "")
+  const red = results.findIndex((result) => result.result === "failure")
+  if (red >= 0) {
+    const { logTail, ...rest } = results[red]!
+    return { ...rest, ...(logTail !== undefined ? { logTail: `${label(red)}${logTail}` } : names.length > 1 && names[red] ? { logTail: `${names[red]} failed` } : {}) }
+  }
+  return results.find((result) => result.result !== "success") ?? results[0] ?? { result: "unknown" }
+}
+/** Each repository can have its own CI options (its pipelines): the port picks the adapter of the repository. */
 export class CiByRepo implements CiPort {
   private adapterOf: (repo: string) => CiPort | undefined
 
@@ -128,6 +336,12 @@ export class CiByRepo implements CiPort {
   async waitFor(input: CiInput): Promise<CiResult> {
     const adapter = this.adapterOf(input.repo)
     return adapter ? adapter.waitFor(input) : { result: "success" }
+  }
+
+  /** The pipelines of a repository as its CI has them; undefined when its adapter cannot tell. */
+  async resolve(repo: string): Promise<PipelineResolution | undefined> {
+    const adapter = this.adapterOf(repo)
+    return adapter instanceof OperationCi ? adapter.resolve() : undefined
   }
 }
 
@@ -151,8 +365,4 @@ function url(run: RunInfo | undefined): { url?: string } {
 }
 
 /** "90s", "10m", "1h" in milliseconds. */
-export function duration(text: string): number {
-  const match = /^(\d+)(s|m|h)$/.exec(text)
-  if (!match) throw new Error(`invalid duration "${text}"`)
-  return Number(match[1]) * { s: 1000, m: 60_000, h: 3_600_000 }[match[2] as "s" | "m" | "h"]
-}
+export { duration }

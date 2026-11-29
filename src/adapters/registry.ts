@@ -3,11 +3,14 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { DevRoverConfig, PortConfig } from "../config/index.ts"
+import { captureFields } from "../config/capture-fields.ts"
 import { isPlainObject, readLayer } from "../config/jsonc.ts"
 import type { CiPort, ForgePort, ReleasePort, TrackerPort } from "../engine/types.ts"
 import type { Templates } from "../template/index.ts"
-import { OperationCi } from "./ci-ops.ts"
+import { originOf, ownerOf, slugOf } from "../repos/index.ts"
+import { OperationCi, type RepoIdentity } from "./ci-ops.ts"
 import { shell } from "./exec.ts"
+import { GITHUB_ISSUES_CAPTURE_FIELDS } from "./github-issues.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
 import { LocalMdTracker } from "./local-md.ts"
 import type { Invoker } from "./operations.ts"
@@ -96,6 +99,15 @@ export function presetRoots(projectDir: string, packages: readonly string[]): st
   return roots
 }
 
+/**
+ * Whether a preset's `options.module` names the given adapter module. The sources and the build
+ * (`dist/`) name the same file with a different extension.
+ */
+export function sameModule(configured: unknown, module: string): boolean {
+  const stem = (file: string) => file.replace(/\.(?:ts|js|mjs|cjs)$/, "")
+  return typeof configured === "string" && stem(configured) === stem(module)
+}
+
 interface Preset {
   port: Port
   extends: string
@@ -144,17 +156,37 @@ export function createTracker(context: AdapterContext): TrackerPort {
   const resolved = resolveAdapter("tracker", context.config.tracker, { projectDir: context.projectDir, packages: context.config.adapters })
   const { options } = resolved
   switch (resolved.base) {
-    case "local-md":
+    case "local-md": {
+      const fields = captureFields(options, resolved.name)
+      if (fields.length > 0) {
+        throw new AdapterError(`tracker adapter "${resolved.name}": options.capture.fields is not supported: Markdown work items have no sprint or assignee to place them with`)
+      }
       return new LocalMdTracker({
         dir: path.resolve(context.projectDir, typeof options.dir === "string" ? options.dir : "tasks"),
         prefix: typeof options.prefix === "string" ? options.prefix : "DR",
         templates: context.templates,
         ...(typeof options.initial_status === "string" ? { initialStatus: options.initial_status } : {}),
       })
-    case "script":
+    }
+    case "script": {
+      assertScriptCaptureFields(resolved)
       return lazyPort<TrackerPort>(resolved, context, ["fetch", "children", "create", "update", "normalizeDescription", "link", "transition", "comment", "markers"], ["normalizeDescription"])
+    }
     default:
       return new OperationTracker({ adapter: resolved.name, options, invoker: invokerFor(resolved, context, context.projectDir), templates: context.templates })
+  }
+}
+
+/**
+ * A script adapter consumes its own capture keys; one it does not consume would be asked and then
+ * dropped. The built-in GitHub Issues module is known here, so a wrong declaration fails at load.
+ */
+function assertScriptCaptureFields(resolved: ResolvedAdapter): void {
+  if (!sameModule(resolved.options.module, fileURLToPath(new URL("./github-issues.ts", import.meta.url)))) return
+  const unknown = captureFields(resolved.options, resolved.name)
+    .find((field) => !(GITHUB_ISSUES_CAPTURE_FIELDS as readonly string[]).includes(field.key))
+  if (unknown) {
+    throw new AdapterError(`tracker adapter "${resolved.name}": capture field "${unknown.key}" is not supported: GitHub Issues consumes only ${GITHUB_ISSUES_CAPTURE_FIELDS.join(", ")}`)
   }
 }
 
@@ -168,8 +200,8 @@ export function createCi(context: AdapterContext, repoConfig: DevRoverConfig, re
       return lazyPort<CiPort>(resolved, context, ["waitFor"])
     default:
       return new OperationCi({
-        adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir),
-        queueTimeout: repoConfig.policy.ci.queue_timeout, runTimeout: repoConfig.policy.ci.run_timeout,
+        adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir), identity: identityOf(repoDir),
+        queueTimeout: repoConfig.run.ci.queue_timeout, runTimeout: repoConfig.run.ci.run_timeout,
         ...(clock ? { clock } : {}), ...(context.signal ? { signal: context.signal } : {}),
       })
   }
@@ -199,6 +231,15 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
   const module = resolved.options.module
   if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
   return lazyPort<ForgePort>({ ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } }, scoped, ["open", "read"])
+}
+
+/** The owner and name the `origin` of a repository gives: `{owner}` and `{repo}` of a pipeline rule. */
+function identityOf(repoDir: string): RepoIdentity {
+  const origin = originOf(repoDir)
+  if (!origin) return {}
+  const owner = ownerOf(origin)
+  const repo = slugOf(origin)
+  return { ...(owner ? { owner } : {}), ...(repo ? { repo } : {}) }
 }
 
 function invokerFor(resolved: ResolvedAdapter, context: AdapterContext, cwd: string): Invoker {

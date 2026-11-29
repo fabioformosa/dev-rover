@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
+import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
+import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
+import type { LastReview } from "../../src/engine/types.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -17,7 +19,7 @@ describe("loop — happy path", () => {
     assert.equal(h.git.pushes.length, 1)
     assert.deepEqual(h.ci.calls, h.git.pushes)
     assert.equal(h.git.cleanups.length, 1)
-    assert.deepEqual(h.tracker.written(), ["Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual(h.tracker.written(), ["Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
   })
 
   it("keeps reviewers independent and gives all their reports to the coordinator", async () => {
@@ -31,8 +33,17 @@ describe("loop — happy path", () => {
     assert.deepEqual(h.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
   })
 
+  it("hands the turn limits of the run to every worker", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.turn_idle_timeout = "5m"; c.run.turn_ceiling = "2h" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.deepEqual(h.worker.calls[0]!.limits, { idle: 5 * 60_000, ceiling: 2 * 3_600_000 })
+    assert.ok(h.worker.calls.every((call) => call.limits?.idle === 5 * 60_000))
+  })
+
   it("runs only the configured reviewers", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.reviewers = ["security"] }) })
+    const h = harness({ config: testConfig((c) => { c.run.reviewers = ["security"] }) })
 
     await startRun(h.deps, "ABC-1")
 
@@ -61,7 +72,60 @@ describe("loop — review and rework", () => {
     assert.equal(state.devTurn, 3)
     assert.equal(h.worker.callsOf("dev").length, 3)
     assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(h.worker.callsOf("reviewer.code").length, 3, "a development turn that changes the content is reviewed again")
     assert.equal(h.tracker.written().filter((m) => m === "Change request").length, 2)
+  })
+
+  it("keeps a reviewer's MUST-FIX when the coordinator lowers it to a note", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", findings(note("Missing header row")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && comment.body.includes("A reviewer's MUST-FIX stands")))
+  })
+
+  it("lets the coordinator drop a reviewer's MUST-FIX the code contradicts", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 1)
+  })
+
+  it("gives the next review the previous findings and the commit they saw", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row"), note("Rename variable")), go())
+
+    await startRun(h.deps, "ABC-1")
+
+    assert.equal(h.worker.callsOf("reviewer.code")[0]!.brief.previousReview, undefined)
+    const next = h.worker.callsOf("reviewer.code")[1]!.brief
+    assert.deepEqual(next.previousReview!.findings.map((f) => f.title), ["Missing header row", "Rename variable"])
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(next.repos[0]!.reviewFrom, "base0")
+    assert.deepEqual(h.worker.callsOf("coordinator")[1]!.brief.previousReview!.findings.map((f) => f.title), ["Missing header row", "Rename variable"])
+  })
+
+  it("writes the review to verify into the checkpoint before the next development turn", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.max_dev_turns = 1 }) })
+    h.worker.script("coordinator", findings(mustFix("Missing header row")))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.deepEqual(state.lastReview?.findings.map((f) => f.title), ["Missing header row"])
+    const checkpoint = h.tracker.comments.find((comment) => comment.marker === "Review report")!
+    const saved = checkpoint.data!.lastReview as LastReview
+    assert.deepEqual(saved.findings.map((f) => f.title), ["Missing header row"])
+    assert.equal(saved.heads["."], "base0")
   })
 
   it("stops when the review still asks for changes after the last allowed turn", async () => {
@@ -88,7 +152,7 @@ describe("loop — review and rework", () => {
   })
 
   it("reworks notes too with review_gate all", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.review_gate = "all" }) })
+    const h = harness({ config: testConfig((c) => { c.run.review_gate = "all" }) })
     h.worker.script("coordinator", findings(note("Rename variable")), go())
 
     const state = await startRun(h.deps, "ABC-1")
@@ -98,7 +162,7 @@ describe("loop — review and rework", () => {
   })
 
   it("blocks nothing with review_gate none", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.review_gate = "none" }) })
+    const h = harness({ config: testConfig((c) => { c.run.review_gate = "none" }) })
     h.worker.script("coordinator", findings(mustFix("Real bug")))
 
     const state = await startRun(h.deps, "ABC-1")
@@ -108,7 +172,7 @@ describe("loop — review and rework", () => {
   })
 
   it("reworks integrity violations even with review_gate none", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.review_gate = "none" }) })
+    const h = harness({ config: testConfig((c) => { c.run.review_gate = "none" }) })
     h.worker.script("dev",
       () => { h.git.diffText = "diff --git a/test/a.test.ts b/test/a.test.ts\n@@ -1 +1 @@\n+it.skip('exports', () => {})"; return done() },
       () => { h.git.diffText = ""; return done() })
@@ -153,15 +217,52 @@ describe("loop — checks", () => {
     assert.equal(h.worker.callsOf("check-fixer")[0]!.brief.failingChecks![0]!.id, "test")
   })
 
-  it("stops with the evidence when checks stay red, without reviewing", async () => {
+  it("stops with the action the check-fixer gave, for the card", async () => {
     const h = harness()
-    h.checks.failing = [["test"], ["test"], ["test"]]
+    h.checks.failing = [["test"]]
+    h.worker.script("check-fixer", { status: "BLOCKED", summary: "pre-existing", blocker: "test/plugin/plugin.test.ts times out on the base commit", action: "raise the wait timeouts of that file" })
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "stopped")
-    assert.match(state.stopReason!, /test/)
+    assert.match(state.stopReason!, /check-fixer is blocked: test\/plugin\/plugin\.test\.ts times out/)
+    assert.equal(state.stopAction, "raise the wait timeouts of that file")
+  })
+
+  it("stops with the evidence when checks stay red, without reviewing", async () => {
+    const h = harness()
+    h.checks.failing = [["test"], ["test"], ["test"], ["test"]]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /after 3 fix attempts: test/)
+    assert.equal(h.worker.callsOf("check-fixer").length, 3)
     assert.equal(h.worker.callsOf("coordinator").length, 0)
+  })
+
+  it("gives the check-fixer the attempts run.max_check_fixes allows", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.max_check_fixes = 1 }) })
+    h.checks.failing = [["test"], ["test"]]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /after 1 fix attempts: test/)
+    assert.equal(h.worker.callsOf("check-fixer").length, 1)
+  })
+
+  it("runs no local check with run.local_checks off, neither before the push nor on a merge commit", async () => {
+    const h = harness({ config: testConfig((c) => { c.run.local_checks = "off" }) })
+    h.checks.failing = [["test"]]
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 0)
+    assert.equal(h.worker.callsOf("check-fixer").length, 0)
+    assert.equal(h.worker.callsOf("coordinator").length, 1)
   })
 
   it("ignores failing non-blocking checks", async () => {
@@ -177,7 +278,7 @@ describe("loop — checks", () => {
 
 describe("loop — merge and push", () => {
   it("asks no human with human_review_point never", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.human_review_point = "never" }) })
+    const h = harness({ config: testConfig((c) => { c.run.human_review_point = "never" }) })
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -197,7 +298,7 @@ describe("loop — merge and push", () => {
   })
 
   it("merges locally and asks before pushing with before-push", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.human_review_point = "before-push" }) })
+    const h = harness({ config: testConfig((c) => { c.run.human_review_point = "before-push" }) })
 
     await startRun(h.deps, "ABC-1")
 
@@ -266,7 +367,7 @@ describe("loop — CI on main", () => {
   })
 
   it("stops loudly when main stays red after the fix budget", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.ci.max_fix_turns = 1 }) })
+    const h = harness({ config: testConfig((c) => { c.run.ci.max_fix_turns = 1 }) })
     h.ci.queue = [{ result: "failure", url: "https://ci.test/1" }, { result: "failure", url: "https://ci.test/2" }]
 
     const state = await startRun(h.deps, "ABC-1")
@@ -288,7 +389,7 @@ describe("loop — CI on main", () => {
   })
 
   it("stops without fixing when on_red_main is stop", async () => {
-    const h = harness({ config: testConfig((c) => { c.policy.ci.on_red_main = "stop" }) })
+    const h = harness({ config: testConfig((c) => { c.run.ci.on_red_main = "stop" }) })
     h.ci.queue = [{ result: "failure", url: "https://ci.test/1" }]
 
     const state = await startRun(h.deps, "ABC-1")
@@ -513,5 +614,244 @@ describe("loop — model router", () => {
     const rework = router.calls.filter((call) => call.role === "dev")[1]!
     assert.equal(rework.diffLines, 3)
     assert.deepEqual(rework.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+  })
+})
+
+describe("loop — repository settings given at launch", () => {
+  const lint = { id: "lint", run: "make lint" }
+
+  it("gives the repository the checks answered at launch, for the whole run", async () => {
+    const h = harness({ config: testConfig((c) => { c.checks = [] }) })
+    h.checks.failing = [["lint"]]
+
+    const state = await startRun(h.deps, "ABC-1", { answers: { ".": { checks: [lint] } } })
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.checks.lists, [[lint], [lint]])
+    assert.deepEqual(state.answers, { ".": { checks: [lint] } })
+  })
+
+  it("never writes the repository's check file: the developer commits it on the base branch", async () => {
+    const h = harness({ config: testConfig((c) => { c.checks = [] }) })
+
+    const state = await startRun(h.deps, "ABC-1", { answers: { ".": { checks: [] } }, pin: { ".": { checks: [] } } })
+
+    assert.equal(state.status, "done")
+    assert.ok(!h.git.commits.some((commit) => commit.file === ".dev-rover/repo.jsonc"), "the run did not write repo.jsonc")
+    assert.equal(h.git.files["."]?.[".dev-rover/repo.jsonc"], undefined)
+  })
+
+  it("waits for the CI pipelines given at launch", async () => {
+    const h = harness()
+
+    const state = await startRun(h.deps, "ABC-1", { answers: { ".": { pipelines: ["Team/app", "Sonar/app"] } } })
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(h.ci.pipelines, [["Team/app", "Sonar/app"]])
+    assert.deepEqual(h.checks.lists[0], [{ id: "test", run: "npm test" }], "the checks of the configuration stay: only pipelines were answered")
+  })
+})
+
+describe("loop — checks never repeated on the same content", () => {
+  const checksEvents = (h: ReturnType<typeof harness>) => h.events.flatMap((e) => (e.type === "checks" ? [e.results] : []))
+
+  it("reuses a green check when a rework leaves the content as it was", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row")), go())
+    // The second development turn ends where the first one did: same files, same content.
+    h.worker.script("dev", done(), () => ((h.git.trees["."] = "edit1"), done()))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 1)
+    assert.deepEqual(checksEvents(h)[1], [{ id: "test", ok: true, blocking: true, reused: true }])
+    assert.equal(Object.keys(state.greens?.["."] ?? {}).length, 1)
+  })
+
+  it("runs a red check again on the same content: a failure is never reused", async () => {
+    const h = harness()
+    h.checks.failing = [["test"]]
+    h.worker.script("check-fixer", () => ((h.git.trees["."] = "edit1"), done()))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 2)
+  })
+
+  it("records nothing when running the check changed the content", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row")), go())
+    h.worker.script("dev", done(), () => ((h.git.trees["."] = "edit1"), done()))
+    const run = h.checks.run.bind(h.checks)
+    h.checks.run = async (workspace, checks) => {
+      const results = await run(workspace, checks)
+      h.git.trees["."] = `formatted${h.checks.calls}`
+      return results
+    }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 2)
+    assert.equal(state.greens?.["."], undefined)
+  })
+})
+
+describe("loop — a git that answers badly does not break the run off", () => {
+  it("stops cleanly, on the checkpoint, when the human stopped the run during a step", async () => {
+    const controller = new AbortController()
+    const h = harness()
+    h.git.fingerprint = async () => {
+      controller.abort()
+      throw new Error("git rev-parse failed in /worktrees/ABC-1: the run was stopped")
+    }
+
+    const state = await startRun({ ...h.deps, signal: controller.signal }, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(state.stopReason, STOPPED_BY_HUMAN)
+    assert.equal((await h.store.load("ABC-1"))?.status, "stopped", "the checkpoint says stopped, so no resume is asked for")
+  })
+
+  it("records the reason that aborted it instead of blaming a human stop", async () => {
+    const controller = new AbortController()
+    const h = harness()
+    h.git.fingerprint = async () => {
+      controller.abort(PLUGIN_RELOADED)
+      throw new Error("git rev-parse failed in /worktrees/ABC-1: the run was stopped")
+    }
+
+    const state = await startRun({ ...h.deps, signal: controller.signal }, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(state.stopReason, PLUGIN_RELOADED, "the plugin reloaded, not the human")
+  })
+
+  it("reads the stop from the signal: a carried reason, else the human's stop", () => {
+    assert.equal(abortedBy(undefined), STOPPED_BY_HUMAN)
+    assert.equal(abortedBy(new AbortController().signal), STOPPED_BY_HUMAN, "a bare abort is still a human stop")
+    const controller = new AbortController()
+    controller.abort(TURN_INTERRUPTED)
+    assert.equal(abortedBy(controller.signal), TURN_INTERRUPTED)
+  })
+
+  it("runs the checks when the content fingerprint cannot be taken", async () => {
+    const h = harness()
+    h.git.fingerprint = async () => {
+      throw new Error("git rev-parse failed in /worktrees/ABC-1: not a git repository")
+    }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.ok(h.checks.calls > 0, "the checks ran anyway")
+    assert.ok(h.events.some((event) => event.type === "warning"), "the human is told the fingerprint was skipped")
+  })
+})
+
+describe("loop - the repository-entry check gate", () => {
+  it("stops before the worktree when the check is missing", async () => {
+    const missing = (repo: string): CheckReadiness => ({
+      repo, status: "missing", checks: [], derived: [], source: "default", blocking: true,
+      message: `no check for ${repo}`,
+    })
+    const h = harness({ readiness: missing })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /no check for \./)
+    assert.deepEqual(h.git.created, [], "no worktree was created")
+    assert.deepEqual(h.tracker.transitions, [], "the tracker was not touched")
+  })
+})
+
+describe("loop - the repository-entry check gate resumes", () => {
+  it("creates the worktree on resume once the check is declared", async () => {
+    let ready = false
+    const readiness = (repo: string): CheckReadiness => ready
+      ? { repo, status: "ready", checks: [{ id: "test", run: "npm test" }], derived: [{ id: "test", run: "npm test" }], source: ".dev-rover/repo.jsonc", blocking: false, message: "current" }
+      : { repo, status: "missing", checks: [], derived: [], source: "default", blocking: true, message: `no check for ${repo}` }
+    const h = harness({ readiness })
+
+    const stopped = await startRun(h.deps, "ABC-1")
+    assert.equal(stopped.status, "stopped")
+    assert.deepEqual(h.git.created, [])
+
+    ready = true
+    const resumed = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(resumed.status, "done")
+    assert.deepEqual(h.git.created, ["."])
+  })
+})
+
+describe("loop - a hub without a route", () => {
+  const ready = (repo: string): CheckReadiness => ({
+    repo, status: "ready", checks: [{ id: "test", run: "npm test" }], derived: [{ id: "test", run: "npm test" }],
+    source: ".dev-rover/repo.jsonc", blocking: false, message: "current",
+  })
+
+  it("discovers the repositories with the recon role before any worktree", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "the billing model changes", repos: ["billing-model"] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.calls[0]!.role, "recon", "the recon runs before the dev")
+    assert.deepEqual(h.git.created, ["billing-model"])
+    assert.deepEqual(state.route[0]!.repos, ["billing-model"])
+  })
+
+  it("stops when the recon names a repository the catalog does not have", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "looks like billing", repos: ["billing"] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /not found under repos\.discovery\.roots: billing/)
+    assert.deepEqual(h.git.created, [])
+    assert.equal(h.worker.callsOf("dev").length, 0)
+  })
+
+  it("stops when the recon finds no repository to modify", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "nothing in the catalog changes", repos: [] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /found no repository to modify/)
+    assert.deepEqual(h.git.created, [])
+  })
+
+  it("stops with the human action when the recon is blocked", async () => {
+    const h = harness({ repos: ["billing-model"], readiness: ready, hub: true })
+    h.worker.script("recon", { status: "BLOCKED", blocker: "two repositories are called billing", summary: "ambiguous", action: "Name the repository in the plan." })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /recon is blocked/)
+    assert.equal(state.stopAction, "Name the repository in the plan.")
+    assert.deepEqual(h.git.created, [])
+  })
+
+  it("creates no worktree for any repository when one of them fails the check gate", async () => {
+    const readiness = (repo: string): CheckReadiness => repo === "billing-api"
+      ? { repo, status: "missing", checks: [], derived: [], source: "default", blocking: true, message: `no check for ${repo}` }
+      : ready(repo)
+    const h = harness({ repos: ["billing-model", "billing-api"], readiness, hub: true })
+    h.worker.script("recon", { status: "DONE", summary: "both change", repos: ["billing-model", "billing-api"] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /billing-api: no check for billing-api/)
+    assert.deepEqual(h.git.created, [], "the readable repository waits too")
   })
 })

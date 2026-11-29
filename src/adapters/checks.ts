@@ -5,6 +5,12 @@ import type { CheckConfig } from "../config/index.ts"
 import type { CheckResult, ChecksPort, Workspace } from "../engine/types.ts"
 import { shell, tail } from "./exec.ts"
 
+/**
+ * Where the check logs go unless the caller names a directory: one folder per branch under the temp
+ * folder. Nothing in the product deletes them; `npm run test:clean` reaps the ones a day old.
+ */
+export const DEFAULT_CHECK_LOG_DIR = path.join(tmpdir(), "dev-rover", "logs")
+
 export interface ShellChecksOptions {
   /** Where the full logs go; the report carries the tail and the path. */
   logDir?: string
@@ -21,7 +27,7 @@ export class ShellChecks implements ChecksPort {
   private signal: AbortSignal | undefined
 
   constructor(options: ShellChecksOptions = {}) {
-    this.logDir = options.logDir ?? path.join(tmpdir(), "dev-rover", "logs")
+    this.logDir = options.logDir ?? DEFAULT_CHECK_LOG_DIR
     this.timeout = options.timeout ?? 30 * 60_000
     this.signal = options.signal
   }

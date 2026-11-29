@@ -8,8 +8,8 @@ first (`/dev-rover explore`).
 **Input** (from `/dev-rover plan <ID>`): the plan brief: the work item (title, type, status,
 description, what it lacks against its template), its parent with the other work items it holds,
 the work items that block it, the state it will be left in, the content language, and the
-repositories of the project's catalog. After a stopped run, the brief also says why the run
-stopped: the plan is then an **amendment**.
+repositories discovery found on disk (named by their `origin`, with their path). After a stopped
+run, the brief also says why the run stopped: the plan is then an **amendment**.
 
 **Output:** the work item updated, conforming to its template. A first plan leaves it in a state
 `run` accepts, with a `[dev-rover] Planned` comment; an amendment leaves the state alone and adds a
@@ -52,16 +52,21 @@ If the work item turns out too large for one run (acceptance criteria that do no
 of items, two independent parts of the system), stop and propose `/dev-rover explore <ID>` instead
 of splitting it here.
 
-## 4. Route, when it spans repositories
+## 4. Repositories to modify, and the Route when it spans repositories
+
+Before submitting, list **every repository the change modifies** in `repos`: it is required even when
+the work item has no Route section, and it is what the engine checks before the plan is approved. Use
+the names discovery found; use `"."` for the project itself. A repository read for context is not in
+the list.
 
 A work item on one repository has no route. When it changes several, find out with the human, and
 from the build files of the repositories (who declares whom as a dependency), how they depend on
 each other, and write the **route** section: the legs in order, one item per leg, as
-`<repo>[, <repo>…] [release]: <what the leg delivers>`, with repositories from the brief's catalog.
+`<repo>[, <repo>…] [release]: <what the leg delivers>`, with the repositories the brief lists.
 
 - **Same leg**: repositories that can be merged together, because none builds against the other's
   new code (a backend and its frontend). Write the **contract** between them in Context (paths,
-  fields and their names, formats): with `policy.parallel.repos` above 1 each repository is
+  fields and their names, formats): with `run.parallel.repos` above 1 each repository is
   developed by a separate session that sees only the work item.
 - **Earlier leg**: a repository another one builds against (a library before its consumer). Mark it
   `[release]` when the later legs need it published, not just merged: the run calls the project's
@@ -71,13 +76,30 @@ each other, and write the **route** section: the legs in order, one item per leg
 - **Legs that do not need each other**: by default a leg waits for the one before it. When a leg
   needs only some earlier legs, say which with `(after <n>[, <n>…])`, e.g.
   `3. web-portal (after 1): …` next to `2. billing-service (after 1): …`: both wait only for leg 1,
-  and with `policy.parallel.legs` above 1 they are developed at the same time.
+  and with `run.parallel.legs` above 1 they are developed at the same time.
 - The run reviews every leg on its own and starts the next one only when the previous one is on
   main, green and published. Whether the human stops at every leg is a run option (`--legs`), not
   part of the plan: do not write it.
 - For every `[release]` leg, check in the autonomy check below that release logic exists for that
   repository, and which parameters it expects (e.g. snapshot or release): they are passed at launch
   with `--release.<name>=<value>`. Say so in Context.
+
+## 4b. The repository names the work item writes
+
+Collect every repository name **exactly as the work item writes it** — description, acceptance
+criteria, route — and submit them as `mentions`, without correcting them. The engine resolves each
+mention against the repositories found on disk:
+
+- a name that matches exactly, or ends with the mentioned words after an organizational prefix
+  (`onboarding-service` for `s-onboarding-service`), or a configured alias, is **rewritten in the
+  written work item**, and the mapping appears at the approval gate;
+- a typo, a name that matches more than one repository, or a name that matches nothing comes back
+  as a problem: ask the human, then write the exact name they choose. Never pick one yourself and
+  never invent a repository the project does not have.
+
+Do not pre-correct the mentions: the engine needs the original form to show the human what changed.
+Prose that names no repository ("the portal") needs a configured alias to be rewritten; otherwise
+leave it as prose.
 
 ## 5. Write into the template
 
@@ -112,9 +134,11 @@ Show the human the whole result: title and every section. Revise until they agre
 with the `dev_rover_plan` tool:
 
 ```json
-{ "title": "…", "sections": { "Summary": "…", "Acceptance criteria": "- …" } }
+{ "title": "…", "sections": { "Summary": "…", "Acceptance criteria": "- …" }, "repos": ["onboarding-service"], "mentions": ["onboarding-service"] }
 ```
 
+- **Repos** are the repositories the change modifies: required, even without a Route section.
+- **Mentions** are the repository names as the work item writes them, before any correction.
 - An **amendment** also needs `"amendment"`: the gap it closes and the decisions taken. The run
   receives it as the change request of its next development turn.
 - The type of a work item never changes in a plan.
@@ -135,7 +159,8 @@ gap, not as a guess.
 - Nothing is written to the tracker except through `dev_rover_plan`, after the human's approval.
 - No code changes, no branches, no worktrees: that is the run.
 - One work item per plan: a split is an exploration.
-- A route names catalog repositories only; a work item on one repository has none.
+- A route names only repositories discovery found; a work item on one repository has none, while its
+  `repos` still names that repository (or `"."` for the project itself).
 - Never invent requirements to fill a section: ask, or write the open question explicitly.
 - No strong action in Testability without an explicit yes in this conversation.
 - Every Testability item is _(revert)_ or _(keep: reason)_; every _(revert)_ has a concrete cleanup.

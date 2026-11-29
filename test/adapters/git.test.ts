@@ -13,6 +13,45 @@ function setup() {
 }
 
 describe("git adapter — workspaces", { concurrency: true }, () => {
+  it("reads the default branch from the remote, both main and the historical master", async () => {
+    const { fx, cli } = setup()
+    assert.equal(await cli.defaultBranch("."), "main")
+
+    // A repository that still calls its default branch master: both names exist, HEAD decides.
+    git(fx.project, "branch", "master", "main")
+    git(fx.project, "push", "--quiet", "origin", "master")
+    git(fx.origin, "symbolic-ref", "HEAD", "refs/heads/master")
+
+    assert.equal(await cli.defaultBranch("."), "master")
+
+    // And a workspace can start from it: exactly the path that used to fail on `fetch origin main`.
+    const ws = await cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "master" })
+    assert.equal(ws.baseSha, git(fx.origin, "rev-parse", "master"))
+  })
+
+  it("refuses to guess the default branch of a repository without origin", async () => {
+    const { fx, cli } = setup()
+    git(fx.project, "remote", "remove", "origin")
+
+    await assert.rejects(cli.defaultBranch("."), /has no remote "origin"/)
+  })
+
+  it("falls back to the only name a default branch has had when the remote's HEAD is dangling", async () => {
+    const { fx, cli } = setup()
+    git(fx.origin, "symbolic-ref", "HEAD", "refs/heads/gone")
+
+    assert.equal(await cli.defaultBranch("."), "main")
+  })
+
+  it("asks instead of choosing when both main and master exist and the remote's HEAD names neither", async () => {
+    const { fx, cli } = setup()
+    git(fx.project, "branch", "master", "main")
+    git(fx.project, "push", "--quiet", "origin", "master")
+    git(fx.origin, "symbolic-ref", "HEAD", "refs/heads/gone")
+
+    await assert.rejects(cli.defaultBranch("."), /both main and master.*set vcs\.main_branch/)
+  })
+
   it("creates the worktrees of runs going at the same time on one repository", async () => {
     const { fx, cli } = setup()
 
@@ -43,6 +82,13 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     const second = await workspace()
 
     assert.equal(second.path, first.path)
+  })
+
+  it("reports the commit the worktree has checked out", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+
+    assert.equal(await cli.head(ws), git(ws.path, "rev-parse", "HEAD"))
   })
 
   it("refuses a repository without the remote it merges through", async () => {
@@ -84,6 +130,39 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     await assert.rejects(cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "a..b", mainBranch: "main" }), /not a valid branch name/)
   })
 
+  it("refuses a main branch git would read as an option, chosen by the remote or by the config", async () => {
+    const { fx, cli, workspace } = setup()
+    // A ref may begin with "-": a remote can publish it and name it HEAD, and the next fetch of it
+    // would hand the payload to git as an option (--upload-pack runs a command).
+    git(fx.project, "push", "--quiet", "origin", "HEAD:refs/heads/--upload-pack=payload")
+    git(fx.origin, "symbolic-ref", "HEAD", "refs/heads/--upload-pack=payload")
+
+    await assert.rejects(cli.defaultBranch("."), /is not a valid main branch name/)
+
+    await assert.rejects(
+      cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "--upload-pack=payload" }),
+      /is not a valid main branch name/,
+    )
+
+    const ws = await workspace()
+    await assert.rejects(cli.merge(ws, "--upload-pack=payload"), /is not a valid main branch name/)
+    await assert.rejects(cli.restoreWorkspace(ws, "--upload-pack=payload", "0".repeat(40)), /is not a valid main branch name/)
+  })
+
+  it("publishes what the stop must record, though the run is already stopped", async () => {
+    const fx = gitFixture()
+    const stopped = new AbortController()
+    const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees"), signal: stopped.signal })
+    const ws = await cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "main" })
+    writeFileSync(path.join(ws.path, "a.txt"), "a\n")
+
+    // `/dev-rover stop` aborts the run before the engine records the stop: that recording still needs git.
+    stopped.abort()
+    const published = await cli.publish(ws)
+
+    assert.equal(published, git(fx.origin, "rev-parse", "dev-rover/DR-1-x"))
+  })
+
   it("starts from main when a branch with the same name was left behind after its merge", async () => {
     const { fx, cli, workspace } = setup()
     const ws = await workspace()
@@ -109,6 +188,26 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     assert.equal(published, git(fx.origin, "rev-parse", "dev-rover/DR-1-x"))
     assert.equal(published, git(ws.path, "rev-parse", "HEAD"))
     assert.equal(git(ws.path, "status", "--porcelain"), "")
+  })
+
+  it("says which branch the worktree is on when publishing finds another one", async () => {
+    const { cli, workspace } = setup()
+    const ws = await workspace()
+    git(ws.path, "checkout", "--quiet", "-b", "something-else")
+
+    await assert.rejects(cli.publish(ws), /expected task branch dev-rover\/DR-1-x in .*: the worktree is on something-else/)
+  })
+
+  it("reports a failed fetch instead of denying that the branch exists", async () => {
+    const { fx, cli, workspace } = setup()
+    const ws = await workspace()
+    await cli.publish(ws)
+    const otherProject = fx.clone("other-machine")
+    git(otherProject, "remote", "set-url", "origin", "file:///no/such/remote.git")
+    const other = new GitCli({ repoDir: () => otherProject, worktreeRoot: path.join(fx.root, "worktrees-b") })
+
+    // The branch is on origin: an unreachable remote must not be read as "no such branch here".
+    await assert.rejects(other.restoreWorkspace({ ...ws, path: path.join(fx.root, "gone", "DR-1", "repo") }, "main"), /git fetch failed/)
   })
 
   it("restores the worktree from the remote branch on another machine", async () => {
@@ -190,25 +289,33 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
     const merged = await cli.merge(ws, "main")
     const pushed = await cli.push(ws, head, "main")
 
-    assert.deepEqual(merged, { kind: "fast-forward", sha: head })
+    assert.deepEqual(merged, { kind: "fast-forward", sha: head, base: ws.baseSha })
     assert.deepEqual(pushed, { ok: true })
     assert.equal(fx.remoteMain(), head)
+    assert.deepEqual((await cli.log(ws, head, ws.baseSha)).map((c) => c.sha), [head])
   })
 
   it("makes a merge commit with main as first parent when main has moved, and keeps the branch on it", async () => {
     const { fx, cli, workspace } = setup()
     const ws = await workspace()
-    commitFile(ws.path, "a.txt", "a\n")
+    const mine = commitFile(ws.path, "a.txt", "a\n")
     const moved = fx.pushToMain("b.txt", "b\n")
 
     const merged = await cli.merge(ws, "main")
 
     assert.equal(merged.kind, "merge-commit")
     const sha = (merged as { sha: string }).sha
+    assert.equal((merged as { base?: string }).base, moved)
     assert.equal(git(ws.path, "rev-parse", `${sha}^1`), moved)
     assert.equal(git(ws.path, "branch", "--show-current"), "dev-rover/DR-1-x")
     assert.equal(git(ws.path, "rev-parse", "HEAD"), sha)
     assert.deepEqual(await cli.push(ws, sha, "main"), { ok: true })
+    // What landed: this run's commit and its merge, never the commit that moved main meanwhile.
+    const landed = await cli.log(ws, sha, moved)
+    assert.deepEqual(landed.map((c) => c.sha), [mine, sha])
+    assert.equal(landed[1]!.subject, "Merge dev-rover/DR-1-x")
+    assert.deepEqual((await cli.log(ws, sha)).map((c) => c.sha), [mine, sha], "a merge commit without a base: what its branch brought")
+    assert.deepEqual((await cli.log(ws, mine)).map((c) => c.sha), [mine], "any other commit: itself")
   })
 
   it("reports conflicting files and leaves the branch as it was", async () => {
@@ -246,7 +353,7 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
     await cli.push(ws, head, "main")
     const moved = fx.pushToMain("b.txt", "b\n")
 
-    assert.deepEqual(await cli.merge(ws, "main"), { kind: "fast-forward", sha: moved })
+    assert.deepEqual(await cli.merge(ws, "main"), { kind: "fast-forward", sha: moved, base: moved })
   })
 
   it("merges an empty change as main itself", async () => {
@@ -255,7 +362,7 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
 
     const merged = await cli.merge(ws, "main")
 
-    assert.deepEqual(merged, { kind: "fast-forward", sha: fx.remoteMain() })
+    assert.deepEqual(merged, { kind: "fast-forward", sha: fx.remoteMain(), base: fx.remoteMain() })
     assert.deepEqual(await cli.push(ws, fx.remoteMain(), "main"), { ok: true })
   })
 })

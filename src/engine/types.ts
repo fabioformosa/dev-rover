@@ -1,4 +1,5 @@
-import type { CheckConfig, Drive, DriveLayer, LogicalState, PolicyConfig } from "../config/index.ts"
+import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, RunSettings } from "../config/index.ts"
+import type { GreenLedger, Greens } from "./ledger.ts"
 import type { ModelRef } from "../config/index.ts"
 import type { Leg } from "../template/index.ts"
 
@@ -25,6 +26,7 @@ export type Marker =
   | "Planned"
   | "Plan amendment"
   | "Started"
+  | "Reviews"
   | "Change request"
   | "Review report"
   | "Merge ready"
@@ -35,8 +37,8 @@ export type Marker =
   | "Closed"
 
 export const MARKERS: readonly Marker[] = [
-  "Explored", "Planned", "Plan amendment", "Started", "Change request", "Review report", "Merge ready", "Merged",
-  "Post-merge fix", "Leg done", "Stopped", "Closed",
+  "Explored", "Planned", "Plan amendment", "Started", "Reviews", "Change request", "Review report", "Merge ready",
+  "Merged", "Post-merge fix", "Leg done", "Stopped", "Closed",
 ]
 
 export interface MarkerComment {
@@ -47,12 +49,32 @@ export interface MarkerComment {
   url?: string
 }
 
+/**
+ * What a tracker's `create` receives. Besides the values the engine builds, it carries one answer
+ * per capture field the preset declares, under the field's own key (`sprint`, `assignee`…).
+ */
+export interface CreateInput {
+  type?: string
+  title: string
+  description: string
+  parent?: string
+  [key: string]: string | undefined
+}
+
+/** A created work item. Warnings report a placement that did not happen although the item exists. */
+export interface CreatedItem {
+  id: string
+  status: string
+  url?: string
+  warnings?: string[]
+}
+
 export interface TrackerPort {
   fetch(id: string): Promise<Task>
   /** The work items whose parent is `id`. */
   children(id: string): Promise<Task[]>
   /** Creates a work item in the tracker's initial state. `description` is markdown. */
-  create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }>
+  create(input: CreateInput): Promise<CreatedItem>
   /** Optional, idempotent storage normalization to apply before previewing a description. */
   normalizeDescription?(description: string): string | Promise<string>
   /** Replaces title and description, and the parent when given. `description` is markdown. */
@@ -66,8 +88,15 @@ export interface TrackerPort {
   markers(id: string): Promise<MarkerComment[]>
 }
 
-/** The repository of a work item without a route: the one the run resolves (topology A, or `repos.resolve`). */
+/** The repository of a work item without a route: the one the run resolves (topology A, or the repository discovery found). */
 export const DEFAULT_REPO = "."
+
+/** A repository a work item may name: its canonical name (the origin slug) and the names it answers to. */
+export interface RepoRef {
+  name: string
+  /** Folder name and configured aliases: what the matcher accepts besides the canonical name. */
+  names?: string[]
+}
 
 export interface Workspace {
   /** Catalog key of the repository, or DEFAULT_REPO. */
@@ -79,12 +108,34 @@ export interface Workspace {
 }
 
 export type MergeResult =
-  | { kind: "fast-forward" | "merge-commit"; sha: string }
+  /** `base`: the target branch on the remote when the merge was prepared; what the push lands on top of. */
+  | { kind: "fast-forward" | "merge-commit"; sha: string; base?: string }
   | { kind: "conflict"; files: string[] }
 
-export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected"; detail: string }
+/** A commit the run landed on the target branch. */
+export interface Commit {
+  sha: string
+  subject: string
+}
+
+export type PushResult = { ok: true } | { ok: false; reason: "main-moved" | "rejected" | "hook"; detail: string }
+
+/** The repository's pre-push hook refused a push: its output is in the message. Never bypassed. */
+export class HookRejected extends Error {
+  readonly detail: string
+  constructor(detail: string) {
+    super(`the pre-push hook refused the push: ${detail}`)
+    this.name = "HookRejected"
+    this.detail = detail
+  }
+}
 
 export interface GitPort {
+  /**
+   * The branch the remote's HEAD names: the target branch of a repository whose configuration does
+   * not set `vcs.main_branch`, so that both the historical `master` and today's `main` work.
+   */
+  defaultBranch(repo: string): Promise<string>
   createWorkspace(input: { taskId: string; repo: string; branch: string; mainBranch: string }): Promise<Workspace>
   /** Reuses the local worktree of the branch, or recreates it from the branch on the remote (resume on another machine). */
   restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace>
@@ -92,6 +143,8 @@ export interface GitPort {
   publish(workspace: Workspace, mainBranch?: string): Promise<string>
   /** Unified diff of the workspace (committed and uncommitted) against `fromSha`. */
   diff(workspace: Workspace, fromSha: string): Promise<string>
+  /** The commit the workspace has checked out: the base of the next review's delta. */
+  head(workspace: Workspace): Promise<string>
   /**
    * Integrates the task branch with the latest remote main, leaving the result checked out in the workspace.
    * Idempotent: when main already contains the branch, it returns the current main as a fast-forward.
@@ -99,6 +152,18 @@ export interface GitPort {
   merge(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult>
   push(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult>
   cleanup(workspace: Workspace, what: string[]): Promise<void>
+  /**
+   * Rewrites one file of the task branch and commits only it, when `update` changes it. `update`
+   * receives the current text, undefined when the file does not exist.
+   */
+  commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void>
+  /** The content a check sees in the workspace, committed or not: equal fingerprints, equal results. */
+  fingerprint(workspace: Workspace): Promise<string>
+  /**
+   * The commits `to` brings on top of `from`, oldest first. Without `from`: the commits a merge commit
+   * brought in, or `to` alone.
+   */
+  log(workspace: Workspace, to: string, from?: string): Promise<Commit[]>
 }
 
 export interface CheckResult {
@@ -110,6 +175,8 @@ export interface CheckResult {
   logPath?: string
   /** Set by the engine when the work item spans several repositories. */
   repo?: string
+  /** Not run: it already passed on exactly this content. */
+  reused?: true
 }
 
 export interface ChecksPort {
@@ -122,9 +189,17 @@ export interface CiResult {
   logTail?: string
 }
 
+/** A pipeline run the CI found for the commit, while it is still going. */
+export interface CiRun {
+  name?: string
+  url?: string
+}
+
 export interface CiPort {
   /** Finds the run for exactly this commit of the repository and waits for it. No model is involved while waiting. */
-  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean }): Promise<CiResult>
+  /** `pipelines`: the ones resolved at launch; without it, the adapter's own configuration. */
+  /** `onRun`: told once for every run found, as soon as it is found, so the human can follow it. */
+  waitFor(input: { repo: string; sha: string; branch: string; requireSha?: boolean; pipelines?: string[]; onRun?: (run: CiRun) => void }): Promise<CiResult>
 }
 
 export interface PullRequest {
@@ -185,7 +260,7 @@ export interface ReleasePort {
   publish(input: ReleaseInput & { sha: string }): Promise<Publication>
 }
 
-export type WorkerRole = "dev" | "check-fixer" | "reviewer.code" | "reviewer.security" | "reviewer.test" | "coordinator" | "ci-fixer"
+export type WorkerRole = "recon" | "dev" | "check-fixer" | "reviewer.code" | "reviewer.security" | "reviewer.test" | "coordinator" | "ci-fixer"
 
 export interface Finding {
   severity: "MUST-FIX" | "NOTE-SMALL" | "NOTE-LARGE"
@@ -206,21 +281,33 @@ export interface Brief {
   failingChecks?: CheckResult[]
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
+  /** The review that opened this turn, for the next review: what to verify and what changed since. */
+  previousReview?: LastReview
   /** The repositories this turn works in, each with the commit its diff starts from. */
-  repos: Array<{ repo: string; path: string; branch: string; baseSha: string }>
+  repos: Array<{ repo: string; path: string; branch: string; baseSha: string; reviewFrom?: string }>
   /** On a route of several legs: the leg of this turn. The other legs are not its work. */
   leg?: { number: number; of: number; summary: string; release: boolean }
   /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
   upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
   /** The other repositories of the leg, developed at the same time by other sessions. */
   parallel?: { repos: string[] }
+  /** The repositories discovery found, for the `recon` role: it names what the change modifies. */
+  catalog?: string[]
 }
 
 export interface WorkerInput {
   role: WorkerRole
+  /** The turn as the human reads it: "dev #2", "check-fixer #1", "ci-fixer fix 1". Defaults to "<role> #<turn>". */
+  name?: string
   model: ModelRef | "inherit"
   workspaces: Workspace[]
+  /** The directory of the turn; the `recon` role has no worktree and works in the project root. */
+  directory?: string
   brief: Brief
+  /** Silence tolerated and ceiling of the turn, from `run.turn_idle_timeout` and `run.turn_ceiling`. */
+  limits?: { idle: number; ceiling: number }
+  /** The checks already green: a worker that runs one again on the same content gets the result instead. */
+  ledger?: GreenLedger
 }
 
 export interface WorkerPort {
@@ -237,6 +324,8 @@ export interface RouteLayer {
 /** One assignment to classify: which layer's model is the lowest adequate for it. */
 export interface RouteRequest {
   role: WorkerRole
+  /** The turn the model is picked for, as the human reads it. */
+  name?: string
   /** From the lowest to the highest; the router picks one of them. */
   layers: RouteLayer[]
   brief: Brief
@@ -307,6 +396,10 @@ export interface WorkReport {
   status: "DONE" | "BLOCKED"
   summary: string
   blocker?: string
+  /** What the human must do to unblock the run, said to them: the card shows it instead of a guess. */
+  action?: string
+  /** The `recon` role's answer: the repositories the work item must modify. */
+  repos?: string[]
 }
 
 export interface ReviewReport extends WorkReport {
@@ -318,6 +411,8 @@ export interface ReviewReport extends WorkReport {
 export interface RepoProgress {
   workspace?: Workspace
   mergedSha?: string
+  /** The target branch's commit the merge was prepared on: what `mergedSha` lands on top of. */
+  mergedOn?: string
   pushedSha?: string
   branchGreenSha?: string
   /** The reviewed SHA saved before contacting the forge, for idempotent PR recovery. */
@@ -326,6 +421,8 @@ export interface RepoProgress {
   /** The CI went green on `pushedSha` (or there is no CI). */
   green?: boolean
   publication?: Publication
+  /** The commits this run landed on the target branch, oldest first: the closing card lists them. */
+  landed?: Commit[]
 }
 
 export interface LegProgress {
@@ -342,8 +439,38 @@ export interface LegRun {
   devTurn: number
   fixTurns: number
   mergeAttempts: number
+  /** Check-fixer attempts on a push the pre-push hook refused. */
+  hookFixes?: number
   changeRequest: Finding[]
   integrity: Finding[]
+  /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
+  reviews?: ReviewRound
+  /** The review that opened this turn: the next one verifies it and reads only the delta since. */
+  lastReview?: LastReview
+}
+
+/**
+ * The independent reviewers' reports on one content, keyed by that content. Kept in the run state
+ * (and so in every checkpoint) from the moment each reviewer answers, so a run stopped or resumed
+ * never asks a reviewer again what it has already reviewed. The coordinator is never reused: on the
+ * same reviews it can still change its verdict, and its turn is the cheap one.
+ */
+export interface ReviewRound {
+  /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
+  content: string
+  reports: Array<{ role: WorkerRole; report: ReviewReport }>
+}
+
+/**
+ * The review that opened the current development turn. The next reviewer receives it: it verifies
+ * these findings and reads only what changed since the heads they saw, instead of re-judging the
+ * whole branch. Kept in the run state, so every checkpoint (tracker or local) carries it.
+ */
+export interface LastReview {
+  /** Repository -> commit the reviewers saw. Empty when git could not tell: the next review has no delta. */
+  heads: Record<string, string>
+  /** The review's findings: the actionable ones started the development turn, the notes stay known. */
+  findings: Finding[]
 }
 
 export interface RunState {
@@ -357,6 +484,8 @@ export interface RunState {
   /** Fix turns used after a red CI on main, in the current leg. */
   fixTurns: number
   mergeAttempts: number
+  /** Check-fixer attempts on a push the pre-push hook refused. */
+  hookFixes?: number
   /** Checkpoints written to the tracker. A local copy is current only while it matches the tracker's latest. */
   seq: number
   /** The legs of the work item, frozen at the start; one leg on DEFAULT_REPO when it has no route. */
@@ -370,15 +499,40 @@ export interface RunState {
   releaseCheckPending?: true
   /** Frozen workflow choices; optional for older checkpoints. */
   workflows?: Record<string, RepoWorkflow>
+  /** Repository settings a human gave at launch, because the repository states none: frozen for the run. */
+  answers?: Record<string, RepoAnswers>
+  /** Answers to commit in the repository's .dev-rover/repo.jsonc on the task branch, until they are. */
+  pin?: Record<string, RepoAnswers>
+  /** The checks that passed, on which content: not run again on the same one. */
+  greens?: Greens
   changeRequest: Finding[]
   integrity: Finding[]
+  /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
+  reviews?: ReviewRound
+  /** The review that opened the current development turn: verified by the next one, with its delta base. */
+  lastReview?: LastReview
   stopReason?: string
+  /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
+  stopAction?: string
   invalidatedPullRequests?: true
   /** True when the run stopped with main red: the one stop that leaves something broken. */
   mainRed?: boolean
 }
 
-/** The part of the run state each run marker carries on the tracker, with the policy and the drive mode frozen at the start. */
+/** What a human said at launch about a repository that states nothing by itself. */
+export interface RepoAnswers {
+  /** [] when the repository has no checks. */
+  checks?: CheckConfig[]
+  /** The CI pipelines to wait for, when the project's rule does not name them. */
+  pipelines?: string[]
+}
+
+/** What a launch adds to a new run, beyond the work item and the configuration. */
+export interface LaunchInput {
+  answers?: Record<string, RepoAnswers>
+  pin?: Record<string, RepoAnswers>
+}
+
 export interface RepoWorkflow {
   pushBranch: boolean
   mergeMode: "local-merge" | "local-push" | "pull-request"
@@ -387,27 +541,54 @@ export interface RepoWorkflow {
   ciTargets: Array<"branch" | "main">
 }
 
-export type Checkpoint = { v: 1; policy: PolicyConfig; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "mainRed">
+export type Checkpoint = { v: 1; policy: RunSettings; drive_mode?: Drive } & Omit<RunState, "task" | "taskId" | "stopReason" | "stopAction" | "mainRed">
+
+/** A review's outcome in three numbers: what the human reads first. */
+export interface ReviewTally {
+  verdict: "GO" | "NO-GO"
+  mustFix: number
+  notes: number
+}
 
 export type RunEvent =
-  | { type: "step"; step: Step; turn: number; phase: Phase; leg: number }
+  /** `max`: the turns the policy allows for this kind of turn, when it bounds them. */
+  | { type: "step"; step: Step; turn: number; phase: Phase; leg: number; max?: number }
   | { type: "transition"; to: LogicalState; state: string }
-  | { type: "comment"; marker: Marker; url?: string }
-  | { type: "worker"; role: WorkerRole; model: ModelRef | "inherit"; status: string }
+  /** `why`: the reason of the update, in a few words; the comment itself stays on the tracker. */
+  | { type: "comment"; marker: Marker; url?: string; why?: string }
+  | { type: "worker"; role: WorkerRole; name?: string; model: ModelRef | "inherit"; status: string; review?: ReviewTally }
   /** The model of an assignment when the drive mode is not manual, and why: the router's reason, or the rule that decided. */
-  | { type: "routed"; role: WorkerRole; layer: DriveLayer; model: ModelRef; reason: string; session?: string }
+  | { type: "routed"; role: WorkerRole; name?: string; layer: DriveLayer; model: ModelRef; reason: string; session?: string }
+  /** The checks about to run (`commands`), and the ones answered with an earlier green result (`reused`). */
+  | { type: "checks-run"; repo: string; commands: string[]; reused: string[] }
   | { type: "checks"; repo: string; results: CheckResult[] }
+  /** A check-fixer turn starts: `attempt` of `max`, on these failing checks. */
+  | { type: "check-fix"; repo: string; attempt: number; max: number; failing: string[] }
+  /** The verdict of the review, once the coordinator has answered; `actionable`: what goes back to development. */
+  | ({ type: "review"; actionable: number } & ReviewTally)
+  /** Development goes again: the turn, its bound, and why. */
+  | { type: "rework"; name: string; turn: number; max: number; why: string }
   | { type: "gate"; action: GateAction; approved: boolean }
+  | { type: "workspace"; repo: string; path: string; branch: string; target: string; action: "created" | "restored" }
+  | { type: "cleanup"; repo: string; removed: string[] }
+  /** The task branch pushed to the remote (never the target branch). */
+  | { type: "publish"; repo: string; branch: string; sha: string; why: string }
   | { type: "merge"; repo: string; result: MergeResult }
-  | { type: "push"; repo: string; sha: string; ok: boolean }
-  | { type: "ci"; repo: string; result: CiResult }
+  | { type: "push"; repo: string; branch?: string; sha: string; ok: boolean }
+  /** Commits that reached the target branch. */
+  | { type: "landed"; repo: string; branch: string; commits: Commit[] }
+  /** The engine starts waiting for the CI of a commit; the runs follow as `ci-run`, the result as `ci`. */
+  | { type: "ci-wait"; repo: string; branch: string; sha: string }
+  | { type: "ci-run"; repo: string; branch: string; run: CiRun }
+  | { type: "ci"; repo: string; branch?: string; result: CiResult }
   | { type: "release"; repo: string; publication: Publication }
   | { type: "leg"; leg: number; status: "started" | "done" }
   /** The route summary, for the main session: at every leg, gate, stop, resume and at the end. */
   | { type: "board"; text: string }
-  | { type: "resumed"; from: "local" | "tracker"; step: Step }
+  /** `config`: the configuration the run goes on with, its run settings frozen at the launch. */
+  | { type: "resumed"; from: "local" | "tracker"; step: Step; config?: Pick<DevRoverConfig, "run" | "drive_mode"> }
   | { type: "warning"; message: string }
-  | { type: "stopped"; reason: string; mainRed: boolean }
+  | { type: "stopped"; reason: string; mainRed: boolean; action?: string }
   | { type: "done" }
 
 export type PlanEvent =

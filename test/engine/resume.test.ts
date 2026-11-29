@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
-import { FakeTracker, harness, MemoryStore, testConfig, testTask } from "../support/fakes.ts"
+import { done, FakeTracker, findings, go, harness, MemoryStore, mustFix, testConfig, testTask } from "../support/fakes.ts"
 
 /** Stops a run at the merge gate on machine A; returns its tracker, to be shared with machine B. */
 async function stoppedAtGate(config = testConfig()) {
@@ -19,7 +19,10 @@ describe("resume — from the tracker", () => {
     await startRun(h.deps, "ABC-1")
 
     const checkpoints = h.tracker.comments.map((c) => [c.marker, c.data?.seq, c.data?.step])
-    assert.deepEqual(checkpoints, [["Started", 1, "dev"], ["Review report", 2, "merge"], ["Merge ready", 3, "merge"], ["Merged", 4, "ci"], ["Closed", 5, "close"]])
+    assert.deepEqual(checkpoints, [
+      ["Started", 1, "dev"], ["Reviews", 2, "review"], ["Review report", 3, "merge"],
+      ["Merge ready", 4, "merge"], ["Merged", 5, "ci"], ["Closed", 6, "close"],
+    ])
     assert.equal(h.tracker.comments.at(-1)!.data?.status, "done")
   })
 
@@ -28,7 +31,7 @@ describe("resume — from the tracker", () => {
 
     await startRun(h.deps, "ABC-1")
 
-    assert.equal(h.git.published, 3)
+    assert.equal(h.git.published, 4)
   })
 
   it("resumes on another machine from the latest checkpoint, without repeating development", async () => {
@@ -46,11 +49,22 @@ describe("resume — from the tracker", () => {
 
   it("keeps the policy frozen at the start, whatever the other machine's configuration says", async () => {
     const a = await stoppedAtGate()
-    const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.policy.human_review_point = "never" }), sessionId: "ses_b" })
+    const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.run.human_review_point = "never" }), sessionId: "ses_b" })
 
     await resumeRun(b.deps, "ABC-1")
 
     assert.deepEqual(b.gate.calls, ["merge"])
+  })
+
+  it("applies the parameters a resume names, and leaves the others as they were launched", async () => {
+    const a = await stoppedAtGate()
+    // The configuration the plugin opens from the command line already carries the flags of the resume.
+    const b = harness({ tracker: a.tracker, config: testConfig((c) => { c.run.human_review_point = "never" }), sessionId: "ses_b" })
+
+    const state = await resumeRun(b.deps, "ABC-1", [{ path: "run.human_review_point", value: "never", source: "flag --human-review-point" }])
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(b.gate.calls, [], "no merge approval: the flag of this resume wins over the frozen policy")
   })
 
   it("uses the local copy while it matches the tracker, and the tracker when another machine moved on", async () => {
@@ -85,6 +99,116 @@ describe("resume — from the tracker", () => {
 
   it("says there is nothing to resume when neither machine nor tracker knows the run", async () => {
     await assert.rejects(resumeRun(harness().deps, "ABC-1"), /no run to resume/)
+  })
+})
+
+describe("resume — the review", () => {
+  /** A run that stopped right after the reviewers reported: the coordinator could not decide. */
+  async function stoppedAfterReviews() {
+    const a = harness({ sessionId: "ses_a" })
+    // The content the reviewers see, so the worktree restored on another machine holds the same one.
+    a.worker.script("dev", () => ((a.git.trees["."] = "reviewed"), done()))
+    a.worker.script("coordinator", { status: "BLOCKED", summary: "cannot decide", blocker: "Which date format?" })
+    const state = await startRun(a.deps, "ABC-1")
+    assert.equal(state.status, "stopped")
+    return a
+  }
+
+  it("records the reviewers on the work item, and a resume on another machine does not ask them again", async () => {
+    const a = await stoppedAfterReviews()
+    assert.equal(a.worker.roles().filter((role) => role.startsWith("reviewer")).length, 3, "the three reviewers reported")
+    const recorded = a.tracker.comments.find((comment) => comment.marker === "Reviews")!
+    assert.match(recorded.body, /- reviewer\.code: GO · 0 MUST-FIX · 0 notes/)
+    assert.equal((recorded.data?.reviews as { reports: unknown[] }).reports.length, 3, "their reports ride on the marker")
+
+    const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
+    b.git.trees["."] = "reviewed"
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(b.worker.roles(), ["coordinator"], "only the coordinator answers again")
+    assert.deepEqual(b.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
+    assert.equal(b.tracker.comments.filter((comment) => comment.marker === "Reviews").length, 1, "the reviews are recorded once")
+  })
+
+  it("carries the review to verify across a stop and a resume on another machine", async () => {
+    const a = harness({ config: testConfig((c) => { c.run.max_dev_turns = 2 }), sessionId: "ses_a" })
+    a.worker.script("coordinator", findings(mustFix("Missing header row")))
+    a.worker.script("dev", done(), { status: "BLOCKED", summary: "need a decision", blocker: "Which date format?", action: "Answer on the work item" })
+    const stopped = await startRun(a.deps, "ABC-1")
+    assert.equal(stopped.status, "stopped")
+    assert.deepEqual(stopped.lastReview?.findings.map((f) => f.title), ["Missing header row"])
+
+    const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
+    b.worker.script("dev", () => ((b.git.trees["."] = "fixed"), done()))
+    b.worker.script("coordinator", go())
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const next = b.worker.callsOf("reviewer.code")[0]!.brief
+    assert.deepEqual(next.previousReview!.findings.map((f) => f.title), ["Missing header row"])
+    assert.equal(next.repos[0]!.reviewFrom, "base0")
+    assert.equal(b.worker.callsOf("dev")[0]!.brief.previousReview, undefined)
+  })
+
+  it("does not ask the reviewers again after a NO-GO on the last development turn allowed", async () => {
+    const a = harness({ sessionId: "ses_a" })
+    a.worker.script("dev", () => ((a.git.trees["."] = "edit1"), done()), () => ((a.git.trees["."] = "edit2"), done()), () => ((a.git.trees["."] = "edit3"), done()))
+    a.worker.script("coordinator", findings(mustFix("a")), findings(mustFix("b")), findings(mustFix("c")))
+    const stopped = await startRun(a.deps, "ABC-1")
+    assert.equal(stopped.status, "stopped")
+    assert.match(stopped.stopReason!, /3 development turns/)
+
+    const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
+    b.git.trees["."] = "edit3"
+    b.worker.script("coordinator", findings(mustFix("d")))
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /3 development turns/)
+    assert.deepEqual(b.worker.roles(), ["coordinator"], "the reviewers of the last turn are not asked again")
+  })
+})
+
+describe("resume — the target branch", () => {
+  /** Two repositories in one leg; the run stops while setting up the second. */
+  const ROUTE = "## Summary\n\nBump the logging library.\n\n## Route\n\n1. billing-service, web-portal: bump the logging library\n"
+
+  it("re-resolves a target branch frozen before its repository got a worktree", async () => {
+    const task = testTask({ description: ROUTE })
+    const repos = ["billing-service", "web-portal"]
+    const a = harness({ task, repos, sessionId: "ses_a" })
+    a.git.failWorkspace = ["web-portal"]
+    await assert.rejects(startRun(a.deps, "ABC-1"), /web-portal: git worktree failed: web-portal is locked/)
+
+    // The remote calls its default master; the frozen "main" never got a worktree.
+    const b = harness({
+      task, repos, tracker: a.tracker, store: a.store, sessionId: "ses_b",
+      config: testConfig((config) => { delete config.vcs.main_branch }),
+    })
+    b.git.defaultBranches = { "billing-service": "master", "web-portal": "master" }
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(b.git.mainBranches["billing-service"], "master")
+    assert.equal(b.git.mainBranches["web-portal"], "master")
+  })
+
+  it("keeps the frozen target branch of a repository whose worktree already exists", async () => {
+    const a = await stoppedAtGate()
+    const b = harness({
+      tracker: a.tracker, store: a.store, sessionId: "ses_b",
+      config: testConfig((config) => { delete config.vcs.main_branch }),
+    })
+    b.git.defaultBranches = { ".": "master" }
+
+    await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(b.git.mergeBranches["."], "main")
   })
 })
 
