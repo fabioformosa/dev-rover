@@ -13,6 +13,7 @@ export function defaults(): Record<string, unknown> {
     forge: { adapter: "none", options: {} },
     ci: { adapter: "none", options: {} },
     release: { adapter: "none", options: {}, params: {} },
+    repos: { discovery: { roots: ["."], depth: 8, descend_into_repos: false } },
     vcs: {
       branch: "dev-rover/{id}-{slug}",
       push_branch: true,
@@ -31,12 +32,16 @@ export function defaults(): Record<string, unknown> {
       entry_states: ["draft", "ready", "in_progress", "blocked"],
       target_state: "ready",
     },
-    policy: {
+    run: {
       human_review_point: "before-merge",
       legs: "halt",
       review_gate: "must-fix",
       reviewers: ["code", "security", "test"],
       max_dev_turns: 3,
+      turn_idle_timeout: "15m",
+      turn_ceiling: "6h",
+      max_check_fixes: 3,
+      local_checks: "on",
       parallel: { work_items: 1, legs: 1, repos: 1 },
       ci: {
         run_on: ["branch", "main"],

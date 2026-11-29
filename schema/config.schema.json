@@ -15,7 +15,25 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "discovery": {
+          "description": "How dev-rover finds the repositories on disk. Work items name the origin slug; a path is never committed.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "roots": { "description": "Directories searched, relative to the project. Default: [\".\"].", "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "depth": { "description": "Levels below each root. Default: 8.", "type": "integer", "minimum": 1, "maximum": 64 },
+            "skip": { "description": "Directory names never searched. Default: node_modules, build, dist, target, .git…", "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "exclude": { "description": "Globs of repository paths relative to the project that are not part of it.", "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "descend_into_repos": { "description": "Look inside repositories for nested clones. Default false.", "type": "boolean" },
+            "aliases": {
+              "description": "Mention -> repository name, for prose that cannot match a name: {\"the portal\": \"web-portal-ui\"}.",
+              "type": "object",
+              "additionalProperties": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "catalog": {
+          "description": "Deprecated: ignored. Repository paths come from discovery; doctor reports this key.",
           "type": "object",
           "additionalProperties": {
             "type": "object",
@@ -25,6 +43,7 @@
           }
         },
         "resolve": {
+          "description": "Deprecated: ignored, and never implemented.",
           "type": "array",
           "items": {
             "type": "object",
@@ -40,12 +59,11 @@
       }
     },
     "vcs": { "$ref": "#/definitions/vcs" },
-    "checks": { "$ref": "#/definitions/checks" },
     "explore": { "$ref": "#/definitions/explore" },
     "plan": { "$ref": "#/definitions/plan" },
-    "policy": { "$ref": "#/definitions/policy" },
+    "run": { "$ref": "#/definitions/run" },
     "limits": {
-      "description": "Project-only. Allowed values for policy keys, by dotted path (e.g. \"policy.human_review_point\", \"release.params.kind\").",
+      "description": "Project-only. Allowed values for run and other keys, by dotted path (e.g. \"run.human_review_point\", \"release.params.kind\").",
       "type": "object",
       "propertyNames": { "pattern": "^[a-z0-9_-]+(\\.[a-z0-9_-]+)*$" },
       "additionalProperties": {
@@ -162,7 +180,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "main_branch": { "type": "string", "minLength": 1 },
         "branch": { "type": "string", "minLength": 1 },
         "push_branch": { "type": "boolean", "description": "Publish the task branch to origin. False is incompatible with branch CI and pull requests." },
         "commit_message": { "type": "string", "minLength": 1 },
@@ -245,7 +262,8 @@
       }
     },
     "drive": { "enum": ["manual", "eco", "cruise", "expedition"] },
-    "policy": {
+    "run": {
+      "description": "The rules of a run: gates, attempts, parallelism, CI. Formerly policy: /dev-rover setup migrates it.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -257,6 +275,10 @@
         "review_gate": { "enum": ["must-fix", "all", "none"] },
         "reviewers": { "type": "array", "items": { "enum": ["code", "security", "test"] }, "uniqueItems": true },
         "max_dev_turns": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "turn_idle_timeout": { "description": "A worker turn that produces nothing for this long is stopped as stalled. A running command is work, however silent. Flag: --turn-idle-timeout.", "$ref": "#/definitions/duration" },
+        "turn_ceiling": { "description": "A worker turn that runs this long is stopped even while it works, so that an agent busy doing nothing cannot run forever. Flag: --turn-ceiling.", "$ref": "#/definitions/duration" },
+        "max_check_fixes": { "description": "Check-fixer attempts on red local checks before the run stops. Default 3.", "type": "integer", "minimum": 0, "maximum": 10 },
+        "local_checks": { "description": "off: no local checks before the push nor after the merge; CI, if any, is the only verification. Flag: --local-checks.", "enum": ["on", "off"] },
         "parallel": {
           "description": "How much runs at the same time; 1 is one after the other.",
           "type": "object",

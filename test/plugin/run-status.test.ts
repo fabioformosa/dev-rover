@@ -4,8 +4,6 @@ import { RunStatuses } from "../../src/plugin/run-status.ts"
 import { runStatusLabel, type RunStatusSnapshot } from "../../src/run-status-rpc.ts"
 import { watchRunStatus } from "../../src/plugin/watch-run-status.ts"
 import { runProgress } from "../../src/plugin/run-progress.ts"
-import { SessionKickoffs } from "../../src/plugin/worker.ts"
-import type { WorkerInput } from "../../src/engine/types.ts"
 
 it("shows the newest outstanding launch and restores the earlier one when it clears", () => {
   const changes: RunStatusSnapshot[] = []
@@ -25,24 +23,6 @@ it("shows the newest outstanding launch and restores the earlier one when it cle
   assert.equal(statuses.snapshot("owner").status, undefined)
   assert.deepEqual(changes.map((snapshot) => snapshot.status?.phase), ["preparing", "preparing", undefined, "checks", undefined])
   assert.ok(changes.every((snapshot, i) => i === 0 || snapshot.revision > changes[i - 1]!.revision))
-})
-
-it("waits for both the exact kickoff delivery and the child's model step", () => {
-  const kickoffs = new SessionKickoffs()
-  let executions = 0
-  const unwatch = kickoffs.watch("reviewer", "kickoff", () => executions++)
-  kickoffs.delivered("reviewer", "move")
-  kickoffs.delivered("other", "kickoff")
-  kickoffs.stepStarted("reviewer")
-  assert.equal(executions, 0)
-  kickoffs.delivered("reviewer", "kickoff")
-  assert.equal(executions, 0)
-  kickoffs.stepStarted("other")
-  assert.equal(executions, 0)
-  kickoffs.stepStarted("reviewer")
-  kickoffs.stepStarted("reviewer")
-  assert.equal(executions, 1)
-  unwatch()
 })
 
 it("does not revive cleared status with an old event or a late snapshot, or borrow another session's status", async () => {
@@ -173,30 +153,17 @@ for (const buffered of [false, true]) {
   })
 }
 
-it("only promotes the current review and uses an aggregate status while legs overlap", () => {
+it("reflects the remote engine's steps and keeps the run visible until the tool ends", () => {
   const statuses = new RunStatuses()
-  const progress = runProgress(statuses.begin("owner", "alias"))
+  const launch = statuses.begin("owner", "DR-1")
+  const progress = runProgress(launch)
   const current = () => runStatusLabel(statuses.snapshot("owner").status)
-  const reviewer = (turn: number, phase: WorkerInput["brief"]["phase"], leg: number): WorkerInput => ({
-    role: "reviewer.code", model: "inherit", workspaces: [],
-    brief: {
-      role: "reviewer.code", task: { id: "DR-1", title: "", description: "", acceptanceCriteria: [] },
-      turn, phase, changeRequest: [], repos: [], leg: { number: leg, of: 2, summary: "", release: false },
-    },
-  })
-  progress.observe({ type: "parallel-leg", leg: 1, active: true })
-  progress.observe({ type: "step", step: "review", phase: "post-merge", turn: 2, leg: 1 })
-  progress.kickoff(reviewer(2, "pre-merge", 1))
-  progress.kickoff(reviewer(1, "post-merge", 1))
-  progress.kickoff(reviewer(2, "post-merge", 2))
-  assert.equal(current(), "Preparing review 2…")
-  progress.observe({ type: "parallel-leg", leg: 2, active: true })
-  progress.kickoff(reviewer(2, "post-merge", 1))
-  progress.observe({ type: "activity", activity: "checks", leg: 2 })
-  assert.equal(current(), "Running alias…")
-  progress.observe({ type: "parallel-leg", leg: 2, active: false })
+  progress({ type: "step", step: "checks", phase: "pre-merge", turn: 1, leg: 1 })
+  assert.equal(current(), "Checks in progress")
+  progress({ type: "check-fix", attempt: 1, max: 2, repo: ".", failing: ["test"] })
+  assert.equal(current(), "Fixing checks…")
+  progress({ type: "step", step: "review", phase: "post-merge", turn: 2, leg: 1 })
   assert.equal(current(), "Review 2 in progress")
-  progress.observe({ type: "stopped", reason: "fixture stop", mainRed: false })
-  progress.kickoff(reviewer(2, "post-merge", 1))
+  launch.clear()
   assert.equal(current(), undefined)
 })

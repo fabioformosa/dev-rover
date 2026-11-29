@@ -7,7 +7,7 @@ export interface LlmRequest {
   body: { model?: string; messages?: Array<{ role: string; content?: unknown; tool_calls?: unknown[] }>; tools?: Array<{ function?: { name?: string } }>; stream?: boolean }
 }
 
-export type LlmAnswer = { text: string; finishAfter?: () => Promise<unknown> } | { tool: { name: string; input: unknown } }
+export type LlmAnswer = { text: string } | { tool: { name: string; input: unknown } }
 
 /** An OpenAI-compatible model that records every request and answers from a script. */
 export async function startFakeLlm(script: (request: LlmRequest) => LlmAnswer | undefined | Promise<LlmAnswer | undefined>) {
@@ -31,26 +31,12 @@ export async function startFakeLlm(script: (request: LlmRequest) => LlmAnswer | 
       send({ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name: answer.tool.name, arguments: JSON.stringify(answer.tool.input) } }] }, finish_reason: null }] })
       send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage })
     } else {
-      const text = (content: string) => send({ ...base, choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] })
-      if (answer.finishAfter) {
-        text(answer.text.slice(0, 1))
-        await answer.finishAfter()
-        text(answer.text.slice(1))
-      } else text(answer.text)
+      send({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: answer.text }, finish_reason: null }] })
       send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage })
     }
     res.end("data: [DONE]\n\n")
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject)
-      resolve()
-    })
-  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const { port } = server.address() as AddressInfo
-  return { url: `http://127.0.0.1:${port}/v1`, requests, close: () => new Promise<void>((resolve) => {
-    server.close(() => resolve())
-    server.closeAllConnections()
-  }) }
+  return { url: `http://127.0.0.1:${port}/v1`, requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) }
 }

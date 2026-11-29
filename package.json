@@ -8,42 +8,49 @@
   "engines": {
     "node": ">=24"
   },
+  "main": "./dist/src/index.js",
   "exports": {
-    ".": "./src/index.ts",
-    "./config": "./src/config/index.ts",
-    "./tui": "./src/tui.tsx"
+    ".": "./dist/src/index.js",
+    "./config": "./dist/src/config/index.js",
+    "./tui": "./dist/tui.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "files": [
-    "src",
-    "schema",
-    "templates",
-    "skills",
-    "presets"
+    "dist"
   ],
   "scripts": {
-    "test": "node --test --no-warnings \"test/**/*.test.ts\"",
-    "test:fast": "node --test --no-warnings \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
-    "test:tui": "node --no-warnings test/tui/run-progress.ts",
+    "build": "node scripts/build.ts",
+    "build:gui": "vite build --config vite.config.ts",
+    "test": "node scripts/test-suite.ts \"test/**/*.test.ts\"",
+    "test:unit": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
+    "test:fast": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/gui/*.test.ts\"",
+    "test:contract": "node scripts/test-suite.ts \"test/adapters/*.test.ts\" \"test/repos/*.test.ts\"",
+    "test:plugin": "node scripts/test-suite.ts \"test/plugin/*.test.ts\"",
+    "test:changed": "node scripts/test-changed.ts",
+    "test:clean": "node scripts/test-clean.ts",
+    "test:budget": "node scripts/test-budget.ts",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "docs:setup": "node scripts/setup-screens.ts",
+    "check": "npm run typecheck && npm test",
+    "check:changed": "npm run typecheck && npm run test:changed",
+    "check:budget": "npm run typecheck && npm run test:budget"
   },
   "dependencies": {
     "@opencode/plugin": "2.3.2",
     "ajv": "8.20.0",
     "jsonata": "2.2.2",
     "jsonc-parser": "3.3.1",
-    "zod": "4.6.7"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@opencode/client": "2.3.2",
     "@opencode/sdk": "2.3.2",
-    "@opentui/core": "0.8.4",
-    "@opentui/solid": "0.8.4",
+    "@opentui/core": "^0.8.4",
+    "@opentui/solid": "^0.8.4",
     "@types/node": "26.6.6",
-    "@xterm/headless": "6.0.0",
-    "node-pty": "1.1.0",
-    "solid-js": "1.9.17",
-    "typescript": "7.0.2"
+    "solid-js": "^1.9.0",
+    "typescript": "7.0.2",
+    "vite": "^6.0.0",
+    "vite-plugin-solid": "^2.11.0"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.4",

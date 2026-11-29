@@ -1,4 +1,4 @@
-import type { Marker, Task, TrackerPort } from "../engine/types.ts"
+import type { CreateInput, CreatedItem, Marker, Task, TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, templateFor } from "../template/index.ts"
 import type { ScriptContext } from "./registry.ts"
 import { parseMarker, withData } from "./tracker-ops.ts"
@@ -18,6 +18,9 @@ type Issue = {
 
 /** Required MCP tools, checked by doctor without calling GitHub. */
 export const GITHUB_ISSUES_TOOLS = ["issue_read", "issue_write", "add_issue_comment", "issue_dependency_read", "issue_dependency_write"] as const
+
+/** The capture fields this adapter consumes: any other key would be asked and then dropped. */
+export const GITHUB_ISSUES_CAPTURE_FIELDS = ["assignee"] as const
 
 /** A script preset because paginated dependencies must also be read for every child. */
 export default function githubIssues(options: Record<string, unknown>, context: ScriptContext): TrackerPort {
@@ -43,21 +46,35 @@ export default function githubIssues(options: Record<string, unknown>, context: 
     if (typeof value !== "string") return value
     try { return JSON.parse(value) } catch { throw new Error(`github-issues: ${tool} did not return JSON: ${value}`) }
   }
+  const PER_PAGE = 100
+  /** issue_read and issue_dependency_read wrap their payload in an object alongside the method name. */
+  function payload(method: string, result: any): any {
+    if (!result || typeof result !== "object" || Array.isArray(result)) {
+      throw new Error(`github-issues: issue_read#${method} returned an unexpected payload`)
+    }
+    return result
+  }
   async function pages(tool: string, args: Record<string, unknown>, field?: string): Promise<any[]> {
     const all: any[] = []
     for (let page = 1; ; page++) {
-      const result = await call(tool, { ...args, page, perPage: 100 })
+      const result = await call(tool, { ...args, page, perPage: PER_PAGE })
       const items = field ? result?.[field] : result
-      if (!Array.isArray(items)) throw new Error(`github-issues: ${tool} did not return a list`)
+      if (!Array.isArray(items)) {
+        const method = typeof args.method === "string" ? `#${args.method}` : ""
+        throw new Error(`github-issues: ${tool}${method} did not return a list${field ? ` in "${field}"` : ""}`)
+      }
       all.push(...items)
-      if (field ? !result.pageInfo?.hasNextPage : items.length < 100) return all
+      if (items.length < PER_PAGE) return all
+      if (typeof result.totalCount === "number" && all.length >= result.totalCount) return all
+      if (result.pageInfo && !result.pageInfo.hasNextPage) return all
     }
   }
   async function read(id: string): Promise<Issue> {
-    const issue = await call("issue_read", { method: "get", issue_number: number(id) }) as Issue
+    const result = payload("get", await call("issue_read", { method: "get", issue_number: number(id) }))
+    const issue = result.issue as Issue | undefined
     if (!issue || typeof issue.number !== "number") throw new Error(`github-issues: could not read issue #${id}`)
-    const parent = await call("issue_read", { method: "get_parent", issue_number: number(id) })
-    return { ...issue, parent: parent?.parent ?? undefined }
+    const parent = payload("get_parent", await call("issue_read", { method: "get_parent", issue_number: number(id) }))
+    return { ...issue, parent: parent.parent ?? undefined }
   }
   function labelNames(issue: Issue): string[] {
     return (issue.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").filter(Boolean)
@@ -92,7 +109,7 @@ export default function githubIssues(options: Record<string, unknown>, context: 
   return {
     async fetch(id) { return task(await read(id)) },
     async children(id) {
-      const children = await pages("issue_read", { method: "get_sub_issues", issue_number: number(id) }) as Issue[]
+      const children = await pages("issue_read", { method: "get_sub_issues", issue_number: number(id) }, "sub_issues") as Issue[]
       for (const child of children) {
         if (child.html_url) {
           const parts = new URL(child.html_url).pathname.split("/").filter(Boolean)
@@ -103,16 +120,18 @@ export default function githubIssues(options: Record<string, unknown>, context: 
       }
       return Promise.all(children.map(async (child) => task(await read(String(child.number)))))
     },
-    async create(input) {
+    async create(input: CreateInput): Promise<CreatedItem> {
       const result = await call("issue_write", {
         method: "create", title: input.title, body: input.description,
         ...(input.type ? { type: input.type } : {}),
         ...(input.parent ? { parent_issue_number: number(input.parent) } : {}),
-      }) as Issue
+        ...(input.assignee ? { assignees: [input.assignee] } : {}),
+      })
       // issue_write returns a global database ID, not the repository-local issue number.
-      const url = result.url ?? result.html_url
+      const created = (result?.issue ?? result) as Issue
+      const url = created?.url ?? created?.html_url
       const match = typeof url === "string" ? /\/issues\/([1-9]\d*)\/?$/.exec(new URL(url).pathname) : null
-      const id = result.number ? String(result.number) : match?.[1]
+      const id = created?.number ? String(created.number) : match?.[1]
       if (!id) throw new Error(`github-issues: created issue number missing from response; issue may have been created at ${url ?? "an unknown URL"}`)
       return { id, status: "draft", ...(url ? { url } : {}) }
     },
@@ -136,10 +155,11 @@ export default function githubIssues(options: Record<string, unknown>, context: 
     },
     async comment(id, _marker: Marker, body, data) {
       const result = await call("add_issue_comment", { issue_number: number(id), body: withData(body, data) })
-      return typeof result?.html_url === "string" ? { url: result.html_url } : {}
+      const url = result?.html_url ?? result?.comment?.html_url
+      return typeof url === "string" ? { url } : {}
     },
     async markers(id) {
-      const comments = await pages("issue_read", { method: "get_comments", issue_number: number(id) })
+      const comments = await pages("issue_read", { method: "get_comments", issue_number: number(id) }, "comments")
       return comments.flatMap((comment) => {
         const marker = parseMarker(typeof comment.body === "string" ? comment.body : "")
         return marker ? [marker] : []

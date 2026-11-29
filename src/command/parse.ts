@@ -1,11 +1,12 @@
 import type { ConfigOverride } from "../config/index.ts"
+import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS, type FlagKind } from "./flags.ts"
 
 export type Command =
-  | { kind: "capture"; description: string }
+  | { kind: "capture"; description?: string }
   | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
   | { kind: "plan"; task: string }
   | { kind: "run"; task: string; overrides: ConfigOverride[]; yes: boolean }
-  | { kind: "resume"; task: string }
+  | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
   | { kind: "init"; repo?: string }
@@ -25,48 +26,25 @@ export class CommandError extends Error {
 export const SUBCOMMANDS = ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"] as const
 
 export const USAGE = `Usage:
-  /dev-rover capture <description>    quickly record one work item
-  /dev-rover explore new [<idea>]    shape an idea into work items (or drop it)
-  /dev-rover explore <TASK-ID>       shape a work item too large for one run
-  /dev-rover plan <TASK-ID>          refine one work item until a run can develop it
-  /dev-rover run <TASK-ID> [flags]   develop a planned work item
-  /dev-rover resume <TASK-ID>        resume a stopped run, from any machine
-  /dev-rover status [<TASK-ID>]      show the status board
-  /dev-rover stop <TASK-ID>          stop a run cleanly
-  /dev-rover setup                   create or revise configuration interactively
-  /dev-rover setup chat              use the wizard in chat if a form is not visible
-  /dev-rover setup answer <value>    answer the current chat question (#1, #2, … to select)
-  /dev-rover setup cancel            discard the open draft
-  /dev-rover init [--repo <path>]    generate starter configuration without questions
-  /dev-rover doctor                  check configuration and integrations
-  /dev-rover config [<key>]          show the effective configuration and its sources
-  /dev-rover help [<topic>]          help
+  /dev-rover capture [<description>]  quickly record one work item
+  /dev-rover explore new [<idea>]       shape an idea into work items (or drop it)
+  /dev-rover explore <TASK-ID>          shape a work item too large for one run
+  /dev-rover plan <TASK-ID>             refine one work item until a run can develop it
+  /dev-rover run <TASK-ID> [flags]      develop a planned work item
+  /dev-rover resume <TASK-ID> [flags]   resume a stopped run, from any machine
+  /dev-rover status [<TASK-ID>]         show the status board
+  /dev-rover stop <TASK-ID>             stop a run cleanly
+  /dev-rover setup                      create or revise configuration interactively
+  /dev-rover setup chat                 use the wizard in chat if a form is not visible
+  /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
+  /dev-rover setup cancel               discard the open draft
+  /dev-rover init [--repo <path>]       generate starter configuration without questions
+  /dev-rover doctor                     check configuration and integrations
+  /dev-rover config [<key>]             show the effective configuration and its sources
+  /dev-rover help [<topic>]             help
 
+Without a description, capture records what this conversation has raised.
 Explore, plan and run each need a session of their own.`
-
-type FlagKind = "string" | "integer" | "list"
-
-/** Run flags: kebab-case config keys. Values are validated by the config schema, like any other layer. */
-export const RUN_FLAGS: Readonly<Record<string, { path: string; kind: FlagKind }>> = {
-  "--drive-mode": { path: "drive_mode.default", kind: "string" },
-  "--human-review-point": { path: "policy.human_review_point", kind: "string" },
-  "--legs": { path: "policy.legs", kind: "string" },
-  "--review-gate": { path: "policy.review_gate", kind: "string" },
-  "--reviewers": { path: "policy.reviewers", kind: "list" },
-  "--max-dev-turns": { path: "policy.max_dev_turns", kind: "integer" },
-  "--max-fix-turns": { path: "policy.ci.max_fix_turns", kind: "integer" },
-  "--on-red-main": { path: "policy.ci.on_red_main", kind: "string" },
-  "--parallel-work-items": { path: "policy.parallel.work_items", kind: "integer" },
-  "--parallel-legs": { path: "policy.parallel.legs", kind: "integer" },
-  "--parallel-repos": { path: "policy.parallel.repos", kind: "integer" },
-}
-
-/**
- * `--release.<name>=<value>`: a parameter for the release logic. dev-rover does not know the names:
- * the value is handed over as a string, untouched.
- */
-const RELEASE_FLAG = "--release."
-const PARAM_NAME = /^[a-z0-9][a-z0-9_-]*$/
 
 export function parseCommand(text: string): Command {
   const words = tokenize(text)
@@ -76,8 +54,7 @@ export function parseCommand(text: string): Command {
   switch (first) {
     case "capture": {
       const description = text.replace(/^\s*capture(?:\s+|$)/, "").trim()
-      if (!description) throw new CommandError("capture needs a description")
-      return { kind: "capture", description }
+      return { kind: "capture", ...(description ? { description } : {}) }
     }
     case "explore":
       return parseExplore(rest)
@@ -94,15 +71,12 @@ export function parseCommand(text: string): Command {
     case "run":
       return parseRun(rest)
     case "resume":
+      return parseResume(rest)
     case "stop": {
       const [task, ...extra] = rest
-      if (task === undefined || task.startsWith("--")) throw new CommandError(`${first} needs a task id`)
-      if (extra.length > 0) {
-        throw new CommandError(first === "resume"
-          ? "resume takes no flags: the policy of a run is frozen when it starts"
-          : `unexpected arguments: ${extra.join(" ")}`)
-      }
-      return { kind: first, task }
+      if (task === undefined || task.startsWith("--")) throw new CommandError("stop needs a task id")
+      if (extra.length > 0) throw new CommandError(`unexpected arguments: ${extra.join(" ")}`)
+      return { kind: "stop", task }
     }
     case "status":
       return optionalArgument(rest, "status", (task) => ({ kind: "status", ...(task ? { task } : {}) }))
@@ -147,6 +121,17 @@ function parseExplore(rest: string[]): Command {
 }
 
 function parseRun(words: string[]): Command {
+  return { kind: "run", ...parseTaskFlags(words, "run") }
+}
+
+/** A resume keeps the run settings frozen at the launch, except the ones its flags set again. */
+function parseResume(words: string[]): Command {
+  const { task, overrides } = parseTaskFlags(words, "resume")
+  return { kind: "resume", task, overrides }
+}
+
+/** A task id and its flags, for `run` or `resume`. */
+function parseTaskFlags(words: string[], kind: "run" | "resume"): { task: string; overrides: ConfigOverride[]; yes: boolean } {
   let task: string | undefined
   let yes = false
   const overrides: ConfigOverride[] = []
@@ -155,7 +140,7 @@ function parseRun(words: string[]): Command {
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!
     if (!word.startsWith("--")) {
-      if (task !== undefined) throw new CommandError(`a run works on one task: got "${task}" and "${word}"`)
+      if (task !== undefined) throw new CommandError(`a ${kind} works on one task: got "${task}" and "${word}"`)
       task = word
       continue
     }
@@ -164,8 +149,12 @@ function parseRun(words: string[]): Command {
     seen.add(name)
     if (name === "--yes") {
       if (inline !== undefined) throw new CommandError("--yes takes no value")
+      if (kind === "resume") throw new CommandError("resume takes no --yes: it asks nothing before it goes on")
       yes = true
       continue
+    }
+    if (name.startsWith(RELEASE_FLAG) && kind === "resume") {
+      throw new CommandError(`${name} cannot change on resume: release parameters belong to the plan the run started with`)
     }
     const value = (): string => {
       if (inline !== undefined) return inline
@@ -184,8 +173,8 @@ function parseRun(words: string[]): Command {
     if (!flag) throw new CommandError(`unknown flag ${name}; known flags: ${[...Object.keys(RUN_FLAGS), `${RELEASE_FLAG}<name>`, "--yes"].join(", ")}`)
     overrides.push({ path: flag.path, value: convert(name, flag.kind, value()), source: `flag ${name}` })
   }
-  if (task === undefined) throw new CommandError("run needs a task id")
-  return { kind: "run", task, overrides, yes }
+  if (task === undefined) throw new CommandError(`${kind} needs a task id`)
+  return { task, overrides, yes }
 }
 
 function parseInit(rest: string[]): Command {

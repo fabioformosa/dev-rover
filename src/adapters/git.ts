@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, realpathSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import type { GitPort, MergeResult, PushResult, Workspace } from "../engine/types.ts"
+import { HookRejected, type Commit, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
 import { exec, tail } from "./exec.ts"
+import { contentFingerprint } from "./fingerprint.ts"
+import { prePushHook } from "./hooks.ts"
 
 export interface GitCliOptions {
-  /** Directory of a repository, by catalog key ("." is the project's own repository). */
+  /** Directory of a repository, by name ("." is the project's own repository). */
   repoDir(repo: string): string
   /** Where the worktrees of the tasks are created: <root>/<task>/<repository>. */
   worktreeRoot: string
@@ -55,6 +57,29 @@ export class GitCli implements GitPort {
     return this.locked(input.repo, () => this.create(input))
   }
 
+  /**
+   * Asks the remote which branch its HEAD points to, without touching the local repository: the
+   * default is not always `main` (older repositories still call it `master`), and a run must not
+   * guess it. When the remote's HEAD names nothing usable, the two historical names decide: `main`
+   * or `master`, whichever exists alone.
+   */
+  async defaultBranch(repo: string): Promise<string> {
+    const repoDir = this.options.repoDir(repo)
+    await this.requireRemote(repoDir)
+    // One round trip answers both questions: what HEAD names, and whether main and master exist.
+    const result = await this.run(repoDir, ["ls-remote", "--symref", this.remote, "HEAD", "refs/heads/main", "refs/heads/master"])
+    if (result.code !== 0) throw new GitError("ls-remote", tail(result.stderr || result.stdout, 3))
+    const named = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(result.stdout)?.[1]
+    if (named) await this.checkMainBranch(repoDir, named)
+    const exists = (branch: string) => new RegExp(`^[0-9a-f]+\\trefs/heads/${branch}$`, "m").test(result.stdout)
+    if (named && (!["main", "master"].includes(named) || exists(named))) return named
+    const known = ["main", "master"].filter(exists)
+    if (known.length === 1) return known[0]!
+    throw new GitError("ls-remote", known.length === 0
+      ? `${this.remote} names no default branch, and has neither main nor master for ${repoDir}: set vcs.main_branch`
+      : `${this.remote} has both main and master for ${repoDir} and its HEAD names neither: set vcs.main_branch`)
+  }
+
   async restoreWorkspace(workspace: Workspace, mainBranch: string, integratedSha?: string): Promise<Workspace> {
     return this.locked(workspace.repo, () => integratedSha === undefined
       ? this.restore(workspace)
@@ -65,11 +90,16 @@ export class GitCli implements GitPort {
     return this.locked(workspace.repo, async () => {
       if (workspace.branch === mainBranch) throw new GitError("push", "the task branch must differ from the target branch")
       if (!(await this.owns(workspace.path, this.options.repoDir(workspace.repo), workspace.branch))) {
-        throw new GitError("push", `expected task branch ${workspace.branch} in ${workspace.path}`)
+        throw new GitError("push", `expected task branch ${workspace.branch} in ${workspace.path}: ${await this.currentBranch(workspace.path)}`)
       }
       await this.commitPending(workspace)
       const sha = await this.git(workspace.path, ["rev-parse", "HEAD"])
-      await this.git(workspace.path, ["push", "--quiet", this.remote, `${sha}:refs/heads/${workspace.branch}`])
+      const pushed = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${workspace.branch}`])
+      if (pushed.code !== 0) {
+        const detail = tail(`${pushed.stderr}\n${pushed.stdout}`, 20)
+        if (await this.hookRefused(workspace.path, pushed.stdout)) throw new HookRejected(detail)
+        throw new GitError("push", detail)
+      }
       return sha
     })
   }
@@ -86,6 +116,39 @@ export class GitCli implements GitPort {
     return this.locked(workspace.repo, () => this.clean(workspace, what))
   }
 
+  fingerprint(workspace: Workspace): Promise<string> {
+    return contentFingerprint(workspace.path, this.options.signal)
+  }
+
+  /**
+   * Read in the repository, not the worktree: the commits stay after the worktree is removed. Without
+   * `from`, a merge commit brings what its other parents hold that its first parent does not; any
+   * other commit (a squash, a rebase) is itself the change.
+   */
+  async log(workspace: Workspace, to: string, from?: string): Promise<Commit[]> {
+    const repoDir = this.options.repoDir(workspace.repo)
+    const range = from ? [`${from}..${to}`] : (await this.git(repoDir, ["rev-list", "--parents", "-n", "1", to])).split(" ").length > 2 ? [`${to}^1..${to}`] : ["-1", to]
+    const log = await this.git(repoDir, ["log", "--reverse", "--format=%H%x09%s", ...range, "--"])
+    return log.split("\n").filter(Boolean).map((line) => {
+      const [sha, ...subject] = line.split("\t")
+      return { sha: sha!, subject: subject.join("\t") }
+    })
+  }
+
+  async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
+    const target = path.resolve(workspace.path, file)
+    const relative = path.relative(workspace.path, target)
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new GitError("commit", `${file} is outside the worktree`)
+    const current = existsSync(target) ? readFileSync(target, "utf8") : undefined
+    const next = update(current)
+    if (next === current) return
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, next)
+    const spec = relative.split(path.sep).join("/")
+    await this.git(workspace.path, ["add", "--", spec])
+    await this.git(workspace.path, ["commit", "--quiet", "--no-verify", "-m", message, "--", spec])
+  }
+
   private locked<T>(repo: string, work: () => Promise<T>): Promise<T> {
     return oneAtATime(path.resolve(this.options.repoDir(repo)).toLowerCase(), work)
   }
@@ -94,6 +157,7 @@ export class GitCli implements GitPort {
     const repoDir = this.options.repoDir(input.repo)
     if (input.branch === input.mainBranch) throw new GitError("branch", "the task branch must differ from the target branch")
     await this.checkBranch(repoDir, input.branch)
+    await this.checkMainBranch(repoDir, input.mainBranch)
     await this.requireRemote(repoDir)
     await this.git(repoDir, ["fetch", "--quiet", this.remote, input.mainBranch])
     const base = this.remoteRef(input.mainBranch)
@@ -135,6 +199,7 @@ export class GitCli implements GitPort {
   private async restoreIntegrated(workspace: Workspace, mainBranch: string, sha: string): Promise<Workspace> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha)) throw new GitError("worktree", "invalid integrated commit SHA")
     const repoDir = this.options.repoDir(workspace.repo)
+    await this.checkMainBranch(repoDir, mainBranch)
     await this.git(repoDir, ["fetch", "--quiet", this.remote, mainBranch])
     if (!(await this.isAncestor(repoDir, sha, this.remoteRef(mainBranch)))) {
       throw new GitError("worktree", `commit ${sha} is not on ${this.remote}/${mainBranch}`)
@@ -161,6 +226,10 @@ export class GitCli implements GitPort {
     return this.git(workspace.path, ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", fromSha], false)
   }
 
+  async head(workspace: Workspace): Promise<string> {
+    return this.git(workspace.path, ["rev-parse", "HEAD"])
+  }
+
   /**
    * Fast-forward when the branch already contains main; otherwise a merge commit with main as first
    * parent. The branch is moved to the result, so later fixes build on what is pushed. Idempotent:
@@ -168,6 +237,7 @@ export class GitCli implements GitPort {
    */
   private async mergeInto(workspace: Workspace, mainBranch: string, expectedHead?: string): Promise<MergeResult> {
     await this.requireOwned(workspace)
+    await this.checkMainBranch(this.options.repoDir(workspace.repo), mainBranch)
     await this.commitPending(workspace)
     await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
     await this.git(workspace.path, ["fetch", "--quiet", this.remote, mainBranch])
@@ -176,9 +246,9 @@ export class GitCli implements GitPort {
     if (expectedHead && head !== expectedHead) throw new GitError("merge", `the head changed from ${expectedHead} to ${head} after branch CI`)
     if (await this.isAncestor(workspace.path, head, main)) {
       await this.git(workspace.path, ["reset", "--quiet", "--hard", main])
-      return { kind: "fast-forward", sha: main }
+      return { kind: "fast-forward", sha: main, base: main }
     }
-    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head }
+    if (await this.isAncestor(workspace.path, main, head)) return { kind: "fast-forward", sha: head, base: main }
 
     await this.git(workspace.path, ["checkout", "--quiet", "--detach", main])
     const merged = await this.run(workspace.path, ["merge", "--no-ff", "--no-edit", "-m", `Merge ${workspace.branch}`, workspace.branch])
@@ -190,7 +260,7 @@ export class GitCli implements GitPort {
       return { kind: "conflict", files }
     }
     await this.git(workspace.path, ["checkout", "--quiet", "-B", workspace.branch])
-    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]) }
+    return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]), base: main }
   }
 
   private async pushTo(workspace: Workspace, sha: string, mainBranch: string): Promise<PushResult> {
@@ -198,8 +268,18 @@ export class GitCli implements GitPort {
     const result = await this.run(workspace.path, ["push", "--porcelain", this.remote, `${sha}:refs/heads/${mainBranch}`])
     if (result.code === 0) return { ok: true }
     const detail = tail(`${result.stderr}\n${result.stdout}`, 10)
+    if (await this.hookRefused(workspace.path, result.stdout)) return { ok: false, reason: "hook", detail: tail(`${result.stderr}\n${result.stdout}`, 20) }
     if (/non-fast-forward|fetch first|stale info|\[rejected\].*behind/i.test(detail)) return { ok: false, reason: "main-moved", detail }
     return { ok: false, reason: "rejected", detail }
+  }
+
+  /**
+   * A failed push the remote never answered (`--porcelain` prints no "To <remote>" line), from a
+   * repository with a pre-push hook: the hook refused it. git does not say so by itself.
+   */
+  private async hookRefused(cwd: string, porcelain: string): Promise<boolean> {
+    if (/^To /m.test(porcelain)) return false
+    return (await prePushHook(cwd)) !== undefined
   }
 
   private async clean(workspace: Workspace, what: string[]): Promise<void> {
@@ -263,10 +343,35 @@ export class GitCli implements GitPort {
   }
 
   /** A task id can be any text, and a team can configure the branch name: git must accept it as a branch. */
-  private async checkBranch(repoDir: string, branch: string) {
-    if (branch.startsWith("-") || (await this.run(repoDir, ["check-ref-format", "--branch", branch])).code !== 0) {
-      throw new GitError("branch", `"${branch}" is not a valid branch name: change vcs.branch or the work item id`)
+  private checkBranch(repoDir: string, branch: string): Promise<void> {
+    return this.checkBranchName(repoDir, branch, "branch", "change vcs.branch or the work item id")
+  }
+
+  /**
+   * The main branch goes into `git fetch` as a positional argument, and a ref name may begin with
+   * "-": a remote can publish `refs/heads/--upload-pack=payload` and name it HEAD, which git would
+   * then read as an option and run. Every main branch spliced into argv passes through here.
+   */
+  private checkMainBranch(repoDir: string, mainBranch: string): Promise<void> {
+    return this.checkBranchName(repoDir, mainBranch, "main branch", "change vcs.main_branch")
+  }
+
+  private async checkBranchName(repoDir: string, branch: string, what: "branch" | "main branch", hint: string) {
+    const refused = () => new GitError("branch", `"${branch}" is not a valid ${what} name: ${hint}`)
+    if (branch.startsWith("-")) throw refused()
+    const checked = await this.run(repoDir, ["check-ref-format", "--branch", branch])
+    if (checked.code === 0) return
+    // A check that never answered says nothing about the name: a stopped, timed-out or broken git
+    // must not be reported as an invalid branch, or the run hides its real cause behind the wrong message.
+    if (checked.killed) {
+      throw new GitError("branch", `the ${what} name "${branch}" could not be verified in ${repoDir}: git ${checked.killed === "timeout" ? "timed out" : "was stopped before it answered"}`)
     }
+    const why = tail(checked.stderr || checked.stdout, 3)
+    // git names the refusal itself ("is not a valid branch name"); anything else is about the folder.
+    if (why && !/is not a valid branch name/i.test(why)) {
+      throw new GitError("branch", `the ${what} name "${branch}" could not be verified in ${repoDir}: ${why}`)
+    }
+    throw refused()
   }
 
   private remoteRef(branch: string): string {
@@ -280,7 +385,23 @@ export class GitCli implements GitPort {
   /** Fetches the published branch; false when the remote does not have it. */
   private async fetchBranch(repoDir: string, branch: string): Promise<boolean> {
     const fetched = await this.run(repoDir, ["fetch", "--quiet", this.remote, `+refs/heads/${branch}:${this.remoteRef(branch)}`])
-    return fetched.code === 0
+    if (fetched.code === 0) return true
+    const why = tail(fetched.stderr || fetched.stdout, 3)
+    // "No such ref" is an answer about the branch; a stop, a timeout or a transport error is an
+    // answer about the repository, and must not be read as "this branch does not exist".
+    if (fetched.killed || !/could ?n[o']t find remote ref/i.test(why)) {
+      throw new GitError("fetch", fetched.killed ? `git ${fetched.killed === "timeout" ? "timed out" : "was stopped before it answered"}` : why)
+    }
+    return false
+  }
+
+  /** What the folder holds, said so that a wrong branch and an unreadable repository read differently. */
+  private async currentBranch(dir: string): Promise<string> {
+    const result = await this.run(dir, ["branch", "--show-current"])
+    if (result.killed) return `git ${result.killed === "timeout" ? "timed out" : "was stopped before it answered"}`
+    if (result.code !== 0) return `git could not read it: ${tail(result.stderr || result.stdout, 3) || `exit ${result.code}`}`
+    const branch = result.stdout.trim()
+    return branch ? `the worktree is on ${branch}` : "the worktree is on no branch"
   }
 
   /** Whatever a worker left uncommitted becomes a commit, so that nothing is lost on merge or resume. */
@@ -301,11 +422,15 @@ export class GitCli implements GitPort {
   }
 
   private run(cwd: string, args: string[]) {
+    // The signal stops the run, and kills a command that hangs: a command started after the stop is
+    // the stop's own bookkeeping (publishing the branch, recording the marker), and must still run,
+    // or the tracker never learns what happened.
+    const signal = this.options.signal
     return exec("git", args, {
       cwd,
       env: UNATTENDED,
       timeout: this.options.timeout ?? 10 * 60_000,
-      ...(this.options.signal ? { signal: this.options.signal } : {}),
+      ...(signal && !signal.aborted ? { signal } : {}),
     })
   }
 

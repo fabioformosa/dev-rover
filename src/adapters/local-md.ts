@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import type { Marker, MarkerComment, Task, TrackerPort } from "../engine/types.ts"
+import type { CreateInput, CreatedItem, Marker, MarkerComment, Task, TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, templateFor, type Templates } from "../template/index.ts"
 
 export interface LocalMdOptions {
@@ -48,7 +48,7 @@ export class LocalMdTracker implements TrackerPort {
     return this.all().filter((item) => item.fields.parent === parent).map((item) => this.toTask(item))
   }
 
-  async create(input: { type?: string; title: string; description: string; parent?: string }): Promise<{ id: string; status: string; url?: string }> {
+  async create(input: CreateInput): Promise<CreatedItem> {
     const numbers = this.all().map((item) => Number(/-(\d+)$/.exec(String(item.fields.id))?.[1] ?? 0))
     const id = `${this.options.prefix}-${Math.max(0, ...numbers) + 1}`
     const status = this.options.initialStatus ?? "new"
@@ -61,6 +61,10 @@ export class LocalMdTracker implements TrackerPort {
     writeFileSync(file, "", { flag: "wx" })
     this.write({ file, fields, description: input.description, log: "" })
     return { id, status, url: pathToFileURL(file).href }
+  }
+
+  normalizeDescription(description: string): string {
+    return inert(description.replace(/\r\n?/g, "\n").trim())
   }
 
   async update(id: string, input: { title: string; description: string; parent?: string }): Promise<void> {
@@ -179,7 +183,7 @@ export class LocalMdTracker implements TrackerPort {
     const log = item.log ? `\n\n${LOG}\n\n${item.log}\n` : "\n"
     // Written aside and renamed: a crash never leaves half a file, nor loses the log the run resumes from.
     const temp = `${item.file}.${process.pid}.tmp`
-    writeFileSync(temp, `---\n${front.join("\n")}\n---\n\n${inert(item.description.trim())}\n${log}`)
+    writeFileSync(temp, `---\n${front.join("\n")}\n---\n\n${this.normalizeDescription(item.description)}\n${log}`)
     renameSync(temp, item.file)
   }
 }

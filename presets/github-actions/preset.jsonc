@@ -1,15 +1,15 @@
-// Monitor one explicitly selected workflow through the official GitHub MCP server.
-// Enable its actions toolset. This does not monitor other workflows in the repository.
+// Monitor GitHub Actions through the official GitHub MCP server. Enable its actions toolset.
+// owner and repo come from the repository's origin unless set.
+// pipelines: "triggered" (default), every workflow run the push started for the commit; or a list
+// of workflow files, e.g. ["ci.yml", "codeql.yml"]. Every one must be green.
 {
   "$schema": "https://dev-rover.ai/preset.schema.json",
   "port": "ci",
   "extends": "mcp",
-  "description": "One GitHub Actions workflow via the official GitHub MCP server",
+  "description": "GitHub Actions workflows via the official GitHub MCP server",
   "options": {
     "server": "github",
-    "owner": null,
-    "repo": null,
-    "workflow": null,
+    "pipelines": "triggered",
     "poll": 30,
     "operations": {
       "find": {
@@ -18,12 +18,24 @@
           "method": "list_workflow_runs",
           "owner": "{options.owner}",
           "repo": "{options.repo}",
-          "resource_id": "{options.workflow}",
+          "resource_id": "{pipeline}",
           "workflow_runs_filter": { "branch": "{branch}", "event": "push" },
           "perPage": 100
         },
         "select": "$type(workflow_runs) = 'object' ? workflow_runs.workflow_runs : workflow_runs",
-        "map": { "id": "id", "sha": "head_sha", "status": "status", "result": "conclusion", "url": "html_url" }
+        "map": { "id": "id", "sha": "head_sha", "status": "status", "result": "conclusion", "url": "html_url", "name": "name" }
+      },
+      "find_all": {
+        "tool": "actions_list",
+        "args": {
+          "method": "list_workflow_runs",
+          "owner": "{options.owner}",
+          "repo": "{options.repo}",
+          "workflow_runs_filter": { "branch": "{branch}", "event": "push" },
+          "perPage": 100
+        },
+        "select": "$type(workflow_runs) = 'object' ? workflow_runs.workflow_runs : workflow_runs",
+        "map": { "id": "id", "sha": "head_sha", "status": "status", "result": "conclusion", "url": "html_url", "name": "name" }
       },
       "status": {
         "tool": "actions_get",

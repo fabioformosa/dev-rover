@@ -33,16 +33,19 @@ A greeting file.
 
 **Cleanup**: nothing to clean.`
 
-async function project(config: Record<string, unknown> = {}) {
+async function project(repo: Record<string, unknown> = {}) {
   const fx = gitFixture("app")
   mkdirSync(path.join(fx.project, ".dev-rover"))
   writeFileSync(path.join(fx.project, ".dev-rover", "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md", states: { ready: "ready", in_progress: "in progress", in_review: "in review", done: "done" } },
-    checks: [{ id: "node", run: "node --version" }],
-    vcs: { main_branch: "main", worktrees: "../worktrees" },
-    policy: { human_review_point: "before-merge", reviewers: ["code"] },
+    vcs: { worktrees: "../worktrees" },
+    run: { human_review_point: "before-merge", reviewers: ["code"] },
     drive_mode: { default: "manual" },
-    ...config,
+  }))
+  writeFileSync(path.join(fx.project, ".dev-rover", "repo.jsonc"), JSON.stringify({
+    checks: [{ id: "node", run: "node --version" }],
+    vcs: { main_branch: "main" },
+    ...repo,
   }))
   const opened = openProject(fx.project, { userConfigPath: path.join(fx.root, "no-user-config.jsonc") })
   const { id } = await opened.tracker.create({ title: "Say hello", description: WORK_ITEM })
@@ -69,7 +72,7 @@ describe("run with the real adapters", () => {
     assert.equal(state.status, "done", state.stopReason ?? "")
     assert.equal(git(fx.origin, "show", "main:hello.txt"), "hello")
     assert.equal((await opened.tracker.fetch(id)).status, "done")
-    assert.deepEqual((await opened.tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Review report", "Merge ready", "Merged", "Closed"])
+    assert.deepEqual((await opened.tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     assert.deepEqual(gate.calls, ["merge"])
     assert.equal(existsSync(path.join(fx.root, "worktrees", id, "app")), false)
     assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*"), "")
@@ -85,7 +88,7 @@ describe("run with the real adapters", () => {
     }, id)
 
     assert.equal(state.status, "stopped")
-    assert.match(state.stopReason!, /checks still failing after 2 fix attempts: lint \(bad style\)/)
+    assert.match(state.stopReason!, /checks still failing after 3 fix attempts: lint \(bad style\)/)
     assert.ok(existsSync(path.join(fx.root, "worktrees", id, "app")))
     assert.equal((await opened.tracker.markers(id)).at(-1)!.marker, "Stopped")
   })

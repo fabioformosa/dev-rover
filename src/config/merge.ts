@@ -7,13 +7,14 @@ const ADAPTER_SPECIFIC = ["options", "states"]
 
 /**
  * Merges `overlay` into `target` in place.
- * Objects merge by key, arrays and scalars replace, null removes the inherited value.
+ * Objects merge by key, arrays and scalars replace, null removes the inherited value
+ * except for tracker state mappings, where it explicitly disables transitions.
  */
 export function mergeLayer(target: Record<string, unknown>, overlay: Record<string, unknown>, source: string, sources: Sources, prefix = ""): void {
   for (const [key, value] of Object.entries(overlay)) {
     if (key === "$schema") continue
     const at = prefix ? `${prefix}.${key}` : key
-    if (value === null) {
+    if (value === null && prefix !== "tracker.states") {
       delete target[key]
       clearSources(sources, at)
       continue

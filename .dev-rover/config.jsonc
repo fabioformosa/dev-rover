@@ -12,20 +12,9 @@
     "adapter": "none"
   },
   "vcs": {
-    "main_branch": "main",
     "worktrees": "../worktrees"
   },
-  "checks": [
-    {
-      "id": "typecheck",
-      "run": "npm run typecheck"
-    },
-    {
-      "id": "test",
-      "run": "npm test"
-    }
-  ],
-  "policy": {
+  "run": {
     "human_review_point": "never"
   }
 }

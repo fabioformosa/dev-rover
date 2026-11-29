@@ -1,12 +1,13 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
 import { startRun, resumeRun } from "../../src/engine/engine.ts"
+import { HookRejected } from "../../src/engine/types.ts"
 import { harness, testConfig } from "../support/fakes.ts"
 
 const branch = "dev-rover/ABC-1-export-invoices-as-csv"
 
 it("fixes red branch CI before merging and then verifies the target SHA", async () => {
-  const h = harness({ config: testConfig((c) => { c.policy.ci.run_on = ["branch", "main"] }) })
+  const h = harness({ config: testConfig((c) => { c.run.ci.run_on = ["branch", "main"] }) })
   const calls: Array<{ sha: string; branch: string }> = []
   let sha = "task1"
   h.git.publish = async () => sha
@@ -26,7 +27,7 @@ it("fixes red branch CI before merging and then verifies the target SHA", async 
 })
 
 it("stops on missing branch CI without merging or attempting a fix", async () => {
-  const h = harness({ config: testConfig((c) => { c.policy.ci.run_on = ["branch", "main"] }) })
+  const h = harness({ config: testConfig((c) => { c.run.ci.run_on = ["branch", "main"] }) })
   h.ci.queue.push({ result: "timeout" })
   const state = await startRun(h.deps, "ABC-1")
   assert.equal(state.status, "stopped")
@@ -61,7 +62,7 @@ it("refuses branch CI and pull requests for a local-only branch before creating 
   for (const mode of ["branch", "pull-request"] as const) {
     const h = harness({ config: testConfig((c) => {
       c.vcs.push_branch = false
-      if (mode === "branch") c.policy.ci.run_on = ["branch", "main"]
+      if (mode === "branch") c.run.ci.run_on = ["branch", "main"]
       else c.vcs.merge.mode = "pull-request"
     }) })
     const state = await startRun(h.deps, "ABC-1")
@@ -129,4 +130,45 @@ it("does not push a direct fix for red CI after a manually merged PR", async () 
   assert.match(state.stopReason ?? "", /separate PR/)
   assert.deepEqual(h.git.pushes, [])
   assert.equal(h.worker.callsOf("ci-fixer").length, 0)
+})
+
+it("hands a task branch the pre-push hook refuses to the check-fixer, then checks, reviews and pushes again", async () => {
+  const h = harness({ config: testConfig((c) => { c.run.ci.run_on = ["branch", "main"] }) })
+  // The hook fails while the fix is not there: after the first review, before the check-fixer.
+  h.git.publish = async () => {
+    if (h.worker.callsOf("coordinator").length === 1 && h.worker.callsOf("check-fixer").length === 0) throw new HookRejected("eslint: 3 problems")
+    return "task1"
+  }
+
+  const state = await startRun(h.deps, "ABC-1")
+
+  assert.equal(state.status, "done")
+  const fixer = h.worker.callsOf("check-fixer")
+  assert.equal(fixer.length, 1)
+  assert.deepEqual(fixer[0]!.brief.failingChecks, [{ id: "pre-push hook", ok: false, blocking: true, tail: "eslint: 3 problems" }])
+  assert.equal(h.worker.callsOf("coordinator").length, 2, "the fixed content is reviewed again")
+  assert.ok(h.tracker.log.get("ABC-1")!.some((m) => m.body.includes("was not published with this checkpoint")), "the checkpoint was written without publishing")
+})
+
+it("hands a push to main the pre-push hook refuses to the check-fixer, and asks the human again", async () => {
+  const h = harness()
+  h.git.pushQueue = [{ ok: false, reason: "hook", detail: "gitleaks: 1 leak found" }]
+
+  const state = await startRun(h.deps, "ABC-1")
+
+  assert.equal(state.status, "done")
+  assert.equal(h.worker.callsOf("check-fixer")[0]!.brief.failingChecks![0]!.tail, "gitleaks: 1 leak found")
+  assert.deepEqual(h.gate.calls, ["merge", "merge"])
+  assert.equal(h.git.pushes.length, 1)
+})
+
+it("stops when the pre-push hook keeps refusing after the fix attempts, never bypassing it", async () => {
+  const h = harness({ config: testConfig((c) => { c.run.max_check_fixes = 1 }) })
+  h.git.pushQueue = [{ ok: false, reason: "hook", detail: "tests failed" }, { ok: false, reason: "hook", detail: "tests failed" }]
+
+  const state = await startRun(h.deps, "ABC-1")
+
+  assert.equal(state.status, "stopped")
+  assert.match(state.stopReason!, /pre-push hook still refuses the push after 1 fix attempts: tests failed/)
+  assert.deepEqual(h.git.pushes, [])
 })

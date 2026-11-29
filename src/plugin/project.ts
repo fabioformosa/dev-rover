@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import path from "node:path"
-import { CiByRepo } from "../adapters/ci-ops.ts"
+import { CiByRepo, OperationCi, type PipelineResolution } from "../adapters/ci-ops.ts"
 import { GitCli } from "../adapters/git.ts"
 import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
 import { createCi, createForge, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
 import { loadConfig, type ConfigOverride, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
-import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, TrackerPort } from "../engine/types.ts"
+import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, RepoRef, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
+import { matchRepo, normalize, scanRepos, type RepoHit } from "../repos/index.ts"
 import { loadTemplate, loadTemplates, type Template, type Templates } from "../template/index.ts"
 
 /** Everything a phase needs about the project: configuration, templates and the adapters. */
@@ -22,12 +23,20 @@ export interface Project {
   warnings: string[]
   templates: Templates
   exploreTemplates: { container: Template; item: Template }
+  /** The repositories found under the discovery roots, as work items name them. */
+  repos: RepoRef[]
+  /** The same, with paths and remotes: doctor and setup read them. */
+  discovered: RepoHit[]
   repoDir(repo: string): string
   repoConfig(repo: string): DevRoverConfig
+  /** Where each value of a repository's settings comes from: a file, `detected: …`, or the project. */
+  repoSources(repo: string): Sources
   tracker: TrackerPort
   git: GitPort
   checks: ChecksPort
   ci?: CiPort
+  /** The CI pipelines of a repository as its CI has them; undefined without CI or when its adapter cannot tell. */
+  resolvePipelines(repo: string): Promise<PipelineResolution | undefined>
   forgeFor(repo: string, signal?: AbortSignal): ForgePort | undefined
   release?: ReleasePort
 }
@@ -54,23 +63,40 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
   const base = { projectDir: dir, ...options }
   const resolved = loadConfig({ ...base, repoDir: dir })
   const config = withTrackerDefaults(resolved.config)
-  const catalog = config.repos?.catalog ?? {}
-  const repoDir = (repo: string) => {
-    if (repo === DEFAULT_REPO) return dir
-    const entry = catalog[repo]
-    if (!entry) throw new Error(`repository "${repo}" is not in repos.catalog`)
-    return path.resolve(dir, entry.path)
+  const discovery = config.repos?.discovery ?? {}
+  const aliases = discovery.aliases ?? {}
+  const discovered = scanRepos(dir, discovery)
+  const byName = new Map<string, RepoHit[]>()
+  for (const hit of discovered) {
+    for (const name of new Set(hit.names.map(normalize))) {
+      byName.set(name, [...(byName.get(name) ?? []), hit])
+    }
   }
-  const configs = new Map<string, DevRoverConfig>()
-  const repoConfig = (repo: string) => {
-    if (repo === DEFAULT_REPO) return config
+  const hitOf = (repo: string): RepoHit => {
+    const key = normalize(repo)
+    const canonical = aliases[repo] ?? aliases[key]
+    const candidates = byName.get(normalize(canonical ?? repo)) ?? []
+    if (candidates.length === 1) return candidates[0]!
+    if (candidates.length > 1) {
+      throw new Error(`repository "${repo}" is ambiguous: ${candidates.map((hit) => hit.path).join(", ")}. Remove the extra clone, or add one of them to repos.discovery.exclude`)
+    }
+    const suggestion = closestRepos(repo, discovered, aliases)
+    throw new Error(`repository "${repo}" was not found under repos.discovery.roots (${(discovery.roots ?? ["."]).join(", ")}).${suggestion ? ` Closest: ${suggestion}.` : ""} Clone it, add its root in repos.discovery.roots, or fix the name`)
+  }
+  const repoDir = (repo: string) => (repo === DEFAULT_REPO ? dir : hitOf(repo).path)
+  const configs = new Map<string, { config: DevRoverConfig; sources: Sources }>()
+  const repoResolved = (repo: string) => {
+    if (repo === DEFAULT_REPO) return { config, sources: resolved.sources }
     let found = configs.get(repo)
     if (!found) {
-      found = withTrackerDefaults(loadConfig({ ...base, repoDir: repoDir(repo) }).config)
+      const hit = hitOf(repo)
+      const loaded = loadConfig({ ...base, repoDir: hit.path, repoName: hit.name })
+      found = { config: withTrackerDefaults(loaded.config), sources: loaded.sources }
       configs.set(repo, found)
     }
     return found
   }
+  const repoConfig = (repo: string) => repoResolved(repo).config
 
   const templates = loadTemplates(config.plan.templates, { projectDir: dir, requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const exploreTemplates = { container: loadTemplate(config.explore.templates.container, dir), item: loadTemplate(config.explore.templates.item, dir) }
@@ -99,12 +125,19 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     warnings: resolved.warnings,
     templates,
     exploreTemplates,
+    repos: discovered.map((hit) => ({ name: hit.name, names: hit.names.filter((name) => normalize(name) !== normalize(hit.name)) })),
+    discovered,
     repoDir,
     repoConfig,
+    repoSources: (repo) => repoResolved(repo).sources,
     tracker: createTracker(context),
     git: new GitCli({ repoDir, worktreeRoot: path.resolve(dir, config.vcs.worktrees), ...(options.signal ? { signal: options.signal } : {}) }),
     checks: new ShellChecks(options.signal ? { signal: options.signal } : {}),
     ...(config.ci.adapter !== "none" ? { ci: new CiByRepo(ciOf) } : {}),
+    resolvePipelines: async (repo) => {
+      const ci = ciOf(repo)
+      return ci instanceof OperationCi ? ci.resolve() : undefined
+    },
     forgeFor: (repo, signal) => createForge({ ...context, ...(signal ? { signal } : {}) }, repoConfig(repo), repoDir(repo)),
     release: new ReleaseByRepo(releaseOf),
   }
@@ -112,12 +145,24 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
 
 const LOGICAL_STATES = ["draft", "ready", "in_progress", "in_review", "done", "blocked"] as const
 
+/** The names closest to a mention, for the error of a repository nobody found. */
+function closestRepos(mention: string, hits: RepoHit[], aliases: Record<string, string>): string | undefined {
+  const result = matchRepo(mention, hits, { aliases })
+  if (result.status === "matched") return result.hit.target.name
+  if (result.status === "ambiguous") return result.candidates.map((hit) => hit.target.name).join(", ")
+  return result.nearest.map(({ target }) => target.name).join(", ") || undefined
+}
+
 /**
- * An unmapped state means "do not transition" for a tracker with its own workflow. In local-md the
- * state is just a field of the file: there, an unmapped state is written with its logical name.
+ * A tracker that names its states itself (local-md as a field of the file, GitHub Issues as the key
+ * an issue label is chosen by) reads an omitted mapping as the logical name. An explicit null still
+ * means comment only, so it is preserved rather than replaced by the logical name.
  */
+const LOGICAL_STATE_TRACKERS = new Set(["local-md", "github-issues"])
+
 function withTrackerDefaults(config: DevRoverConfig): DevRoverConfig {
-  if (config.tracker.adapter !== "local-md") return config
-  const states = Object.fromEntries(LOGICAL_STATES.map((state) => [state, config.tracker.states[state] ?? state]))
+  if (!LOGICAL_STATE_TRACKERS.has(config.tracker.adapter)) return config
+  const states = { ...config.tracker.states }
+  for (const state of LOGICAL_STATES) if (states[state] === undefined) states[state] = state
   return { ...config, tracker: { ...config.tracker, states } }
 }

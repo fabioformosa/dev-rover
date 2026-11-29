@@ -8,6 +8,7 @@ import type { WorkerRole } from "../engine/types.ts"
  * agent-skills personas (code-reviewer, security-auditor, test-engineer): the personas are not used.
  */
 export const ROLE_SKILLS: Record<WorkerRole, string[]> = {
+  recon: [],
   dev: ["test-driven-development", "incremental-implementation", "code-simplification", "api-and-interface-design", "frontend-ui-engineering"],
   "check-fixer": ["debugging-and-error-recovery"],
   "reviewer.code": ["code-review-and-quality"],
@@ -24,7 +25,7 @@ export const PHASE_SKILLS: Record<"explore" | "plan", string[]> = {
 
 /** The skills the phases and the roles of a run with this configuration put in context. */
 export function requiredSkills(config: DevRoverConfig): string[] {
-  const roles: WorkerRole[] = ["dev", "check-fixer", "coordinator", ...config.policy.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)]
+  const roles: WorkerRole[] = ["dev", "check-fixer", "coordinator", ...config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)]
   if (config.ci.adapter !== "none") roles.push("ci-fixer")
   return [...new Set([...PHASE_SKILLS.explore, ...PHASE_SKILLS.plan, ...roles.flatMap((role) => ROLE_SKILLS[role])])]
 }

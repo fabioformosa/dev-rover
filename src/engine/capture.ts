@@ -1,25 +1,178 @@
+import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import type { DevRoverConfig } from "../config/index.ts"
 import type { GatePort, TrackerPort } from "./types.ts"
-import { stateName, stateNames } from "./work-items.ts"
 
-/** Capture preserves the supplied text; no requirements or planning markers are invented. */
+/** One question of the native form: a field of the preset. */
+export interface CaptureQuestion {
+  header: string
+  question: string
+  options: Array<{ label: string; description: string }>
+}
+
+export interface CaptureDeps {
+  config: DevRoverConfig
+  tracker: TrackerPort
+  gate: GatePort
+  /** The tracker's options after its preset: `capture.fields` lives here. Arrays replace. */
+  trackerOptions: Record<string, unknown>
+  /** The name of the tracker adapter, for the errors of a wrong declaration. */
+  adapter: string
+  /** The native question form; absent when OpenCode offers none. */
+  ask?: (questions: CaptureQuestion[]) => Promise<string[][] | undefined>
+  /** Generate localized draft fields; required for a typed capture, never used by a bare one. */
+  prepare?(input: { request: string; language: string }): Promise<unknown>
+}
+
+/**
+ * Capture prepares a concise title and a faithful description in the configured tracker language,
+ * with a visible unplanned-draft notice. When the tracker declares placement fields, it asks them
+ * once in its native form, before the approval, and hands each answer to `create` under its own key:
+ * the preset decides where it lands. The human approves the exact text that is written.
+ */
 export async function capture(
-  deps: { config: DevRoverConfig; tracker: TrackerPort; gate: GatePort },
+  deps: CaptureDeps,
   input: string,
-): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string }> {
-  const description = input.trim()
-  if (!description) throw new Error("capture needs a description")
-  const firstLine = description.split(/\r?\n/)[0]!.trim()
-  const title = firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
-  const approved = await deps.gate.approve({ action: "capture", summary: `Create one work item\n\nTitle: ${title}\n\nDescription:\n${description}` })
+  options: { title?: string } = {},
+): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string; warnings?: string[] }> {
+  const request = input.trim()
+  if (!request) throw new Error("capture needs a description")
+  const logical = deps.config.explore.target_state
+  const mapping = deps.config.tracker.states[logical]
+  if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
+  const target = mapping ?? logical
+  // A bare capture already summarised the session in the tracker language: the agent's exact text is
+  // written. A typed capture prepares the localized draft through the model.
+  const { title, description } = options.title === undefined
+    ? await prepareDraft(deps, request)
+    : { title: explicitTitle(options.title), description: (await deps.tracker.normalizeDescription?.(request)) ?? request }
+  const fields = captureFields(deps.trackerOptions, deps.adapter)
+  const answers = fields.length > 0 ? await askFields(deps, fields) : {}
+  if (!answers) return { status: "not-approved" }
+  const summary = [
+    "Create one work item",
+    "",
+    "Title:",
+    "",
+    literalBlock(title),
+    "",
+    "Description:",
+    literalBlock(description),
+    ...(Object.keys(answers).length > 0 ? ["", ...Object.entries(answers).map(([key, value]) => `${key}: ${value}`)] : []),
+  ].join("\n")
+  const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
-  const created = await deps.tracker.create({ title, description })
-  if (!stateNames(deps.config, deps.config.plan.entry_states).includes(created.status)) {
-    try {
-      await deps.tracker.transition(created.id, stateName(deps.config, deps.config.explore.target_state))
-    } catch (error) {
-      throw new Error(`Work item ${created.id} was created${created.url ? ` (${created.url})` : ""}, but its state could not be changed. Do not repeat capture; fix its state before planning. ${error instanceof Error ? error.message : String(error)}`)
-    }
+  const created = await deps.tracker.create({ title, description, ...answers })
+  try {
+    const status = created.status || (await deps.tracker.fetch(created.id)).status
+    if (status !== target) await deps.tracker.transition(created.id, target)
+  } catch (error) {
+    throw new Error(`Work item ${created.id} was created${created.url ? ` (${created.url})` : ""}, but its state could not be set to ${target}. Do not repeat capture; fix its state before planning. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
-  return { status: "written", id: created.id, ...(created.url ? { url: created.url } : {}) }
+  return {
+    status: "written",
+    id: created.id,
+    ...(created.url ? { url: created.url } : {}),
+    ...(created.warnings && created.warnings.length > 0 ? { warnings: created.warnings } : {}),
+  }
+}
+
+async function prepareDraft(deps: CaptureDeps, request: string) {
+  try {
+    if (!deps.prepare) throw new Error("the model is unavailable")
+    const answer = await deps.prepare({ request, language: deps.config.tracker.language })
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) throw new Error("the model did not return a draft")
+    const fields = answer as Record<string, unknown>
+    const title = draftText(fields.title)
+    const notice = draftText(fields.draftNotice)
+    const description = draftText(fields.description)
+    if (!title || title.length > 120 || !singleLine(title)) throw new Error("the model did not return a concise, single-line title")
+    if (!singleLine(notice) || !/\p{L}/u.test(notice.replace(/<!--.*?(?:-->|$)/g, ""))) {
+      throw new Error("the model did not return a visible, single-line draft notice")
+    }
+    if (!description) throw new Error("the model did not return a description")
+    const body = `> ${literalNotice(notice)}\n\n${description}`
+    const normalized = await deps.tracker.normalizeDescription?.(body)
+    return { title, description: normalized ?? body }
+  } catch (error) {
+    throw new Error(`Could not prepare capture; nothing was created. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+}
+
+/** Asks every declared field in one form, then re-asks only the fields whose answer is not valid. */
+async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<Record<string, string> | undefined> {
+  if (!deps.ask) {
+    throw new Error(`tracker adapter "${deps.adapter}" declares capture fields (${fields.map((field) => field.key).join(", ")}), but this OpenCode offers no interactive question tool: run capture from OpenCode with the question tool available`)
+  }
+  const ask = deps.ask
+  const answers = await ask(fields.map((field) => inputFor(field)))
+  if (!answers) return undefined
+  const values: Record<string, string> = {}
+  for (const [index, field] of fields.entries()) {
+    let answer = normalize(answers[index]?.[0])
+    for (;;) {
+      const problem = problemOf(field, answer)
+      if (!problem) break
+      const again = await ask([inputFor(field, problem)])
+      if (!again) return undefined
+      answer = normalize(again[0]?.[0])
+    }
+    if (answer) values[field.key] = answer
+  }
+  return values
+}
+
+function inputFor(field: CaptureField, problem?: string): CaptureQuestion {
+  return {
+    header: field.key,
+    question: problem ? `${field.prompt}\n\n${problem}` : field.prompt,
+    options: (field.values ?? []).map((value) => ({ label: value, description: "" })),
+  }
+}
+
+/** Empty when the answer is acceptable; otherwise the reason shown in the question asked again. */
+function problemOf(field: CaptureField, answer: string): string | undefined {
+  if (!answer) return field.required ? "This field is required." : undefined
+  if (field.values && !field.values.includes(answer)) return `"${answer}" is not one of: ${field.values.join(", ")}.`
+  if (field.pattern && !new RegExp(field.pattern).test(answer)) return `"${answer}" does not match the expected format (${field.pattern}).`
+  return undefined
+}
+
+function normalize(answer: string | undefined): string {
+  return (answer ?? "").trim()
+}
+
+/** The title of a quick capture: the first line, capped at 120 characters. */
+function titleFrom(text: string): string {
+  const firstLine = text.split(/\r?\n/)[0]!.trim()
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
+}
+
+/** The title a bare capture's agent submitted: single-line, non-empty, capped. */
+function explicitTitle(text: string): string {
+  const title = titleFrom(text)
+  if (!title || !singleLine(title)) throw new Error("capture needs a title")
+  return title
+}
+
+function draftText(value: unknown): string {
+  return typeof value === "string" ? value.trim().toWellFormed() : ""
+}
+
+/** Visible single-line text: no C0/C1 controls, no line/paragraph separators, no bidi or zero-width. */
+function singleLine(text: string): boolean {
+  return !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text)
+}
+
+/** A fence longer than any backtick run inside, so the contents cannot close it. */
+function literalBlock(text: string): string {
+  let longestRun = 2
+  for (const [run] of text.matchAll(/`+/g)) longestRun = Math.max(longestRun, run.length)
+  const fence = "`".repeat(longestRun + 1)
+  return `${fence}\n${text}\n${fence}`
+}
+
+/** The notice is text, not markup inside the draft's blockquote. */
+function literalNotice(notice: string): string {
+  return notice.replace(/[\\`*_~[\]<>&!|$]/g, "\\$&")
+    .replace(/^(?:[-+#]|[0-9]{1,9}[.)](?=\s|$))/, (prefix) => `${prefix.slice(0, -1)}\\${prefix.slice(-1)}`)
 }

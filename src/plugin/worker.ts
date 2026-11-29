@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
 import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
+import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
-import { extractReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
+import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
 import { ROLE_SKILLS, skillsSection } from "./skills.ts"
+import { Watchdog, type Stall } from "./watchdog.ts"
 
 type Context = Pick<Plugin.Context, "session" | "skill">
 
@@ -29,6 +30,7 @@ const OFFLINE: Rule[] = [
 ]
 
 export function permissionsFor(role: WorkerRole): Rule[] {
+  if (role === "recon") return [...UNATTENDED, ...READ_ONLY, ...OFFLINE]
   if (role.startsWith("reviewer.") || role === "coordinator") return [...UNATTENDED, ...READ_ONLY]
   if (role === "check-fixer") return [...UNATTENDED, ...OFFLINE]
   return UNATTENDED
@@ -45,6 +47,20 @@ export function releaserPermissions(operation: SkillRun["operation"]): Rule[] {
 /** What a stopped run's worker answers: the engine sees the stop and records it. */
 const STOPPED = { status: "BLOCKED", summary: "the run was stopped", blocker: "stopped with /dev-rover stop" }
 
+/**
+ * A model can end its turn on a progress note instead of the report, typically while a command it
+ * started in the background is still running. The turn is not over for the engine: ask again in the
+ * same session, so the context and the work done so far are kept.
+ */
+const REPORT_NUDGE = "Your last message is not the JSON report the engine waits for. Stop any background work, finish the turn and answer with the JSON report only: one object with \"status\" (\"DONE\" or \"BLOCKED\") and \"summary\"; a BLOCKED report also carries \"blocker\" (why) and \"action\" (the one step the human must take); a review also carries \"verdict\" and \"findings\"."
+/** Two more chances, then the malformed report stops the run as before. */
+const MAX_NUDGES = 2
+
+/** A turn that produces nothing for this long is a stall: a provider that stopped, a session stuck. */
+const IDLE_TIMEOUT = 15 * 60_000
+/** The guard against an agent that is active and useless: it ends the turn whatever it is doing. */
+const TURN_CEILING = 6 * 60 * 60_000
+
 /** Whether a session is a dev-rover worker, from the metadata it was created with. */
 export async function isWorkerSession(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
   try {
@@ -59,35 +75,27 @@ export interface SessionWorkerOptions {
   /** The session the command was given in: its model is the one "inherit" means. */
   mainSessionID: string
   signal?: AbortSignal
-  /** A turn that runs longer is interrupted and reported BLOCKED. Default 60 minutes. */
-  turnTimeout?: number
-  /** Called with the id of every worker session, for the status board. */
-  started?: (role: string, turn: number, sessionID: string) => void
-  kickoffs?: SessionKickoffs
-  kickoffStarted?: (input: WorkerInput) => void
+  /** A turn that produces nothing for this long is interrupted and reported BLOCKED. Default 15 minutes. */
+  idleTimeout?: number
+  /** A turn that runs this long is interrupted even while it works: the guard against an agent busy doing nothing. Default 6 hours. */
+  turnCeiling?: number
+  /** What happens in the turns, for the run's card: started, nudged, quiet, stalled, a check replayed, finished. */
+  notice?: (notice: WorkerNotice) => void
+  /** Answers the checks a worker runs again on unchanged content, and records the ones it runs green. */
+  replay?: CheckReplay
 }
 
-/** Match the exact kickoff delivery, then wait for the freshly created child's primary step. */
-export class SessionKickoffs {
-  private pending = new Map<string, { id: string; delivered: boolean; started: () => void }>()
-
-  watch(sessionID: string, id: string, started: () => void): () => void {
-    this.pending.set(sessionID, { id, delivered: false, started })
-    return () => this.pending.delete(sessionID)
-  }
-
-  delivered(sessionID: string, id: string) {
-    const kickoff = this.pending.get(sessionID)
-    if (kickoff?.id === id) kickoff.delivered = true
-  }
-
-  stepStarted(sessionID: string) {
-    const kickoff = this.pending.get(sessionID)
-    if (!kickoff?.delivered) return
-    this.pending.delete(sessionID)
-    kickoff.started()
-  }
-}
+/** What a worker turn tells the card while it runs; `name` is the turn as the human reads it ("dev #2"). */
+export type WorkerNotice =
+  | { type: "started"; name: string; session: string; model?: string }
+  | { type: "finished"; name: string }
+  /** The turn ended without its JSON report: it is asked again, `attempt` of `max`. */
+  | { type: "nudged"; name: string; attempt: number; max: number }
+  /** Nothing new for `silentFor`; at `idle` the turn is interrupted. */
+  | { type: "quiet"; name: string; silentFor: number; idle: number }
+  | { type: "stalled"; name: string; stall: Stall }
+  /** The worker ran a check again on unchanged content: it got the green result of `at` instead. */
+  | { type: "replayed"; name: string; command: string; at: string }
 
 interface Turn {
   title: string
@@ -98,13 +106,18 @@ interface Turn {
   skills: string[]
   context: (skills: string) => string
   kickoff: string
-  timeout: number
-  label: string
-  turn: number
-  onKickoff?: () => void
+  /** The turn as the human reads it: "dev #2", "releaser publish". */
+  name: string
+  /** What the turn must end with. While the last message is not it, the nudge is sent and the turn waits again. */
+  settle?: { ok: (text: string) => boolean; nudge: string }
+  /** The run's checks, for the time of the turn: see CheckReplay. */
+  checks?: Omit<WorkerChecks, "directory">
+  /** Silence tolerated, and the ceiling on the whole turn: see Watchdog. */
+  idle: number
+  ceiling: number
 }
 
-type TurnResult = { text: string } | { stopped: true } | { timedOut: true; sessionID: string }
+type TurnResult = { text: string } | { stopped: true } | { stalled: true; sessionID: string; stall: Stall }
 
 /**
  * Every turn is a fresh native child in its assigned directory. It gets its playbook, the skills of its role and
@@ -121,25 +134,31 @@ export class SessionWorker implements WorkerPort, SkillRunner {
 
   async run(input: WorkerInput): Promise<unknown> {
     const { role, brief, workspaces } = input
-    const timeout = this.options.turnTimeout ?? 60 * 60_000
+    const idle = input.limits?.idle ?? this.options.idleTimeout ?? IDLE_TIMEOUT
+    const ceiling = input.limits?.ceiling ?? this.options.turnCeiling ?? TURN_CEILING
+    const name = input.name ?? `${role} #${brief.turn}`
     const result = await this.turn({
-      title: `dev-rover · ${brief.task.id} · ${role} #${brief.turn}`,
-      directory: workspaces[0]!.path,
+      title: `dev-rover · ${brief.task.id} · ${name}`,
+      directory: input.directory ?? workspaces[0]!.path,
       model: input.model,
       metadata: { task: brief.task.id, role, turn: brief.turn, phase: brief.phase },
       permissions: permissionsFor(role),
       skills: ROLE_SKILLS[role],
       context: (skills) => workerContext(role, brief, workspaces, skills),
       kickoff: workerKickoff(role, brief),
-      timeout,
-      label: role,
-      turn: brief.turn,
-      ...((role.startsWith("reviewer.") || role === "coordinator") && this.options.kickoffStarted
-        ? { onKickoff: () => this.options.kickoffStarted?.(input) } : {}),
+      idle,
+      ceiling,
+      name,
+      settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
+      ...(input.ledger ? { checks: { ledger: input.ledger, workspaces } } : {}),
     })
     if ("stopped" in result) return STOPPED
-    if ("timedOut" in result) {
-      return { status: "BLOCKED", summary: "the turn ran out of time", blocker: `the ${role} did not finish within ${Math.round(timeout / 60_000)} minutes: see session ${result.sessionID}` }
+    if ("stalled" in result) {
+      const { stall } = result
+      // The two stalls read differently on the card: one names minutes of silence, the other hours of work.
+      return stall.why === "idle"
+        ? { status: "BLOCKED", summary: "the turn stopped making progress", blocker: `the ${role} produced nothing for ${Math.round(stall.silentFor / 60_000)} minutes: see session ${result.sessionID}` }
+        : { status: "BLOCKED", summary: "the turn ran too long", blocker: `the ${role} was still working after ${Math.round(stall.after / 3_600_000)} hours: see session ${result.sessionID}` }
     }
     return extractReport(result.text)
   }
@@ -155,12 +174,12 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       skills: [run.skill],
       context: (skills) => releaserContext(run, skills),
       kickoff: releaserKickoff(run),
-      timeout: run.timeout,
-      label: `releaser ${run.operation}`,
-      turn: 1,
+      idle: run.timeout,
+      ceiling: run.timeout,
+      name: `releaser ${run.operation}`,
     })
     if ("stopped" in result) throw new Error("the run was stopped")
-    if ("timedOut" in result) throw new Error(`the release skill did not finish within ${Math.round(run.timeout / 60_000)} minutes: see session ${result.sessionID}`)
+    if ("stalled" in result) throw new Error(`the release skill produced nothing for ${Math.round(run.timeout / 60_000)} minutes: see session ${result.sessionID}`)
     return extractReport(result.text)
   }
 
@@ -168,40 +187,65 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const { signal } = this.options
     if (signal?.aborted) return { stopped: true }
     const model = await this.model(turn.model)
-    const session = await placeChild(this.ctx.session, this.options.mainSessionID, turn.directory, turn.label, {
+    const session = await placeChild(this.ctx.session, this.options.mainSessionID, turn.directory, turn.name, {
       title: turn.title,
       ...(model ? { model } : {}),
       metadata: { devRover: turn.metadata },
       permissions: turn.permissions,
     })
-    this.options.started?.(turn.label, turn.turn, session.id)
+    const tell = (notice: WorkerNotice) => {
+      try {
+        this.options.notice?.(notice)
+      } catch {
+        // The card is never a reason for a turn to fail.
+      }
+    }
+    const { name } = turn
+    tell({ type: "started", name, session: session.id, ...(model ? { model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}` } : {}) })
+    const unwatch = turn.checks && this.options.replay
+      ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory, onReplay: (command, at) => tell({ type: "replayed", name, command, at }) })
+      : undefined
     const stop = () => void this.ctx.session.interrupt({ sessionID: session.id, resume: false }).catch(() => {})
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      stop()
-    }, turn.timeout)
+    // The turn is bounded by its progress, not by the clock: a long and busy turn is left alone.
+    let stall: Stall | undefined
+    const watchdog = new Watchdog({
+      sessionID: session.id,
+      session: this.ctx.session,
+      idle: turn.idle,
+      ceiling: turn.ceiling,
+      onStall: (found) => {
+        stall = found
+        tell({ type: "stalled", name, stall: found })
+        stop()
+      },
+      onQuiet: (silentFor) => tell({ type: "quiet", name, silentFor, idle: turn.idle }),
+    })
     signal?.addEventListener("abort", stop, { once: true })
-    let unwatch: (() => void) | undefined
     try {
       if (signal?.aborted) return { stopped: true }
       const skills = await this.skills(turn.directory, turn.skills)
       await this.ctx.session.instructions.entry.put({ sessionID: session.id, key: "dev-rover", value: turn.context(skills) })
       if (signal?.aborted) return { stopped: true }
-      if (timedOut) return { timedOut: true, sessionID: session.id }
-      const id = turn.onKickoff ? `msg_${randomUUID()}` : undefined
-      if (id) unwatch = this.options.kickoffs?.watch(session.id, id, () => {
-        if (!signal?.aborted && !timedOut) turn.onKickoff?.()
-      })
-      await this.ctx.session.prompt({ sessionID: session.id, text: turn.kickoff, ...(id ? { id } : {}) })
+      watchdog.start()
+      await this.ctx.session.prompt({ sessionID: session.id, text: turn.kickoff })
       await this.ctx.session.wait({ sessionID: session.id })
       if (signal?.aborted) return { stopped: true }
-      if (timedOut) return { timedOut: true, sessionID: session.id }
-      return { text: lastAssistantText(await this.ctx.session.context({ sessionID: session.id })) }
+      if (stall) return { stalled: true, sessionID: session.id, stall }
+      let text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
+      for (let nudge = 0; turn.settle && !turn.settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
+        tell({ type: "nudged", name, attempt: nudge + 1, max: MAX_NUDGES })
+        await this.ctx.session.prompt({ sessionID: session.id, text: turn.settle.nudge })
+        await this.ctx.session.wait({ sessionID: session.id })
+        if (signal?.aborted) return { stopped: true }
+        if (stall) return { stalled: true, sessionID: session.id, stall }
+        text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
+      }
+      return { text }
     } finally {
-      unwatch?.()
-      clearTimeout(timer)
+      watchdog.stop()
       signal?.removeEventListener("abort", stop)
+      unwatch?.()
+      tell({ type: "finished", name })
     }
   }
 
