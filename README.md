@@ -61,23 +61,16 @@ Prerequisites: Node.js 24+, OpenCode v2
 
 ### 1. Install the plugin
 
-Clone the repository and install its dependencies:
-
-```sh
-git clone https://github.com/fabioformosa/dev-rover.git
-cd dev-rover
-npm install
-```
-
-OpenCode loads dev-rover as a plugin declared in its own config file. Add dev-rover to the
+OpenCode loads dev-rover from npm as a plugin. Add it to the
 `opencode.jsonc` (or `opencode.json`) at the root of the project you want to use it on; create the
 file if it isn't there yet. To enable dev-rover on every project instead, put the same entry in the
-global config at `~/.config/opencode/opencode.jsonc`:
+global config at `~/.config/opencode/opencode.jsonc`. OpenCode Desktop loads the GUI part from
+plugins in the global config:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["/absolute/path/to/dev-rover"]
+  "plugins": ["dev-rover"]
 }
 ```
 
@@ -261,7 +254,6 @@ your setup. See the [configuration schema](schema/config.schema.json) for all pr
 
 ## Roadmap
 
-- **npm registry release** so you can install without a local checkout.
 - **Support for more skill collections**, including Superpowers and Matt Pocock’s skills.
 - **Support for more coding agents**, including Claude Code, Pi, and Codex.
 - **More integrations:** Linear for issue tracking and CircleCI for CI.
