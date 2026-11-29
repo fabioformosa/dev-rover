@@ -112,6 +112,8 @@ Approve the specification, then let dev-rover take care of implementation, testi
 
 By default, nothing is merged into your main branch without your approval.
 
+Run `/dev-rover capture` with no description when the wish surfaces inside a plan or an explore conversation: dev-rover summarises what that session has raised, you approve the title and description, and it records one work item. It binds the session to no phase.
+
 **That's it. You've just run your first agentic development workflow.**
 
 ## Workflow
@@ -151,7 +153,7 @@ The issue tracker connects these phases, providing a persistent record of requir
 
 The workflow consists of four phases:
 
-- [**`capture`**](docs/reference.md#capture) (optional) - Prepare one unplanned draft from a short request: the session model writes a concise title and a faithful description in the tracker language, and the exact text is shown for approval before the work item is created.
+- [**`capture [<description>]`**](docs/reference.md#capture) (optional) - Quickly capture an idea, bug or feature request as a work item, without interrupting your current work to refine it. The session model writes a concise title and a faithful description in the tracker language, with a visible unplanned-draft notice, and the exact text is shown for approval before the work item is created. Without a description, it summarises the wish the current conversation has raised.
 
 - [**`explore`**](docs/reference.md#explore) (optional) — Explore ideas, clarify requirements and break down complex initiatives into manageable work items.
 
@@ -196,8 +198,12 @@ Want the final say on a change? Choose when the rover asks for
 before pushing to `origin/main`, or not at all if your team allows it.
 
 - **Command parameters.** Change a single run without editing a file: choose a drive mode, work on
-  several independent issues at once, or change when the rover pauses for your approval. See the
-  [commands and their parameters](docs/reference.md#commands).
+  several independent issues at once, or change when the rover pauses for your approval. In OpenCode
+  Desktop, a contextual help pill appears beside the composer while a `/dev-rover` command is in the
+  draft; it shows each argument and flag, compares a draft value with the effective configured value,
+  and can insert a value without sending the command. See the
+  [commands and their parameters](docs/reference.md#commands) and
+  [contextual help in OpenCode Desktop](docs/reference.md#contextual-help-in-opencode-desktop).
 - **Workflow configuration.** Choose which build, test, and lint commands run and which failures
   block a merge. Give bugs and features different
   [work item templates](docs/reference.md#work-item-templates). Run independent stages in parallel

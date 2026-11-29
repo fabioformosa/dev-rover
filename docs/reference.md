@@ -7,8 +7,8 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 `run` phases in a fresh session; `capture` does not bind the session to a phase.
 
 Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
-conversation; `setup` posts a startup message and asks questions through OpenCode's interactive forms
-or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
+conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
+startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
 one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
 the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
 for any tool), and the run answers when it stops or is done with a card that says why and what to do
@@ -41,6 +41,37 @@ before sending the report to the model.
 
 See also: [Workflow configuration](#workflow-configuration) · [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
 
+### Contextual help in OpenCode Desktop
+
+While you compose a `/dev-rover` command in OpenCode Desktop, a **dev-rover help** pill appears above
+the composer. Open it to see the help for the command in the draft: its positional arguments, its
+flags, whether each value is required, and the accepted values or format. Drafts without a
+`/dev-rover` command do not show the pill, and neither do shell-mode drafts: help applies to the
+prompt composer only. A bare `/dev-rover` draft lists every command with its summary, read-only.
+
+- **Draft value and configured value are separate.** A configuration-backed flag shows the value
+  written in the draft, then the effective value from the current configuration and the file or
+  default it came from. When the effective value cannot be established — the configuration is
+  invalid, or a repository-dependent value cannot be read yet — the help says so and gives the
+  reason. It never invents a default.
+- **You choose the change.** Picking a value or using **Set** inserts or replaces only that argument
+  or flag value and keeps the rest of the draft. A flag with a finite accepted set offers those
+  values as buttons with their descriptions; a list flag takes comma-separated values from its set.
+  An out-of-set value is refused with the reason and the draft stays as it was. Opening or using
+  help never sends the command.
+- **Unsafe drafts are left alone.** If the draft contains an `@` mention (whose identity a text
+  rewrite could lose) or more than one `/dev-rover` command, the help stays readable but explains
+  why it will not change the draft.
+- **Release parameters are for `run` only.** The release logic supplies their names, so there is no
+  fixed list. `--release.<name>` is accepted only by `/dev-rover run`; for that command the help
+  shows and edits any parameters already in the draft or in `release.params`, and never guesses the
+  rest. Other commands show no release-parameter section at all.
+- **Nothing leaves your machine.** The help reads the composer's draft and your local configuration
+  files only. It does not send either to a service.
+
+The GUI contribution is built by `npm run build:gui` into `dist/gui-experimental.cjs`, which the
+package maps as `./gui-experimental`; `npm run check` builds it before the tests.
+
 ### Work item IDs
 
 `<ID>` is the identifier from your work item tracker, not an OpenCode session ID. Pass the value
@@ -72,6 +103,12 @@ item with the tracker's default type and leaves it in the tracker state mapped f
 If that mapping is explicitly `null` (comment only), capture stops before creating anything.
 If setting the state fails after creation, use the reported item ID to fix its state instead of
 repeating capture.
+
+Without a description, `/dev-rover capture` starts one agent turn in the current session: the agent
+summarises the wish that emerged in the conversation and submits a title and a description, both in
+`tracker.language` and with the same draft notice, through the `dev_rover_capture` tool. The same
+approval gate shows the exact text. A bare capture records one item and binds no phase, so a plan
+already in progress keeps its playbook.
 
 A tracker preset can declare **placement fields** under `tracker.options.capture.fields`: the
 fields that decide where the item belongs, such as its parent, sprint, or assignee. When fields are
@@ -108,7 +145,7 @@ description, or `/dev-rover explore <ID>` if the work needs shaping or splitting
 
 | Argument | Effect |
 |---|---|
-| `<description>` | Required source text for the draft; quotes and text beginning with `--` are passed to the model as part of the request. |
+| `<description>` | Optional source text for the draft. With it, the session model prepares the localized draft; without it, the agent summarises the current conversation. Quotes and text beginning with `--` are passed as part of the request. |
 
 ### `explore`
 

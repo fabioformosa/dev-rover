@@ -19,8 +19,8 @@ export interface CaptureDeps {
   adapter: string
   /** The native question form; absent when OpenCode offers none. */
   ask?: (questions: CaptureQuestion[]) => Promise<string[][] | undefined>
-  /** Generate localized draft fields; the model's answer is validated before approval. */
-  prepare(input: { request: string; language: string }): Promise<unknown>
+  /** Generate localized draft fields; required for a typed capture, never used by a bare one. */
+  prepare?(input: { request: string; language: string }): Promise<unknown>
 }
 
 /**
@@ -32,6 +32,7 @@ export interface CaptureDeps {
 export async function capture(
   deps: CaptureDeps,
   input: string,
+  options: { title?: string } = {},
 ): Promise<{ status: "not-approved" } | { status: "written"; id: string; url?: string; warnings?: string[] }> {
   const request = input.trim()
   if (!request) throw new Error("capture needs a description")
@@ -39,7 +40,11 @@ export async function capture(
   const mapping = deps.config.tracker.states[logical]
   if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
   const target = mapping ?? logical
-  const { title, description } = await prepareDraft(deps, request)
+  // A bare capture already summarised the session in the tracker language: the agent's exact text is
+  // written. A typed capture prepares the localized draft through the model.
+  const { title, description } = options.title === undefined
+    ? await prepareDraft(deps, request)
+    : { title: explicitTitle(options.title), description: (await deps.tracker.normalizeDescription?.(request)) ?? request }
   const fields = captureFields(deps.trackerOptions, deps.adapter)
   const answers = fields.length > 0 ? await askFields(deps, fields) : {}
   if (!answers) return { status: "not-approved" }
@@ -73,6 +78,7 @@ export async function capture(
 
 async function prepareDraft(deps: CaptureDeps, request: string) {
   try {
+    if (!deps.prepare) throw new Error("the model is unavailable")
     const answer = await deps.prepare({ request, language: deps.config.tracker.language })
     if (typeof answer !== "object" || answer === null || Array.isArray(answer)) throw new Error("the model did not return a draft")
     const fields = answer as Record<string, unknown>
@@ -133,6 +139,19 @@ function problemOf(field: CaptureField, answer: string): string | undefined {
 
 function normalize(answer: string | undefined): string {
   return (answer ?? "").trim()
+}
+
+/** The title of a quick capture: the first line, capped at 120 characters. */
+function titleFrom(text: string): string {
+  const firstLine = text.split(/\r?\n/)[0]!.trim()
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine
+}
+
+/** The title a bare capture's agent submitted: single-line, non-empty, capped. */
+function explicitTitle(text: string): string {
+  const title = titleFrom(text)
+  if (!title || !singleLine(title)) throw new Error("capture needs a title")
+  return title
 }
 
 function draftText(value: unknown): string {

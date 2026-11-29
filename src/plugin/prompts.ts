@@ -13,7 +13,7 @@ export const DISPLAY_NOTICE_KEY = "dev-rover.display-notice"
 
 export const CAPTURE_PROMPT_PREFIX = "dev-rover - Prepare a capture draft\n"
 
-export function capturePrompt(input: { request: string; language: string }): string {
+export function draftPrompt(input: { request: string; language: string }): string {
   return CAPTURE_PROMPT_PREFIX + [
     "Return only a JSON object with string fields title, draftNotice, and description.",
     "Write all three fields in the configured tracker language specified by `language` below, even if the request uses other languages.",
@@ -119,6 +119,15 @@ export function phaseContext(phase: "explore" | "plan", brief: unknown, skills =
 export function isWorkerReport(text: string): boolean {
   const value = extractReport(text) as { status?: unknown } | null
   return typeof value === "object" && value !== null && (value.status === "DONE" || value.status === "BLOCKED")
+}
+
+/** What a bare capture receives: the playbook in the prompt text, never in the instructions entry. */
+export function capturePrompt(language: string): string {
+  return [
+    "/dev-rover capture: summarise the wish that emerged in this conversation and record it as one work item. Follow the dev-rover capture playbook below; deliver with the dev_rover_capture tool.",
+    `Write the title, the description and the draft notice in the tracker language: ${JSON.stringify(language)}. Use it even when the conversation is in another language.`,
+    playbook("phases/capture.md"),
+  ].join("\n\n")
 }
 
 /** The JSON report a worker ended with: the whole message, a fenced block, or the outermost object. */

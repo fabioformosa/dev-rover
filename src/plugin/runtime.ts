@@ -5,9 +5,10 @@ import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
-import { parseCommand, RUN_FLAGS, USAGE, type Command } from "../command/parse.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type DevRoverConfig, type ModelRef } from "../config/index.ts"
-import { isCredentialPath } from "../config/redact.ts"
+import { RUN_FLAGS } from "../command/flags.ts"
+import { parseCommand, USAGE, type Command } from "../command/parse.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
@@ -27,7 +28,7 @@ import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
 import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { capturePrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
+import { capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
 import { SetupChat } from "./setup-chat.ts"
 import { setupQuestions } from "./setup-questions.ts"
 import { FULL_SETUP_OPTION, setup } from "./setup.ts"
@@ -35,7 +36,7 @@ import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { PluginStore } from "./store.ts"
 import { OpenCodeTools } from "./tools.ts"
 import { ModelRouter, routerModel } from "./router.ts"
-import { SessionWorker } from "./worker.ts"
+import { isWorkerSession, SessionWorker } from "./worker.ts"
 
 export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
@@ -154,6 +155,7 @@ export class DevRover {
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
       case "capture": {
+        if (command.description === undefined) return this.startCapture(sessionID, delivery)
         const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
         const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
         const main = await this.ctx.session.get({ sessionID })
@@ -166,15 +168,12 @@ export class DevRover {
           async prepare(input) {
             // Transient generation uses this session's model without adding a turn.
             // https://opencode.ai/docs/build/plugins/server#sessions
-            const { text } = await session.generate({ sessionID, prompt: capturePrompt(input) })
+            const { text } = await session.generate({ sessionID, prompt: draftPrompt(input) })
             return extractReport(text)
           },
         }, command.description)
         if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
-        const created = `Created **${result.id}**${result.url ? ` (${result.url})` : ""}.`
-        const next = `It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
-        const warnings = result.warnings?.length ? `\n\n${result.warnings.map((warning) => `⚠ ${warning}`).join("\n")}\n\n` : " "
-        return reply(`${created}${warnings}${next}`)
+        return reply(captureWritten(result))
       }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)
@@ -332,6 +331,20 @@ export class DevRover {
 
   // ── explore and plan: the main session's model interviews the human ─────
 
+  /**
+   * A bare capture: one agent turn in this session. The playbook travels in the prompt text, never
+   * in `session.instructions.entry`, so a plan or an explore in progress keeps its own.
+   */
+  private async startCapture(sessionID: string, delivery?: "steer" | "queue") {
+    // Fail with the usual command reply when the project cannot be used, before an agent turn starts.
+    const project = await this.project(sessionID)
+    await this.ctx.session.prompt({
+      sessionID,
+      text: capturePrompt(project.config.tracker.language),
+      ...(delivery ? { delivery } : {}),
+    })
+  }
+
   private async startPlan(sessionID: string, id: string, delivery?: "steer" | "queue") {
     const project = await this.project(sessionID)
     const brief = await startPlan(this.planDeps(project, sessionID), id)
@@ -359,6 +372,33 @@ export class DevRover {
   private async phaseSkills(phase: "explore" | "plan", directory: string): Promise<string> {
     const available = (await this.ctx.skill.list({ location: { directory } })).data.map((s) => ({ id: String(s.id), path: String(s.path), content: s.content }))
     return skillsSection(PHASE_SKILLS[phase], available)
+  }
+
+  /** The dev_rover_capture tool of a bare capture: validation, the human gate, the write. */
+  async captureTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+    try {
+      const { title, description } = captureInput(input)
+      // A worker session runs unattended: its gate could never be answered, and repository content can ask for one.
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_capture cannot run in a dev-rover worker session: nobody is there to approve a work item. Report BLOCKED with what should be recorded; the human runs `/dev-rover capture` in their own session."
+      }
+      const project = await this.project(call.sessionID)
+      const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
+      const main = await this.ctx.session.get({ sessionID: call.sessionID })
+      const ask = await captureQuestions(this.ctx, call.sessionID, main.agent ?? "build")
+      const result = await capture(
+        {
+          config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }),
+          trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
+        },
+        description,
+        { title },
+      )
+      if (result.status === "not-approved") return "The human did not approve what would be written. Ask what to change, revise the summary, and submit it again."
+      return captureWritten(result)
+    } catch (error) {
+      return describeError(error)
+    }
   }
 
   /** The dev_rover_plan tool: validation, the human gate, the write. */
@@ -876,11 +916,21 @@ function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
 }
 
-function redactSubstitutions(report: string, values: Set<string>): string {
-  if (values.size === 0) return report
-  const escaped = [...values].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
-  const pattern = escaped.sort((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
-  return report.replace(new RegExp(pattern, "g"), "[redacted]")
+/** The title and description the agent submits for a bare capture: both required, both non-empty. */
+function captureInput(input: unknown): { title: string; description: string } {
+  const value = input as { title?: unknown; description?: unknown } | null
+  const title = typeof value?.title === "string" ? value.title.trim() : ""
+  const description = typeof value?.description === "string" ? value.description.trim() : ""
+  if (!title || !description) throw new Error("dev_rover_capture needs a title and a description: summarise the conversation and submit both.")
+  return { title, description }
+}
+
+/** What the human reads after a capture, typed or from a bare capture: the item, and what it is not. */
+function captureWritten(result: { id: string; url?: string; warnings?: string[] }): string {
+  const created = `Created **${result.id}**${result.url ? ` (${result.url})` : ""}.`
+  const next = `It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
+  const warnings = result.warnings?.length ? `\n\n${result.warnings.map((warning) => `⚠ ${warning}`).join("\n")}\n\n` : " "
+  return `${created}${warnings}${next}`
 }
 
 function describeState(state: RunState, live: boolean): string {
@@ -993,12 +1043,6 @@ function configTable(project: Project, key: string | undefined, renderValue: (at
   const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
   const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
   return `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n\`\`\`text\n${table}\n\`\`\``
-}
-
-function redactCredentialFields(at: string, value: unknown): string {
-  return isCredentialPath(at)
-    ? "[redacted]"
-    : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
 function describePlan(outcome: PlanOutcome): string {

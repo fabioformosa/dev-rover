@@ -164,6 +164,18 @@ corrispondente a `explore.target_state` e ne restituisce l'ID e il link, se disp
 cambio di stato fallisce dopo la creazione, correggi lo stato del work item indicato senza ripetere
 `capture`.
 
+Se la richiesta emerge durante il lavoro — in mezzo a un piano o a una conversazione di explore —
+scrivi solo `/dev-rover capture`, senza descrizione: dev-rover legge la conversazione della
+sessione, riassume le richieste espresse e non ancora registrate, e propone un titolo (al massimo
+120 caratteri) e una descrizione, nella lingua `tracker.language` e con l'avviso che il work item è
+una bozza non ancora pianificata. Lascia fuori le risposte del rover, le notifiche dei run, il
+codice e ciò che è già scritto in un work item, e non aggiunge requisiti che la conversazione non
+ha espresso. Se la conversazione non contiene nulla di utile chiede una sola domanda («cosa devo
+registrare?»); se contiene due richieste indipendenti chiede quale registrare. Crea un solo work
+item, solo dopo che approvi il testo esatto mostrato dal gate: un rifiuto non crea nulla e il rover
+corregge il riassunto prima di riproporlo. Questa forma non vincola la sessione a una fase e lascia
+intatto il playbook di un piano già in corso.
+
 Puoi poi usare `plan <ID>` per sostituire la bozza con la specifica, oppure `explore <ID>` se serve
 chiarirla o suddividerla. `capture` non vincola la sessione a una fase; le fasi explore, plan e run
 richiedono ciascuna una sessione separata.
