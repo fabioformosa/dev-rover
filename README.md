@@ -1,8 +1,16 @@
+<div align="center">
+
 ![dev-rover banner](docs/banner.png)
 
-# dev-rover - An Open-Source Agentic Workflow for AI-driven development
+# Dev Rover
+
+**An Open-Source Agentic Workflow for AI-driven development**
 
 Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani’s agent skills](https://github.com/addyosmani/agent-skills) for the full workflow.
+
+[Why dev-rover](#why-dev-rover) · [Quick start](#quick-start) · [Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
+
+</div>
 
 ## Why an agentic workflow?
 **Stop babysitting your coding agent. Start delegating development.**  
@@ -44,10 +52,6 @@ Pick an existing Git repository and a small development task. Let dev-rover hand
 No long and boring documentation, it guides you through a setup wizard.
 
 **[Try dev-rover → Quick Start](#quick-start)**
-
-## Outline ##
-[Why dev-rover](#why-dev-rover) · [Quick start](#quick-start) · [Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
-
 
 ## Quick start
 
