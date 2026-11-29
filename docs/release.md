@@ -53,7 +53,7 @@ case-sensitive fields:
 A newly configured publisher must complete its first successful publish
 within two days; otherwise delete it and recreate it before trying again.
 Schedule configuration accordingly. The workflow uses a GitHub-hosted runner,
-Node 24, npm 11.5.1, OIDC and provenance, without a permanent publish token.
+Node 24, npm 11.5.1 or later, OIDC and provenance, without a permanent publish token.
 After verifying trusted publishing works, restrict token publishing in npm
 settings and revoke unused publish tokens. See
 [npm's trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/).
@@ -95,9 +95,12 @@ patch version.
 Publishing the GitHub Release starts the `npm-release` workflow. It checks out
 the tag with full history, verifies a stable matching version, fetches main
 and checks ancestry, and verifies the version is not on npm. A failed lookup
-stops the release; only npm's E404 means the version is absent. It then runs
-`npm ci`, `npm run check`, and `npm publish --provenance`. Publishing runs
-`prepack`, which builds the plugin first and the GUI bundle second.
+stops the release; only npm's E404 means the version is absent. The check job
+then runs `npm ci`, `npm run check`, and `npm pack`. Packing runs `prepack`,
+which builds the plugin first and the GUI bundle second. Only after that job
+succeeds does a separate job receive OIDC permission and publish the packaged
+artifact with `npm publish --ignore-scripts --provenance`. Dependency and
+package lifecycle scripts do not run in the publishing job.
 
 Do not run a build while an OpenCode run is active: it rewrites files OpenCode
 watches and aborts the run. At release time, inspect the local package with

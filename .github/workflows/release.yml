@@ -6,31 +6,54 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: npm-release
   cancel-in-progress: false
 
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
-    environment: npm-release
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ github.event.release.tag_name }}
           fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@11.5.1
       - name: Check release eligibility
         run: node scripts/release-guards.ts
         env:
           TAG: ${{ github.event.release.tag_name }}
       - run: npm ci
       - run: npm run check
-      - run: npm publish --provenance
+      - run: npm pack --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/dev-rover-*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: check
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    environment: npm-release
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - name: Verify npm version
+        run: |
+          node -e 'const [major, minor, patch] = require("node:child_process").execFileSync("npm", ["--version"], {encoding: "utf8"}).trim().split(".").map(Number); if (!(major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1))))) throw new Error("npm 11.5.1 or later required")'
+      - uses: actions/download-artifact@v5
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package
+      - run: npm publish "$RUNNER_TEMP/package/"*.tgz --ignore-scripts --provenance
