@@ -29,4 +29,4 @@ The workflow engine is independent of OpenCode. Engine tests use in-memory fakes
 
 Every fixture creates its temporary directories with `tempDir` from `test/support/temp.ts`, never with a bare `mkdtempSync`: the helper removes them when the process exits.
 
-See the [design](docs/design.md) and [testing strategy](docs/design.md#14-testare-dev-rover) for details.
+See the [design](docs/design.md), [testing strategy](docs/design.md#14-testare-dev-rover), and [release guide](docs/release.md) for details.

@@ -3,7 +3,14 @@
   "version": "0.0.0",
   "description": "OpenCode V2 harness that carries work from an idea to a green main: explore, plan, then dev, checks, independent review, rework, merge, CI.",
   "license": "MPL-2.0",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fabioformosa/dev-rover.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -21,9 +28,11 @@
   "scripts": {
     "build": "node scripts/build.ts",
     "build:gui": "vite build --config vite.config.ts",
+    "build:release": "npm run build && npm run build:gui",
+    "prepack": "npm run build:release",
     "test": "node scripts/test-suite.ts \"test/**/*.test.ts\"",
-    "test:unit": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\"",
-    "test:fast": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/gui/*.test.ts\"",
+    "test:unit": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/release/*.test.ts\"",
+    "test:fast": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/release/*.test.ts\" \"test/gui/*.test.ts\"",
     "test:contract": "node scripts/test-suite.ts \"test/adapters/*.test.ts\" \"test/repos/*.test.ts\"",
     "test:plugin": "node scripts/test-suite.ts \"test/plugin/*.test.ts\"",
     "test:changed": "node scripts/test-changed.ts",

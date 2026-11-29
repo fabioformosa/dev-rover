@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process"
 const tiers = [
   {
     name: "unit",
-    globs: ["test/command/*.test.ts", "test/config/*.test.ts", "test/engine/*.test.ts", "test/template/*.test.ts"],
+    globs: ["test/command/*.test.ts", "test/config/*.test.ts", "test/engine/*.test.ts", "test/template/*.test.ts", "test/release/*.test.ts"],
     wall: Number(process.env.DEV_ROVER_BUDGET_UNIT ?? 30_000),
     share: 0.4,
   },
