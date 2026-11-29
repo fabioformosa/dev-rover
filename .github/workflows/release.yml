@@ -24,8 +24,9 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11.5.1
       - name: Check release eligibility
         run: node scripts/release-guards.ts
         env:
@@ -33,5 +34,3 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm publish --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

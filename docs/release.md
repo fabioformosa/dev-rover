@@ -6,31 +6,83 @@ cut from a release tag. Main carries the next target as a `-dev` version
 (for example, `0.2.0-dev.0` after `0.1.0`), not a number incremented per
 commit. Main remains `0.0.0` until the first release commit.
 
-## Release flow
+## First publication
+
+The package must exist on npm before a trusted publisher can be configured.
+The maintainer prepares the first stable version and publishes it manually
+from a clean, reviewed checkout when no OpenCode run is active:
+
+```sh
+npm version 0.1.0 --no-git-tag-version
+git add package.json package-lock.json
+git commit -m "Release 0.1.0"
+git push origin main
+npm ci
+npm run check
+npm login
+npm publish --access public --provenance=false
+```
+
+The manual first publication disables provenance because it is not running
+in the supported CI environment. Publishing invokes `prepack` and builds the
+plugin and GUI. Verify the version on npm, then tag the release commit and
+create its GitHub Release:
+
+```sh
+git tag -a v0.1.0 -m "Release 0.1.0"
+git push origin v0.1.0
+gh release create v0.1.0 --verify-tag --generate-notes
+```
+
+This release triggers the workflow, whose existing-version guard refuses to
+republish it; this is expected. Then make a commit on main setting the next
+target to `0.2.0-dev.0`.
+
+## Configure trusted publishing
+
+After the first publication, configure the package on npm under Settings →
+Trusted publishing. Select GitHub Actions and enter these exact,
+case-sensitive fields:
+
+- Organization or user: `fabioformosa`
+- Repository: `dev-rover`
+- Workflow filename: `release.yml`
+- Environment name: `npm-release`
+- Allowed actions: explicitly enable **Allow npm publish**.
+
+A newly configured publisher must complete its first successful publish
+within two days; otherwise delete it and recreate it before trying again.
+Schedule configuration accordingly. The workflow uses a GitHub-hosted runner,
+Node 24, npm 11.5.1, OIDC and provenance, without a permanent publish token.
+After verifying trusted publishing works, restrict token publishing in npm
+settings and revoke unused publish tokens. See
+[npm's trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/).
+
+## Subsequent release flow
 
 1. On main, make a release commit changing the version in both package files:
 
    ```sh
-   npm version 0.1.0 --no-git-tag-version
+   npm version 0.2.0 --no-git-tag-version
    git add package.json package-lock.json
-   git commit -m "Release 0.1.0"
+   git commit -m "Release 0.2.0"
    git push origin main
    ```
 
 2. Tag that commit and publish a GitHub Release:
 
    ```sh
-   git tag -a v0.1.0 -m "Release 0.1.0"
-   git push origin v0.1.0
-   gh release create v0.1.0 --verify-tag --generate-notes
+   git tag -a v0.2.0 -m "Release 0.2.0"
+   git push origin v0.2.0
+   gh release create v0.2.0 --verify-tag --generate-notes
    ```
 
 3. Make a second commit on main for the next target:
 
    ```sh
-   npm version 0.2.0-dev.0 --no-git-tag-version
+   npm version 0.3.0-dev.0 --no-git-tag-version
    git add package.json package-lock.json
-   git commit -m "Start 0.2.0 development"
+   git commit -m "Start 0.3.0 development"
    git push origin main
    ```
 
@@ -53,28 +105,30 @@ watches and aborts the run. At release time, inspect the local package with
 `npm pack dev-rover@0.1.0 --dry-run` should list `dist/src/index.js` and
 `dist/gui-experimental.cjs`.
 
-## Authentication and recovery
+## Trust boundary and recovery
 
-For the first publish (`0.1.0`), put a granular publish-only npm token in
-the `NPM_TOKEN` secret of the GitHub `npm-release` environment. Trusted
-publishing requires the package to exist first. After `0.1.0`, configure npm
-trusted publishing for this repository, workflow `release.yml`, and
-environment `npm-release`; remove `NPM_TOKEN` so `0.1.1` and later publish
-with OIDC and provenance. After `0.1.1` exists, revoke the token and enable
-“Require 2FA and disallow tokens” on npm.
+The release workflow itself may come from the tagged commit, so its checks
+are not independent of the tag. Code already merged into main is trusted in
+this personal project, where only the maintainer creates releases. Revisit
+this design if tag creation or repository write access expands; an independent
+trusted validator and administrative restrictions may then be needed.
 
-npm versions are immutable. If a publish succeeds and a later step fails,
-do not rerun the tag: fix the problem and release a patch instead. Inspect
-the registry and workflow logs before deciding how to recover from any
-uncertain failure.
+A GitHub Release can remain visible when npm publishing fails. Check the
+Actions result and the npm registry before recovery. If the version is absent,
+fix the cause and retry as appropriate; if it is already published, it is
+immutable and the guard will reject a retry. Fix the problem and publish a new
+version instead. Do not assume a failed or interrupted job means npm did not
+publish.
 
 ## Manual repository hardening
 
 These settings require repository administrator access:
 
 - Require the `check` job in main branch protection.
-- Add a tag ruleset protecting `v*`.
-- Require reviewers for the `npm-release` environment.
+- Restrict repository write access and protect `v*` tags with a ruleset so
+  only the maintainer can create or change release tags.
+- Protect the `npm-release` environment with appropriate deployment rules and
+  required reviewers where available.
 
 The dev-rover CI adapter remains `none` until its GitHub token can read
 Actions; enabling it without that permission would stall runs.

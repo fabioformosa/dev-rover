@@ -1,0 +1,38 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+
+const workflow = (name: string) => readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), "utf8")
+
+test("CI isolates every push and cancels only superseded pull requests", () => {
+  const ci = workflow("ci")
+  assert.match(ci, /push:\s+branches: \[main, "dev-rover\/\*\*"\]/)
+  assert.match(ci, /pull_request:\s+branches: \[main\]/)
+  assert.match(ci, /contents: read/)
+  assert.match(ci, /group: ci-\$\{\{ github\.event_name \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}/)
+  assert.match(ci, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/)
+  assert.match(ci, /check:\s+runs-on: ubuntu-latest\s+timeout-minutes: 60/)
+  assert.match(ci, /node-version: 24/)
+  assert.match(ci, /- run: npm ci\s+- run: npm run check/)
+})
+
+test("release checks the tagged commit before tokenless trusted publishing", () => {
+  const release = workflow("release")
+  assert.match(release, /release:\s+types: \[published\]/)
+  assert.match(release, /permissions:\s+contents: read\s+id-token: write/)
+  assert.match(release, /runs-on: ubuntu-latest\s+environment: npm-release/)
+  assert.match(release, /ref: \$\{\{ github\.event\.release\.tag_name \}\}\s+fetch-depth: 0/)
+  assert.match(release, /node-version: 24/)
+  assert.match(release, /npm install -g npm@11\.5\.1/)
+  assert.match(release, /run: node scripts\/release-guards\.ts[\s\S]*TAG: \$\{\{ github\.event\.release\.tag_name \}\}[\s\S]*- run: npm ci\s+- run: npm run check\s+- run: npm publish --provenance/)
+  assert.doesNotMatch(release, /NPM_TOKEN|NODE_AUTH_TOKEN/)
+  assert.doesNotMatch(release, /cache: npm/)
+})
+
+test("release tests run in the unit, fast and budgeted tiers", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
+  assert.match(pkg.scripts["test:unit"], /test\/release\/\*\.test\.ts/)
+  assert.match(pkg.scripts["test:fast"], /test\/release\/\*\.test\.ts/)
+  const budget = readFileSync(new URL("../../scripts/test-budget.ts", import.meta.url), "utf8")
+  assert.match(budget, /name: "unit",[\s\S]*?globs: \[[^\]]*"test\/release\/\*\.test\.ts"/)
+})
