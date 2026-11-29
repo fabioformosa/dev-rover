@@ -160,3 +160,58 @@ describe("the live card", () => {
     assert.equal(elapsed(65 * 60_000), "1 h 05 min")
   })
 })
+
+describe("the durable log of a card", () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  function card(previous: string[] = [], progress?: (update: Record<string, unknown>) => Promise<void>) {
+    const written: string[] = []
+    const log = {
+      path: "/tmp/dev-rover/runs/ABC-1.log",
+      write: (line: string) => void written.push(line),
+      tail: (count: number) => previous.slice(-count),
+    }
+    const updates: Array<{ title: string; output: string }> = []
+    const report = progress ?? (async (update: Record<string, unknown>) => { updates.push(update as never) })
+    const notifier = new ToolNotifier({ session: { update: async () => {}, synthetic: async () => ({}) } } as never, "ses",
+      report as never, { now: () => 0, tick: 0, log })
+    return { notifier, written, updates, last: () => updates.at(-1)! }
+  }
+
+  it("appends every line to the file and names the file in the header", async () => {
+    const c = card()
+    c.notifier.header("ABC-1 · Say hello\n--legs=halt (default)")
+    const observe = c.notifier.observer("ABC-1")
+    observe({ type: "step", step: "checks", turn: 1, phase: "pre-merge", leg: 1 })
+    observe({ type: "checks-run", repo: ".", commands: ["npm test"], reused: [] })
+    await settle()
+    assert.match(c.last().output, /Log: `\/tmp\/dev-rover\/runs\/ABC-1\.log`/)
+    assert.equal(c.written.length, 2, JSON.stringify(c.written))
+    assert.match(c.written[0]!, /▸ ABC-1 · checks$/)
+    assert.match(c.written[1]!, /running checks: npm test$/)
+  })
+
+  it("opens a resumed card with the tail of the previous turn, and does not write it again", async () => {
+    const c = card(["▸ ABC-1 · checks", "  running checks: npm test"])
+    c.notifier.seed(["▸ ABC-1 · checks", "  running checks: npm test"])
+    await settle()
+    assert.match(c.last().output, /… the previous turn, from `\/tmp\/dev-rover\/runs\/ABC-1\.log`/)
+    assert.match(c.last().output, /▸ ABC-1 · checks/)
+    assert.deepEqual(c.written, [])
+  })
+
+  it("names a card that cannot be updated instead of staying silent", async () => {
+    const errors: string[] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "))
+    try {
+      const c = card([], async () => { throw new Error("progress refused") })
+      c.notifier.header("ABC-1 · Say hello")
+      await settle()
+      await settle()
+      assert.match(errors.join("\n"), /the card could not be updated: Error: progress refused/)
+    } finally {
+      console.error = original
+    }
+  })
+})

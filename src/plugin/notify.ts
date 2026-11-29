@@ -3,6 +3,7 @@ import { formatModelRef } from "../config/index.ts"
 import { describeTally, STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY } from "./prompts.ts"
+import type { RunLogPort } from "./run-log.ts"
 import type { WorkerNotice } from "./worker.ts"
 
 type Context = Pick<Plugin.Context, "session">
@@ -109,6 +110,12 @@ export class Notifier {
   /** The fixed block a live card opens with: the work item and the run's parameters. */
   header(_text: string): void {}
 
+  /**
+   * Lines of a previous turn, put in the card of a resumed run: the card is ephemeral, so without
+   * them a resume opens empty and the human cannot see where the run stopped.
+   */
+  seed(_lines: string[]): void {}
+
   /** Something the run is doing now (`what`), or done with it (undefined). Only a live card shows it. */
   activity(_key: string, _what: string | undefined): void {}
 
@@ -145,6 +152,8 @@ export class ToolNotifier extends Notifier {
   private progress: (update: Record<string, unknown>) => Promise<void>
   private pending: Promise<void> = Promise.resolve()
   private head = ""
+  /** The durable copy of `lines`: the card is an ephemeral event, this file is not. */
+  private log: RunLogPort | undefined
   /** What the run does now, by key, with when it started: the card's live block. */
   private doing = new Map<string, { what: string; since: number }>()
   private lastLine: number
@@ -155,6 +164,7 @@ export class ToolNotifier extends Notifier {
   constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>, options: CardOptions = {}) {
     super(ctx, sessionID)
     this.progress = progress
+    this.log = options.log
     this.now = options.now ?? Date.now
     this.quiet = options.quiet ?? QUIET_LINE
     this.lastLine = this.now()
@@ -168,6 +178,7 @@ export class ToolNotifier extends Notifier {
     const stamp = new Date(this.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     this.lines.push(text.includes("\n") ? text : `${stamp} ${text.trim()}`)
     this.lastLine = this.now()
+    this.log?.write(this.lines.at(-1)!)
     return this.render(text.split("\n")[0]!)
   }
 
@@ -176,7 +187,15 @@ export class ToolNotifier extends Notifier {
   }
 
   override header(text: string): void {
-    this.head = text.trim()
+    // The path belongs in the header: it is the only way to read the run while the card cannot be.
+    this.head = this.log ? `${text.trim()}\n\nLog: \`${this.log.path}\`` : text.trim()
+    void this.render()
+  }
+
+  override seed(lines: string[]): void {
+    if (lines.length === 0) return
+    this.lines.push(`… the previous turn, from \`${this.log?.path ?? "its log"}\``, ...lines)
+    this.lastLine = this.now()
     void this.render()
   }
 
@@ -256,7 +275,10 @@ export class ToolNotifier extends Notifier {
     const latest = [...this.doing.values()].at(-1)
     // A collapsed card shows only its title: before the first line, the work item of the header.
     const title = latest ? `${latest.what} · ${elapsed(now - latest.since)}` : (line ?? this.lines.at(-1) ?? this.head.split("\n")[0] ?? "").replace(/\*\*/g, "").trim()
-    this.pending = this.pending.then(() => this.progress({ title, output, status: "running" }).catch(() => {}))
+    this.pending = this.pending.then(() => this.progress({ title, output, status: "running" }).catch((error: unknown) => {
+      // Swallowing this hid the reason a card stayed empty; the run goes on, the failure is named.
+      console.error(`[dev-rover] the card could not be updated: ${String(error)}`)
+    }))
     return this.pending
   }
 }
@@ -268,6 +290,8 @@ export interface CardOptions {
   tick?: number
   /** Silence after which the card writes that the run still works. */
   quiet?: number
+  /** The durable copy of the card's lines: see RunLog. */
+  log?: RunLogPort
 }
 
 /** The card keeps the recent lines: the full log stays in the tool result's metadata. */
