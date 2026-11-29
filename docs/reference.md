@@ -15,7 +15,10 @@ for any tool), and the run answers when it stops or is done with a card that say
 next. The card opens with the work item, its summary and the run parameters (defaults included),
 shows what runs now and for how long, and logs every step: worktree and branch, the model of each
 turn, checks and check fixes, review verdicts, pushes with their branch, CI pipelines with their link
-while they run, state changes, tracker comments with their reason, and the cleanup. The closing card
+while they run, state changes, tracker comments with their reason, and the cleanup. Those lines are
+also written to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log` (its path is in the card's
+header), because the card itself is a live event that is not stored: a resumed run opens its card
+with the last lines of the turn it goes on with. The closing card
 of a finished run lists the repositories, the commits that reached the target branch, and the time.
 Each worker session says in one line what it starts before every phase. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there. Messages written
 during a run are answered after it. The session title shows the run's state from the session list:

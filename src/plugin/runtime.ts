@@ -29,6 +29,7 @@ import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./no
 import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
+import { RunLog } from "./run-log.ts"
 import { SetupChat } from "./setup-chat.ts"
 import { setupQuestions } from "./setup-questions.ts"
 import { FULL_SETUP_OPTION, setup } from "./setup.ts"
@@ -45,6 +46,9 @@ export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" 
  * gone can hang in a session update that never returns: the lock it holds must not outlive the turn.
  */
 const STOP_GRACE_MS = 15_000
+
+/** How many lines of the previous turn a resumed run puts back in its card. */
+const RESUME_TAIL_LINES = 15
 
 /** What a phase hands back to the human when it cannot go on: a message, never a crash. */
 class Refusal extends Error {}
@@ -207,7 +211,11 @@ export class DevRover {
     }
     this.requests.delete(call.sessionID)
     const { command, substitutions, onSubstitution } = request
-    const card = new ToolNotifier(this.ctx, call.sessionID, call.progress)
+    // The card is an ephemeral event: a resumed run opens it with the tail of the turn it goes on
+    // with, and every line is also appended to a file the human can read at any time.
+    const log = new RunLog(task)
+    const card = new ToolNotifier(this.ctx, call.sessionID, call.progress, { log })
+    if (command.kind === "resume") card.seed(log.tail(RESUME_TAIL_LINES))
     const invocation = `/dev-rover ${command.kind} ${task}`
     const options = { overrides: command.overrides, onSubstitution }
     const preview = (lines: string[]) => redactSubstitutions(lines.join("\n"), substitutions)
