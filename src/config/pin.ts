@@ -1,6 +1,10 @@
 import { applyEdits, modify } from "jsonc-parser"
 
-export const REPO_SCHEMA = "https://dev-rover.ai/repo.schema.json"
+/** Where the schemas are published: the raw files of the repository's main branch, which editors can fetch. */
+export const SCHEMA_BASE = "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema"
+
+export const REPO_SCHEMA = `${SCHEMA_BASE}/repo.schema.json`
+export const PRESET_SCHEMA = `${SCHEMA_BASE}/preset.schema.json`
 
 /**
  * Sets repository settings in the text of a repo.jsonc (or of the project's repos/<name>.jsonc),

@@ -3,7 +3,7 @@
 // pipelines: "triggered" (default), every workflow run the push started for the commit; or a list
 // of workflow files, e.g. ["ci.yml", "codeql.yml"]. Every one must be green.
 {
-  "$schema": "https://dev-rover.ai/preset.schema.json",
+  "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/preset.schema.json",
   "port": "ci",
   "extends": "mcp",
   "description": "GitHub Actions workflows via the official GitHub MCP server",

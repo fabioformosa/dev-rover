@@ -2,7 +2,7 @@
 // (scripts/build.ts) and must not run inside a dev-rover run, so the checks use the
 // repository's own entry point instead of the derived `npm run build`.
 {
-  "$schema": "https://dev-rover.ai/repo.schema.json",
+  "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [
     { "id": "check", "run": "npm run check" }
   ]

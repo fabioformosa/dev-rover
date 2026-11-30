@@ -875,7 +875,7 @@ repository settings at all:
 ```jsonc
 // my-app/.dev-rover/config.jsonc
 {
-   "$schema": "https://dev-rover.ai/config.schema.json",
+   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/config.schema.json",
   "tracker": {
     "adapter": "github-issues",
     "options": { "owner": "acme", "repo": "my-app" },          // proposed by setup from origin
@@ -896,7 +896,7 @@ the defaults.
 ```jsonc
 // hub/.dev-rover/config.jsonc   (team)
 {
-   "$schema": "https://dev-rover.ai/config.schema.json",
+   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/config.schema.json",
   "tracker": {
     "adapter": "jira",
     "options": { "mcp": "atlassian-jira", "site": "acme.atlassian.net", "project": "ABC" },
@@ -944,7 +944,7 @@ main branch from `origin/HEAD`, the Jenkins job from `Platform/{repo}`. Only the
 ```jsonc
 // billing-service/.dev-rover/repo.jsonc   (repository owner, in the repository)
 {
-   "$schema": "https://dev-rover.ai/repo.schema.json",
+   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [                                                // `gradlew check` would also run slow integration tests
     { "id": "compile", "run": "./gradlew compileJava compileTestJava" },
     { "id": "test",    "run": "./gradlew test", "targeted": "./gradlew test --tests \"{pattern}\"" },
@@ -958,7 +958,7 @@ main branch from `origin/HEAD`, the Jenkins job from `Platform/{repo}`. Only the
 ```jsonc
 // hub/.dev-rover/repos/legacy-gateway.jsonc   (team, for a repository of another team)
 {
-   "$schema": "https://dev-rover.ai/repo.schema.json",
+   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": []                                               // answered "none" at a run confirmation
 }
 ```

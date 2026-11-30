@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { it } from "node:test"
 import { loadConfig } from "../../src/config/index.ts"
+import { CONFIG_SCHEMA } from "../../src/plugin/init.ts"
 import { openProject } from "../../src/plugin/project.ts"
 import { setup, type SetupQuestion } from "../../src/plugin/setup.ts"
 import { tempDir } from "../support/temp.ts"
@@ -74,8 +75,8 @@ it("can initialize with defaults and proposes user models without needing init",
   assert.equal(config.tracker.options.dir, "tasks")
   assert.deepEqual(config.checks, [{ id: "test", run: "npm test" }])
   assert.doesNotMatch(fx.read(), /"checks"|"main_branch"/)
-  assert.match(fx.read(), /https:\/\/dev-rover\.ai\/config\.schema\.json/)
-  assert.match(readFileSync(fx.userFile, "utf8"), /https:\/\/dev-rover\.ai\/config\.schema\.json/)
+  assert.ok(fx.read().includes(`"$schema": "${CONFIG_SCHEMA}"`))
+  assert.ok(readFileSync(fx.userFile, "utf8").includes(`"$schema": "${CONFIG_SCHEMA}"`))
   assert.match(report, /Doctor/)
   assert.match(report, /What to fix[\s\S]+Install the recommended skills/)
   assert.doesNotMatch(report, /Saved, with problems/)

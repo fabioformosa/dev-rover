@@ -20,7 +20,7 @@ function effectiveSchema() {
     properties: Record<string, unknown>
     definitions: { vcs: { properties: Record<string, unknown> } }
   }
-  schema.$id = "https://dev-rover.ai/effective.schema.json"
+  schema.$id = "urn:dev-rover:effective.schema.json"
   schema.properties.checks = { $ref: "#/definitions/checks" }
   schema.definitions.vcs.properties.main_branch = (repoSchema.properties.vcs.properties as Record<string, unknown>).main_branch
   return schema
