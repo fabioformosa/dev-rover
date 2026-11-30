@@ -8,6 +8,12 @@
 
 Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani’s agent skills](https://github.com/addyosmani/agent-skills) for the full workflow.
 
+[![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
+[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=coverage)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
+
 [Why dev-rover](#why-dev-rover) · [Quick start](#quick-start) · [Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
 
 </div>
