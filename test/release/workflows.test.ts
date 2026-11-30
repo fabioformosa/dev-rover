@@ -27,6 +27,7 @@ test("SonarQube analyzes pushes and trusted pull requests with full history", ()
   const properties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8")
   assert.match(properties, /^sonar\.projectKey=fabioformosa_dev-rover$/m)
   assert.match(properties, /^sonar\.organization=fabioformosa$/m)
+  assert.match(properties, /^sonar\.qualitygate\.wait=true$/m)
 })
 
 test("release checks the tagged commit before tokenless trusted publishing", () => {
