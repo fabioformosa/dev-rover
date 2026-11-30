@@ -90,7 +90,7 @@ function isShared(file: string): boolean {
 
 /** Documentation changes no behavior: they run nothing. */
 function isDocs(file: string): boolean {
-  return /\.(md|mdx|txt)$/.test(file) || /^docs\//.test(file)
+  return /\.(md|mdx|txt)$/.test(file) || file.startsWith("docs/")
 }
 
 function isString(value: string | undefined): value is string {

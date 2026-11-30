@@ -9,7 +9,7 @@
     }
   },
   "ci": {
-    "adapter": "none"
+    "adapter": "github-actions"
   },
   "vcs": {
     "worktrees": "../worktrees"

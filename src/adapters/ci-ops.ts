@@ -77,16 +77,16 @@ export const realClock: Clock = {
  * `run_timeout`, for each pipeline.
  */
 export class OperationCi implements CiPort {
-  private operations: Record<string, Operation>
-  private options: Record<string, unknown>
-  private invoker: Invoker
-  private adapter: string
-  private identity: RepoIdentity
-  private queueTimeout: number
-  private runTimeout: number
-  private poll: number
-  private clock: Clock
-  private signal: AbortSignal | undefined
+  private readonly operations: Record<string, Operation>
+  private readonly options: Record<string, unknown>
+  private readonly invoker: Invoker
+  private readonly adapter: string
+  private readonly identity: RepoIdentity
+  private readonly queueTimeout: number
+  private readonly runTimeout: number
+  private readonly poll: number
+  private readonly clock: Clock
+  private readonly signal: AbortSignal | undefined
 
   constructor(input: {
     adapter: string; options: Record<string, unknown>; invoker: Invoker; queueTimeout: string; runTimeout: string
@@ -223,7 +223,7 @@ export class OperationCi implements CiPort {
   /** The run of the commit: asked again through `status` when it has an id, looked up anew otherwise. */
   private async look(run: RunInfo | undefined, input: Scope & { pipeline: string }): Promise<RunInfo | undefined> {
     const found = run?.id !== undefined && this.operations.status ? await this.status(run, input) : await this.find(input)
-    return found?.sha !== undefined && String(found.sha) !== input.sha ? undefined : found
+    return found?.sha !== undefined && found.sha !== input.sha ? undefined : found
   }
 
   /** Whether the wait has gone past the queue (when nothing started yet) or run timeout. */
@@ -260,7 +260,7 @@ export class OperationCi implements CiPort {
   /** The runs of the pushed commit, whatever the pipeline, each announced as it is found. */
   private async triggeredRuns(input: Scope, announce: Announce): Promise<RunInfo[]> {
     const answer = await this.run(this.operations.find_all ? "find_all" : "find", { ...input, pipeline: "" })
-    const runs = (asList(answer) as RunInfo[]).filter((run) => run.sha !== undefined && String(run.sha) === input.sha)
+    const runs = (asList(answer) as RunInfo[]).filter((run) => run.sha === input.sha)
     for (const run of runs) announce(run)
     return runs
   }
@@ -275,7 +275,7 @@ export class OperationCi implements CiPort {
   private async find(input: Scope & { pipeline: string }): Promise<RunInfo | undefined> {
     const answer = await this.run("find", input)
     const runs = asList(answer) as RunInfo[]
-    return runs.find((run) => run.sha !== undefined && String(run.sha) === input.sha)
+    return runs.find((run) => run.sha === input.sha)
       ?? (!input.requireSha && runs.length === 1 && runs[0]!.sha === undefined ? runs[0] : undefined)
   }
 
@@ -321,13 +321,13 @@ function buildsOrigin(source: string, owner: string | undefined, repo: string): 
   const text = source.toLowerCase()
   const name = repo.toLowerCase()
   if (owner && text.includes(`${owner.toLowerCase()}/${name}`)) {
-    return new RegExp(`${escape(owner.toLowerCase())}/${escape(name)}(\\.git)?([^a-z0-9._-]|$)`).test(text)
+    return new RegExp(String.raw`${escape(owner.toLowerCase())}/${escape(name)}(\.git)?([^a-z0-9._-]|$)`).test(text)
   }
-  return !!owner && new RegExp(`>\\s*${escape(name)}\\s*<`).test(text) && new RegExp(`>\\s*${escape(owner.toLowerCase())}\\s*<`).test(text)
+  return !!owner && new RegExp(String.raw`>\s*${escape(name)}\s*<`).test(text) && new RegExp(String.raw`>\s*${escape(owner.toLowerCase())}\s*<`).test(text)
 }
 
 function escape(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
 }
 
 function expand(rule: string, identity: RepoIdentity, adapter: string): string {
@@ -355,7 +355,7 @@ function combine(names: string[], results: CiResult[]): CiResult {
 }
 /** Each repository can have its own CI options (its pipelines): the port picks the adapter of the repository. */
 export class CiByRepo implements CiPort {
-  private adapterOf: (repo: string) => CiPort | undefined
+  private readonly adapterOf: (repo: string) => CiPort | undefined
 
   constructor(adapterOf: (repo: string) => CiPort | undefined) {
     this.adapterOf = adapterOf

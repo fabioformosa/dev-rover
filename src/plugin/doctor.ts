@@ -179,8 +179,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
   results.push(ok(`work item templates: ${templates.join(" · ")}`))
 
   const tracker = resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters })
-  results.push(...await describeTracker(project, tracker, tools))
-  results.push(describeCaptureFields(tracker))
+  results.push(...await describeTracker(project, tracker, tools), describeCaptureFields(tracker))
 
   if (config.repos?.catalog || config.repos?.resolve) {
     results.push(issue("warning", "config", "config        repos.catalog / repos.resolve are ignored: repository paths come from discovery",
@@ -189,15 +188,17 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
   const roots = config.repos?.discovery?.roots ?? ["."]
   const configured = project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc")) || existsSync(hubRepoFile(project.dir, hit.name)))
   const repos = [DEFAULT_REPO, ...configured.map((hit) => hit.name)]
-  results.push(describeDiscovery(project, roots, configured.length))
-  results.push(...await describeRepositories(project, repos))
-  results.push(...await describeCis(project, repos, tools))
-  results.push(...await describeWorkflows(project, repos))
-  results.push(...await describeReleases(project, repos, tools))
-  results.push(ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`))
-
-  results.push(describeModels(config, models), describeRouter(config, models))
-  results.push(...describeSkillChecks(project, repos, skills))
+  results.push(
+    describeDiscovery(project, roots, configured.length),
+    ...await describeRepositories(project, repos),
+    ...await describeCis(project, repos, tools),
+    ...await describeWorkflows(project, repos),
+    ...await describeReleases(project, repos, tools),
+    ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`),
+    describeModels(config, models),
+    describeRouter(config, models),
+    ...describeSkillChecks(project, repos, skills),
+  )
   return { lines: results.map(({ line }) => line), findings: results.flatMap(({ finding }) => finding ? [finding] : []) }
 }
 

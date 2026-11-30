@@ -16,6 +16,10 @@ type Issue = {
   url?: string
 }
 
+function labelNames(issue: Issue): string[] {
+  return (issue.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").filter(Boolean)
+}
+
 /** Required MCP tools, checked by doctor without calling GitHub. */
 export const GITHUB_ISSUES_TOOLS = ["issue_read", "issue_write", "add_issue_comment", "issue_dependency_read", "issue_dependency_write"] as const
 
@@ -79,9 +83,6 @@ export default function githubIssues(options: Record<string, unknown>, context: 
     if (!issue || typeof issue.number !== "number") throw new Error(`github-issues: could not read issue #${id}`)
     const parent = payload("get_parent", await call("issue_read", { method: "get_parent", issue_number: number(id) }))
     return { ...issue, parent: parent.parent ?? undefined }
-  }
-  function labelNames(issue: Issue): string[] {
-    return (issue.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").filter(Boolean)
   }
   function status(issue: Issue): string {
     if (issue.state?.toLowerCase() === "closed") return "done"

@@ -28,9 +28,9 @@ export interface ModelRouterOptions {
  * decision and its reason; the engine validates the answer.
  */
 export class ModelRouter implements RouterPort {
-  private ctx: Context
-  private model: ModelRef | undefined
-  private options: ModelRouterOptions
+  private readonly ctx: Context
+  private readonly model: ModelRef | undefined
+  private readonly options: ModelRouterOptions
 
   /** `model` undefined: OpenCode's default model. */
   constructor(ctx: Context, model: ModelRef | undefined, options: ModelRouterOptions) {

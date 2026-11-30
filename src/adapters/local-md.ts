@@ -33,7 +33,7 @@ interface Item {
  * find it. Parent and dependencies are frontmatter fields, so moving a file never changes them.
  */
 export class LocalMdTracker implements TrackerPort {
-  private options: LocalMdOptions
+  private readonly options: LocalMdOptions
 
   constructor(options: LocalMdOptions) {
     this.options = options
@@ -92,7 +92,7 @@ export class LocalMdTracker implements TrackerPort {
   async comment(id: string, marker: Marker, body: string, data?: Record<string, unknown>): Promise<{ url?: string }> {
     const item = this.find(id)
     // ">" never occurs in JSON outside strings: escaping it keeps "-->" out of the HTML comment.
-    const header = JSON.stringify({ marker, at: new Date().toISOString(), ...(data ? { data } : {}) }).replace(/>/g, "\\u003e")
+    const header = JSON.stringify({ marker, at: new Date().toISOString(), ...(data ? { data } : {}) }).replaceAll(">", "\\u003e")
     item.log = `${item.log}${item.log ? "\n\n" : ""}<!-- dev-rover:marker ${header} -->\n${inert(body.trim())}`
     this.write(item)
     return { url: pathToFileURL(item.file).href }

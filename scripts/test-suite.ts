@@ -36,15 +36,13 @@ takeLock()
 
 if (force) {
   console.log("--force: skipping the suite and run guards")
-} else {
+} else if (linkedWorktree()) {
   // Inside a linked worktree (a dev-rover run, or a checkout of your own) the tree being edited is
   // this one: there is no main checkout to protect, and another run's edits live in its own folder.
-  if (linkedWorktree()) {
-    console.log("linked worktree: the run guard does not apply here")
-  } else {
-    const dirty = activeRun()
-    if (dirty) fail(`the run worktree ${dirty} has uncommitted changes: a dev-rover run is working there.\nRunning the suite in the main checkout now reads files that are being rewritten, and a check that times out under load is recorded as a red. Wait for the run, or pass --force.`)
-  }
+  console.log("linked worktree: the run guard does not apply here")
+} else {
+  const dirty = activeRun()
+  if (dirty) fail(`the run worktree ${dirty} has uncommitted changes: a dev-rover run is working there.\nRunning the suite in the main checkout now reads files that are being rewritten, and a check that times out under load is recorded as a red. Wait for the run, or pass --force.`)
 }
 
 const result = spawnSync(

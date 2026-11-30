@@ -153,8 +153,8 @@ function normalize(text: string, root: string, dir: string): string {
   return text
     .split(dir).join("<project>")
     .split(root).join("<tmp>")
-    .split("\\").join("/")
-    .split("<tmp>/user/config.jsonc").join("<user-config>")
+    .replaceAll("\\", "/")
+    .replaceAll("<tmp>/user/config.jsonc", "<user-config>")
 }
 
 /** A fence longer than any run of backticks inside the text, so a doctor report keeps its own fences. */

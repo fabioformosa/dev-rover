@@ -12,8 +12,8 @@ export interface KeyValue {
  * the tracker. Session bindings are global, as session ids are.
  */
 export class PluginStore implements StorePort {
-  private storage: KeyValue
-  private prefix: string
+  private readonly storage: KeyValue
+  private readonly prefix: string
 
   constructor(storage: KeyValue, projectKey: string) {
     this.storage = storage

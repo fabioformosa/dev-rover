@@ -31,11 +31,11 @@ import { runOperation, type Invoker, type Operation } from "./operations.ts"
  * destination by id instead of by its label.
  */
 export class OperationTracker implements TrackerPort {
-  private operations: Record<string, Operation>
-  private options: Record<string, unknown>
-  private invoker: Invoker
-  private templates: Templates
-  private adapter: string
+  private readonly operations: Record<string, Operation>
+  private readonly options: Record<string, unknown>
+  private readonly invoker: Invoker
+  private readonly templates: Templates
+  private readonly adapter: string
   /** The configured state names, by logical state: what a fetched status is reported as. */
   private states: Record<string, string | null | undefined>
   /** The tracker's own id for each configured state name; resolved once, empty when it has none. */
@@ -225,5 +225,5 @@ export function parseMarker(text: string): MarkerComment | undefined {
 }
 
 function decodeEntities(text: string): string {
-  return text.replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+  return text.replaceAll("&quot;", '"').replace(/&#39;|&apos;/g, "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
 }

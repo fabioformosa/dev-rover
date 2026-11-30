@@ -24,9 +24,9 @@ export function normalizeCommand(command: string): string {
  * Red results are never kept: a failure always runs again, so a flaky test can be retried.
  */
 export class GreenLedger {
-  private greens: Greens
-  private salt: () => string
-  private checksOf: (repo: string) => CheckConfig[]
+  private readonly greens: Greens
+  private readonly salt: () => string
+  private readonly checksOf: (repo: string) => CheckConfig[]
 
   /**
    * `salt`: what the content does not show but the checks build against, e.g. the artifacts the

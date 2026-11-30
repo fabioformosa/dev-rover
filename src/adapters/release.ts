@@ -19,9 +19,9 @@ interface Operation {
  *   a non-zero exit is a failed publication.
  */
 export class CommandRelease implements ReleasePort {
-  private operations: { check?: Operation; preview?: Operation; publish: Operation }
-  private cwd: (repo: string) => string
-  private signal: AbortSignal | undefined
+  private readonly operations: { check?: Operation; preview?: Operation; publish: Operation }
+  private readonly cwd: (repo: string) => string
+  private readonly signal: AbortSignal | undefined
 
   constructor(options: Record<string, unknown>, repoDir: (repo: string) => string, signal?: AbortSignal) {
     const operation = (name: string, required: boolean): Operation | undefined => {
@@ -98,13 +98,13 @@ export interface SkillRunner {
  * - `publish`: the publication (`{ "status": "published", "summary": "…", "artifacts": [{ "name": "…", "version": "…" }] }`).
  */
 export class SkillRelease implements ReleasePort {
-  private skill: string
-  private model: string | undefined
-  private timeout: number
-  private withCheck: boolean
-  private withPreview: boolean
-  private runner: SkillRunner | undefined
-  private repoDir: (repo: string) => string
+  private readonly skill: string
+  private readonly model: string | undefined
+  private readonly timeout: number
+  private readonly withCheck: boolean
+  private readonly withPreview: boolean
+  private readonly runner: SkillRunner | undefined
+  private readonly repoDir: (repo: string) => string
 
   constructor(options: Record<string, unknown>, runner: SkillRunner | undefined, repoDir: (repo: string) => string) {
     if (typeof options.skill !== "string" || !options.skill) throw new Error(`release adapter "skill": options.skill must name the skill, e.g. "pnb-library-release"`)
@@ -179,11 +179,11 @@ function withoutWorkspace<T extends ReleaseInput>(input: T): Omit<T, "workspace"
  * - `publish`: the publication, `{ status, summary, artifacts, url?, notes? }`.
  */
 export class OperationRelease implements ReleasePort {
-  private operations: Record<string, OperationSpec>
-  private options: Record<string, unknown>
-  private invoker: Invoker
-  private adapter: string
-  private repoDir: (repo: string) => string
+  private readonly operations: Record<string, OperationSpec>
+  private readonly options: Record<string, unknown>
+  private readonly invoker: Invoker
+  private readonly adapter: string
+  private readonly repoDir: (repo: string) => string
 
   constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; repoDir: (repo: string) => string }) {
     const operations = input.options.operations as Record<string, OperationSpec> | undefined
@@ -234,7 +234,7 @@ export class OperationRelease implements ReleasePort {
 
 /** Each repository can bring its own release logic: the port picks the adapter of the repository. */
 export class ReleaseByRepo implements ReleasePort {
-  private adapterOf: (repo: string) => ReleasePort | undefined
+  private readonly adapterOf: (repo: string) => ReleasePort | undefined
 
   constructor(adapterOf: (repo: string) => ReleasePort | undefined) {
     this.adapterOf = adapterOf

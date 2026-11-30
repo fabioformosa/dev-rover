@@ -44,10 +44,10 @@ const MIGRATIONS: Migration[] = [
     describe: "limits on `policy.*` keys are now on `run.*`",
     kinds: ["config"],
     refused: true,
-    find: (layer) => (isPlainObject(layer.limits) ? Object.keys(layer.limits).filter((key) => OLD_LIMIT.test(key)).map((key) => `limits.${key}`) : []),
+    find: (layer) => (isPlainObject(layer.limits) ? Object.keys(layer.limits).filter((key) => key.startsWith("policy.")).map((key) => `limits.${key}`) : []),
     step(text, root) {
       const limits = findNodeAtLocation(root, ["limits"])
-      const property = limits?.children?.find((child) => OLD_LIMIT.test(String(child.children?.[0]?.value)))
+      const property = limits?.children?.find((child) => String(child.children?.[0]?.value).startsWith("policy."))
       if (!limits || !property) return undefined
       const key = String(property.children![0]!.value)
       const replacement = key.replace(OLD_LIMIT, "run.")

@@ -329,8 +329,8 @@ function applyRenames(sections: Array<{ section: TemplateSection; content: strin
 }
 
 function mentionPattern(mention: string): RegExp {
-  const escaped = mention.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "gi")
+  const escaped = mention.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
+  return new RegExp(String.raw`(?<![\w-])${escaped}(?![\w-])`, "gi")
 }
 
 /** Keeps the capital of the first letter, so a name at the start of a sentence stays a sentence. */

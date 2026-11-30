@@ -15,12 +15,12 @@ export interface ToolSource {
  * of any kind is a no, never an error of the run.
  */
 export class PermissionGate implements GatePort {
-  private ctx: Context
-  private sessionID: string
-  private source: ToolSource | undefined
-  private announce: ((text: string) => Promise<void>) | undefined
-  private asking: ((action: GateAction, taskId?: string) => Promise<void>) | undefined
-  private signal: AbortSignal | undefined
+  private readonly ctx: Context
+  private readonly sessionID: string
+  private readonly source: ToolSource | undefined
+  private readonly announce: ((text: string) => Promise<void>) | undefined
+  private readonly asking: ((action: GateAction, taskId?: string) => Promise<void>) | undefined
+  private readonly signal: AbortSignal | undefined
 
   constructor(ctx: Context, options: {
     sessionID: string; source?: ToolSource; announce?: (text: string) => Promise<void>
