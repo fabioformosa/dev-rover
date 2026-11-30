@@ -121,7 +121,7 @@ export function parseRoute(content: string): { legs: Leg[]; problems: string[] }
     const after = parseAfter(fullHead, n, problems)
     const { repos, tags } = parseHead(fullHead, n, owner, problems)
     if (!summary) problems.push(`leg ${n}: say what the leg delivers after the colon`)
-    legs.push({ repos, release: tags.includes("release"), summary, ...(after && after.every((m) => Number.isInteger(m)) ? { after } : {}) })
+    legs.push({ repos, release: tags.includes("release"), summary, ...(after?.every((m) => Number.isInteger(m)) ? { after } : {}) })
   })
   return { legs, problems }
 }

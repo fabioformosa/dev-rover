@@ -6,7 +6,7 @@ const workflow = (name: string) => readFileSync(new URL(`../../.github/workflows
 
 test("CI isolates every push and cancels only superseded pull requests", () => {
   const ci = workflow("ci")
-  assert.match(ci, /push:\s+branches: \[main, "dev-rover\/\*\*"\]/)
+  assert.match(ci, /push:\n {2}pull_request:/)
   assert.match(ci, /pull_request:\s+branches: \[main\]/)
   assert.match(ci, /contents: read/)
   assert.match(ci, /group: ci-\$\{\{ github\.event_name \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}/)
@@ -14,6 +14,19 @@ test("CI isolates every push and cancels only superseded pull requests", () => {
   assert.match(ci, /check:\s+runs-on: ubuntu-latest\s+timeout-minutes: 60/)
   assert.match(ci, /node-version: 24/)
   assert.match(ci, /- run: npm ci\s+- run: npm run check/)
+})
+
+test("SonarQube analyzes pushes and trusted pull requests with full history", () => {
+  const ci = workflow("ci")
+  const sonar = ci.split("\n  sonarqube:\n")[1]
+  assert.ok(sonar)
+  assert.match(sonar, /github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository/)
+  assert.match(sonar, /actions\/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5[\s\S]*fetch-depth: 0/)
+  assert.match(sonar, /actions\/cache@0057852bfaa89a56745cba8c7296529d2fc39830[\s\S]*~\/\.sonar\/cache/)
+  assert.match(sonar, /SonarSource\/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16[\s\S]*SONAR_TOKEN: \$\{\{ secrets\.SONAR_TOKEN \}\}/)
+  const properties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8")
+  assert.match(properties, /^sonar\.projectKey=fabioformosa_dev-rover$/m)
+  assert.match(properties, /^sonar\.organization=fabioformosa$/m)
 })
 
 test("release checks the tagged commit before tokenless trusted publishing", () => {

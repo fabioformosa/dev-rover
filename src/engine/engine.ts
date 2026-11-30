@@ -494,22 +494,22 @@ function startReadyLegs(deps: EngineDeps, state: RunState, running: Map<number, 
 }
 
 function sameRepos(a: Leg, b: Leg | undefined): boolean {
-  return b !== undefined && a.repos.length === b.repos.length && a.repos.every((repo) => b.repos.includes(repo))
+  return a.repos.length === b?.repos.length && a.repos.every((repo) => b.repos.includes(repo))
 }
 
 class Run {
   private mergeApproved = false
   /** The layer of the last development turn: the reviews of that change never go below it. */
   private devLayer: DriveLayer | undefined
-  private deps: EngineDeps
-  private state: RunState
+  private readonly deps: EngineDeps
+  private readonly state: RunState
   /** Where this loop keeps its step and counters: the run state, or its leg's own with legs in parallel. */
-  private s: LegRun
+  private readonly s: LegRun
   /** The leg of this loop with legs in parallel; otherwise the run's current leg. */
-  private fixedLeg: number | undefined
+  private readonly fixedLeg: number | undefined
 
   /** The checks already green, shared by every loop of the run and by its workers. */
-  private ledger: GreenLedger
+  private readonly ledger: GreenLedger
 
   constructor(deps: EngineDeps, state: RunState, leg?: number) {
     this.deps = deps
@@ -967,7 +967,7 @@ class Run {
     if (answered) return answered.report
     const report = (await this.work(role, this.brief(role), "review")) as ReviewReport | undefined
     // A blocked reviewer is asked again on resume: the human may have removed the obstacle.
-    if (!report || report.status !== "DONE") return report
+    if (report?.status !== "DONE") return report
     round.reports.push({ role, report })
     await this.deps.store.save(this.state)
     return report
@@ -1795,8 +1795,9 @@ class Run {
 
 /** Whether a finding points at a repository: "<repo>: …" in its location, or " in <repo>" in its title. */
 function namesRepo(finding: Finding, repo: string): boolean {
+  const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
   return [finding.location ?? "", finding.title].some((text) => text.startsWith(`${repo}:`) || text.startsWith(`${repo}/`))
-    || new RegExp(`\\bin ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(finding.title)
+    || new RegExp(String.raw`\bin ${escaped}\b`).test(finding.title)
 }
 
 /**
@@ -1820,7 +1821,7 @@ function keepReviewerMustFix(findings: Finding[], reviews: Array<{ role: WorkerR
 /** The repository-relative path of a finding: "repo: src/x.ts:12" and "src/x.ts:12" agree. */
 function locationPath(location: string | undefined): string | undefined {
   if (!location) return undefined
-  const raw = location.replace(/\\/g, "/").trim()
+  const raw = location.replaceAll("\\", "/").trim()
   // A multi-repository run prefixes the location with "<repo>: "; the repository name may hold a slash.
   const prefix = raw.indexOf(": ")
   const path = (prefix >= 0 ? raw.slice(prefix + 2) : raw).trim()

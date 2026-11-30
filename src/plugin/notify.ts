@@ -10,11 +10,11 @@ type Context = Pick<Plugin.Context, "session">
 
 /** Command replies and background notices to the main session. */
 export class Notifier {
-  private ctx: Context
-  private sessionID: string
+  private readonly ctx: Context
+  private readonly sessionID: string
   /** Messages go out one at a time, in the order of the events. */
   private queue: Promise<void> = Promise.resolve()
-  private labels = new Map<string, string>()
+  private readonly labels = new Map<string, string>()
 
   constructor(ctx: Context, sessionID: string) {
     this.ctx = ctx
@@ -113,22 +113,32 @@ export class Notifier {
   }
 
   /** What the run is doing now, from its events: only a live card shows it. */
-  protected track(_taskId: string, _event: RunEvent): void {}
+  protected track(_taskId: string, _event: RunEvent): void {
+    // The base notifier has no live card to update.
+  }
 
   /** The fixed block a live card opens with: the work item and the run's parameters. */
-  header(_text: string): void {}
+  header(_text: string): void {
+    // The base notifier has no live card to update.
+  }
 
   /**
    * Lines of a previous turn, put in the card of a resumed run: the card is ephemeral, so without
    * them a resume opens empty and the human cannot see where the run stopped.
    */
-  seed(_lines: string[]): void {}
+  seed(_lines: string[]): void {
+    // The base notifier has no live card to update.
+  }
 
   /** Something the run is doing now (`what`), or done with it (undefined). Only a live card shows it. */
-  activity(_key: string, _what: string | undefined): void {}
+  activity(_key: string, _what: string | undefined): void {
+    // The base notifier has no live card to update.
+  }
 
   /** Stops whatever the notifier keeps running for a live card. */
-  dispose(): void {}
+  dispose(): void {
+    // The base notifier has no live card resources to release.
+  }
 
   /** The work item's title, shortened: it stays in the beacon of every later state. */
   label(taskId: string, title: string) {
@@ -157,18 +167,18 @@ export class Notifier {
  */
 export class ToolNotifier extends Notifier {
   readonly lines: string[] = []
-  private progress: (update: Record<string, unknown>) => Promise<void>
+  private readonly progress: (update: Record<string, unknown>) => Promise<void>
   private pending: Promise<void> = Promise.resolve()
   private head = ""
   /** The durable copy of `lines`: the card is an ephemeral event, this file is not. */
-  private log: RunLogPort | undefined
+  private readonly log: RunLogPort | undefined
   /** What the run does now, by key, with when it started: the card's live block. */
-  private doing = new Map<string, { what: string; since: number }>()
+  private readonly doing = new Map<string, { what: string; since: number }>()
   private lastLine: number
   private heartbeat: ReturnType<typeof setInterval> | undefined
-  private now: () => number
-  private quiet: number
-  private observe?: (taskId: string, event: RunEvent) => void
+  private readonly now: () => number
+  private readonly quiet: number
+  private readonly observe?: (taskId: string, event: RunEvent) => void
 
   constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>, options: CardOptions = {}) {
     super(ctx, sessionID)
@@ -246,7 +256,7 @@ export class ToolNotifier extends Notifier {
         break
       case "stopped":
       case "done":
-        for (const key of [...this.doing.keys()]) if (key === taskId || key.startsWith(`${taskId}/`)) this.doing.delete(key)
+        for (const key of this.doing.keys()) if (key === taskId || key.startsWith(`${taskId}/`)) this.doing.delete(key)
         break
     }
   }
@@ -287,7 +297,7 @@ export class ToolNotifier extends Notifier {
     const output = [this.head, live.join("\n"), this.lines.slice(-MAX_CARD_LINES).join("\n")].filter(Boolean).join("\n\n")
     const latest = [...this.doing.values()].at(-1)
     // A collapsed card shows only its title: before the first line, the work item of the header.
-    const title = latest ? `${latest.what} · ${elapsed(now - latest.since)}` : (line ?? this.lines.at(-1) ?? this.head.split("\n")[0] ?? "").replace(/\*\*/g, "").trim()
+    const title = latest ? `${latest.what} · ${elapsed(now - latest.since)}` : (line ?? this.lines.at(-1) ?? this.head.split("\n")[0] ?? "").replaceAll("**", "").trim()
     this.pending = this.pending.then(() => this.progress({ title, output, status: "running" }).catch((error: unknown) => {
       // Swallowing this hid the reason a card stayed empty; the run goes on, the failure is named.
       console.error(`[dev-rover] the card could not be updated: ${String(error)}`)

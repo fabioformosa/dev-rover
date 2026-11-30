@@ -218,6 +218,13 @@ describe("generic CI", () => {
     assert.ok(time.elapsed > 60_000 && time.elapsed <= 70_000)
   })
 
+  it("does not match an object-valued commit to its default string representation", async () => {
+    const tools = invoker(() => [{ sha: {}, status: "completed", result: "success" }])
+    const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "1m", runTimeout: "60m", clock: clock(), options: { poll: 10, operations: { find: { tool: "builds" } } } })
+
+    assert.deepEqual(await ci.waitFor({ repo: ".", sha: "[object Object]", branch: "main" }), { result: "timeout" })
+  })
+
   it("tells the run as soon as it finds the pipeline run, and again once a queued run gets its link", async () => {
     const answers = [
       { builds: [{ number: 8, commit: "abc", building: true }] },

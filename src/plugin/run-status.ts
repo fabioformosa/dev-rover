@@ -18,8 +18,8 @@ let revision = Date.now() * 1_000
 
 /** One visible launch per owning session, independent of transcript and checkpoint state. */
 export class RunStatuses {
-  private sessions = new Map<string, Set<Launch>>()
-  private changed: (snapshot: RunStatusSnapshot) => void
+  private readonly sessions = new Map<string, Set<Launch>>()
+  private readonly changed: (snapshot: RunStatusSnapshot) => void
 
   constructor(changed: (snapshot: RunStatusSnapshot) => void = () => {}) {
     this.changed = changed

@@ -18,11 +18,11 @@ const CALL_TIMEOUT_MS = 60_000
  * of server `jira` is found by its namespace and name, or by the id `jira_<name>`.
  */
 export class OpenCodeTools implements ToolCaller {
-  private ctx: Context
-  private sessionID: string
+  private readonly ctx: Context
+  private readonly sessionID: string
   /** The run's signal: a stop reaches the MCP call instead of waiting for the server. */
-  private signal: AbortSignal | undefined
-  private timeout: number
+  private readonly signal: AbortSignal | undefined
+  private readonly timeout: number
   private calls = 0
 
   /** `sessionID`: the session the calls are made for (the main session of the command). */

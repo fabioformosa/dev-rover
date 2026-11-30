@@ -41,7 +41,7 @@ export function validateLayer(kind: LayerKind, value: unknown, source: string | 
 }
 
 function dotted(error: ErrorObject): string {
-  const base = error.instancePath.split("/").filter(Boolean).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))
+  const base = error.instancePath.split("/").filter(Boolean).map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
   if (error.keyword === "propertyNames" && typeof error.params.propertyName === "string") base.push(error.params.propertyName)
   return base.join(".")
 }
@@ -79,7 +79,7 @@ function resolvePath(value: unknown, instancePath: string): unknown {
   let current = value
   for (const part of instancePath.split("/").filter(Boolean)) {
     if (current === null || typeof current !== "object") return undefined
-    current = (current as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")]
+    current = (current as Record<string, unknown>)[part.replaceAll("~1", "/").replaceAll("~0", "~")]
   }
   return current
 }

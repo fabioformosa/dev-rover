@@ -127,7 +127,7 @@ export function progressOf(messages: ReadonlyArray<unknown>): Progress {
     time?: { streamed?: unknown }
     content?: Array<{ type?: string; id?: unknown; text?: string; state?: { status?: string } }>
   }>
-  const last = recent[recent.length - 1]
+  const last = recent.at(-1)
   let tool = false
   const tools: string[] = []
   for (const message of recent) {

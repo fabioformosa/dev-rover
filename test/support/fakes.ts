@@ -155,7 +155,7 @@ export class FakeGit implements GitPort {
   mergeQueue: MergeResult[] = []
   pushQueue: PushResult[] = []
   private sha = 0
-  private journal: Journal
+  private readonly journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
@@ -268,7 +268,7 @@ export class FakeChecks implements ChecksPort {
   calls = 0
   /** Each entry answers one run; ids listed are failing. Afterwards everything passes. */
   failing: string[][] = []
-  private journal: Journal
+  private readonly journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
@@ -294,7 +294,7 @@ export class FakeCi implements CiPort {
   queue: Array<CiResult | Error> = []
   calls: string[] = []
   repos: string[] = []
-  private journal: Journal
+  private readonly journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
@@ -325,7 +325,7 @@ export class FakeRelease implements ReleasePort {
   checked: Array<{ repo: string; params: Record<string, unknown> }> = []
   previews: string[] = []
   preview?: NonNullable<ReleasePort["preview"]>
-  private journal: Journal
+  private readonly journal: Journal
   constructor(journal: Journal, options: { preview?: boolean } = {}) {
     this.journal = journal
     if (options.preview) {
@@ -353,7 +353,7 @@ export class FakeGate implements GatePort {
   answers: boolean[] = []
   calls: GateAction[] = []
   summaries: string[] = []
-  private journal: Journal
+  private readonly journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
@@ -406,7 +406,7 @@ export const note = (title: string): Finding => ({ severity: "NOTE-SMALL", title
 /** A router that records each request; by default it picks the lowest layer it is offered. */
 export class FakeRouter implements RouterPort {
   calls: RouteRequest[] = []
-  private answer: (request: RouteRequest) => RouteDecision | Error
+  private readonly answer: (request: RouteRequest) => RouteDecision | Error
 
   constructor(answer?: (request: RouteRequest) => RouteDecision | Error) {
     this.answer = answer ?? ((request) => ({ layer: request.layers[0]!.layer, reason: "the lowest layer" }))
@@ -424,12 +424,12 @@ export class FakeRouter implements RouterPort {
 export class ScriptedWorker implements WorkerPort {
   calls: WorkerInput[] = []
   scripts: Partial<Record<WorkerRole, Script[]>> = {}
-  private journal: Journal
+  private readonly journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
   }
 
-  script(role: WorkerRole, ...answers: Array<Script | unknown>): this {
+  script(role: WorkerRole, ...answers: unknown[]): this {
     this.scripts[role] = answers.map((answer) => (typeof answer === "function" ? (answer as Script) : () => answer))
     return this
   }

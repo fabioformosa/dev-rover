@@ -71,12 +71,12 @@ interface ActiveSetup {
  * `/dev-rover stop` can reach them.
  */
 export class DevRover {
-  private ctx: Context
-  private statuses: RunStatuses
-  private active = new Map<string, AbortController>()
-  private setups = new Map<string, ActiveSetup>()
+  private readonly ctx: Context
+  private readonly statuses: RunStatuses
+  private readonly active = new Map<string, AbortController>()
+  private readonly setups = new Map<string, ActiveSetup>()
   /** Runs asked for with /dev-rover run|resume, waiting for the model to start their dev_rover_run call. */
-  private requests = new Map<string, RunRequest>()
+  private readonly requests = new Map<string, RunRequest>()
   /** Settled when a detached run ends: tests wait on it, the plugin cleanup aborts what is left. */
   readonly running = new Set<Promise<unknown>>()
 
@@ -241,7 +241,7 @@ export class DevRover {
   async runTool(input: unknown, call: RunCall): Promise<{ content: string; metadata: Record<string, unknown> }> {
     const task = typeof (input as { task?: unknown })?.task === "string" ? (input as { task: string }).task : ""
     const request = this.requests.get(call.sessionID)
-    if (!request || request.command.task !== task) {
+    if (request?.command.task !== task) {
       return { content: "No dev-rover run was requested in this session for that work item. The human starts one with `/dev-rover run <ID>` or `/dev-rover resume <ID>`.", metadata: {} }
     }
     this.requests.delete(call.sessionID)

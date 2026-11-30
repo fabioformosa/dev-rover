@@ -124,8 +124,8 @@ type TurnResult = { text: string } | { stopped: true } | { stalled: true; sessio
  * its brief as instructions, and answers with a JSON report that the engine validates.
  */
 export class SessionWorker implements WorkerPort, SkillRunner {
-  private ctx: Context
-  private options: SessionWorkerOptions
+  private readonly ctx: Context
+  private readonly options: SessionWorkerOptions
 
   constructor(ctx: Context, options: SessionWorkerOptions) {
     this.ctx = ctx

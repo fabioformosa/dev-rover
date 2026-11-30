@@ -45,8 +45,8 @@ function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
  * branch is only ever changed by pushing a verified commit to the remote, never by force.
  */
 export class GitCli implements GitPort {
-  private options: GitCliOptions
-  private remote: string
+  private readonly options: GitCliOptions
+  private readonly remote: string
 
   constructor(options: GitCliOptions) {
     this.options = options
@@ -71,7 +71,7 @@ export class GitCli implements GitPort {
     if (result.code !== 0) throw new GitError("ls-remote", tail(result.stderr || result.stdout, 3))
     const named = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(result.stdout)?.[1]
     if (named) await this.checkMainBranch(repoDir, named)
-    const exists = (branch: string) => new RegExp(`^[0-9a-f]+\\trefs/heads/${branch}$`, "m").test(result.stdout)
+    const exists = (branch: string) => new RegExp(String.raw`^[0-9a-f]+\trefs/heads/${branch}$`, "m").test(result.stdout)
     if (named && (!["main", "master"].includes(named) || exists(named))) return named
     const known = ["main", "master"].filter(exists)
     if (known.length === 1) return known[0]!

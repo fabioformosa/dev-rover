@@ -46,9 +46,9 @@ export interface ToolCallAfter {
  * command is one of the repository's checks are looked at; everything else runs untouched.
  */
 export class CheckReplay {
-  private sessions = new Map<string, WorkerChecks>()
-  private pending = new Map<string, Pending>()
-  private fingerprint: (dir: string) => Promise<string>
+  private readonly sessions = new Map<string, WorkerChecks>()
+  private readonly pending = new Map<string, Pending>()
+  private readonly fingerprint: (dir: string) => Promise<string>
 
   constructor(fingerprint: (dir: string) => Promise<string> = (dir) => contentFingerprint(dir)) {
     this.fingerprint = fingerprint

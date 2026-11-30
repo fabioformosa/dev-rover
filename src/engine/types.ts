@@ -1,6 +1,5 @@
-import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, RunSettings } from "../config/index.ts"
+import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, ModelRef, RunSettings } from "../config/index.ts"
 import type { GreenLedger, Greens } from "./ledger.ts"
-import type { ModelRef } from "../config/index.ts"
 import type { Leg } from "../template/index.ts"
 
 export type { Leg }

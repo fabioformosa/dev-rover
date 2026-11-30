@@ -22,11 +22,11 @@ import { runOperation, type Invoker, type Operation } from "./operations.ts"
  * marker travels inside the comment, in a `dev-rover-data` code block, so any tracker can keep it.
  */
 export class OperationTracker implements TrackerPort {
-  private operations: Record<string, Operation>
-  private options: Record<string, unknown>
-  private invoker: Invoker
-  private templates: Templates
-  private adapter: string
+  private readonly operations: Record<string, Operation>
+  private readonly options: Record<string, unknown>
+  private readonly invoker: Invoker
+  private readonly templates: Templates
+  private readonly adapter: string
 
   constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; templates: Templates }) {
     const operations = input.options.operations
@@ -158,5 +158,5 @@ export function parseMarker(text: string): MarkerComment | undefined {
 }
 
 function decodeEntities(text: string): string {
-  return text.replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+  return text.replaceAll("&quot;", '"').replace(/&#39;|&apos;/g, "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
 }

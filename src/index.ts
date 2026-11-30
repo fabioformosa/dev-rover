@@ -278,7 +278,7 @@ export default Plugin.define({
 
     return async () => {
       await comms()
-      await rover.dispose()
+      rover.dispose()
     }
   },
 })

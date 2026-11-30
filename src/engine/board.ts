@@ -59,5 +59,5 @@ function legStatus(state: RunState, index: number): string {
 }
 
 function cell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\n/g, " ")
+  return text.replaceAll("|", "\\|").replaceAll("\n", " ")
 }

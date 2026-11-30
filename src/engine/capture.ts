@@ -194,6 +194,6 @@ function literalBlock(text: string): string {
 
 /** The notice is text, not markup inside the draft's blockquote. */
 function literalNotice(notice: string): string {
-  return notice.replace(/[\\`*_~[\]<>&!|$]/g, "\\$&")
+  return notice.replace(/[\\`*_~[\]<>&!|$]/g, String.raw`\$&`)
     .replace(/^(?:[-+#]|\d{1,9}[.)](?=\s|$))/, (prefix) => `${prefix.slice(0, -1)}\\${prefix.slice(-1)}`)
 }

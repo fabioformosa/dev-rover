@@ -22,9 +22,9 @@ export interface ShellChecksOptions {
 
 /** The checks are commands from the configuration, run as written in the workspace. Nothing is guessed. */
 export class ShellChecks implements ChecksPort {
-  private logDir: string
-  private timeout: number
-  private signal: AbortSignal | undefined
+  private readonly logDir: string
+  private readonly timeout: number
+  private readonly signal: AbortSignal | undefined
 
   constructor(options: ShellChecksOptions = {}) {
     this.logDir = options.logDir ?? DEFAULT_CHECK_LOG_DIR

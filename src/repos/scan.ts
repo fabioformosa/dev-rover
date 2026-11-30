@@ -110,14 +110,14 @@ function originUrl(config: string): string | undefined {
       inOrigin = true
       continue
     }
-    if (/^\[/.test(line.trim())) {
+    if (line.trim().startsWith("[")) {
       inOrigin = false
       continue
     }
     if (!inOrigin) continue
     const url = /^\s*url\s*=(.*)$/i.exec(line)
     // Git stores a local path origin with escaped backslashes: C:\\repos\\x.
-    if (url) return url[1]!.trim().replace(/\\\\/g, "\\")
+    if (url) return url[1]!.trim().replaceAll("\\\\", "\\")
   }
   return undefined
 }
@@ -125,7 +125,7 @@ function originUrl(config: string): string | undefined {
 /** `git@host:org/repo.git` or `https://host/org/repo` -> "repo". */
 export function slugOf(url: string): string | undefined {
   const clean = trimSlashes(url.trim()).replace(/\.git$/i, "")
-  const name = clean.split(/[/:\\]/).filter(Boolean).pop()
+  const name = clean.split(/[/:\\]/).findLast(Boolean)
   return name || undefined
 }
 
@@ -133,7 +133,7 @@ export function slugOf(url: string): string | undefined {
 export function ownerOf(url: string): string | undefined {
   const clean = trimSlashes(url.trim()).replace(/\.git$/i, "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").replace(/^[^@/\\]+@[^:/\\]+:/, "")
   const segments = clean.split(/[/:\\]/).filter(Boolean)
-  return segments.length >= 2 ? segments[segments.length - 2] : undefined
+  return segments.at(-2)
 }
 
 /** Trailing slashes and backslashes removed, without backtracking over a run of them. */
@@ -159,11 +159,11 @@ function toSlash(value: string): string {
 
 /** A small glob: `*` within a segment, `**` across segments, `?` one character. */
 function globToRegExp(pattern: string): RegExp {
-  const escaped = toSlash(pattern).replace(/[.+^${}()|[\]\\]/g, "\\$&")
+  const escaped = toSlash(pattern).replace(/[.+^${}()|[\]\\]/g, String.raw`\$&`)
   const body = escaped
-    .replace(/\*\*\//g, "(?:.*/)?")
-    .replace(/\*\*/g, ".*")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]")
+    .replaceAll("**/", "(?:.*/)?")
+    .replaceAll("**", ".*")
+    .replaceAll("*", "[^/]*")
+    .replaceAll("?", "[^/]")
   return new RegExp(`^${body}$`, "i")
 }

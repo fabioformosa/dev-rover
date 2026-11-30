@@ -154,7 +154,7 @@ export function editDistance(a: string, b: string): number {
   if (Math.abs(a.length - b.length) > 2) return Math.abs(a.length - b.length)
   const rows = a.length + 1
   const columns = b.length + 1
-  const table: number[][] = Array.from({ length: rows }, (_, i) => [i, ...Array<number>(columns - 1).fill(0)])
+  const table: number[][] = Array.from({ length: rows }, (_, i) => [i, ...new Array<number>(columns - 1).fill(0)])
   for (let j = 0; j < columns; j++) table[0]![j] = j
   for (let i = 1; i < rows; i++) {
     for (let j = 1; j < columns; j++) {

@@ -10,8 +10,8 @@ export interface ToolCaller {
 
 /** Steps as tools of one MCP server: `tool` and `args`. */
 export class McpInvoker implements Invoker {
-  private caller: ToolCaller | undefined
-  private server: string
+  private readonly caller: ToolCaller | undefined
+  private readonly server: string
 
   constructor(caller: ToolCaller | undefined, server: string) {
     this.caller = caller
@@ -33,8 +33,8 @@ const PLAIN = /^[\w.:/@+=,-]*$/
  * on stdin as JSON (or `stdin`), and the answer is read from stdout. A non-zero exit fails the step.
  */
 export class CommandInvoker implements Invoker {
-  private cwd: string
-  private signal: AbortSignal | undefined
+  private readonly cwd: string
+  private readonly signal: AbortSignal | undefined
 
   constructor(cwd: string, signal?: AbortSignal) {
     this.cwd = cwd
