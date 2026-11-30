@@ -257,6 +257,15 @@ describe("generic CI", () => {
     assert.deepEqual(runs, [{ url: "https://ci.test/1" }, { url: "https://ci.test/2" }])
   })
 
+  it("uses a readable fallback for a failed CI run with an object-valued ID", async () => {
+    const tools = invoker(() => [
+      { id: {}, sha: "abc", status: "completed", result: "failure" },
+      { id: 2, sha: "abc", status: "completed", result: "success" },
+    ])
+    const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "1m", runTimeout: "60m", clock: clock(), options: { poll: 1, pipelines: "triggered", operations: { find: { tool: "builds" } } } })
+    assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "failure", logTail: "run 1 failed" })
+  })
+
   it("tells the run as soon as it finds the pipeline run, and again once a queued run gets its link", async () => {
     const answers = [
       { builds: [{ number: 8, commit: "abc", building: true }] },

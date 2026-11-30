@@ -269,7 +269,11 @@ export class OperationCi implements CiPort {
   /** One result per completed run, each named after its pipeline. */
   private async completed(runs: RunInfo[], input: Scope): Promise<CiResult> {
     const results = await Promise.all(runs.map((run) => this.finish(run, input)))
-    const names = runs.map((run, index) => (typeof run.name === "string" ? run.name : `run ${String(run.id ?? index + 1)}`))
+    const names = runs.map((run, index) => {
+      if (typeof run.name === "string") return run.name
+      const id = typeof run.id === "string" || typeof run.id === "number" ? run.id : index + 1
+      return `run ${id}`
+    })
     return combine(names, results)
   }
 
@@ -387,14 +391,15 @@ function completedKey(runs: RunInfo[]): string | undefined {
 }
 
 function statusOf(run: RunInfo): "queued" | "running" | "completed" {
-  const status = String(run.status ?? (run.result !== undefined && run.result !== null ? "completed" : "queued")).toLowerCase()
+  const rawStatus = run.status ?? (run.result !== undefined && run.result !== null ? "completed" : "queued")
+  const status = typeof rawStatus === "string" ? rawStatus.toLowerCase() : ""
   if (["completed", "complete", "finished", "done"].includes(status)) return "completed"
   if (["queued", "pending", "waiting", "requested"].includes(status)) return "queued"
   return "running"
 }
 
 function resultOf(value: unknown): CiResult["result"] {
-  const result = String(value ?? "").toLowerCase()
+  const result = typeof value === "string" ? value.toLowerCase() : ""
   if (["success", "successful", "passed", "green", "ok"].includes(result)) return "success"
   if (["failure", "failed", "unstable", "error", "red"].includes(result)) return "failure"
   if (["cancelled", "canceled", "aborted"].includes(result)) return "cancelled"

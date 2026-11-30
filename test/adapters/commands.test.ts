@@ -4,7 +4,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { ShellChecks } from "../../src/adapters/checks.ts"
 import { shell } from "../../src/adapters/exec.ts"
-import { CommandRelease, ReleaseByRepo, SkillRelease, type SkillRun } from "../../src/adapters/release.ts"
+import { CommandRelease, OperationRelease, ReleaseByRepo, SkillRelease, type SkillRun } from "../../src/adapters/release.ts"
 import type { Workspace } from "../../src/engine/types.ts"
 import { tempDir } from "../support/temp.ts"
 
@@ -143,6 +143,18 @@ describe("skill release", () => {
       },
     }
   }
+
+  it("reports a useful refusal when a release check returns a non-text reason", async () => {
+    const skill = new SkillRelease({ skill: "s" }, runner(() => ({ ok: false, reason: {} })), () => ".")
+    const operation = new OperationRelease({
+      adapter: "fake",
+      options: { operations: { check: { tool: "check" }, publish: { tool: "publish" } } },
+      invoker: { invoke: async () => ({ ok: false, reason: {} }) },
+      repoDir: () => ".",
+    })
+    assert.equal(await skill.check(input), "the release skill refuses, without a reason")
+    assert.equal(await operation.check(input), "the release logic of fake refuses, without a reason")
+  })
 
   it("asks the skill to publish the commit in the leg's worktree, and reads the publication", async () => {
     const sessions = runner(() => ({ status: "published", summary: "lib 2.0.0", artifacts: [{ name: "lib", version: "2.0.0" }], notes: "3 consumers to update" }))

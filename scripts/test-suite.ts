@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
+import { hash } from "./suite-lock.ts"
 
 /**
  * The one way a test suite starts.
@@ -155,10 +156,4 @@ function newestChange(worktree: string): number | undefined {
     }
   }
   return newest
-}
-
-function hash(text: string): string {
-  let value = 0
-  for (const char of text) value = (value * 31 + char.charCodeAt(0)) >>> 0
-  return value.toString(16)
 }

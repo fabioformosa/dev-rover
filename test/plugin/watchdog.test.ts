@@ -163,6 +163,12 @@ describe("the turn watchdog", () => {
 })
 
 describe("progressOf", () => {
+  it("distinguishes malformed object-valued message identifiers", () => {
+    const first = progressOf([{ id: { sequence: 1 }, content: [] }])
+    const second = progressOf([{ id: { sequence: 2 }, content: [] }])
+    assert.notEqual(first.key, second.key)
+  })
+
   it("changes its key when the session produces something", () => {
     const one = progressOf([{ id: "m1", type: "assistant", content: [{ type: "text", text: "a" }] }])
     const two = progressOf([{ id: "m1", type: "assistant", content: [{ type: "text", text: "ab" }] }])

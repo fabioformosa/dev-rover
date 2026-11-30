@@ -134,7 +134,7 @@ export function progressOf(messages: ReadonlyArray<unknown>): Progress {
     if (!Array.isArray(message.content)) continue
     for (const part of message.content) {
       if (part.type !== "tool") continue
-      tools.push(`${String(part.id ?? "")}:${part.state?.status ?? "?"}`)
+      tools.push(`${progressValue(part.id)}:${part.state?.status ?? "?"}`)
       if (part.state?.status === "running" || part.state?.status === "streaming") tool = true
     }
   }
@@ -142,7 +142,17 @@ export function progressOf(messages: ReadonlyArray<unknown>): Progress {
     ? last.content.map((part) => (part.type === "text" ? `t${part.text?.length ?? 0}` : part.type ?? "?")).join(",")
     : ""
   return {
-    key: `${messages.length}/${String(last?.id ?? "")}/${String(last?.time?.streamed ?? "")}/${content}/${tools.join(",")}`,
+    key: `${messages.length}/${progressValue(last?.id)}/${progressValue(last?.time?.streamed)}/${content}/${tools.join(",")}`,
     tool,
+  }
+}
+
+function progressValue(value: unknown): string {
+  if (value === undefined || value === null) return ""
+  if (typeof value !== "object") return String(value)
+  try {
+    return JSON.stringify(value) ?? ""
+  } catch {
+    return ""
   }
 }

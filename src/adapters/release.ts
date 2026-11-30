@@ -124,7 +124,7 @@ export class SkillRelease implements ReleasePort {
     try {
       const answer = await this.ask("check", this.repoDir(input.repo), input) as { ok?: unknown; reason?: unknown }
       if (answer?.ok === true) return undefined
-      if (answer?.ok === false) return String(answer.reason ?? "the release skill refuses, without a reason")
+      if (answer?.ok === false) return typeof answer.reason === "string" && answer.reason ? answer.reason : "the release skill refuses, without a reason"
       return `the release skill ${this.skill} did not answer the check as { "ok": … }`
     } catch (error) {
       if (error instanceof WorkerPlacementError) throw error
@@ -199,7 +199,8 @@ export class OperationRelease implements ReleasePort {
     if (!this.operations.check) return undefined
     try {
       const answer = (await this.run("check", input, this.repoDir(input.repo))) as { ok?: unknown; reason?: unknown } | undefined
-      return answer?.ok === true ? undefined : String(answer?.reason ?? `the release logic of ${this.adapter} refuses, without a reason`)
+      if (answer?.ok === true) return undefined
+      return typeof answer?.reason === "string" && answer.reason ? answer.reason : `the release logic of ${this.adapter} refuses, without a reason`
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
