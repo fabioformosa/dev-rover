@@ -106,6 +106,7 @@ export class OperationCi implements CiPort {
   }
 
   /** The pipelines of the configuration, with `{repo}` and `{owner}` replaced. */
+  // eslint-disable-next-line sonarjs/function-return-type -- "triggered" selects discovery instead of a configured pipeline list.
   pipelines(): string[] | "triggered" {
     const configured = this.options.pipelines
     if (configured === "triggered") return "triggered"
@@ -139,7 +140,8 @@ export class OperationCi implements CiPort {
    * repository's origin, among `candidates`. A rule nothing matches is in `missing`.
    */
   resolve(): Promise<PipelineResolution> {
-    return (this.resolution ??= this.lookUp())
+    this.resolution ??= this.lookUp()
+    return this.resolution
   }
 
   private async lookUp(): Promise<PipelineResolution> {
@@ -152,9 +154,11 @@ export class OperationCi implements CiPort {
         resolution.pipelines.push(name)
         continue
       }
-      const found = this.options.search_if_no_match === true && this.operations.candidates && this.operations.source
-        ? await this.search(name, (candidates ??= await this.candidates()))
-        : undefined
+      let found: string | undefined
+      if (this.options.search_if_no_match === true && this.operations.candidates && this.operations.source) {
+        candidates ??= await this.candidates()
+        found = await this.search(name, candidates)
+      }
       if (found && !resolution.pipelines.includes(found)) {
         resolution.pipelines.push(found)
         resolution.searched.push(found)

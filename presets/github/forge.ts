@@ -3,7 +3,7 @@ import type { ScriptContext } from "../../src/adapters/registry.ts"
 import { isPlainObject } from "../../src/config/jsonc.ts"
 import type { ForgePort, PullRequest } from "../../src/engine/types.ts"
 
-const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+?)\/?$/i
+const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([a-z0-9-]+)\/([a-z0-9_.-]+?)\/?$/i
 const SHA = /^[0-9a-f]{40}$/i
 const env = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" }
 

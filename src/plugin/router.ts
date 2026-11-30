@@ -69,15 +69,16 @@ export class ModelRouter implements RouterPort {
       clearTimeout(timer)
       signal?.removeEventListener("abort", stop)
     }
-    const answer = extractReport(text) as Partial<RouteDecision> | string
-    if (typeof answer !== "object" || answer === null || typeof answer.layer !== "string") {
+    const answer = extractReport(text)
+    if (typeof answer !== "object" || answer === null || !("layer" in answer) || typeof answer.layer !== "string") {
       throw new Error(`the router did not answer { "layer": … } in session ${session.id}: ${String(text).slice(0, 200)}`)
     }
-    return { layer: answer.layer as Drive, reason: typeof answer.reason === "string" ? answer.reason : "", session: session.id }
+    return { layer: answer.layer as Drive, reason: "reason" in answer && typeof answer.reason === "string" ? answer.reason : "", session: session.id }
   }
 }
 
 /** The router's model: `router.model`, else the model of the lowest layer mapped; "inherit" is the main session's. */
+// eslint-disable-next-line sonarjs/function-return-type -- "inherit" deliberately selects the session model.
 export function routerModel(config: DevRoverConfig): ModelRef | "inherit" {
   if (config.router.model) return parseModelRef(config.router.model)
   for (const layer of DRIVE_LAYERS) {

@@ -10,6 +10,7 @@ export interface ModelRef {
 export const DRIVE_LAYERS: readonly DriveLayer[] = ["eco", "cruise", "expedition"]
 
 /** Parses "provider/model#variant" (the model id may contain slashes) or "inherit". */
+// eslint-disable-next-line sonarjs/function-return-type -- "inherit" is a documented part of the public model-reference contract.
 export function parseModelRef(ref: string): ModelRef | "inherit" {
   if (ref === "inherit") return "inherit"
   const slash = ref.indexOf("/")
@@ -20,7 +21,9 @@ export function parseModelRef(ref: string): ModelRef | "inherit" {
 }
 
 export function formatModelRef(ref: ModelRef | "inherit"): string {
-  return ref === "inherit" ? "the model of the session" : `${ref.providerID}/${ref.id}${ref.variant ? `#${ref.variant}` : ""}`
+  if (ref === "inherit") return "the model of the session"
+  const variant = ref.variant ? `#${ref.variant}` : ""
+  return `${ref.providerID}/${ref.id}${variant}`
 }
 
 /** The model a layer is worth, undefined when the configuration maps none. */

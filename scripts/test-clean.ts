@@ -11,4 +11,5 @@ import { cleanStale } from "../test/support/temp.ts"
  */
 const { removed, remaining, logs } = cleanStale()
 const logPart = logs > 0 ? ` and ${logs} check logs older than a day` : ""
-console.log(`removed ${removed} leftover temp folders${logPart}${remaining > 0 ? `, ${remaining} still there (a live process owns them, or they are too young to judge)` : ""}`)
+const remainingPart = remaining > 0 ? `, ${remaining} still there (a live process owns them, or they are too young to judge)` : ""
+console.log(`removed ${removed} leftover temp folders${logPart}${remainingPart}`)

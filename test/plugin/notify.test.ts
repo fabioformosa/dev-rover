@@ -21,7 +21,7 @@ describe("session beacon", () => {
 
   it("maps run events to the four states", async () => {
     const titles: string[] = []
-    const notifier = new Notifier({ session: { update: async ({ title }: { title: string }) => void titles.push(title), synthetic: async () => ({}) } } as never, "ses")
+    const notifier = new Notifier({ session: { update: async ({ title }: { title: string }) => { titles.push(title) }, synthetic: async () => ({}) } } as never, "ses")
     notifier.label("ABC-1", "Say hello")
     const observe = notifier.observer("ABC-1")
     observe({ type: "step", step: "dev", turn: 1, phase: "pre-merge", leg: 1 })
@@ -100,10 +100,10 @@ describe("the live card", () => {
   function card() {
     let clock = 0
     const updates: Array<{ title: string; output: string }> = []
-    const notifier = new ToolNotifier({ session: { update: async () => {}, synthetic: async () => ({}) } } as never, "ses", async (update) => void updates.push(update as never), {
+    const notifier = new ToolNotifier({ session: { update: async () => {}, synthetic: async () => ({}) } } as never, "ses", async (update) => { updates.push(update as never) }, {
       now: () => clock, tick: 0, quiet: 10 * 60_000,
     })
-    return { notifier, updates, last: () => updates.at(-1)!, advance: (ms: number) => void (clock += ms) }
+    return { notifier, updates, last: () => updates.at(-1)!, advance: (ms: number) => { clock += ms } }
   }
   const settle = () => new Promise((resolve) => setImmediate(resolve))
 
@@ -182,8 +182,9 @@ describe("the durable log of a card", () => {
   function card(previous: string[] = [], progress?: (update: Record<string, unknown>) => Promise<void>) {
     const written: string[] = []
     const log = {
+      // eslint-disable-next-line sonarjs/publicly-writable-directories -- This is a fake display path; the test writes nothing to disk.
       path: "/tmp/dev-rover/runs/ABC-1.log",
-      write: (line: string) => void written.push(line),
+      write: (line: string) => { written.push(line) },
       tail: (count: number) => previous.slice(-count),
     }
     const updates: Array<{ title: string; output: string }> = []
@@ -218,7 +219,7 @@ describe("the durable log of a card", () => {
   it("names a card that cannot be updated instead of staying silent", async () => {
     const errors: string[] = []
     const original = console.error
-    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "))
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")) }
     try {
       const c = card([], async () => { throw new Error("progress refused") })
       c.notifier.header("ABC-1 · Say hello")

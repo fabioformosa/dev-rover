@@ -28,8 +28,12 @@ if (code.length === 0) {
 
 if (dryRun) {
   console.log(`changed: ${code.length} files with code`)
-  for (const file of code) console.log(`  ${file}${fallsBack ? "" : ` -> ${testFor(file) ?? "(no test)"}`}`)
-  console.log(fallsBack ? "would run: the full suite (shared change)" : `would run: ${files.length ? files.join(", ") : "the full suite (no mapping)"}`)
+  for (const file of code) {
+    const mapping = fallsBack ? "" : ` -> ${testFor(file) ?? "(no test)"}`
+    console.log(`  ${file}${mapping}`)
+  }
+  const targets = files.length ? files.join(", ") : "the full suite (no mapping)"
+  console.log(fallsBack ? "would run: the full suite (shared change)" : `would run: ${targets}`)
   process.exit(0)
 }
 

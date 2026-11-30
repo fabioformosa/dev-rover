@@ -28,9 +28,7 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
   const time = facts.elapsed !== undefined ? `**Time** — ${elapsed(facts.elapsed)} in this session.` : ""
 
   if (state.status === "done") {
-    const turns = state.route.length === 1
-      ? ` · ${state.devTurn} development turn${state.devTurn === 1 ? "" : "s"}${state.fixTurns ? ` · ${state.fixTurns} CI fix${state.fixTurns === 1 ? "" : "es"}` : ""}`
-      : ""
+    const turns = turnSummary(state)
     return blocks(
       `✅ **DONE** · ${id} · ${label}`,
       `${id} is done: ${state.task.title}.`,
@@ -71,15 +69,23 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
   )
 }
 
+function turnSummary(state: RunState): string {
+  if (state.route.length !== 1) return ""
+  const fixSuffix = state.fixTurns === 1 ? "" : "es"
+  const fixes = state.fixTurns ? ` · ${state.fixTurns} CI fix${fixSuffix}` : ""
+  return ` · ${state.devTurn} development turn${state.devTurn === 1 ? "" : "s"}${fixes}`
+}
+
 /**
  * The block a live card opens with: the work item, what it is about, and the parameters the run goes
  * on with. It stays at the top while the log below scrolls.
  */
 export function runHeader(task: Pick<Task, "id" | "title" | "status" | "url" | "description">, parameters: string, drive?: string): string {
   const summary = abstractOf(task.description)
+  const url = task.url ? ` · ${task.url}` : ""
   return [
     `${task.id} · ${task.title}`,
-    `${task.status}${task.url ? ` · ${task.url}` : ""}`,
+    `${task.status}${url}`,
     ...(summary ? ["", summary] : []),
     "",
     parameters,
@@ -149,5 +155,7 @@ function nextStep(state: RunState, reason: string): { kind: string; action: stri
 }
 
 function withoutTrailingDot(text: string): string {
-  return text.replace(/\.+$/, "")
+  let end = text.length
+  while (end > 0 && text[end - 1] === ".") end--
+  return text.slice(0, end)
 }

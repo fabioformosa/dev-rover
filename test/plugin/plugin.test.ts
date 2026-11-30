@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { after, afterEach, before, describe, it } from "node:test"
@@ -90,8 +89,8 @@ const fakeTrackerServer = Plugin.define({
         execute: async (input) => ({ content: JSON.stringify(run(input as Record<string, string>) ?? {}) }),
       })
       tool("get_issue", ({ key }) => ({ key, ...issues.get(key!) }))
-      tool("set_status", ({ key, status }) => void (issues.get(key!)!.status = status!))
-      tool("add_comment", ({ key, body }) => void issues.get(key!)!.comments.push(body!))
+      tool("set_status", ({ key, status }) => { issues.get(key!)!.status = status! })
+      tool("add_comment", ({ key, body }) => { issues.get(key!)!.comments.push(body!) })
       tool("list_comments", ({ key }) => ({ comments: issues.get(key!)!.comments }))
       tool("create_issue", ({ title, body, assignee }) => {
         const key = `FT-${++capturedIssues}`
@@ -597,7 +596,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.deepEqual(await childrenOf(sessionID), [])
       await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
 
-      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50, undefined)]), WAIT_TIMEOUT)
+      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50).then(() => undefined)]), WAIT_TIMEOUT)
       const worktree = path.normalize(dev.location.directory)
       assert.equal(dev.parentID, sessionID)
       assert.notEqual(worktree, fx.project)
@@ -612,7 +611,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
       assert.equal(existsSync(path.join(fx.project, "greeting.txt")), false)
       const children = await childrenOf(sessionID)
-      assert.deepEqual(children.map((child) => child.title?.split(" · ").at(-1)).sort(), ["coordinator #1", "dev #1", "reviewer.code #1"])
+      assert.deepEqual(children.map((child) => child.title?.split(" · ").at(-1)).sort((a, b) => (a ?? "").localeCompare(b ?? "")), ["coordinator #1", "dev #1", "reviewer.code #1"])
       for (const child of children) {
         assert.equal(path.normalize(child.location.directory), worktree)
         assert.ok((await messages(child.id)).includes(REPORT), child.title ?? child.id)
@@ -1254,7 +1253,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const worker = children.find((child) => child.title?.endsWith(" · dev #1"))
     assert.ok(worker)
     const releases = children.filter((child) => child.title?.includes(" · release "))
-    assert.deepEqual(releases.map((child) => child.title?.split(" · ").at(-1)).sort(), ["release check app", "release preview app", "release publish app"])
+    assert.deepEqual(releases.map((child) => child.title?.split(" · ").at(-1)).sort((a, b) => (a ?? "").localeCompare(b ?? "")), ["release check app", "release preview app", "release publish app"])
     for (const child of releases) {
       const expected: string = child.title?.includes("release check") ? fx.project : path.normalize(worker.location.directory)
       assert.equal(path.normalize(child.location.directory), expected)

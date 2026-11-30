@@ -69,19 +69,29 @@ export async function planContainer(deps: Pick<ContainerDeps, "config" | "tracke
     const resume = onTracker === "stopped" || onTracker === "active" || local === "stopped" || local === "active"
     plan.runnable.push({ task: child, resume })
   }
-  const outside = new Map<string, boolean>()
-  for (const { task } of plan.runnable) {
-    for (const blocker of task.blockedBy ?? []) {
-      if (children.some((child) => child.id === blocker) || outside.has(blocker)) continue
-      outside.set(blocker, (await deps.tracker.fetch(blocker)).status === done)
-    }
-  }
+  const outside = await outsideBlockers(deps, children, plan.runnable, done)
   const waitingOutside = plan.runnable.filter(({ task }) => (task.blockedBy ?? []).some((blocker) => outside.get(blocker) === false))
   for (const { task } of waitingOutside) {
     plan.skipped.push({ id: task.id, reason: `blocked by work outside ${id} not done yet: ${(task.blockedBy ?? []).filter((b) => outside.get(b) === false).join(", ")}` })
   }
   plan.runnable = order(plan.runnable.filter((item) => !waitingOutside.includes(item)))
   return plan
+}
+
+async function outsideBlockers(
+  deps: Pick<ContainerDeps, "tracker">,
+  children: Task[],
+  runnable: ContainerPlan["runnable"],
+  done: string,
+): Promise<Map<string, boolean>> {
+  const outside = new Map<string, boolean>()
+  for (const { task } of runnable) {
+    for (const blocker of task.blockedBy ?? []) {
+      if (children.some((child) => child.id === blocker) || outside.has(blocker)) continue
+      outside.set(blocker, (await deps.tracker.fetch(blocker)).status === done)
+    }
+  }
+  return outside
 }
 
 /** A valid order of the "blocks" inside the container; blockers outside it are already done. */
@@ -149,11 +159,10 @@ export async function runContainer(deps: ContainerDeps, plan: ContainerPlan): Pr
   }
 
   for (const { task } of pending) {
-    const reason = deps.signal?.aborted
-      ? "the container's run was stopped"
-      : halted
-        ? "not started after a stop"
-        : `blocked by ${(task.blockedBy ?? []).filter((b) => !done.has(b)).join(", ")}`
+    let reason: string
+    if (deps.signal?.aborted) reason = "the container's run was stopped"
+    else if (halted) reason = "not started after a stop"
+    else reason = `blocked by ${(task.blockedBy ?? []).filter((b) => !done.has(b)).join(", ")}`
     outcome.left.push({ id: task.id, reason })
   }
   if (outcome.left.length > 0) deps.observe?.({ type: "left", items: outcome.left })

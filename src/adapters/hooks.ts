@@ -42,11 +42,15 @@ export async function prePushHook(dir: string): Promise<PrePushHook | undefined>
 
 /** The commands of a shell hook, without comments, loaders, shell plumbing or control flow. */
 export function hookCommands(script: string): string[] {
-  const plumbing = /^(?:\.\s|source\s|set\s|exit\b|if\b|then\b|else\b|elif\b|fi\b|do\b|done\b|esac\b|case\b|export\s|[A-Za-z_][A-Za-z0-9_]*=|echo\b|printf\b|[{}()]|;;)/
+  const plumbing = [
+    /^(?:\.\s|source\s|set\s|export\s|[A-Za-z_]\w*=)/,
+    /^(?:exit|if|then|else|elif|fi|do|done|esac|case|echo|printf)\b/,
+    /^(?:[{}()]|;;)/,
+  ]
   return script.split(/\r?\n/)
     .flatMap((line) => line.split(/&&|\|\||;/))
     .map((part) => part.trim())
-    .filter((line) => line && !line.startsWith("#") && !plumbing.test(line))
+    .filter((line) => line && !line.startsWith("#") && !plumbing.some((pattern) => pattern.test(line)))
 }
 
 /** How the hook's commands and the checks of the gate overlap. */
@@ -72,6 +76,7 @@ export function compareHook(hook: PrePushHook, checks: CheckConfig[]): HookOverl
 export function describeOverlap(label: string, hook: PrePushHook, overlap: HookOverlap): string | undefined {
   if (overlap.repeated.length === 0) return undefined
   const repeated = overlap.repeated.map((r) => `\`${r.command}\` (check ${r.check})`).join(", ")
-  const only = overlap.hookOnly.length ? ` Only in the hook, not covered by dev-rover's checks: ${overlap.hookOnly.map((c) => `\`${c}\``).join(", ")}.` : ""
+  const hookOnly = overlap.hookOnly.map((command) => `\`${command}\``).join(", ")
+  const only = hookOnly ? ` Only in the hook, not covered by dev-rover's checks: ${hookOnly}.` : ""
   return `The pre-push hook of ${label} (${hook.file}) repeats ${repeated}: it runs again at every push, after dev-rover's checks. dev-rover never bypasses the hook.${only}`
 }

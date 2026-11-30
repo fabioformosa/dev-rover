@@ -523,6 +523,7 @@ class Wizard {
       key: `ci.options.${name}`, title,
       help, example, fallback, implicit: fallback !== undefined, required,
     })
+    // eslint-disable-next-line sonarjs/function-return-type -- The setup supports both the "triggered" mode and a list of named pipelines.
     const pipelines = (text: string) => {
       if (text === "triggered") return "triggered"
       const list = csv(text)

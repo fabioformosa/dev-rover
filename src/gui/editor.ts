@@ -52,12 +52,10 @@ export function applyHelpTarget(composer: DraftComposer, target: HelpEditTarget,
   }
 
   const draft = composer.text()
-  const result =
-    target.type === "positional"
-      ? applyPositionalValue(draft, target.slot, value)
-      : target.type === "release"
-        ? applyReleaseParamValue(draft, target.name, value)
-        : applyFlagValue(draft, target.name, value)
+  let result: EditResult
+  if (target.type === "positional") result = applyPositionalValue(draft, target.slot, value)
+  else if (target.type === "release") result = applyReleaseParamValue(draft, target.name, value)
+  else result = applyFlagValue(draft, target.name, value)
 
   if (result.ok && result.text !== draft) composer.setText(result.text)
   return result

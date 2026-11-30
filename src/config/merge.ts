@@ -20,19 +20,7 @@ export function mergeLayer(target: Record<string, unknown>, overlay: Record<stri
       continue
     }
     if (isPlainObject(value)) {
-      let base = target[key]
-      if (!isPlainObject(base)) {
-        base = {}
-        target[key] = base
-        clearSources(sources, at)
-      }
-      const port = base as Record<string, unknown>
-      if (PORTS.has(at) && value.adapter !== undefined && value.adapter !== port.adapter) {
-        for (const specific of ADAPTER_SPECIFIC) {
-          delete port[specific]
-          clearSources(sources, `${at}.${specific}`)
-        }
-      }
+      const port = prepareObject(target, key, value, sources, at)
       mergeLayer(port, value, source, sources, at)
       continue
     }
@@ -40,6 +28,23 @@ export function mergeLayer(target: Record<string, unknown>, overlay: Record<stri
     clearSources(sources, at)
     sources[at] = source
   }
+}
+
+function prepareObject(target: Record<string, unknown>, key: string, value: Record<string, unknown>, sources: Sources, at: string): Record<string, unknown> {
+  let base = target[key]
+  if (!isPlainObject(base)) {
+    base = {}
+    target[key] = base
+    clearSources(sources, at)
+  }
+  const port = base as Record<string, unknown>
+  if (PORTS.has(at) && value.adapter !== undefined && value.adapter !== port.adapter) {
+    for (const specific of ADAPTER_SPECIFIC) {
+      delete port[specific]
+      clearSources(sources, `${at}.${specific}`)
+    }
+  }
+  return port
 }
 
 export function setPath(target: Record<string, unknown>, dotted: string, value: unknown, source: string, sources: Sources): void {

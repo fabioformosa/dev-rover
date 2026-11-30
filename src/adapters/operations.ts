@@ -46,17 +46,22 @@ export async function runOperation(name: string, operation: Operation, scope: Re
   let result: unknown
   for (const [index, step] of steps.entries()) {
     try {
-      const args = await expand(step.args ?? {}, local)
-      const stdin = step.stdin !== undefined ? String(await expand(step.stdin, local)) : undefined
-      const raw = parseJson(await invoker.invoke(step, { args, ...(stdin !== undefined ? { stdin } : {}), ...(cwd ? { cwd } : {}), scope: local }))
-      result = await shape(raw, step, local)
-      if (step.as) local[step.as] = raw
+      result = await invokeStep(step, local, invoker, cwd)
     } catch (error) {
       const where = steps.length > 1 ? ` (step ${index + 1})` : ""
       throw new OperationError(`operation "${name}"${where}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   return "steps" in operation ? shape(result, operation, local) : result
+}
+
+async function invokeStep(step: Step, scope: Record<string, unknown>, invoker: Invoker, cwd?: string): Promise<unknown> {
+  const args = await expand(step.args ?? {}, scope)
+  const stdin = step.stdin !== undefined ? String(await expand(step.stdin, scope)) : undefined
+  const raw = parseJson(await invoker.invoke(step, { args, ...(stdin !== undefined ? { stdin } : {}), ...(cwd ? { cwd } : {}), scope }))
+  const result = await shape(raw, step, scope)
+  if (step.as) scope[step.as] = raw
+  return result
 }
 
 async function shape(value: unknown, spec: { select?: string; map?: Record<string, string> }, scope: Record<string, unknown>): Promise<unknown> {
@@ -87,7 +92,8 @@ export async function expand(value: unknown, scope: Record<string, unknown>): Pr
     if (whole) return lookup(scope, whole[1]!)
     return value.replace(PART, (_, path: string) => {
       const found = lookup(scope, path)
-      return found === undefined || found === null ? "" : typeof found === "object" ? JSON.stringify(found) : String(found)
+      if (found === undefined || found === null) return ""
+      return typeof found === "object" ? JSON.stringify(found) : String(found)
     })
   }
   if (Array.isArray(value)) return Promise.all(value.map((item) => expand(item, scope)))

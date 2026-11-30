@@ -55,7 +55,7 @@ describe("repos/match: never the wrong repository", () => {
     const result = matchRepo("billing", [repo("billing-service"), repo("billing-ui")])
 
     assert.equal(result.status, "missing")
-    assert.deepEqual(result.status === "missing" ? result.nearest.map(({ target }) => target.name).sort() : [], ["billing-service", "billing-ui"])
+    assert.deepEqual(result.status === "missing" ? result.nearest.map(({ target }) => target.name).sort((a, b) => a.localeCompare(b)) : [], ["billing-service", "billing-ui"])
   })
 
   it("reports an ambiguity when two repositories answer to the same name", () => {

@@ -324,7 +324,7 @@ export class FakeRelease implements ReleasePort {
   refuse: Record<string, string> = {}
   checked: Array<{ repo: string; params: Record<string, unknown> }> = []
   previews: string[] = []
-  preview?: ReleasePort["preview"]
+  preview?: NonNullable<ReleasePort["preview"]>
   private journal: Journal
   constructor(journal: Journal, options: { preview?: boolean } = {}) {
     this.journal = journal
@@ -435,6 +435,7 @@ export class ScriptedWorker implements WorkerPort {
   }
 
   async run(input: WorkerInput): Promise<unknown> {
+    // eslint-disable-next-line sonarjs/no-unused-vars -- The ledger contains functions and must not be cloned into the recorded call.
     const { ledger: _ledger, ...recorded } = input
     this.calls.push(structuredClone(recorded))
     this.journal.push(`worker:${input.role}`)

@@ -58,8 +58,9 @@ export async function initProject(dir: string): Promise<string[]> {
     writeFileSync(file, projectConfigText(config))
     notes.push(`wrote ${file}`)
     const checks = detectChecks(dir)
+    const commands = checks.map((c) => `${c.id} (${c.run})`).join(", ")
     notes.push(checks.length > 0
-      ? `checks derived from the build files at every run (not written): ${checks.map((c) => `${c.id} (${c.run})`).join(", ")}`
+      ? `checks derived from the build files at every run (not written): ${commands}`
       : "no checks found in the build files: a run asks for them, or set \"checks\" in .dev-rover/repo.jsonc")
   }
   const ignore = path.join(dir, ".gitignore")
@@ -123,7 +124,8 @@ export function proposeDriveModes(models: OfferedModel[], session?: { providerID
   for (const layer of DRIVE_LAYERS) {
     const model = pick[layer]
     const effort = EFFORTS[layer].find((e) => model.variants.includes(e))
-    proposal[layer] = `${model.providerID}/${model.id}${effort ? `#${effort}` : ""}`
+    const suffix = effort ? `#${effort}` : ""
+    proposal[layer] = `${model.providerID}/${model.id}${suffix}`
   }
   return proposal
 }

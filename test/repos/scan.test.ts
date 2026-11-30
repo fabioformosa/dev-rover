@@ -53,7 +53,7 @@ describe("repos/scan: the roots", () => {
 
     const hits = scanRepos(ws.root, { roots: ["repos"] })
 
-    assert.deepEqual(hits.map((hit) => hit.name).sort(), ["billing-service", "s-onboarding-service"])
+    assert.deepEqual(hits.map((hit) => hit.name).sort((a, b) => a.localeCompare(b)), ["billing-service", "s-onboarding-service"])
     assert.equal(hits.find((hit) => hit.name === "billing-service")!.path, path.join(ws.repos, "billing-service"))
   })
 
@@ -61,9 +61,9 @@ describe("repos/scan: the roots", () => {
     const ws = workspace()
     ws.clone("nested-lib", ws.billing.origin, path.join(ws.repos, "billing-service"))
 
-    assert.deepEqual(scanRepos(ws.root, { roots: ["repos"] }).map((hit) => hit.name).sort(), ["billing-service", "s-onboarding-service"])
+    assert.deepEqual(scanRepos(ws.root, { roots: ["repos"] }).map((hit) => hit.name).sort((a, b) => a.localeCompare(b)), ["billing-service", "s-onboarding-service"])
     assert.deepEqual(
-      scanRepos(ws.root, { roots: ["repos"], descend_into_repos: true }).map((hit) => path.relative(ws.root, hit.path).split(path.sep).join("/")).sort(),
+      scanRepos(ws.root, { roots: ["repos"], descend_into_repos: true }).map((hit) => path.relative(ws.root, hit.path).split(path.sep).join("/")).sort((a, b) => a.localeCompare(b)),
       ["repos/billing-service", "repos/billing-service/nested-lib", "repos/s-onboarding-service"],
     )
   })
@@ -74,7 +74,7 @@ describe("repos/scan: the roots", () => {
     mkdirSync(deep, { recursive: true })
     ws.clone("billing-service", ws.billing.origin, deep)
 
-    assert.deepEqual(scanRepos(ws.root, { roots: ["repos"], depth: 2 }).map((hit) => hit.name).sort(), ["billing-service", "s-onboarding-service"])
+    assert.deepEqual(scanRepos(ws.root, { roots: ["repos"], depth: 2 }).map((hit) => hit.name).sort((a, b) => a.localeCompare(b)), ["billing-service", "s-onboarding-service"])
     assert.ok(scanRepos(ws.root, { roots: ["repos"], depth: 3 }).some((hit) => hit.path.endsWith(path.join("area", "billing-service"))))
   })
 

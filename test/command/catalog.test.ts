@@ -90,7 +90,10 @@ describe("command catalog", () => {
 function flagDraft(help: CommandHelp, flag: HelpFlag): string {
   if (!flag.takesValue) return `${help.sample} ${flag.name}`
   if (flag.kind === "release") return `${help.sample} ${RELEASE_FLAG}kind snapshot`
-  const value = flag.values?.[0]?.value ?? (flag.kind === "integer" ? "3" : flag.kind === "list" ? "code" : "a-path")
+  let fallback = "a-path"
+  if (flag.kind === "integer") fallback = "3"
+  else if (flag.kind === "list") fallback = "code"
+  const value = flag.values?.[0]?.value ?? fallback
   return `${help.sample} ${flag.name} ${value}`
 }
 
@@ -133,7 +136,7 @@ describe("catalog and parser agree", () => {
 
   it("requires exactly the positionals documented as required", () => {
     const documented = COMMANDS.filter((help) => help.positionals.some((positional) => positional.required)).map((help) => help.name)
-    assert.deepEqual(Object.keys(REQUIRED_POSITIONALS).sort(), documented.sort())
+    assert.deepEqual(Object.keys(REQUIRED_POSITIONALS).toSorted((a, b) => a.localeCompare(b)), documented.toSorted((a, b) => a.localeCompare(b)))
 
     for (const [name, drafts] of Object.entries(REQUIRED_POSITIONALS)) {
       assert.equal(parseCommand(drafts.complete).kind, name)
@@ -143,7 +146,7 @@ describe("catalog and parser agree", () => {
 
   it("accepts the commands with an optional positional both with and without it", () => {
     const documented = COMMANDS.filter((help) => help.positionals.some((positional) => !positional.required)).map((help) => help.name)
-    assert.deepEqual(Object.keys(OPTIONAL_POSITIONALS).sort(), documented.sort())
+    assert.deepEqual(Object.keys(OPTIONAL_POSITIONALS).toSorted((a, b) => a.localeCompare(b)), documented.toSorted((a, b) => a.localeCompare(b)))
 
     for (const [name, drafts] of Object.entries(OPTIONAL_POSITIONALS)) {
       assert.equal(parseCommand(drafts.without).kind, name)

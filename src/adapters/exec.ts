@@ -52,7 +52,10 @@ function collect(child: ChildProcess, options: ExecOptions): Promise<ExecResult>
       settled = true
       clearTimeout(timer)
       options.signal?.removeEventListener("abort", abort)
-      resolve({ code: killed === "timeout" ? 124 : killed === "aborted" ? 130 : code ?? (signal ? 128 : 1), stdout, stderr, ...(killed ? { killed } : {}) })
+      let exitCode = code ?? (signal ? 128 : 1)
+      if (killed === "timeout") exitCode = 124
+      else if (killed === "aborted") exitCode = 130
+      resolve({ code: exitCode, stdout, stderr, ...(killed ? { killed } : {}) })
     }
     const kill = (why: NonNullable<ExecResult["killed"]>) => {
       if (settled || killed) return
@@ -93,5 +96,5 @@ function killTree(child: ChildProcess) {
 
 /** The last lines of a text, for a report that points to the full log. */
 export function tail(text: string, lines = 40): string {
-  return text.replace(/\s+$/, "").split(/\r?\n/).slice(-lines).join("\n")
+  return text.trimEnd().split(/\r?\n/).slice(-lines).join("\n")
 }

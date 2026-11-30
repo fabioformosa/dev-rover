@@ -16,9 +16,9 @@ export async function contentFingerprint(dir: string, signal?: AbortSignal): Pro
     if (result.code !== 0) {
       // A killed command leaves the part of its output it managed to write: reporting that as the
       // reason would point at the wrong thing (a stop looked like a broken index).
-      const why = result.killed === "timeout" ? "timed out"
-        : result.killed === "aborted" ? "the run was stopped"
-          : (result.stderr || result.stdout).trim().split(/\r?\n/).slice(-3).join(" ")
+      let why = (result.stderr || result.stdout).trim().split(/\r?\n/).slice(-3).join(" ")
+      if (result.killed === "timeout") why = "timed out"
+      else if (result.killed === "aborted") why = "the run was stopped"
       throw new Error(`git ${args[0]} failed in ${dir}: ${why}`)
     }
     return result.stdout.trim()

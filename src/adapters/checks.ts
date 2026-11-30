@@ -39,8 +39,11 @@ export class ShellChecks implements ChecksPort {
     for (const check of checks) {
       const started = Date.now()
       const result = await shell(check.run, { cwd: workspace.path, timeout: this.timeout, ...(this.signal ? { signal: this.signal } : {}) })
-      const ending = result.killed === "timeout" ? `killed after ${Math.round(this.timeout / 1000)} s` : result.killed === "aborted" ? "killed: the run was stopped" : `exit ${result.code}`
-      const output = `$ ${check.run}\n${result.stdout}${result.stderr ? `\n${result.stderr}` : ""}\n(${ending}, ${Date.now() - started} ms)\n`
+      let ending = `exit ${result.code}`
+      if (result.killed === "timeout") ending = `killed after ${Math.round(this.timeout / 1000)} s`
+      else if (result.killed === "aborted") ending = "killed: the run was stopped"
+      const stderr = result.stderr ? `\n${result.stderr}` : ""
+      const output = `$ ${check.run}\n${result.stdout}${stderr}\n(${ending}, ${Date.now() - started} ms)\n`
       const logPath = path.join(dir, `${check.id}-${started}.log`)
       writeFileSync(logPath, output)
       const ok = result.code === 0

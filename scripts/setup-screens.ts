@@ -170,28 +170,33 @@ function renderQuestion(captured: Captured, clean: (text: string) => string): st
   return `### ${header}\n\n${fence(clean(question))}\n\n${choices}`
 }
 
+async function renderRun(run: Run): Promise<Map<string, string[]>> {
+  const { questions, report, root, dir } = await capture(run)
+  for (const section of run.sections) {
+    if (!questions.some((captured) => captured.section === section)) {
+      throw new Error(`section ${section} of "${run.label}" asked no question: update STARTS in scripts/setup-screens.ts`)
+    }
+  }
+  const rendered = new Map<string, string[]>()
+  const clean = (text: string) => normalize(text, root, dir)
+  for (const captured of questions) {
+    if (!run.sections.includes(captured.section)) continue
+    const blocks = rendered.get(captured.section) ?? []
+    blocks.push(renderQuestion(captured, clean))
+    rendered.set(captured.section, blocks)
+  }
+  if (run.save && report) {
+    const blocks = rendered.get("Revisione") ?? []
+    blocks.push("## Report finale", "Il messaggio mostrato dopo il salvataggio e le verifiche di doctor.", fence(clean(report)))
+    rendered.set("Revisione", blocks)
+  }
+  return rendered
+}
+
 export async function renderSetupScreens(): Promise<Record<string, string>> {
   const sections = new Map<string, string[]>()
   for (const run of RUNS) {
-    const { questions, report, root, dir } = await capture(run)
-    for (const section of run.sections) {
-      if (!questions.some((captured) => captured.section === section)) {
-        throw new Error(`section ${section} of "${run.label}" asked no question: update STARTS in scripts/setup-screens.ts`)
-      }
-    }
-    const rendered = new Map<string, string[]>()
-    const clean = (text: string) => normalize(text, root, dir)
-    for (const captured of questions) {
-      if (!run.sections.includes(captured.section)) continue
-      const blocks = rendered.get(captured.section) ?? []
-      blocks.push(renderQuestion(captured, clean))
-      rendered.set(captured.section, blocks)
-    }
-    if (run.save && report) {
-      const blocks = rendered.get("Revisione") ?? []
-      blocks.push("## Report finale", "Il messaggio mostrato dopo il salvataggio e le verifiche di doctor.", fence(clean(report)))
-      rendered.set("Revisione", blocks)
-    }
+    const rendered = await renderRun(run)
     for (const [section, blocks] of rendered) {
       const all = sections.get(section) ?? []
       all.push(`## ${run.label}`, `_${run.note}_`, ...blocks)

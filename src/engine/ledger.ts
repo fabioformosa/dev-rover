@@ -51,7 +51,8 @@ export class GreenLedger {
 
   record(repo: string, command: string, tree: string, tail?: string): void {
     const entry: GreenEntry = { fingerprint: this.key(tree), at: new Date().toISOString(), ...(tail ? { tail: lastLines(tail, 5) } : {}) }
-    ;(this.greens[repo] ??= {})[normalizeCommand(command)] = entry
+    this.greens[repo] ??= {}
+    this.greens[repo][normalizeCommand(command)] = entry
   }
 
   private key(tree: string): string {
@@ -61,5 +62,5 @@ export class GreenLedger {
 }
 
 function lastLines(text: string, count: number): string {
-  return text.replace(/\s+$/, "").split(/\r?\n/).slice(-count).join("\n")
+  return text.trimEnd().split(/\r?\n/).slice(-count).join("\n")
 }

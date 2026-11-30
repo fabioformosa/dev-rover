@@ -83,16 +83,16 @@ export class Notifier {
         if (options.signal?.aborted) return
         const messages = await this.ctx.session.context({ sessionID: this.sessionID })
         const at = messages.findIndex((message) => message.id === prompt.id)
-        let rendered = false
-        if (at !== -1) for (const message of messages.slice(at + 1)) {
-          if (message.type === "user") break
-          if (message.type !== "assistant" || message.error) continue
-          if (message.content.some((part) => part.type === "text" && part.text.trim())) {
-            rendered = true
-            break
+        const rendered = () => {
+          if (at === -1) return false
+          for (const message of messages.slice(at + 1)) {
+            if (message.type === "user") break
+            if (message.type !== "assistant" || message.error) continue
+            if (message.content.some((part) => part.type === "text" && part.text.trim())) return true
           }
+          return false
         }
-        if (!rendered) await this.say(`${invocation}\n\n${report}`)
+        if (!rendered()) await this.say(`${invocation}\n\n${report}`)
       }
     } catch {
       // A failed admission or model turn must not hide the result or rerun the command.
@@ -233,9 +233,11 @@ export class ToolNotifier extends Notifier {
       case "ci-wait":
         this.set(`${taskId}/ci/${event.repo}`, `CI of ${event.branch}${where(event.repo)}: waiting for the pipeline to start`, false)
         break
-      case "ci-run":
-        this.set(`${taskId}/ci/${event.repo}`, `CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: running${event.run.url ? ` — ${event.run.url}` : ""}`, true)
+      case "ci-run": {
+        const url = event.run.url ? ` — ${event.run.url}` : ""
+        this.set(`${taskId}/ci/${event.repo}`, `CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: running${url}`, true)
         break
+      }
       case "ci":
         this.set(`${taskId}/ci/${event.repo}`, undefined, false)
         break
@@ -362,10 +364,12 @@ export function workerNotices(notifier: Notifier, taskId: string, prefix = ""): 
     const key = `${taskId}/w/${notice.name}`
     const name = `${prefix}${notice.name}`
     switch (notice.type) {
-      case "started":
-        notifier.activity(key, `${name} working${notice.model ? ` · ${notice.model}` : ""} · session ${notice.session}`)
-        void notifier.say(`  ▶ ${name} started${notice.model ? ` · ${notice.model}` : ""} · session ${notice.session}`)
+      case "started": {
+        const model = notice.model ? ` · ${notice.model}` : ""
+        notifier.activity(key, `${name} working${model} · session ${notice.session}`)
+        void notifier.say(`  ▶ ${name} started${model} · session ${notice.session}`)
         return
+      }
       case "finished":
         notifier.activity(key, undefined)
         return
@@ -392,11 +396,7 @@ export function workerNotices(notifier: Notifier, taskId: string, prefix = ""): 
 
 function beaconOf(event: RunEvent): { state: BeaconState; detail?: string } | undefined {
   if (event.type === "step") {
-    const label = STEP_LABEL[event.step]
-    if (!label) return undefined
-    const detail = `${event.leg > 1 ? `leg ${event.leg} · ` : ""}${label}${event.step === "dev" || event.step === "review" ? ` #${event.turn}` : ""}`
-    // A pull request merged by hand waits for the human, like a gate.
-    return { state: event.step === "pullRequest" ? "waiting" : "running", detail }
+    return stepBeacon(event)
   }
   if (event.type === "gate") return event.approved ? { state: "running", detail: `${event.action} approved` } : undefined
   if (event.type === "resumed") return { state: "running", detail: `resuming at ${event.step}` }
@@ -406,6 +406,16 @@ function beaconOf(event: RunEvent): { state: BeaconState; detail?: string } | un
   }
   if (event.type === "done") return { state: "done" }
   return undefined
+}
+
+function stepBeacon(event: Extract<RunEvent, { type: "step" }>): { state: BeaconState; detail?: string } | undefined {
+  const label = STEP_LABEL[event.step]
+  if (!label) return undefined
+  const leg = event.leg > 1 ? `leg ${event.leg} · ` : ""
+  const turn = event.step === "dev" || event.step === "review" ? ` #${event.turn}` : ""
+  const detail = `${leg}${label}${turn}`
+  // A pull request merged by hand waits for the human, like a gate.
+  return { state: event.step === "pullRequest" ? "waiting" : "running", detail }
 }
 
 const STEP_LABEL: Partial<Record<Step, string>> = {
@@ -429,24 +439,15 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
       if (!label) return undefined
       return `▸ ${taskId} · ${label}${turnOf(event)}`
     }
-    case "worker": {
-      const outcome = event.review && event.status === "DONE" ? describeTally(event.review) : event.status
-      return `  ${event.name ?? event.role} → ${outcome}${event.model === "inherit" ? "" : ` (${formatModelRef(event.model)})`}`
-    }
+    case "worker":
     case "routed":
-      return `  router: ${event.name ?? event.role} → ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${event.session ? ` · router session ${event.session}` : ""}`
     case "checks-run":
-      return event.commands.length > 0 ? `  running checks${where(event.repo)}: ${event.commands.join(" · ")}` : undefined
     case "checks":
-      return `  checks${where(event.repo)}: ${event.results.map(describeCheckResult).join(" · ") || "none configured"}`
     case "check-fix":
-      return `  ✎ check-fixer #${event.attempt} of ${event.max}${where(event.repo)}: fixing ${event.failing.join(", ")}`
     case "review":
-      return `  ◆ review: ${describeTally(event)} → ${event.actionable > 0 ? `${event.actionable} to address` : "on to the merge"}`
     case "rework":
-      return `  ↻ ${event.name} of ${event.max}: ${event.why}`
     case "gate":
-      return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
+      return describeWorkEvent(event)
     case "workspace":
       return `  ⎇ worktree${where(event.repo)} ${event.action}: ${event.path} · branch ${event.branch} (target ${event.target})`
     case "cleanup":
@@ -454,31 +455,29 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
     case "publish":
       return `  ↑ pushed branch ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)} — ${event.why}`
     case "merge":
-      return `  merge${where(event.repo)}: ${event.result.kind}${"sha" in event.result ? ` ${event.result.sha.slice(0, 10)}` : ` in ${event.result.files.join(", ")}`}`
     case "push":
-      return `  ↑ push to ${event.branch ?? "the target branch"}${where(event.repo)}: ${event.ok ? `${event.sha.slice(0, 10)} pushed` : "refused"}`
     case "landed":
-      return `  ${event.commits.length} commit${event.commits.length === 1 ? "" : "s"} now on ${event.branch}${where(event.repo)}`
     case "ci-wait":
-      return `  ⏳ CI of ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)}: waiting for the pipeline to start`
     case "ci-run":
-      return `  ⏳ CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: ${event.run.url ? `running — ${event.run.url}` : "found, no link yet"}`
-    case "ci": {
-      const icon = event.result.result === "success" ? "✓" : event.result.result === "failure" ? "✗" : "?"
-      return `  CI${event.branch ? ` of ${event.branch}` : ""}${where(event.repo)}: ${icon} ${event.result.result}${event.result.url ? ` — ${event.result.url}` : ""}`
-    }
+    case "ci":
+      return describeDeliveryEvent(event)
     case "release":
       return `  release of ${event.repo}: ${event.publication.status} — ${event.publication.summary}`
     case "transition":
       return `  tracker: ${taskId} → ${event.state}`
-    case "comment":
-      return `  tracker: ${event.marker} comment${event.why ? ` — ${event.why}` : ""}${event.url ? ` · ${event.url}` : ""}`
+    case "comment": {
+      const why = event.why ? ` — ${event.why}` : ""
+      const url = event.url ? ` · ${event.url}` : ""
+      return `  tracker: ${event.marker} comment${why}${url}`
+    }
     case "board":
       return event.text
     case "warning":
       return `  ⚠ ${event.message}`
-    case "stopped":
-      return `■ ${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}${event.action ? `\n\nNext: ${event.action}` : ""}\n\nResume with \`/dev-rover resume ${taskId}\`.`
+    case "stopped": {
+      const action = event.action ? `\n\nNext: ${event.action}` : ""
+      return `■ ${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}${action}\n\nResume with \`/dev-rover resume ${taskId}\`.`
+    }
     case "done":
       return `✓ ${taskId} is done.`
     case "resumed":
@@ -488,7 +487,70 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
   }
 }
 
+type WorkEvent = Extract<RunEvent, { type: "worker" | "routed" | "checks-run" | "checks" | "check-fix" | "review" | "rework" | "gate" }>
+
+function describeWorkEvent(event: WorkEvent): string | undefined {
+  const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
+  switch (event.type) {
+    case "worker": {
+      const outcome = event.review && event.status === "DONE" ? describeTally(event.review) : event.status
+      const model = event.model === "inherit" ? "" : ` (${formatModelRef(event.model)})`
+      return `  ${event.name ?? event.role} → ${outcome}${model}`
+    }
+    case "routed": {
+      const session = event.session ? ` · router session ${event.session}` : ""
+      return `  router: ${event.name ?? event.role} → ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${session}`
+    }
+    case "checks-run":
+      return event.commands.length > 0 ? `  running checks${where(event.repo)}: ${event.commands.join(" · ")}` : undefined
+    case "checks":
+      return `  checks${where(event.repo)}: ${event.results.map(describeCheckResult).join(" · ") || "none configured"}`
+    case "check-fix":
+      return `  ✎ check-fixer #${event.attempt} of ${event.max}${where(event.repo)}: fixing ${event.failing.join(", ")}`
+    case "review": {
+      const action = event.actionable > 0 ? `${event.actionable} to address` : "on to the merge"
+      return `  ◆ review: ${describeTally(event)} → ${action}`
+    }
+    case "rework":
+      return `  ↻ ${event.name} of ${event.max}: ${event.why}`
+    case "gate":
+      return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
+  }
+}
+
+type DeliveryEvent = Extract<RunEvent, { type: "merge" | "push" | "landed" | "ci-wait" | "ci-run" | "ci" }>
+
+function describeDeliveryEvent(event: DeliveryEvent): string {
+  const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
+  switch (event.type) {
+    case "merge": {
+      const result = "sha" in event.result ? ` ${event.result.sha.slice(0, 10)}` : ` in ${event.result.files.join(", ")}`
+      return `  merge${where(event.repo)}: ${event.result.kind}${result}`
+    }
+    case "push": {
+      const result = event.ok ? `${event.sha.slice(0, 10)} pushed` : "refused"
+      return `  ↑ push to ${event.branch ?? "the target branch"}${where(event.repo)}: ${result}`
+    }
+    case "landed":
+      return `  ${event.commits.length} commit${event.commits.length === 1 ? "" : "s"} now on ${event.branch}${where(event.repo)}`
+    case "ci-wait":
+      return `  ⏳ CI of ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)}: waiting for the pipeline to start`
+    case "ci-run": {
+      const result = event.run.url ? `running — ${event.run.url}` : "found, no link yet"
+      return `  ⏳ CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: ${result}`
+    }
+    case "ci": {
+      const icons = { success: "✓", failure: "✗", cancelled: "?", timeout: "?", unknown: "?" }
+      const icon = icons[event.result.result] ?? "?"
+      const branch = event.branch ? ` of ${event.branch}` : ""
+      const url = event.result.url ? ` — ${event.result.url}` : ""
+      return `  CI${branch}${where(event.repo)}: ${icon} ${event.result.result}${url}`
+    }
+  }
+}
+
 function describeCheckResult(result: CheckResult): string {
   if (result.ok) return `${result.id} ${result.reused ? "✓ (unchanged, not run again)" : "✓"}`
-  return `${result.id} ✗${result.blocking ? "" : " (not blocking)"}${result.logPath ? ` (log ${result.logPath})` : ""}`
+  const log = result.logPath ? ` (log ${result.logPath})` : ""
+  return `${result.id} ✗${result.blocking ? "" : " (not blocking)"}${log}`
 }

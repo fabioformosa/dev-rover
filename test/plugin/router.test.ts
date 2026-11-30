@@ -27,7 +27,7 @@ function fakeCtx(answer: string) {
       create: async (input: Record<string, unknown>) => (created.push(input), { id: `ses_${created.length}`, parentID: input.parentID, location }),
       move: async (input: { directory: string }) => { location = { directory: input.directory } },
       get: async () => ({ id: "ses_1", parentID: created[0]?.parentID, location }),
-      prompt: async (input: { text: string }) => void prompts.push(input.text),
+      prompt: async (input: { text: string }) => { prompts.push(input.text) },
       wait: async () => {},
       interrupt: async () => {},
       context: async () => [{ type: "assistant", content: [{ type: "text", text: answer }] }],

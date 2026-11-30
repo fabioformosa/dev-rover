@@ -33,4 +33,10 @@ describe("the run log", () => {
     assert.doesNotMatch(basename(log.path), /[\\/]/)
     assert.match(basename(log.path), /ABC-1\.log$/)
   })
+
+  it("strips leading and trailing hyphens and uses a fallback for an empty name", () => {
+    const dir = directory()
+    assert.equal(basename(new RunLog("--ABC-1--", dir).path), "ABC-1.log")
+    assert.equal(basename(new RunLog("///", dir).path), "run.log")
+  })
 })

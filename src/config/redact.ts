@@ -8,7 +8,7 @@ export function redactSubstitutions(report: string, values: Iterable<string>): s
   const secrets = [...values]
   if (secrets.length === 0) return report
   const escaped = secrets.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
-  const pattern = escaped.sort((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+  const pattern = escaped.toSorted((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
   return report.replace(new RegExp(pattern, "g"), "[redacted]")
 }
 

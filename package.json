@@ -12,6 +12,14 @@
     "provenance": true
   },
   "type": "module",
+  "workspaces": [
+    "tooling/sonar"
+  ],
+  "overrides": {
+    "ts-api-utils": {
+      "typescript": "~6.0.3"
+    }
+  },
   "engines": {
     "node": ">=24"
   },
@@ -40,7 +48,8 @@
     "test:budget": "node scripts/test-budget.ts",
     "typecheck": "tsc --noEmit",
     "docs:setup": "node scripts/setup-screens.ts",
-    "check": "npm run typecheck && npm test",
+    "lint": "eslint --config tooling/sonar/eslint.config.js .",
+    "check": "npm run typecheck && npm test && npm run lint",
     "check:changed": "npm run typecheck && npm run test:changed",
     "check:budget": "npm run typecheck && npm run test:budget"
   },

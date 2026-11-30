@@ -180,7 +180,7 @@ describe("generic tracker", () => {
 
 describe("generic CI", () => {
   function clock(): Clock & { elapsed: number } {
-    const value = { elapsed: 0, now: () => value.elapsed, sleep: async (ms: number) => void (value.elapsed += ms) }
+    const value = { elapsed: 0, now: () => value.elapsed, sleep: async (ms: number) => { value.elapsed += ms } }
     return value
   }
 

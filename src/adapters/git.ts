@@ -127,7 +127,12 @@ export class GitCli implements GitPort {
    */
   async log(workspace: Workspace, to: string, from?: string): Promise<Commit[]> {
     const repoDir = this.options.repoDir(workspace.repo)
-    const range = from ? [`${from}..${to}`] : (await this.git(repoDir, ["rev-list", "--parents", "-n", "1", to])).split(" ").length > 2 ? [`${to}^1..${to}`] : ["-1", to]
+    let range: string[]
+    if (from) range = [`${from}..${to}`]
+    else {
+      const parents = (await this.git(repoDir, ["rev-list", "--parents", "-n", "1", to])).split(" ")
+      range = parents.length > 2 ? [`${to}^1..${to}`] : ["-1", to]
+    }
     const log = await this.git(repoDir, ["log", "--reverse", "--format=%H%x09%s", ...range, "--"])
     return log.split("\n").filter(Boolean).map((line) => {
       const [sha, ...subject] = line.split("\t")
@@ -390,7 +395,8 @@ export class GitCli implements GitPort {
     // "No such ref" is an answer about the branch; a stop, a timeout or a transport error is an
     // answer about the repository, and must not be read as "this branch does not exist".
     if (fetched.killed || !/could ?n[o']t find remote ref/i.test(why)) {
-      throw new GitError("fetch", fetched.killed ? `git ${fetched.killed === "timeout" ? "timed out" : "was stopped before it answered"}` : why)
+      const stopped = fetched.killed === "timeout" ? "timed out" : "was stopped before it answered"
+      throw new GitError("fetch", fetched.killed ? `git ${stopped}` : why)
     }
     return false
   }
@@ -399,7 +405,10 @@ export class GitCli implements GitPort {
   private async currentBranch(dir: string): Promise<string> {
     const result = await this.run(dir, ["branch", "--show-current"])
     if (result.killed) return `git ${result.killed === "timeout" ? "timed out" : "was stopped before it answered"}`
-    if (result.code !== 0) return `git could not read it: ${tail(result.stderr || result.stdout, 3) || `exit ${result.code}`}`
+    if (result.code !== 0) {
+      const detail = tail(result.stderr || result.stdout, 3) || `exit ${result.code}`
+      return `git could not read it: ${detail}`
+    }
     const branch = result.stdout.trim()
     return branch ? `the worktree is on ${branch}` : "the worktree is on no branch"
   }
@@ -437,7 +446,10 @@ export class GitCli implements GitPort {
   private async git(cwd: string, args: string[], trim = true): Promise<string> {
     const result = await this.run(cwd, args)
     if (result.code !== 0) {
-      const why = result.killed === "timeout" ? "timed out" : result.killed === "aborted" ? "stopped" : tail(result.stderr || result.stdout, 10)
+      let why: string
+      if (result.killed === "timeout") why = "timed out"
+      else if (result.killed === "aborted") why = "stopped"
+      else why = tail(result.stderr || result.stdout, 10)
       throw new GitError(args[0]!, why)
     }
     return trim ? result.stdout.trim() : result.stdout

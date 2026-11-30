@@ -73,7 +73,7 @@ it("previews the tracker's normalized description after awaiting it", async () =
   assert.ok(h.gate.summaries[0]?.includes(description))
 })
 
-it("writes nothing when approval is denied", async () => {
+it("does not create a work item when capture approval is denied", async () => {
   const h = fixture()
   h.gate.answers = [false]
   assert.deepEqual(await capture(h.deps, request), { status: "not-approved" })

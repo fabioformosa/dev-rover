@@ -32,7 +32,7 @@ interface HelpPanelProps {
   session: MountedSession
 }
 
-function HelpPanel(props: HelpPanelProps): JSX.Element {
+function HelpPanel(props: Readonly<HelpPanelProps>): JSX.Element {
   const ui: Ui = props.ctx.ui
   // Reading the configuration is local: no draft or configuration is sent anywhere.
   const projectDir = props.session.listedProject?.worktree ?? props.session.directory
@@ -126,7 +126,7 @@ interface ArgumentRowProps {
   apply: (target: HelpEditTarget, value: string) => void
 }
 
-function ArgumentRow(props: ArgumentRowProps): JSX.Element {
+function ArgumentRow(props: Readonly<ArgumentRowProps>): JSX.Element {
   const ui = props.ui
   return (
     <div class="dev-rover-help__argument">
@@ -170,7 +170,7 @@ interface ValueEditorProps {
   apply: (target: HelpEditTarget, value: string) => void
 }
 
-function ValueEditor(props: ValueEditorProps): JSX.Element {
+function ValueEditor(props: Readonly<ValueEditorProps>): JSX.Element {
   // A single-value flag with a finite set is edited through those values only: no free text.
   const finiteFlag = () => props.argument.type === "flag" && props.argument.kind !== "list" && props.argument.values !== undefined
   return (
@@ -245,7 +245,7 @@ interface FreeValueProps {
   onApply: (value: string) => void
 }
 
-function FreeValue(props: FreeValueProps): JSX.Element {
+function FreeValue(props: Readonly<FreeValueProps>): JSX.Element {
   const [value, setValue] = createSignal(props.initial)
   return (
     <div class="dev-rover-help__edit">
@@ -264,7 +264,7 @@ interface ReleaseRowProps {
   apply: (target: HelpEditTarget, value: string) => void
 }
 
-function ReleaseRow(props: ReleaseRowProps): JSX.Element {
+function ReleaseRow(props: Readonly<ReleaseRowProps>): JSX.Element {
   return (
     <div class="dev-rover-help__argument">
       <div class="dev-rover-help__heading">
@@ -299,7 +299,7 @@ interface NewReleaseRowProps {
   apply: (target: HelpEditTarget, value: string) => void
 }
 
-function NewReleaseRow(props: NewReleaseRowProps): JSX.Element {
+function NewReleaseRow(props: Readonly<NewReleaseRowProps>): JSX.Element {
   const [name, setName] = createSignal("")
   const [value, setValue] = createSignal("")
   return (

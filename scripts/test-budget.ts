@@ -51,7 +51,10 @@ for (const tier of measured) tier.share = tier.tests / total
 const pad = (text: string, width: number) => text.padEnd(width)
 console.log(`\n${pad("tier", 10)}${pad("tests", 8)}${pad("share", 8)}${pad("wall", 12)}${pad("budget", 10)}`)
 for (const tier of measured) {
-  console.log(`${pad(tier.name, 10)}${pad(String(tier.tests), 8)}${pad(`${Math.round(tier.share * 100)}%`, 8)}${pad(`${Math.round(tier.wall / 1000)}s`, 12)}${pad(`${Math.round(tier.budget / 1000)}s`, 10)}`)
+  const share = `${Math.round(tier.share * 100)}%`
+  const wall = `${Math.round(tier.wall / 1000)}s`
+  const budget = `${Math.round(tier.budget / 1000)}s`
+  console.log(`${pad(tier.name, 10)}${pad(String(tier.tests), 8)}${pad(share, 8)}${pad(wall, 12)}${pad(budget, 10)}`)
 }
 
 const problems: string[] = []

@@ -72,7 +72,10 @@ export function resolveAdapter(port: Port, config: PortConfig, where: { projectD
     const preset = readPreset(file, port, name)
     const merged = deepMerge(preset.options ?? {}, options)
     const missing = Object.keys(preset.options ?? {}).filter((key) => preset.options![key] === null && (merged[key] === null || merged[key] === undefined))
-    if (missing.length > 0) throw new AdapterError(`${port} adapter "${name}" needs ${missing.map((key) => `options.${key}`).join(", ")} in the configuration (preset ${file})`)
+    if (missing.length > 0) {
+      const fields = missing.map((key) => `options.${key}`).join(", ")
+      throw new AdapterError(`${port} adapter "${name}" needs ${fields} in the configuration (preset ${file})`)
+    }
     if (preset.extends === "script" && typeof merged.module === "string" && preset.options?.module === merged.module) {
       merged.module = path.resolve(path.dirname(file), merged.module)
     }

@@ -167,6 +167,7 @@ export class SkillRelease implements ReleasePort {
 }
 
 function withoutWorkspace<T extends ReleaseInput>(input: T): Omit<T, "workspace"> {
+  // eslint-disable-next-line sonarjs/no-unused-vars -- Destructuring deliberately excludes the workspace from the transmitted input.
   const { workspace: _, ...rest } = input
   return rest
 }
@@ -208,7 +209,9 @@ export class OperationRelease implements ReleasePort {
     if (!this.operations.preview) return ""
     try {
       const answer = await this.run("preview", { ...withoutWorkspace(input), worktree: input.workspace.path }, input.workspace.path)
-      return typeof answer === "string" ? answer : typeof (answer as { preview?: unknown })?.preview === "string" ? (answer as { preview: string }).preview : JSON.stringify(answer)
+      if (typeof answer === "string") return answer
+      if (typeof (answer as { preview?: unknown })?.preview === "string") return (answer as { preview: string }).preview
+      return JSON.stringify(answer)
     } catch (error) {
       return `the preview failed: ${error instanceof Error ? error.message : String(error)}`
     }

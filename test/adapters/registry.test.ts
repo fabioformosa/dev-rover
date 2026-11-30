@@ -44,7 +44,7 @@ describe("adapter resolution", () => {
     assert.equal(resolved.options.server, "youtrack")
     assert.deepEqual((resolved.options.operations as Record<string, unknown>).fetch, { tool: "get_issue" })
     assert.deepEqual((resolved.options.operations as Record<string, unknown>).comment, { tool: "say" })
-    assert.deepEqual(toolsOf(resolved).sort(), ["get_issue", "move", "said", "say"])
+    assert.deepEqual(toolsOf(resolved).sort((a, b) => a.localeCompare(b)), ["get_issue", "move", "said", "say"])
   })
 
   it("looks in the project first, then in the locations of `adapters`, in order", () => {

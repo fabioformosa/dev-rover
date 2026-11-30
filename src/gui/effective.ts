@@ -61,9 +61,17 @@ export function resolveEffectiveConfig(input: EffectiveInput): EffectiveConfig {
       },
     })
   } catch (error) {
-    const message = error instanceof ConfigError
-      ? `The configuration is invalid: ${error.issues.map((issue) => `${issue.source}: ${issue.path ? `${issue.path}: ` : ""}${issue.message}`).join("; ")}`
-      : `The configuration could not be read: ${error instanceof Error ? error.message : String(error)}`
+    let message: string
+    if (error instanceof ConfigError) {
+      const issues = error.issues.map((issue) => {
+        const path = issue.path ? `${issue.path}: ` : ""
+        return `${issue.source}: ${path}${issue.message}`
+      }).join("; ")
+      message = `The configuration is invalid: ${issues}`
+    } else {
+      const detail = error instanceof Error ? error.message : String(error)
+      message = `The configuration could not be read: ${detail}`
+    }
     return {
       values: new Map(),
       releaseParams: {},
@@ -72,7 +80,7 @@ export function resolveEffectiveConfig(input: EffectiveInput): EffectiveConfig {
   }
 
   const values = new Map<string, { value: string; source: string }>()
-  for (const [name, definition] of Object.entries(RUN_FLAGS)) {
+  for (const definition of Object.values(RUN_FLAGS)) {
     const value = getPath(resolved.config, definition.path)
     if (value === undefined) continue
     values.set(definition.path, {

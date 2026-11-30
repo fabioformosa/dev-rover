@@ -31,7 +31,8 @@ export type LayerKind = "config" | "repo" | "effective"
 
 /** Validates one layer (or the merged result) and returns readable issues. */
 export function validateLayer(kind: LayerKind, value: unknown, source: string | ((path: string) => string)): ConfigIssue[] {
-  const validate = kind === "repo" ? validateRepo : kind === "effective" ? validateEffective : validateConfig
+  const validators = { repo: validateRepo, effective: validateEffective, config: validateConfig }
+  const validate = validators[kind]
   if (validate(value)) return []
   return dedupe((validate.errors ?? []).filter(relevant).map((error) => {
     const at = dotted(error)

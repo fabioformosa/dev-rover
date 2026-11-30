@@ -28,9 +28,8 @@ describe("process helper", () => {
 
   it("kills a command and its children when the time is up", async () => {
     const { script, dir } = scratch()
-    const child = script("child.mjs", "setTimeout(() => {}, 60_000)")
+    script("child.mjs", "setTimeout(() => {}, 60_000)")
     const parent = script("parent.mjs", `import { spawn } from "node:child_process"; spawn("node", ["child.mjs"], { stdio: "inherit" }); setTimeout(() => {}, 60_000)`)
-    void child
     const started = Date.now()
 
     const result = await shell(parent, { cwd: dir, timeout: 1_000 })

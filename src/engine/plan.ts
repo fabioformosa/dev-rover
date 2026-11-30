@@ -333,6 +333,7 @@ function parseDraft(raw: unknown): { draft: PlanDraft } | { problems: string[] }
 }
 
 /** The parsed object, or the problem as a string. */
+// eslint-disable-next-line sonarjs/function-return-type -- Callers distinguish a parsed object from an explanatory validation error.
 export function parseJson(raw: unknown): Record<string, unknown> | string {
   let value = raw
   if (typeof raw === "string") {

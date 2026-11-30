@@ -7,7 +7,7 @@ import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
 import { createCi, createForge, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
-import { loadConfig, type ConfigOverride, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
+import { loadConfig, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
 import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, RepoRef, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import { matchRepo, normalize, scanRepos, type RepoHit } from "../repos/index.ts"
@@ -81,7 +81,8 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
       throw new Error(`repository "${repo}" is ambiguous: ${candidates.map((hit) => hit.path).join(", ")}. Remove the extra clone, or add one of them to repos.discovery.exclude`)
     }
     const suggestion = closestRepos(repo, discovered, aliases)
-    throw new Error(`repository "${repo}" was not found under repos.discovery.roots (${(discovery.roots ?? ["."]).join(", ")}).${suggestion ? ` Closest: ${suggestion}.` : ""} Clone it, add its root in repos.discovery.roots, or fix the name`)
+    const closest = suggestion ? ` Closest: ${suggestion}.` : ""
+    throw new Error(`repository "${repo}" was not found under repos.discovery.roots (${(discovery.roots ?? ["."]).join(", ")}).${closest} Clone it, add its root in repos.discovery.roots, or fix the name`)
   }
   const repoDir = (repo: string) => (repo === DEFAULT_REPO ? dir : hitOf(repo).path)
   const configs = new Map<string, { config: DevRoverConfig; sources: Sources }>()

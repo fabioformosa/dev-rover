@@ -43,7 +43,7 @@ describe("project — resolving a repository name", () => {
 
     assert.equal(h.project.repoDir("s-onboarding-service"), onboarding)
     assert.equal(h.project.repoDir("s-onboarding-service".toUpperCase()), onboarding)
-    assert.deepEqual(h.project.repos.map((repo) => repo.name).sort(), ["billing-service", "s-onboarding-service"])
+    assert.deepEqual(h.project.repos.map((repo) => repo.name).sort((a, b) => a.localeCompare(b)), ["billing-service", "s-onboarding-service"])
   })
 
   it("finds a clone only under the configured roots", () => {

@@ -61,13 +61,17 @@ export default function githubIssues(options: Record<string, unknown>, context: 
       const items = field ? result?.[field] : result
       if (!Array.isArray(items)) {
         const method = typeof args.method === "string" ? `#${args.method}` : ""
-        throw new Error(`github-issues: ${tool}${method} did not return a list${field ? ` in "${field}"` : ""}`)
+        const location = field ? ` in "${field}"` : ""
+        throw new Error(`github-issues: ${tool}${method} did not return a list${location}`)
       }
       all.push(...items)
-      if (items.length < PER_PAGE) return all
-      if (typeof result.totalCount === "number" && all.length >= result.totalCount) return all
-      if (result.pageInfo && !result.pageInfo.hasNextPage) return all
+      if (lastPage(result, items.length, all.length)) return all
     }
+  }
+  function lastPage(result: any, pageLength: number, total: number): boolean {
+    return pageLength < PER_PAGE
+      || (typeof result.totalCount === "number" && total >= result.totalCount)
+      || Boolean(result.pageInfo && !result.pageInfo.hasNextPage)
   }
   async function read(id: string): Promise<Issue> {
     const result = payload("get", await call("issue_read", { method: "get", issue_number: number(id) }))

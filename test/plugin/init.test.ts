@@ -53,7 +53,7 @@ describe("init: drive modes", () => {
     const models: OfferedModel[] = [{ providerID: "p", id: "a", variants: efforts }, { providerID: "p", id: "b", variants: [] }]
 
     assert.deepEqual(proposeDriveModes(models, { providerID: "p", id: "a" }), { eco: "p/a#low", cruise: "p/a#medium", expedition: "p/a#high" })
-    assert.equal(proposeDriveModes([], undefined), undefined)
+    assert.equal(proposeDriveModes([]), undefined)
   })
 
   it("writes the proposal to a new user configuration, valid and with eco as default; never over an existing one", () => {

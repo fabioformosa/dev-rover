@@ -730,7 +730,7 @@ describe("loop — a git that answers badly does not break the run off", () => {
   })
 
   it("reads the stop from the signal: a carried reason, else the human's stop", () => {
-    assert.equal(abortedBy(undefined), STOPPED_BY_HUMAN)
+    assert.equal(abortedBy(), STOPPED_BY_HUMAN)
     assert.equal(abortedBy(new AbortController().signal), STOPPED_BY_HUMAN, "a bare abort is still a human stop")
     const controller = new AbortController()
     controller.abort(TURN_INTERRUPTED)

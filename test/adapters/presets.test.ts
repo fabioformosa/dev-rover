@@ -212,7 +212,7 @@ describe("preset jenkins", () => {
   const console = (sha: string) => ({ result: `Obtained Jenkinsfile from ${sha}\nChecking out Revision 1ba848789ca97f96377cb04e2b83957e647a55db (master)\nChecking out Revision ${sha} (master)` })
   const clock = (): Clock => {
     let now = 0
-    return { now: () => now, sleep: async (ms) => void (now += ms) }
+    return { now: () => now, sleep: async (ms) => { now += ms } }
   }
 
   function ci(builds: Array<{ number: number; building: boolean; result: string | null; sha: string }>, log = "") {
@@ -280,7 +280,7 @@ describe("preset jenkins", () => {
     assert.equal(result.result, "failure")
     assert.equal(result.url, "https://ci.test/Sonar/billing-billing-service/main/7/")
     assert.equal(result.logTail, "Sonar/billing-billing-service: Quality gate failed")
-    assert.deepEqual([...new Set(calls.filter((c) => c.tool === "get_build").map((c) => c.args.fullname))].sort(), ["Platform/billing-service/main", "Sonar/billing-billing-service/main"])
+    assert.deepEqual([...new Set(calls.filter((c) => c.tool === "get_build").map((c) => c.args.fullname))].sort((a, b) => String(a).localeCompare(String(b))), ["Platform/billing-service/main", "Sonar/billing-billing-service/main"])
   })
 
   function originDir(url: string) {
@@ -385,7 +385,7 @@ describe("preset github-actions", () => {
           { id: 3, name: "Old", head_sha: "other", status: "completed", conclusion: "failure" },
         ]
         // A second workflow appears late: the set is not complete until a look finds nothing new.
-        if (look >= 2) runs.push({ id: 6, name: "CodeQL", head_sha: sha, status: "completed", conclusion: look < 4 ? "failure" : "failure", html_url: "https://github.com/acme/app/actions/runs/6" })
+        if (look >= 2) runs.push({ id: 6, name: "CodeQL", head_sha: sha, status: "completed", conclusion: "failure", html_url: "https://github.com/acme/app/actions/runs/6" })
         return { workflow_runs: runs }
       },
       get_job_logs: { logs: [{ logs_content: "1 alert" }] },

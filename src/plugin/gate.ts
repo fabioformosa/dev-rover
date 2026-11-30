@@ -38,7 +38,8 @@ export class PermissionGate implements GatePort {
 
   async approve(input: { action: GateAction; taskId?: string; summary: string }): Promise<boolean> {
     if (this.signal?.aborted) return false
-    await this.announce?.(`**dev-rover · approval needed: ${input.action}${input.taskId ? ` ${input.taskId}` : ""}**\n\n${input.summary}`)
+    const task = input.taskId ? ` ${input.taskId}` : ""
+    await this.announce?.(`**dev-rover · approval needed: ${input.action}${task}**\n\n${input.summary}`)
     await this.asking?.(input.action, input.taskId)
     const asked = this.ctx.permission.assert({
       sessionID: this.sessionID,

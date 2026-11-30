@@ -21,6 +21,7 @@ export function runStatus(markers: MarkerComment[]): TrackerRunStatus {
 }
 
 export function toCheckpoint(state: RunState, config: Pick<DevRoverConfig, "run" | "drive_mode">): Checkpoint {
+  // eslint-disable-next-line sonarjs/no-unused-vars -- These transient fields must not be persisted in a checkpoint.
   const { task: _task, taskId: _id, stopReason: _reason, stopAction: _action, mainRed: _red, ...progress } = state
   // The frozen run settings keep their old name in the checkpoint, so runs stopped before the rename resume.
   return { v: 1, ...structuredClone(progress), policy: structuredClone(config.run), drive_mode: config.drive_mode.default }
@@ -50,6 +51,7 @@ export function frozenConfig(config: DevRoverConfig, checkpoint: Checkpoint, ove
 }
 
 export function fromCheckpoint(checkpoint: Checkpoint, task: Task): RunState {
+  // eslint-disable-next-line sonarjs/no-unused-vars -- Checkpoint metadata is not part of the restored run state.
   const { v: _v, policy: _policy, drive_mode: _drive, ...progress } = structuredClone(checkpoint)
   return { ...progress, taskId: task.id, task }
 }

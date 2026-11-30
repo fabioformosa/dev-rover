@@ -52,7 +52,7 @@ describe("container — work items in parallel", () => {
 
     const outcome = await runContainer(deps, await planContainer(deps, "EPIC"))
 
-    assert.deepEqual(outcome.done.sort(), ["A", "B", "C"])
+    assert.deepEqual(outcome.done.toSorted((a, b) => a.localeCompare(b)), ["A", "B", "C"])
     assert.deepEqual(overlap, ["B"], "B starts while A is developed")
     assert.equal(developing.at(-1), "C")
     for (const id of ["A", "B", "C"]) assert.equal((await tracker.fetch(id)).status, "Done")

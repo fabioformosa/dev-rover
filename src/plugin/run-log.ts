@@ -47,6 +47,10 @@ export class RunLog implements RunLogPort {
 }
 
 function safeName(taskId: string): string {
-  const name = taskId.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
-  return name || "run"
+  const name = taskId.replace(/[^A-Za-z0-9._-]+/g, "-")
+  let start = 0
+  let end = name.length
+  while (start < end && name[start] === "-") start++
+  while (end > start && name[end - 1] === "-") end--
+  return name.slice(start, end) || "run"
 }

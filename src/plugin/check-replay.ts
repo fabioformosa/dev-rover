@@ -68,7 +68,9 @@ export class CheckReplay {
     if (!checks) return
     const input = event.input as { command?: unknown; workdir?: unknown; cwd?: unknown } | undefined
     if (typeof input?.command !== "string") return
-    const where = typeof input.workdir === "string" ? input.workdir : typeof input.cwd === "string" ? input.cwd : "."
+    let where = "."
+    if (typeof input.workdir === "string") where = input.workdir
+    else if (typeof input.cwd === "string") where = input.cwd
     const cwd = path.resolve(checks.directory, where)
     // A check runs from the repository root: the same command elsewhere is another command.
     const workspace = checks.workspaces.find((ws) => samePath(ws.path, cwd))
@@ -129,6 +131,11 @@ function outputOf(result: ToolCallAfter["result"]): string | undefined {
 }
 
 function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => path.resolve(p).replace(/[\\/]+$/, "")
+  const norm = (p: string) => {
+    const resolved = path.resolve(p)
+    let end = resolved.length
+    while (end > 0 && (resolved[end - 1] === "/" || resolved[end - 1] === "\\")) end--
+    return resolved.slice(0, end)
+  }
   return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b)
 }

@@ -38,9 +38,11 @@ function legStatus(state: RunState, index: number): string {
   }
   if (progress.status === "done") {
     const repos = Object.entries(progress.repos).map(([repo, p]) => {
-      const published = p.publication?.status === "published" && p.publication.artifacts.length > 0
-        ? `, published ${p.publication.artifacts.map((a) => `${a.name} ${a.version}`).join(", ")}`
-        : ""
+      let published = ""
+      if (p.publication?.status === "published" && p.publication.artifacts.length > 0) {
+        const artifacts = p.publication.artifacts.map((a) => `${a.name} ${a.version}`).join(", ")
+        published = `, published ${artifacts}`
+      }
       return `${repo} ${p.pushedSha?.slice(0, 7) ?? "?"}${published}`
     })
     return `done: ${repos.join("; ")}`
@@ -50,7 +52,8 @@ function legStatus(state: RunState, index: number): string {
   const where = DOING[run.step]
   if (state.status === "stopped") return `**stopped** at ${where}${state.mainRed ? " (main is red)" : ""}`
   if (run.step === "dev" || run.step === "checks" || run.step === "review") {
-    return `${where}, ${run.phase === "post-merge" ? `fix turn ${run.fixTurns}` : `turn ${run.devTurn}`}`
+    const turn = run.phase === "post-merge" ? `fix turn ${run.fixTurns}` : `turn ${run.devTurn}`
+    return `${where}, ${turn}`
   }
   return where
 }
