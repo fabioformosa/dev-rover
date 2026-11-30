@@ -293,6 +293,33 @@ it("leaves an unanswered optional field out of the create call", async () => {
   assert.equal("parent" in created, false)
 })
 
+it("creates without the optional placement, and names it, when this context shows no form", async () => {
+  const h = exploreHarness()
+
+  const result = await capture(fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), "Export")
+
+  assert.deepEqual(result, {
+    status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1",
+    warnings: ["placement not asked (sprint, parent): this context shows no form; set it in the tracker if it matters"],
+  })
+  const created = h.tracker.created[0]!
+  assert.equal("sprint" in created, false)
+  assert.equal("parent" in created, false)
+  assert.equal(h.gate.calls.length, 1, "the approval still runs")
+})
+
+it("stops, naming the required field, when this context shows no form to ask it", async () => {
+  const h = exploreHarness()
+  const assignee = { key: "assignee", prompt: "Assignee", required: true }
+
+  await assert.rejects(
+    capture(fieldDeps({ capture: { fields: [assignee] } }, h), "Export"),
+    /assignee.*required.*no form.*without a description/i,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
 it("creates nothing when the human dismisses a required field's second question", async () => {
   const h = exploreHarness()
   const { ask } = scripted([["Sprint 9"], ["ABC-9"]], undefined)

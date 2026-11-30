@@ -122,8 +122,14 @@ the approval. The approval summary lists title, description, and every answered 
 it creates nothing. Dismissing the form creates nothing either: the reply says capture was not
 approved, which is not an error. An answer that is empty for a `required` field, is not one of a
 field's `values`, or does not match its `pattern` is asked again, that field only, with the reason
-in the question. The answers reach the tracker’s `create` under their own keys; an optional field
+in the question. The answers reach the tracker's `create` under their own keys; an optional field
 left empty is not sent at all. The preset decides where each answer lands.
+
+The form is drawn with the tool call it belongs to, so it is asked only where a capture runs in one:
+the bare `/dev-rover capture` through `dev_rover_capture`. A typed `/dev-rover capture <description>`
+runs in the command itself, which has no call of its own: it creates the item without the optional
+placement fields and names them in the reply (`placement not asked (…)`), and it refuses before
+creating anything when a declared field is `required`, pointing to the bare form.
 
 A field declaration has only these properties:
 

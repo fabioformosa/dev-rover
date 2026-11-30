@@ -102,6 +102,7 @@ const fakeTrackerServer = Plugin.define({
 })
 
 /** Stands in for the native question form: a test scripts its answers, everything else gets the real one. */
+let questionCalls: Array<{ messageID: string; id: string }> = []
 const fakeQuestion = Plugin.define({
   id: "fake-question",
   async setup(ctx) {
@@ -112,6 +113,7 @@ const fakeQuestion = Plugin.define({
       editor.add({
         name: "question", description: "The native question form, scripted by a test.", input: ANY, options: { codemode: false },
         async execute(input, call) {
+          questionCalls.push({ messageID: String(call.messageID), id: String(call.id) })
           if (!captureForms) return real.execute(input as never, call as never)
           const answers = captureForms.shift() ?? []
           return { content: JSON.stringify({ answers }), output: { answers } } as never
@@ -1071,50 +1073,87 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.deepEqual(await host.permission.list({ sessionID: child.id }), [], "no gate was opened: nobody could answer it")
   })
 
-  it("asks the declared capture fields in the native form, then creates with the answer and prints the warning", async () => {
-    const other = gitFixture("capture-app")
-    fixtureRoots.push(other.root)
-    mkdirSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues"), { recursive: true })
-    writeFileSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues", "preset.jsonc"), JSON.stringify({
-      port: "tracker",
-      extends: "mcp",
-      options: {
-        server: "fake-tracker",
-        capture: { fields: [{ key: "assignee", prompt: "Assignee (login)" }] },
-        operations: {
-          fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
-          create: {
-            tool: "create_issue", args: { title: "{title}", body: "{description}", assignee: "{assignee}" },
-            map: { id: "key", status: "status", warnings: "warnings" },
-          },
-          transition: { tool: "set_status", args: { key: "{id}", status: "{state}" } },
-          comment: { tool: "add_comment", args: { key: "{id}", body: "{body}" } },
-          comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
+/** A project whose tracker declares one placement field, backed by the fake tracker's tools. */
+function captureIssuesProject() {
+  const other = gitFixture("capture-app")
+  fixtureRoots.push(other.root)
+  mkdirSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues"), { recursive: true })
+  writeFileSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues", "preset.jsonc"), JSON.stringify({
+    port: "tracker",
+    extends: "mcp",
+    options: {
+      server: "fake-tracker",
+      capture: { fields: [{ key: "assignee", prompt: "Assignee (login)" }] },
+      operations: {
+        fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
+        create: {
+          tool: "create_issue", args: { title: "{title}", body: "{description}", assignee: "{assignee}" },
+          map: { id: "key", status: "status", warnings: "warnings" },
         },
+        transition: { tool: "set_status", args: { key: "{id}", status: "{state}" } },
+        comment: { tool: "add_comment", args: { key: "{id}", body: "{body}" } },
+        comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
       },
-    }))
-    writeFileSync(path.join(other.project, ".dev-rover", "config.jsonc"), JSON.stringify({
-      tracker: { adapter: "capture-issues", states: { draft: "Draft" } },
-      run: { reviewers: [] },
-    }))
-    const sessionID = await mainSession(other.project)
-    script = (call) => commandReport(call) ?? { text: JSON.stringify({ title: "Export invoices as CSV", draftNotice: "Draft: not yet planned.", description: "Export invoices as CSV" }) }
-    captureForms = [[["octocat"]]]
-    try {
-      await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
-      const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
-      const id = /FT-\d+/.exec(reply)?.[0]
-      assert.ok(id, reply)
-      assert.match(reply, /Created \*\*FT-\d+\*\*/)
-      assert.match(reply, /⚠ sprint not assigned/)
-      assert.equal(issues.get(id!)!.assignee, "octocat")
-      assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
-      assert.equal(issues.get(id!)!.status, "Draft")
-      assert.ok(answered.includes("dev-rover.capture"))
-    } finally {
-      captureForms = undefined
+    },
+  }))
+  writeFileSync(path.join(other.project, ".dev-rover", "config.jsonc"), JSON.stringify({
+    tracker: { adapter: "capture-issues", states: { draft: "Draft" } },
+    run: { reviewers: [] },
+  }))
+  return other.project
+}
+
+it("creates a typed capture without placement, and says so, because a command has no tool call to draw the form on", async () => {
+  const project = captureIssuesProject()
+  const sessionID = await mainSession(project)
+  script = (call) => commandReport(call) ?? { text: JSON.stringify({ title: "Export invoices as CSV", draftNotice: "Draft: not yet planned.", description: "Export invoices as CSV" }) }
+  questionCalls = []
+  captureForms = [[["octocat"]]]
+  try {
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
+    const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+    const id = /FT-\d+/.exec(reply)?.[0]
+    assert.ok(id, reply)
+    assert.match(reply, /Created \*\*FT-\d+\*\*/)
+    assert.match(reply, /placement not asked \(assignee\)/)
+    assert.deepEqual(questionCalls, [], "a form asked from the command executor has no call to be drawn on")
+    assert.equal(issues.get(id!)!.assignee, undefined)
+    assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
+    assert.ok(answered.includes("dev-rover.capture"))
+  } finally {
+    captureForms = undefined
+  }
+})
+
+it("asks the declared capture fields on the bare capture's own tool call", async () => {
+  const project = captureIssuesProject()
+  const description = "While planning the export we noticed the invoices lack an owner."
+  script = (request) => {
+    const last = request.body.messages?.at(-1)
+    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+    const prompt = typeof user?.content === "string" ? user.content : ""
+    if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
+    if (prompt.startsWith("/dev-rover capture:")) {
+      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description } } }
     }
-  })
+    return { text: "OK" }
+  }
+  const sessionID = await mainSession(project)
+  questionCalls = []
+  captureForms = [[["octocat"]]]
+  try {
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
+    const id = /FT-\d+/.exec(reply)![0]!
+    assert.equal(issues.get(id!)!.assignee, "octocat")
+    assert.equal(questionCalls.length, 1, "the form is asked once")
+    assert.doesNotMatch(questionCalls[0]!.messageID, /^msg_dev-rover-capture/, "the form names the real tool call, not an invented message")
+    assert.doesNotMatch(questionCalls[0]!.id, /^call_dev-rover-capture/, "the form names the real tool call, not an invented call")
+    assert.match(reply, /⚠ sprint not assigned/)
+  } finally {
+    captureForms = undefined
+  }
+})
 
   it("starts /dev-rover explore as a conversation in chat", async () => {
     const sessionID = await mainSession()

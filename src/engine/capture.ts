@@ -17,7 +17,7 @@ export interface CaptureDeps {
   trackerOptions: Record<string, unknown>
   /** The name of the tracker adapter, for the errors of a wrong declaration. */
   adapter: string
-  /** The native question form; absent when OpenCode offers none. */
+  /** The native question form; absent when the caller has no tool call to draw it on. */
   ask?: (questions: CaptureQuestion[]) => Promise<string[][] | undefined>
   /** Generate localized draft fields; required for a typed capture, never used by a bare one. */
   prepare?(input: { request: string; language: string }): Promise<unknown>
@@ -25,9 +25,11 @@ export interface CaptureDeps {
 
 /**
  * Capture prepares a concise title and a faithful description in the configured tracker language,
- * with a visible unplanned-draft notice. When the tracker declares placement fields, it asks them
- * once in its native form, before the approval, and hands each answer to `create` under its own key:
- * the preset decides where it lands. The human approves the exact text that is written.
+ * with a visible unplanned-draft notice. When the tracker declares placement fields and the caller
+ * can show a form, it asks them once, before the approval, and hands each answer to `create` under
+ * its own key: the preset decides where it lands. Without a form (a command has no tool call to draw
+ * one on) the optional fields are left out and reported, and a required one stops the capture.
+ * The human approves the exact text that is written.
  */
 export async function capture(
   deps: CaptureDeps,
@@ -42,19 +44,25 @@ export async function capture(
   const target = mapping ?? logical
   const { title, description } = await draftOf(deps, request, options.title)
   const fields = captureFields(deps.trackerOptions, deps.adapter)
-  const answers = fields.length > 0 ? await askFields(deps, fields) : {}
-  if (!answers) return { status: "not-approved" }
-  const summary = captureSummary(title, description, answers)
+  const asked = fields.length > 0 ? await askFields(deps, fields) : { values: {}, skipped: [] }
+  if (!asked) return { status: "not-approved" }
+  const summary = captureSummary(title, description, asked.values)
   const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
-  const created = await deps.tracker.create({ title, description, ...answers })
+  const created = await deps.tracker.create({ title, description, ...asked.values })
   await settleState(deps, created, target)
+  const warnings = [...(created.warnings ?? []), ...(asked.skipped.length > 0 ? [placementNotAsked(asked.skipped)] : [])]
   return {
     status: "written",
     id: created.id,
     ...(created.url ? { url: created.url } : {}),
-    ...(created.warnings && created.warnings.length > 0 ? { warnings: created.warnings } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
+}
+
+/** What a capture says when it could not ask the declaration: the item exists, the placement does not. */
+function placementNotAsked(keys: string[]): string {
+  return `placement not asked (${keys.join(", ")}): this context shows no form; set it in the tracker if it matters`
 }
 
 /**
@@ -119,10 +127,19 @@ async function prepareDraft(deps: CaptureDeps, request: string) {
   }
 }
 
-/** Asks every declared field in one form, then re-asks only the fields whose answer is not valid. */
-async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<Record<string, string> | undefined> {
+/**
+ * Asks every declared field in one form, then re-asks only the fields whose answer is not valid.
+ * `ask` is absent when this context cannot show a form (a command has no tool call to draw it on):
+ * an optional field is then left out and named in the capture's warnings, while a required one stops
+ * the capture before anything is written, saying which field and why.
+ */
+async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<{ values: Record<string, string>; skipped: string[] } | undefined> {
   if (!deps.ask) {
-    throw new Error(`tracker adapter "${deps.adapter}" declares capture fields (${fields.map((field) => field.key).join(", ")}), but this OpenCode offers no interactive question tool: run capture from OpenCode with the question tool available`)
+    const required = fields.filter((field) => field.required).map((field) => field.key)
+    if (required.length > 0) {
+      throw new Error(`capture needs ${required.join(", ")}, declared required by tracker adapter "${deps.adapter}", but this context shows no form to ask it: run \`/dev-rover capture\` without a description, which asks it in a tool call, or declare the field optional`)
+    }
+    return { values: {}, skipped: fields.map((field) => field.key) }
   }
   const ask = deps.ask
   const answers = await ask(fields.map((field) => inputFor(field)))
@@ -139,7 +156,7 @@ async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<Rec
     }
     if (answer) values[field.key] = answer
   }
-  return values
+  return { values, skipped: [] }
 }
 
 function inputFor(field: CaptureField, problem?: string): CaptureQuestion {
