@@ -34,6 +34,7 @@
     "dist"
   ],
   "scripts": {
+    "release:version": "npm version -m \"Release %s\"",
     "build": "node scripts/build.ts",
     "build:gui": "vite build --config vite.config.ts",
     "build:release": "npm run build && npm run build:gui",
