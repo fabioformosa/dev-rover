@@ -16,10 +16,19 @@ import { runOperation, type Invoker, type Operation } from "./operations.ts"
  * | transition | id, state (the tracker's name) | — |
  * | comment | id, marker, body (markdown, the data already in it) | `{ url? }` |
  * | comments | id | a list of `{ body }` (or of strings), oldest first |
+ * | status_id (optional) | id | `{ id }`: the tracker's id for the item's current status |
+ * | state (optional) | state | `{ id }`: the tracker's own id for a configured state name |
  *
  * Descriptions are markdown both ways. When `fetch` gives no acceptance criteria, they are read from
  * the description, in the section the work item's template marks. The machine-readable data of a
  * marker travels inside the comment, in a `dev-rover-data` code block, so any tracker can keep it.
+ *
+ * `fetch`, `children` and `create` may report a `status_id` beside the status name, or leave it to a
+ * `status_id` operation; `state` may resolve a configured name to the tracker's id. The adapter
+ * then reports the status under the configured name: a tracker that localizes its labels (Jira
+ * shows "Bozza" to an Italian account) still matches the one `tracker.states` map every account
+ * shares. Transitions receive the id as `state_id` in their scope, so a preset can pick a
+ * destination by id instead of by its label.
  */
 export class OperationTracker implements TrackerPort {
   private operations: Record<string, Operation>
@@ -27,8 +36,12 @@ export class OperationTracker implements TrackerPort {
   private invoker: Invoker
   private templates: Templates
   private adapter: string
+  /** The configured state names, by logical state: what a fetched status is reported as. */
+  private states: Record<string, string | null | undefined>
+  /** The tracker's own id for each configured state name; resolved once, empty when it has none. */
+  private resolvedStates?: Promise<Map<string, string>>
 
-  constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; templates: Templates }) {
+  constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; templates: Templates; states?: Record<string, string | null | undefined> }) {
     const operations = input.options.operations
     if (!operations || typeof operations !== "object") throw new Error(`tracker adapter "${input.adapter}": options.operations is missing`)
     for (const required of ["fetch", "transition", "comment", "comments"]) {
@@ -39,6 +52,7 @@ export class OperationTracker implements TrackerPort {
     this.invoker = input.invoker
     this.templates = input.templates
     this.adapter = input.adapter
+    this.states = input.states ?? {}
   }
 
   async fetch(id: string): Promise<Task> {
@@ -48,19 +62,22 @@ export class OperationTracker implements TrackerPort {
   async children(id: string): Promise<Task[]> {
     const items = await this.run("children", { id })
     if (!Array.isArray(items)) throw new Error(`tracker adapter "${this.adapter}": children must answer a list`)
-    return items.map((item) => this.toTask(item))
+    return Promise.all(items.map((item) => this.toTask(item)))
   }
 
   async create(input: CreateInput): Promise<CreatedItem> {
-    const created = (await this.run("create", input)) as { id?: unknown; status?: unknown; url?: unknown; warnings?: unknown } | undefined
+    const created = (await this.run("create", input)) as { id?: unknown; status?: unknown; status_id?: unknown; url?: unknown; warnings?: unknown } | undefined
     if (!created || (typeof created.id !== "string" && typeof created.id !== "number")) throw new Error(`tracker adapter "${this.adapter}": create must answer { id }`)
     if (created.warnings !== undefined && !isWarnings(created.warnings)) {
       throw new Error(`tracker adapter "${this.adapter}": create must answer warnings as a list of strings`)
     }
     const warnings = created.warnings ?? []
+    const id = String(created.id)
     return {
-      id: String(created.id),
-      status: typeof created.status === "string" ? created.status : "",
+      id,
+      status: typeof created.status === "string"
+        ? await this.configuredStatus(created.status, await this.statusIdOf(created as Record<string, unknown>, id))
+        : "",
       ...(typeof created.url === "string" ? { url: created.url } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     }
@@ -75,7 +92,8 @@ export class OperationTracker implements TrackerPort {
   }
 
   async transition(id: string, state: string): Promise<void> {
-    await this.run("transition", { id, state })
+    const stateId = (await this.stateIds()).get(state)
+    await this.run("transition", { id, state, ...(stateId ? { state_id: stateId } : {}) })
   }
 
   async comment(id: string, marker: Marker, body: string, data?: Record<string, unknown>): Promise<{ url?: string }> {
@@ -98,7 +116,56 @@ export class OperationTracker implements TrackerPort {
     return runOperation(name, operation, { ...input, options: this.options }, this.invoker)
   }
 
-  private toTask(value: unknown, fallbackId?: string): Task {
+  /**
+   * The status as the configuration names it. A tracker that localizes status names reports the
+   * label of the requesting account (Jira: "Bozza"); the id is the same for everyone, so a status
+   * whose id matches a configured state is reported under that configured name.
+   */
+  private async configuredStatus(status: string, id: unknown): Promise<string> {
+    if (id === undefined || id === null || id === "") return status
+    const wanted = String(id)
+    for (const [name, stateId] of await this.stateIds()) if (stateId === wanted) return name
+    return status
+  }
+
+  /** The status id an operation already reported, or the tracker's lookup for it: the id never depends on the account language. */
+  private async statusIdOf(item: Record<string, unknown>, id: string): Promise<unknown> {
+    if (item.status_id !== undefined && item.status_id !== null && item.status_id !== "") return item.status_id
+    if (!this.operations.status_id || !this.hasStates()) return undefined
+    try {
+      const answer = (await this.run("status_id", { id })) as { id?: unknown } | undefined
+      return answer?.id
+    } catch {
+      // A tracker that cannot answer keeps the status name as it reported it.
+      return undefined
+    }
+  }
+
+  /** Whether the configuration names any tracker state: without one there is nothing to match. */
+  private hasStates(): boolean {
+    return Object.values(this.states).some((name) => typeof name === "string" && name !== "")
+  }
+
+  /** The tracker's id for each configured state name, resolved once; a name it does not know is left out. */
+  private stateIds(): Promise<Map<string, string>> {
+    this.resolvedStates ??= (async () => {
+      const ids = new Map<string, string>()
+      if (!this.operations.state || !this.hasStates()) return ids
+      const names = [...new Set(Object.values(this.states).filter((name): name is string => typeof name === "string" && name !== ""))]
+      await Promise.all(names.map(async (name) => {
+        try {
+          const answer = (await this.run("state", { state: name })) as { id?: unknown } | undefined
+          if (answer?.id !== undefined && answer.id !== null && answer.id !== "") ids.set(name, String(answer.id))
+        } catch {
+          // A tracker that does not know the name, or cannot resolve it, keeps the name as written.
+        }
+      }))
+      return ids
+    })()
+    return this.resolvedStates
+  }
+
+  private async toTask(value: unknown, fallbackId?: string): Promise<Task> {
     const item = (value ?? {}) as Record<string, unknown>
     const id = item.id !== undefined ? String(item.id) : fallbackId
     if (!id) throw new Error(`tracker adapter "${this.adapter}": a work item without id`)
@@ -109,7 +176,7 @@ export class OperationTracker implements TrackerPort {
     return {
       id,
       title: String(item.title ?? ""),
-      status: String(item.status ?? ""),
+      status: await this.configuredStatus(String(item.status ?? ""), await this.statusIdOf(item, id)),
       description,
       acceptanceCriteria: criteria,
       ...(typeof item.url === "string" ? { url: item.url } : {}),

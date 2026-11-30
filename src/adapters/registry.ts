@@ -176,7 +176,7 @@ export function createTracker(context: AdapterContext): TrackerPort {
       return lazyPort<TrackerPort>(resolved, context, ["fetch", "children", "create", "update", "normalizeDescription", "link", "transition", "comment", "markers"], ["normalizeDescription"])
     }
     default:
-      return new OperationTracker({ adapter: resolved.name, options, invoker: invokerFor(resolved, context, context.projectDir), templates: context.templates })
+      return new OperationTracker({ adapter: resolved.name, options, invoker: invokerFor(resolved, context, context.projectDir), templates: context.templates, states: context.config.tracker.states })
   }
 }
 

@@ -526,9 +526,12 @@ To use Jira Cloud for work items, add this to your project’s `.dev-rover/confi
 - Required: `cloudId` (site UUID, hostname, or URL) and `project` (the key for issues created by `explore`).
 - Optional: `server` defaults to `atlassian-jira`; `issue_type` defaults to `Story` for new issues
   with no explicit type; `site` is the hostname used to build issue links.
-- Map the rover’s states to your Jira status names with `tracker.states`. Jira transitions are
-  selected by destination status, not transition name. Set `tracker.hierarchy.container_types`
-  for the issue types that hold child work items.
+- Map the rover's states to your Jira status names with `tracker.states`. Use the name Jira stores
+  (the untranslated one, the same for every account): dev-rover resolves it to the status id, so
+  the configuration keeps working when an account displays the status in another language, and
+  transitions are selected by destination id rather than by their translated label. A localized
+  name works too, for that account only. Set `tracker.hierarchy.container_types` for the issue
+  types that hold child work items.
 - `capture.fields` declares `parent` (an issue key such as `APP-42`), `assignee` (account ID, email,
   or display name), and `sprint` (a sprint name or `active`), asked in that order. The answers are
   sent to `createJiraIssue` as `parent`, `assignee`, and `assignToSprint`; the sprint travels by

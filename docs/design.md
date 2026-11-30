@@ -1030,6 +1030,10 @@ the Atlassian MCP server) and **`jenkins`** (multibranch CI, via the Jenkins MCP
   the transition that leads to the target state (from `listJiraIssueTransitions`), adds `Blocks`
   links with `createJiraIssueLink`, and reads the last 100 comments in Markdown. Descriptions with
   panels, media, or mentions come back as HTML and do not match the template; plan rewrites them.
+  Status labels are localized to the account's language, so the preset compares status ids and
+  resolves every configured state name through `listJiraStatuses`; the committed `tracker.states`
+  map works for every account. A status id missing from the issue payload comes from a JQL search
+  by key, and the transition destination id from `responseFields`.
 - **jenkins**: each entry of `pipelines` is a multibranch job; the branch build is `<job>/<branch>`. The SHA comes from the log (`Obtained Jenkinsfile
   from <sha>`) because the build does not report it. Only a build of that SHA counts. If a newer
   build starts for a different commit, the wait times out (`queue_timeout`) rather than taking the
