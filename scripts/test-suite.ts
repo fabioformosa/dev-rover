@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { resolveExecutable } from "../src/adapters/exec.ts"
@@ -21,6 +21,7 @@ import { reapStale } from "../test/support/temp.ts"
 const args = process.argv.slice(2)
 const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"
 const reporter = args.find((argument) => argument.startsWith("--reporter="))
+const coverage = process.env.DEV_ROVER_COVERAGE === "1"
 const globs = args.filter((argument) => !argument.startsWith("--"))
 const root = process.cwd()
 const gitExecutable = resolveExecutable("git")
@@ -45,9 +46,16 @@ if (force) {
   if (dirty) fail(`the run worktree ${dirty} has uncommitted changes: a dev-rover run is working there.\nRunning the suite in the main checkout now reads files that are being rewritten, and a check that times out under load is recorded as a red. Wait for the run, or pass --force.`)
 }
 
+if (coverage) mkdirSync(path.join(root, "coverage"), { recursive: true })
+let reporters: string[] = []
+if (coverage) {
+  reporters = ["--experimental-test-coverage", `--test-reporter=${reporter?.slice("--reporter=".length) ?? "spec"}`, "--test-reporter-destination=stdout", "--test-reporter=lcov", "--test-reporter-destination=coverage/lcov.info"]
+} else if (reporter) {
+  reporters = [`--test-reporter=${reporter.slice("--reporter=".length)}`]
+}
 const result = spawnSync(
   process.execPath,
-  ["--test", "--no-warnings", ...(reporter ? [`--test-reporter=${reporter.slice("--reporter=".length)}`] : []), ...globs],
+  ["--test", "--no-warnings", ...reporters, ...globs],
   { cwd: root, stdio: "inherit" },
 )
 process.exit(result.status ?? 1)
