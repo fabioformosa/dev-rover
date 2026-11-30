@@ -1,6 +1,6 @@
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import type { DevRoverConfig } from "../config/index.ts"
-import type { GatePort, TrackerPort } from "./types.ts"
+import type { CreatedItem, GatePort, TrackerPort } from "./types.ts"
 
 /** One question of the native form: a field of the preset. */
 export interface CaptureQuestion {
@@ -40,34 +40,15 @@ export async function capture(
   const mapping = deps.config.tracker.states[logical]
   if (mapping === null) throw new Error(`Capture could not set the draft state; nothing was created. tracker.states.${logical} is configured as comment only.`)
   const target = mapping ?? logical
-  // A bare capture already summarised the session in the tracker language: the agent's exact text is
-  // written. A typed capture prepares the localized draft through the model.
-  const { title, description } = options.title === undefined
-    ? await prepareDraft(deps, request)
-    : { title: explicitTitle(options.title), description: (await deps.tracker.normalizeDescription?.(request)) ?? request }
+  const { title, description } = await draftOf(deps, request, options.title)
   const fields = captureFields(deps.trackerOptions, deps.adapter)
   const answers = fields.length > 0 ? await askFields(deps, fields) : {}
   if (!answers) return { status: "not-approved" }
-  const summary = [
-    "Create one work item",
-    "",
-    "Title:",
-    "",
-    literalBlock(title),
-    "",
-    "Description:",
-    literalBlock(description),
-    ...(Object.keys(answers).length > 0 ? ["", ...Object.entries(answers).map(([key, value]) => `${key}: ${value}`)] : []),
-  ].join("\n")
+  const summary = captureSummary(title, description, answers)
   const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
   const created = await deps.tracker.create({ title, description, ...answers })
-  try {
-    const status = created.status || (await deps.tracker.fetch(created.id)).status
-    if (status !== target) await deps.tracker.transition(created.id, target)
-  } catch (error) {
-    throw new Error(`Work item ${created.id} was created${created.url ? ` (${created.url})` : ""}, but its state could not be set to ${target}. Do not repeat capture; fix its state before planning. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
-  }
+  await settleState(deps, created, target)
   return {
     status: "written",
     id: created.id,
@@ -76,6 +57,46 @@ export async function capture(
   }
 }
 
+/**
+ * A bare capture already summarised the session in the tracker language: the agent's exact text is
+ * written. A typed capture prepares the localized draft through the model.
+ */
+async function draftOf(deps: CaptureDeps, request: string, explicit: string | undefined) {
+  if (explicit === undefined) return prepareDraft(deps, request)
+  const title = explicitTitle(explicit)
+  const description = (await deps.tracker.normalizeDescription?.(request)) ?? request
+  return { title, description }
+}
+
+/** The text the human approves: the exact title and description, then the declared fields. */
+function captureSummary(title: string, description: string, answers: Record<string, string>): string {
+  const answerLines = Object.entries(answers).map(([key, value]) => `${key}: ${value}`)
+  return [
+    "Create one work item",
+    "",
+    "Title:",
+    "",
+    literalBlock(title),
+    "",
+    "Description:",
+    literalBlock(description),
+    ...(answerLines.length > 0 ? ["", ...answerLines] : []),
+  ].join("\n")
+}
+
+/** Moves the item to the target state, and says where it is when the tracker refuses. */
+async function settleState(deps: CaptureDeps, created: CreatedItem, target: string) {
+  try {
+    const status = created.status || (await deps.tracker.fetch(created.id)).status
+    if (status !== target) await deps.tracker.transition(created.id, target)
+  } catch (error) {
+    const at = created.url ? ` (${created.url})` : ""
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new Error(`Work item ${created.id} was created${at}, but its state could not be set to ${target}. Do not repeat capture; fix its state before planning. ${reason}`, { cause: error })
+  }
+}
+
+/** Prepares a typed capture through the model, and refuses a draft that is not visible or complete. */
 async function prepareDraft(deps: CaptureDeps, request: string) {
   try {
     if (!deps.prepare) throw new Error("the model is unavailable")
@@ -174,5 +195,5 @@ function literalBlock(text: string): string {
 /** The notice is text, not markup inside the draft's blockquote. */
 function literalNotice(notice: string): string {
   return notice.replace(/[\\`*_~[\]<>&!|$]/g, "\\$&")
-    .replace(/^(?:[-+#]|[0-9]{1,9}[.)](?=\s|$))/, (prefix) => `${prefix.slice(0, -1)}\\${prefix.slice(-1)}`)
+    .replace(/^(?:[-+#]|\d{1,9}[.)](?=\s|$))/, (prefix) => `${prefix.slice(0, -1)}\\${prefix.slice(-1)}`)
 }

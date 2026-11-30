@@ -101,6 +101,23 @@ type Field = FieldBase & (
   | { choices?: never; example: string; parse?: (value: string) => unknown }
 )
 
+/** A field ready to be asked: its current value, where it comes from, and the option that keeps it. */
+interface FieldPrompt {
+  field: Field
+  current: unknown
+  unset: boolean
+  source: string | undefined
+  keep: string
+  prompt: SetupQuestion
+}
+
+/** The help line of a field: the example for free text, or why setup leaves an override alone. */
+function fieldHelp(field: Field, source: string | undefined): string {
+  if (source) return `${field.help} Managed by ${source}; setup will not overwrite this value.`
+  const example = field.example ? ` Example: ${field.example}.` : ""
+  return `${field.help}${example}`
+}
+
 function question(header: string, text: string, choices: readonly Choice[]): SetupQuestion {
   return { header, question: text, options: choices.map(([label, description]) => ({ label, description })) }
 }
@@ -121,8 +138,17 @@ function choiceHolding(choices: readonly Choice[] | undefined, current: unknown,
 
 function keepChoice(value: string, source?: string, help?: string): Choice {
   const compact = value.replace(/\s+/g, " ")
-  const label = `${KEEP}: ${compact.length > 45 ? `${compact.slice(0, 44)}…` : compact}`
-  return [label, `${help ?? `Current value: ${value}.`}${source ? ` Managed by ${source}; edit that file to change it.` : ""}`]
+  const shown = compact.length > 45 ? `${compact.slice(0, 44)}…` : compact
+  const current = help ?? `Current value: ${value}.`
+  const managed = source ? ` Managed by ${source}; edit that file to change it.` : ""
+  return [`${KEEP}: ${shown}`, `${current}${managed}`]
+}
+
+/** The "Migrated:" block that opens the setup report, empty when nothing moved. */
+function migrationNote(migrated: string[]): string {
+  if (migrated.length === 0) return ""
+  const lines = migrated.map((line) => `- ${line}`).join("\n")
+  return `Migrated:\n${lines}\n\n`
 }
 
 export async function setup(input: SetupInput): Promise<string> {
@@ -130,7 +156,7 @@ export async function setup(input: SetupInput): Promise<string> {
   if (migrated === undefined) {
     return "**dev-rover setup cancelled.** No files were changed. The configuration keeps keys this version of dev-rover refuses: run `/dev-rover setup` again to migrate them."
   }
-  const migratedText = migrated.length ? `Migrated:\n${migrated.map((line) => `- ${line}`).join("\n")}\n\n` : ""
+  const migratedText = migrationNote(migrated)
   try {
     return await configure(input, migratedText)
   } catch (error) {
@@ -142,6 +168,11 @@ export async function setup(input: SetupInput): Promise<string> {
 }
 
 const MIGRATE = "Migrate"
+
+interface PendingWrite {
+  before: string | undefined
+  text: string
+}
 
 /**
  * Rewrites the keys an earlier version of dev-rover used, before anything reads them: the loader
@@ -158,40 +189,62 @@ async function migrate(input: SetupInput): Promise<string[] | undefined> {
   ]
   const done: string[] = []
   for (const [file, kind] of files) {
-    if (!existsSync(file)) continue
-    const before = readFileSync(file, "utf8")
-    let { text, changes } = migrateText(before, kind)
-    const writes = new Map<string, { before: string | undefined; text: string }>()
-    if (kind === "config") {
-      const { text: rest, taken } = takeRepositoryKeys(text)
-      if (Object.keys(taken).length > 0) {
-        text = rest
-        const repoBefore = existsSync(repoFile) ? readFileSync(repoFile, "utf8") : undefined
-        const placed = await placeRepositoryKeys(input.dir, taken, file === projectFile, repoBefore)
-        changes = [...changes, ...placed.changes]
-        if (placed.repoText !== undefined && placed.repoText !== repoBefore) writes.set(repoFile, { before: repoBefore, text: placed.repoText })
-      }
-    }
-    if (changes.length === 0) continue
-    writes.set(file, { before, text })
-    const label = configSourceLabel(file, input.dir)
-    const others = [...writes.keys()].filter((other) => other !== file).map((other) => configSourceLabel(other, input.dir))
-    const prompt = question("Migrate configuration", input.redact(`${label} uses keys an earlier version of dev-rover wrote:\n${changes.map((change) => `- ${change}`).join("\n")}\n\nMigrate rewrites them in place and keeps comments${others.length ? `; it also writes ${others.join(", ")}` : ""}. Setup cannot read the configuration until they are migrated.`),
-      [[MIGRATE, `Rewrite ${[label, ...others].join(" and ")} now.`], [CANCEL, "Leave the file unchanged and exit setup."]])
-    input.signal?.throwIfAborted()
-    const [[answer] = []] = (await input.ask([prompt])) ?? []
-    if (answer !== MIGRATE) return undefined
-    for (const [target, write] of writes) {
-      const current = existsSync(target) ? readFileSync(target, "utf8") : undefined
-      if (current !== write.before) throw new Error(`${target} changed during setup. Nothing was written; reopen /dev-rover setup.`)
-    }
-    for (const [target, write] of writes) {
-      mkdirSync(path.dirname(target), { recursive: true })
-      writeFileSync(target, write.text)
-    }
-    done.push(`${label}: ${changes.join("; ")}`)
+    const migrated = await migrateFile(input, file, kind, projectFile, repoFile)
+    if (migrated === undefined) return undefined
+    if (migrated) done.push(migrated)
   }
   return done
+}
+
+/** One file's migration, confirmed and written; undefined when the human declines. */
+async function migrateFile(input: SetupInput, file: string, kind: MigrationKind, projectFile: string, repoFile: string): Promise<string | undefined> {
+  if (!existsSync(file)) return ""
+  const before = readFileSync(file, "utf8")
+  const migrated = migrateText(before, kind)
+  const taken = kind === "config" ? await takeRepositorySettings(input.dir, migrated.text, file, projectFile, repoFile) : undefined
+  const changes = [...migrated.changes, ...(taken?.changes ?? [])]
+  if (changes.length === 0) return ""
+  const writes = new Map<string, PendingWrite>()
+  if (taken?.write) writes.set(repoFile, taken.write)
+  writes.set(file, { before, text: taken?.text ?? migrated.text })
+  const label = configSourceLabel(file, input.dir)
+  const others = [...writes.keys()].filter((other) => other !== file).map((other) => configSourceLabel(other, input.dir))
+  input.signal?.throwIfAborted()
+  const [[answer] = []] = (await input.ask([migrationQuestion(input, label, changes, others)])) ?? []
+  if (answer !== MIGRATE) return undefined
+  writeMigration(writes)
+  return `${label}: ${changes.join("; ")}`
+}
+
+/** The repository settings an old config file held, split out with the write their new home needs. */
+async function takeRepositorySettings(dir: string, text: string, file: string, projectFile: string, repoFile: string) {
+  const { text: rest, taken } = takeRepositoryKeys(text)
+  if (Object.keys(taken).length === 0) return undefined
+  const repoBefore = existsSync(repoFile) ? readFileSync(repoFile, "utf8") : undefined
+  const placed = await placeRepositoryKeys(dir, taken, file === projectFile, repoBefore)
+  const write = placed.repoText !== undefined && placed.repoText !== repoBefore ? { before: repoBefore, text: placed.repoText } : undefined
+  return { text: rest, changes: placed.changes, write }
+}
+
+/** The confirmation that names the file, the keys it rewrites, and the other files they move to. */
+function migrationQuestion(input: SetupInput, label: string, changes: string[], others: string[]): SetupQuestion {
+  const lines = changes.map((change) => `- ${change}`).join("\n")
+  const also = others.length ? `; it also writes ${others.join(", ")}` : ""
+  const body = input.redact(`${label} uses keys an earlier version of dev-rover wrote:\n${lines}\n\nMigrate rewrites them in place and keeps comments${also}. Setup cannot read the configuration until they are migrated.`)
+  return question("Migrate configuration", body,
+    [[MIGRATE, `Rewrite ${[label, ...others].join(" and ")} now.`], [CANCEL, "Leave the file unchanged and exit setup."]])
+}
+
+/** Writes every planned migration, refusing if a file changed since it was read. */
+function writeMigration(writes: Map<string, PendingWrite>): void {
+  for (const [target, write] of writes) {
+    const current = existsSync(target) ? readFileSync(target, "utf8") : undefined
+    if (current !== write.before) throw new Error(`${target} changed during setup. Nothing was written; reopen /dev-rover setup.`)
+  }
+  for (const [target, write] of writes) {
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, write.text)
+  }
 }
 
 /**
@@ -225,62 +278,98 @@ async function placeRepositoryKeys(dir: string, taken: Record<string, unknown>, 
   }
   return { changes, repoText }
 }
+type SetupMode = Section | typeof FULL_SETUP_OPTION | typeof WARNINGS
+
 async function configure(input: SetupInput, migrated: string): Promise<string> {
-  const draft = await SetupDraft.open(input.dir, input.userFile, input.onSubstitution)
-  let view: ResolvedConfig
-  try {
-    view = draft.resolve()
-  } catch (error) {
-    // An otherwise valid project without a tracker can be repaired without rewriting its config.
-    if (!(error instanceof ConfigError) || error.issues.length !== 1 || error.issues[0]?.path !== "tracker.adapter"
-      || !error.issues[0].message.startsWith("no tracker configured")) throw error
-    draft.set("tracker.adapter", "local-md")
-    view = draft.resolve()
-  }
-  if (draft.fresh && !draft.userExists) {
-    for (const layer of DRIVE_LAYERS) {
-      if (!view.config.drive_mode[layer] && !draft.override(view, `drive_mode.${layer}`, "user") && input.proposal[layer]) {
-        draft.set(`drive_mode.${layer}`, input.proposal[layer], "user")
-      }
-    }
-  }
+  const { draft, view } = await openDraft(input)
+  seedDriveModes(input, draft, view)
   const wizard = new Wizard(input, draft)
-  let mode = await wizard.menu()
+  let mode: SetupMode | undefined = await wizard.menu()
   for (;;) {
-    if (mode !== undefined) {
-      const sections = mode === FULL_SETUP_OPTION ? SECTIONS.map(([name]) => name)
-        : mode === WARNINGS ? await wizard.warnings() : [mode]
-      for (const section of sections) await wizard.section(section)
-    }
-    const changes = draft.summary(input.render)
-    const next = await wizard.choose("Unsaved changes", changes.length > 0
-      ? `These changes are not saved yet. Pick one:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
-      : "No files will change. Run doctor to check the current setup, or edit another section.",
-    [[SAVE, "writes the files, then checks them"], [MORE, "keep the draft, back to the sections"], [CANCEL, "exit, nothing is written"]])
+    if (mode !== undefined) await runSections(wizard, mode)
+    const next = await chooseNext(wizard, draft, input)
     if (next === CANCEL) throw new Cancelled()
     if (next === MORE) {
       mode = await wizard.menu()
       continue
     }
-    // Validation is advisory: whatever it raises is reported after the write, never instead of it.
-    const failures: string[] = []
-    try {
-      input.validate(draft)
-    } catch (error) {
-      failures.push(errorMessage(error))
-    }
-    input.signal?.throwIfAborted()
-    const files = draft.save()
-    const problems = savedProblems(draft)
-    const errors = failures.filter((message) => !problems.some(({ reason }) => message.includes(reason)))
-    let diagnostics: DoctorReport
-    try {
-      diagnostics = await input.diagnose()
-    } catch (error) {
-      diagnostics = projectFailure(draft.dir, error, draft.options)
-    }
-    return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${migrated}${files.length ? `Saved:\n${files.map((file) => `- \`${file}\``).join("\n")}` : "No configuration changes."}${problemsReport(problems, errors)}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
+    return await finishSetup(input, draft, migrated)
   }
+}
+
+/** The draft, repaired when its only problem is a tracker that has not been chosen yet. */
+async function openDraft(input: SetupInput): Promise<{ draft: SetupDraft; view: ResolvedConfig }> {
+  const draft = await SetupDraft.open(input.dir, input.userFile, input.onSubstitution)
+  try {
+    return { draft, view: draft.resolve() }
+  } catch (error) {
+    // An otherwise valid project without a tracker can be repaired without rewriting its config.
+    if (!isEmptyTrackerConfig(error)) throw error
+    draft.set("tracker.adapter", "local-md")
+    return { draft, view: draft.resolve() }
+  }
+}
+
+function isEmptyTrackerConfig(error: unknown): boolean {
+  return error instanceof ConfigError && error.issues.length === 1 && error.issues[0]?.path === "tracker.adapter"
+    && error.issues[0].message.startsWith("no tracker configured")
+}
+
+/** A fresh project starts with the drive modes its session models suggest, in the user layer. */
+function seedDriveModes(input: SetupInput, draft: SetupDraft, view: ResolvedConfig): void {
+  if (!draft.fresh || draft.userExists) return
+  for (const layer of DRIVE_LAYERS) {
+    const proposal = input.proposal[layer]
+    if (!proposal || view.config.drive_mode[layer] || draft.override(view, `drive_mode.${layer}`, "user")) continue
+    draft.set(`drive_mode.${layer}`, proposal, "user")
+  }
+}
+
+/** The sections the menu chose: one, all of them, or the ones doctor links to findings. */
+async function runSections(wizard: Wizard, mode: SetupMode): Promise<void> {
+  let sections: Section[]
+  if (mode === FULL_SETUP_OPTION) sections = SECTIONS.map(([name]) => name)
+  else if (mode === WARNINGS) sections = await wizard.warnings()
+  else sections = [mode]
+  for (const section of sections) await wizard.section(section)
+}
+
+/** The question that closes the sections: save, go back to them, or discard. */
+async function chooseNext(wizard: Wizard, draft: SetupDraft, input: SetupInput): Promise<typeof SAVE | typeof MORE | typeof CANCEL> {
+  const changes = draft.summary(input.render)
+  const text = changes.length > 0
+    ? `These changes are not saved yet. Pick one:\n\n${changes.join("\n")}\n\nLocal and repository overrides are not edited.`
+    : "No files will change. Run doctor to check the current setup, or edit another section."
+  return wizard.choose("Unsaved changes", text,
+    [[SAVE, "writes the files, then checks them"], [MORE, "keep the draft, back to the sections"], [CANCEL, "exit, nothing is written"]])
+}
+
+async function finishSetup(input: SetupInput, draft: SetupDraft, migrated: string): Promise<string> {
+  // Validation is advisory: whatever it raises is reported after the write, never instead of it.
+  const failures: string[] = []
+  try {
+    input.validate(draft)
+  } catch (error) {
+    failures.push(errorMessage(error))
+  }
+  input.signal?.throwIfAborted()
+  const files = draft.save()
+  const problems = savedProblems(draft)
+  const errors = failures.filter((message) => !problems.some(({ reason }) => message.includes(reason)))
+  let diagnostics: DoctorReport
+  try {
+    diagnostics = await input.diagnose()
+  } catch (error) {
+    diagnostics = projectFailure(draft.dir, error, draft.options)
+  }
+  return `**dev-rover setup**\n\nProject directory: \`${draft.dir}\`\n\n${migrated}${savedFiles(files)}${problemsReport(problems, errors)}\n\n**Doctor**\n\n${renderDoctorReport(diagnostics)}`
+}
+
+/** The files a save wrote, or that nothing changed. */
+function savedFiles(files: string[]): string {
+  if (files.length === 0) return "No configuration changes."
+  const lines = files.map((file) => `- \`${file}\``).join("\n")
+  return `Saved:\n${lines}`
 }
 
 class Wizard {
@@ -370,41 +459,56 @@ class Wizard {
   }
 
   private async fields(view: ResolvedConfig, fields: Field[]) {
-    const prompts = fields.map((field) => {
-      const configured = getPath(view.config, field.key)
-      const current = configured === undefined && field.implicit ? field.fallback : configured
-      const source = this.draft.override(view, field.key, field.scope ?? "project")
-      const unset = current === undefined || current === ""
-      const display = unset ? "not set" : this.input.redact(this.input.render(field.key, current))
-      const keep = keepChoice(display, source, choiceHolding(field.choices, current, field.parse))
-      const fallback: Choice[] = field.fallback === undefined || isDeepStrictEqual(field.fallback, current)
-        ? [] : [[RECOMMENDED, this.input.render(field.key, field.fallback)]]
-      const choices: Choice[] = source ? [keep] : [
-        ...(field.required && unset ? [] : [keep]), ...fallback,
-        ...(field.choices ?? []).filter(([label]) => label !== current),
-      ]
-      const origin = view.sources[field.key]
-      const help = source ? `${field.help} Managed by ${source}; setup will not overwrite this value.`
-        : `${field.help}${field.example ? ` Example: ${field.example}.` : ""}`
-      return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
-    })
+    const prompts = fields.map((field) => this.fieldPrompt(view, field))
     if (prompts.length === 0) return
     const answers = await this.ask(prompts.map(({ prompt }) => prompt))
-    for (const [index, { field, current, unset, source, keep }] of prompts.entries()) {
-      const answer = answers[index]?.[0]?.trim()
-      const raw = answer ? unquote(answer) : answer
-      if (source || raw === keep || !raw) {
-        if (unset && field.required) throw new Error(`${field.title} is required.${source ? ` Set it in ${source}.` : ""}`)
-        continue
+    for (const [index, entry] of prompts.entries()) this.applyFieldAnswer(entry, answers[index]?.[0]?.trim())
+  }
+
+  /** One field's prompt: what it holds now, where it comes from, and the options that keep or replace it. */
+  private fieldPrompt(view: ResolvedConfig, field: Field): FieldPrompt {
+    const configured = getPath(view.config, field.key)
+    const current = configured === undefined && field.implicit ? field.fallback : configured
+    const source = this.draft.override(view, field.key, field.scope ?? "project")
+    const unset = current === undefined || current === ""
+    const display = unset ? "not set" : this.input.redact(this.input.render(field.key, current))
+    const keep = keepChoice(display, source, choiceHolding(field.choices, current, field.parse))
+    const choices = this.fieldChoices(field, current, source, keep, unset)
+    const origin = view.sources[field.key]
+    const help = fieldHelp(field, source)
+    return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
+  }
+
+  /** The options of a field: the current value, the suggested one, and the choices not already held. */
+  private fieldChoices(field: Field, current: unknown, source: string | undefined, keep: Choice, unset: boolean): Choice[] {
+    if (source) return [keep]
+    const fallback: Choice[] = field.fallback === undefined || isDeepStrictEqual(field.fallback, current)
+      ? [] : [[RECOMMENDED, this.input.render(field.key, field.fallback)]]
+    return [
+      ...(field.required && unset ? [] : [keep]), ...fallback,
+      ...(field.choices ?? []).filter(([label]) => label !== current),
+    ]
+  }
+
+  /** One answer applied to the draft, unless it keeps the current value or restates an override. */
+  private applyFieldAnswer({ field, current, unset, source, keep }: FieldPrompt, answer: string | undefined) {
+    const raw = answer ? unquote(answer) : answer
+    if (source || raw === keep || !raw) {
+      if (unset && field.required) {
+        const where = source ? ` Set it in ${source}.` : ""
+        throw new Error(`${field.title} is required.${where}`)
       }
-      let value: unknown
-      if (raw === RECOMMENDED && field.fallback !== undefined) value = field.fallback
-      else if (field.choices) {
-        if (!field.choices.some(([label]) => label === raw)) throw new Error(`${field.title}: select one of the listed options.`)
-        value = field.parse ? field.parse(raw) : raw
-      } else value = field.parse ? field.parse(raw) : raw
-      if (!isDeepStrictEqual(value, current)) this.draft.set(field.key, value, field.scope)
+      return
     }
+    const value = this.fieldValue(field, raw)
+    if (!isDeepStrictEqual(value, current)) this.draft.set(field.key, value, field.scope)
+  }
+
+  /** The typed answer as a value: a suggested fallback, a listed choice, or a free-text parse. */
+  private fieldValue(field: Field, raw: string): unknown {
+    if (raw === RECOMMENDED && field.fallback !== undefined) return field.fallback
+    if (field.choices && !field.choices.some(([label]) => label === raw)) throw new Error(`${field.title}: select one of the listed options.`)
+    return field.parse ? field.parse(raw) : raw
   }
 
   private async adapter(port: Port, choices: readonly Choice[]): Promise<ResolvedConfig> {
@@ -439,54 +543,40 @@ class Wizard {
       ["github-issues", "Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled."],
     ])
     const name = view.config.tracker.adapter
-    const option = (name: string, title: string, help: string, example: string, fallback?: string, required = false): FieldBase & { example: string } => ({
-      key: `tracker.options.${name}`, title, help, example, fallback, implicit: fallback !== undefined, required,
-    })
-    if (name === "local-md") {
-      await this.fields(view, [
-        option("dir", "Markdown directory", "Dev-rover reads and writes one Markdown file per task here. A relative path starts at the project root.", "docs/work-items", "tasks"),
-        { ...option("prefix", "Work item ID prefix", "The prefix makes IDs recognizable in commands and Git branches; APP creates IDs like APP-1.", "APP", "DR"), parse: (value) => {
-          if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) throw new Error("Use letters, digits, dashes or underscores for the ID prefix.")
-          return value
-        } },
-        option("initial_status", "Initial status", "Status a newly created Markdown task gets. Keep the default unless your project needs another starting value.", "new", "new"),
-      ])
-    } else if (name === "jira") {
-      await this.fields(view, [
-        option("cloudId", "Jira site", "The Jira Cloud site where dev-rover looks up issues. Use its hostname, URL, or cloud ID, not a credential.", "acme.atlassian.net", undefined, true),
-        option("project", "Jira project key", "The Jira project where explore files new issues. Use the part before the dash in an issue ID such as APP-42.", "APP", undefined, true),
-        option("server", "Atlassian MCP server", "MCP is the connection OpenCode uses to talk to Jira. Enter the connection's name in OpenCode; set it up and sign in via /mcps.", "atlassian-jira", "atlassian-jira"),
-        option("issue_type", "New Jira issue type", "Jira needs a type for each new issue. Dev-rover uses this one if no type is provided when creating a task.", "Story", "Story"),
-      ])
-      await this.fields(this.draft.resolve(), [
-        { key: "tracker.hierarchy.container_types", title: "Jira container types", help: "These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names.", example: "Epic, Initiative", parse: csv },
-        ...Object.entries(TRACKER_STATES).map(([state, [when, example]]): Field => ({
-          key: `tracker.states.${state}`, title: `Jira status: ${state.replaceAll("_", " ")}`, help: `Jira status for issues that are ${when}. Enter the exact name, or “none” to leave the status unchanged.`, example,
-          parse: (text) => text === "none" ? null : text,
-        })),
-      ])
-    } else if (name === "github-issues") {
-      await this.fields(view, [
-        option("owner", "GitHub owner", "GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path.", "acme", undefined, true),
-        option("repo", "GitHub repository", "The repository whose issues dev-rover reads and creates. Use the name without the owner.", "web-app", undefined, true),
-        option("server", "GitHub MCP server", "The connection OpenCode uses to reach GitHub Issues. It must expose the `issues` toolset and the `issue_dependencies` feature; `doctor` and docs/integration-presets.md give the exact setting if it is missing.", "github", "github"),
-      ])
-      await this.fields(this.draft.resolve(), (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
-        option(`state_labels.${state}`, `GitHub label: ${state.replaceAll("_", " ")}`, `Existing GitHub label for issues that are ${TRACKER_STATES[state][0]}. The done state closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`)))
+    await this.trackerFields(view, name)
+    await this.trackerTest(name)
+  }
+
+  /** The settings the chosen tracker adapter needs, asked after the adapter is picked. */
+  private async trackerFields(view: ResolvedConfig, name: string) {
+    if (name === "local-md") return this.fields(view, localTrackerFields())
+    if (name === "jira") {
+      await this.fields(view, jiraTrackerFields())
+      return this.fields(this.draft.resolve(), jiraStateFields())
     }
+    if (name === "github-issues") {
+      await this.fields(view, githubTrackerFields())
+      return this.fields(this.draft.resolve(), githubStateFields())
+    }
+  }
+
+  /** The optional read of one existing work item: the connection test the guided setup offers. */
+  private async trackerTest(name: string) {
     // Never load a custom script or run an arbitrary command as part of the guided tracker test.
-    if (["local-md", "jira", "github-issues"].includes(name)) {
-      const example = name === "github-issues" ? "42" : name === "jira" ? "APP-42" : "DR-1"
-      const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
-      if (id?.trim() && id !== "Skip test") {
-        let result: string
-        try {
-          result = await this.input.testTracker(this.draft, id.trim())
-        } catch (error) {
-          result = `Could not read the work item: ${errorMessage(error)}`
-        }
-        if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "leave every file unchanged"]]) === CANCEL) throw new Cancelled()
-      }
+    if (!["local-md", "jira", "github-issues"].includes(name)) return
+    const example = trackerExample(name)
+    const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
+    if (!id?.trim() || id === "Skip test") return
+    const result = await this.trackerTestResult(id.trim())
+    if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "leave every file unchanged"]]) === CANCEL) throw new Cancelled()
+  }
+
+  /** What the work item read says, or why it failed. */
+  private async trackerTestResult(id: string): Promise<string> {
+    try {
+      return await this.input.testTracker(this.draft, id)
+    } catch (error) {
+      return `Could not read the work item: ${errorMessage(error)}`
     }
   }
 
@@ -519,39 +609,8 @@ class Wizard {
       ["jenkins", "Wait for the Jenkins multibranch job matching the pushed commit."],
     ])
     const name = view.config.ci.adapter
-    const option = (name: string, title: string, help: string, example: string, fallback?: string, required = false): Field => ({
-      key: `ci.options.${name}`, title,
-      help, example, fallback, implicit: fallback !== undefined, required,
-    })
-    // eslint-disable-next-line sonarjs/function-return-type -- The setup supports both the "triggered" mode and a list of named pipelines.
-    const pipelines = (text: string) => {
-      if (text === "triggered") return "triggered"
-      const list = csv(text)
-      if (!Array.isArray(list) || list.length === 0) throw new Error("Enter at least one pipeline.")
-      return list
-    }
-    const fields: Field[] = name === "github-actions" ? [
-      { key: "ci.options.pipelines", title: "Workflows to wait for", help: "“triggered” waits for every workflow run the push starts for the commit. Or list the workflow files under .github/workflows, comma-separated: every one must be green. Their push triggers must match the task-branch pattern and the target branch, according to the monitored targets below. The owner and the repository come from origin.", example: "triggered, or ci.yml, codeql.yml", parse: pipelines },
-      option("server", "GitHub MCP server", "The name of the connection OpenCode uses to query GitHub. Enable the actions toolset on that server so dev-rover can read build results.", "github", "github"),
-    ] : name === "jenkins" ? [
-      { key: "ci.options.pipelines", title: "Jenkins jobs", help: "The multibranch jobs of each repository, comma-separated, without the branch: dev-rover adds it. {repo} and {owner} stand for each repository's origin, so one rule can serve every repository; a repository with other jobs names them in its .dev-rover/repo.jsonc.", example: "Platform/{repo}, Sonar/{repo}", required: true, parse: pipelines },
-      { key: "ci.options.search_if_no_match", title: "Search jobs off the rule", help: "When a job of the rule does not exist for a repository, dev-rover can look for the multibranch job that builds that repository's origin, and offer to save it.", choices: [
-        ["Search", "Look for the job when the rule does not match."], ["Do not search", "Ask for the job when the rule does not match."],
-      ], parse: (choice) => choice === "Search" },
-      option("server", "Jenkins MCP server", "The name of the connection that gives OpenCode access to Jenkins. Configure authentication in OpenCode, not here.", "jenkins", "jenkins"),
-    ] : []
-    if (name !== "none") fields.push(
-      { key: "run.ci.run_on", title: "CI targets", help: "By default, dev-rover requires green CI on the pushed task branch before merge and then watches the target branch. The CI pipeline must trigger on pushes to each selected target.", choices: [
-        ["Task branch and target", "Monitor the task branch before merge and the target branch after merge."],
-        ["Target only", "Monitor only after merge; local checks still run before merge."],
-        ["Task branch only", "Monitor only before merge."],
-      ], parse: (choice) => choice === "Target only" ? ["main"] : choice === "Task branch only" ? ["branch"] : ["branch", "main"] },
-      { key: "run.ci.queue_timeout", title: "CI queue timeout", help: "After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started.", example: "10m (ten minutes)" },
-      { key: "run.ci.run_timeout", title: "CI run timeout", help: "Once dev-rover finds the build, this is how long it waits for a result before stopping.", example: "60m (one hour)" },
-      { key: "run.ci.on_red_main", title: "If CI fails on main", help: "Choose what happens after a failed build on the target branch.", choices: [
-        ["fix-forward", "Try to fix the build with a follow-up commit."], ["revert", "Revert the change."], ["stop", "Stop and leave the diagnosis to a human."],
-      ] },
-    )
+    const fields = ciFields(name)
+    if (name !== "none") fields.push(...runCiFields())
     await this.fields(view, fields)
     if (name === "github-actions" || name === "jenkins") this.resolveAdapter("ci")
   }
@@ -606,7 +665,7 @@ class Wizard {
     const updated = this.draft.resolve()
     if (updated.config.drive_mode.default === "manual") return
     const offered = this.input.models[0]
-    const example = offered ? `${offered.providerID}/${offered.id}${offered.variants[0] ? `#${offered.variants[0]}` : ""}` : "openai/gpt-5#low (if available in OpenCode)"
+    const example = offered ? modelExample(offered) : "openai/gpt-5#low (if available in OpenCode)"
     const model = (text: string) => {
       const ref = parseModelRef(text)
       if (ref === "inherit" || !this.input.models.some((m) => m.providerID === ref.providerID && m.id === ref.id && (!ref.variant || m.variants.includes(ref.variant)))) {
@@ -680,6 +739,131 @@ class Wizard {
     const { config } = this.draft.resolve()
     return resolveAdapter(port, config[port], { projectDir: this.draft.dir, packages: config.adapters })
   }
+}
+
+/** A CI adapter option, keyed under `ci.options`. */
+function ciOption(name: string, title: string, help: string, example: string, fallback?: string, required = false): Field {
+  return { key: `ci.options.${name}`, title, help, example, fallback, implicit: fallback !== undefined, required }
+}
+
+// eslint-disable-next-line sonarjs/function-return-type -- The setup supports both the "triggered" mode and a list of named pipelines.
+function ciPipelines(text: string) {
+  if (text === "triggered") return "triggered"
+  const list = csv(text)
+  if (!Array.isArray(list) || list.length === 0) throw new Error("Enter at least one pipeline.")
+  return list
+}
+
+/** The CI targets a choice monitors: before the merge, after it, or both. */
+function ciTargets(choice: string): string[] {
+  if (choice === "Target only") return ["main"]
+  if (choice === "Task branch only") return ["branch"]
+  return ["branch", "main"]
+}
+
+/** The adapter-specific CI settings. */
+function ciFields(name: string): Field[] {
+  if (name === "github-actions") return githubActionsFields()
+  if (name === "jenkins") return jenkinsFields()
+  return []
+}
+
+function githubActionsFields(): Field[] {
+  return [
+    { key: "ci.options.pipelines", title: "Workflows to wait for", help: "“triggered” waits for every workflow run the push starts for the commit. Or list the workflow files under .github/workflows, comma-separated: every one must be green. Their push triggers must match the task-branch pattern and the target branch, according to the monitored targets below. The owner and the repository come from origin.", example: "triggered, or ci.yml, codeql.yml", parse: ciPipelines },
+    ciOption("server", "GitHub MCP server", "The name of the connection OpenCode uses to query GitHub. Enable the actions toolset on that server so dev-rover can read build results.", "github", "github"),
+  ]
+}
+
+function jenkinsFields(): Field[] {
+  return [
+    { key: "ci.options.pipelines", title: "Jenkins jobs", help: "The multibranch jobs of each repository, comma-separated, without the branch: dev-rover adds it. {repo} and {owner} stand for each repository's origin, so one rule can serve every repository; a repository with other jobs names them in its .dev-rover/repo.jsonc.", example: "Platform/{repo}, Sonar/{repo}", required: true, parse: ciPipelines },
+    { key: "ci.options.search_if_no_match", title: "Search jobs off the rule", help: "When a job of the rule does not exist for a repository, dev-rover can look for the multibranch job that builds that repository's origin, and offer to save it.", choices: [
+      ["Search", "Look for the job when the rule does not match."], ["Do not search", "Ask for the job when the rule does not match."],
+    ], parse: (choice) => choice === "Search" },
+    ciOption("server", "Jenkins MCP server", "The name of the connection that gives OpenCode access to Jenkins. Configure authentication in OpenCode, not here.", "jenkins", "jenkins"),
+  ]
+}
+
+/** The settings every enabled CI adapter shares: when to watch, and what to do when the target turns red. */
+function runCiFields(): Field[] {
+  return [
+    { key: "run.ci.run_on", title: "CI targets", help: "By default, dev-rover requires green CI on the pushed task branch before merge and then watches the target branch. The CI pipeline must trigger on pushes to each selected target.", choices: [
+      ["Task branch and target", "Monitor the task branch before merge and the target branch after merge."],
+      ["Target only", "Monitor only after merge; local checks still run before merge."],
+      ["Task branch only", "Monitor only before merge."],
+    ], parse: ciTargets },
+    { key: "run.ci.queue_timeout", title: "CI queue timeout", help: "After pushing, dev-rover looks for a remote build for the commit it just pushed. This is how long to wait for it to appear, even if it hasn't started.", example: "10m (ten minutes)" },
+    { key: "run.ci.run_timeout", title: "CI run timeout", help: "Once dev-rover finds the build, this is how long it waits for a result before stopping.", example: "60m (one hour)" },
+    { key: "run.ci.on_red_main", title: "If CI fails on main", help: "Choose what happens after a failed build on the target branch.", choices: [
+      ["fix-forward", "Try to fix the build with a follow-up commit."], ["revert", "Revert the change."], ["stop", "Stop and leave the diagnosis to a human."],
+    ] },
+  ]
+}
+
+/** A model as setup writes it, with the first reasoning variant it offers. */
+function modelExample(model: OfferedModel): string {
+  const variant = model.variants[0] ? `#${model.variants[0]}` : ""
+  return `${model.providerID}/${model.id}${variant}`
+}
+
+/** A tracker adapter option, keyed under `tracker.options`. */
+function trackerOption(name: string, title: string, help: string, example: string, fallback?: string, required = false): FieldBase & { example: string } {
+  return { key: `tracker.options.${name}`, title, help, example, fallback, implicit: fallback !== undefined, required }
+}
+
+/** How an ID of the chosen tracker looks, for the connection test. */
+function trackerExample(name: string): string {
+  if (name === "github-issues") return "42"
+  return name === "jira" ? "APP-42" : "DR-1"
+}
+
+/** The Markdown tracker settings. */
+function localTrackerFields(): Field[] {
+  return [
+    trackerOption("dir", "Markdown directory", "Dev-rover reads and writes one Markdown file per task here. A relative path starts at the project root.", "docs/work-items", "tasks"),
+    { ...trackerOption("prefix", "Work item ID prefix", "The prefix makes IDs recognizable in commands and Git branches; APP creates IDs like APP-1.", "APP", "DR"), parse: (value) => {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) throw new Error("Use letters, digits, dashes or underscores for the ID prefix.")
+      return value
+    } },
+    trackerOption("initial_status", "Initial status", "Status a newly created Markdown task gets. Keep the default unless your project needs another starting value.", "new", "new"),
+  ]
+}
+
+/** The Jira connection settings. */
+function jiraTrackerFields(): Field[] {
+  return [
+    trackerOption("cloudId", "Jira site", "The Jira Cloud site where dev-rover looks up issues. Use its hostname, URL, or cloud ID, not a credential.", "acme.atlassian.net", undefined, true),
+    trackerOption("project", "Jira project key", "The Jira project where explore files new issues. Use the part before the dash in an issue ID such as APP-42.", "APP", undefined, true),
+    trackerOption("server", "Atlassian MCP server", "MCP is the connection OpenCode uses to talk to Jira. Enter the connection's name in OpenCode; set it up and sign in via /mcps.", "atlassian-jira", "atlassian-jira"),
+    trackerOption("issue_type", "New Jira issue type", "Jira needs a type for each new issue. Dev-rover uses this one if no type is provided when creating a task.", "Story", "Story"),
+  ]
+}
+
+/** The Jira status names, one field per tracker state. */
+function jiraStateFields(): Field[] {
+  return [
+    { key: "tracker.hierarchy.container_types", title: "Jira container types", help: "These issue types group smaller tasks instead of being implemented directly. Enter a comma-separated list using your Jira type names.", example: "Epic, Initiative", parse: csv },
+    ...Object.entries(TRACKER_STATES).map(([state, [when, example]]): Field => ({
+      key: `tracker.states.${state}`, title: `Jira status: ${state.replaceAll("_", " ")}`, help: `Jira status for issues that are ${when}. Enter the exact name, or “none” to leave the status unchanged.`, example,
+      parse: (text) => text === "none" ? null : text,
+    })),
+  ]
+}
+
+/** The GitHub Issues connection settings. */
+function githubTrackerFields(): Field[] {
+  return [
+    trackerOption("owner", "GitHub owner", "GitHub Issues live in a repository. For github.com/acme/web-app, the owner is the first part of that path.", "acme", undefined, true),
+    trackerOption("repo", "GitHub repository", "The repository whose issues dev-rover reads and creates. Use the name without the owner.", "web-app", undefined, true),
+    trackerOption("server", "GitHub MCP server", "The connection OpenCode uses to reach GitHub Issues. It must expose the `issues` toolset and the `issue_dependencies` feature; `doctor` and docs/integration-presets.md give the exact setting if it is missing.", "github", "github"),
+  ]
+}
+
+/** The GitHub label for each tracker state; the done state closes the issue instead. */
+function githubStateFields(): Field[] {
+  return (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
+    trackerOption(`state_labels.${state}`, `GitHub label: ${state.replaceAll("_", " ")}`, `Existing GitHub label for issues that are ${TRACKER_STATES[state][0]}. The done state closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`))
 }
 
 function csv(text: string): string[] {

@@ -5,7 +5,7 @@ import { dependsOn, routeOf, templateFor, type Templates } from "../template/ind
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { integrityFindings } from "./integrity.ts"
-import { GreenLedger } from "./ledger.ts"
+import { GreenLedger, type Greens } from "./ledger.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
@@ -53,13 +53,15 @@ export interface EngineDeps {
 
 export class RunLockedError extends Error {
   constructor(taskId: string, status: RunState["status"], where: "local" | "tracker" = "local") {
-    super(status === "stopped"
-      ? `a run on ${taskId} is stopped: use /dev-rover resume ${taskId}`
-      : where === "local"
-        ? `a run on ${taskId} is already active`
-        : `the tracker shows an active run on ${taskId}, perhaps on another machine: if it crashed, use /dev-rover resume ${taskId}`)
+    super(lockMessage(taskId, status, where))
     this.name = "RunLockedError"
   }
+}
+
+function lockMessage(taskId: string, status: RunState["status"], where: "local" | "tracker"): string {
+  if (status === "stopped") return `a run on ${taskId} is stopped: use /dev-rover resume ${taskId}`
+  if (where === "local") return `a run on ${taskId} is already active`
+  return `the tracker shows an active run on ${taskId}, perhaps on another machine: if it crashed, use /dev-rover resume ${taskId}`
 }
 
 /** Merge attempts when main keeps moving between merge and push. */
@@ -139,55 +141,76 @@ export async function resumeRun(deps: EngineDeps, taskId: string, overrides: rea
   const local = await deps.store.load(taskId)
   if (!local && !latest) throw new Error(`no run to resume for ${taskId}`)
   const config = latest ? frozenConfig(deps.config, latest.checkpoint, overrides.map((override) => override.path)) : deps.config
-  if (driveModeProblem(config.drive_mode)) {
-    const drive = config.drive_mode.default
-    throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
-  }
+  requireDriveMode(config, taskId)
   // The work item may have been re-planned while the run was stopped.
   const task = await deps.tracker.fetch(taskId)
-
-  let state: RunState
-  if (local && (!latest || latest.checkpoint.seq === local.seq)) {
-    state = { ...local, task }
-    deps.observe?.({ type: "resumed", from: "local", step: state.step, config: { run: config.run, drive_mode: config.drive_mode } })
-  } else {
-    state = fromCheckpoint(latest!.checkpoint, task)
-    deps.observe?.({ type: "resumed", from: "tracker", step: state.step, config: { run: config.run, drive_mode: config.drive_mode } })
-  }
+  const state = resumedState(deps, config, task, local, latest)
   if (state.status === "done") return state
   if (state.invalidatedPullRequests) throw new Error(`the plan of ${taskId} changed after a pull request was prepared: do not merge the old plan; handle the amendment manually`)
-  const resumedMains = await resolveMainBranches(state, { ...deps, config })
-  const problem = resumedMains.problem ?? configureWorkflows(state, { ...deps, config }, resumedMains.branches)
-  if (problem) throw new Error(problem)
-  if (!(local && (!latest || latest.checkpoint.seq === local.seq))) await restoreWorkspaces({ ...deps, config }, state)
+  const resumedDeps = { ...deps, config }
+  await prepareResumedRoute(resumedDeps, state)
+  if (!sameCheckpoint(local, latest)) await restoreWorkspaces(resumedDeps, state)
 
   await bindSession(deps.store, deps.sessionId, "run")
   state.status = "active"
   delete state.stopReason
   delete state.stopAction
   delete state.mainRed
-  const resumedDeps = { ...deps, config }
   const run = new Run(resumedDeps, state)
   run.showBoard()
-  if (state.releaseCheckPending) {
-    let problem: string | undefined
-    try {
-      problem = await releaseCheckProblem(state, resumedDeps)
-    } catch (error) {
-      if (!(error instanceof WorkerPlacementError)) throw error
-      problem = error.message
-    }
-    if (problem) {
-      await run.stop(problem)
-      await deps.store.save(state)
-      return state
-    }
-    delete state.releaseCheckPending
-  }
+  if (!(await applyPendingReleaseCheck(resumedDeps, run, state))) return state
   const amendment = amendmentSince(markers, latest?.index ?? -1)
   if (amendment) await run.amend(amendment)
   await deps.store.save(state)
   return driveRoute(resumedDeps, state)
+}
+
+/** The settings of a run resumed from a checkpoint must map a model here. */
+function requireDriveMode(config: DevRoverConfig, taskId: string): void {
+  if (!driveModeProblem(config.drive_mode)) return
+  const drive = config.drive_mode.default
+  throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
+}
+
+/** The local copy when it is the same run at the same checkpoint; otherwise the tracker's checkpoint. */
+function resumedState(deps: EngineDeps, config: DevRoverConfig, task: Task, local: RunState | undefined, latest: ReturnType<typeof latestCheckpoint>): RunState {
+  if (sameCheckpoint(local, latest)) {
+    const state = { ...local!, task }
+    deps.observe?.({ type: "resumed", from: "local", step: state.step, config: { run: config.run, drive_mode: config.drive_mode } })
+    return state
+  }
+  const state = fromCheckpoint(latest!.checkpoint, task)
+  deps.observe?.({ type: "resumed", from: "tracker", step: state.step, config: { run: config.run, drive_mode: config.drive_mode } })
+  return state
+}
+
+function sameCheckpoint(local: RunState | undefined, latest: ReturnType<typeof latestCheckpoint>): boolean {
+  return local !== undefined && (!latest || latest.checkpoint.seq === local.seq)
+}
+
+async function prepareResumedRoute(deps: EngineDeps, state: RunState): Promise<void> {
+  const mains = await resolveMainBranches(state, deps)
+  const problem = mains.problem ?? configureWorkflows(state, deps, mains.branches)
+  if (problem) throw new Error(problem)
+}
+
+/** A release check that was pending when the run stopped; false when it stopped the run again. */
+async function applyPendingReleaseCheck(deps: EngineDeps, run: Run, state: RunState): Promise<boolean> {
+  if (!state.releaseCheckPending) return true
+  let problem: string | undefined
+  try {
+    problem = await releaseCheckProblem(state, deps)
+  } catch (error) {
+    if (!(error instanceof WorkerPlacementError)) throw error
+    problem = error.message
+  }
+  if (!problem) {
+    delete state.releaseCheckPending
+    return true
+  }
+  await run.stop(problem)
+  await deps.store.save(state)
+  return false
 }
 
 /** A "Plan amendment" newer than the checkpoint the run resumes from: the requirement changed meanwhile. */
@@ -219,7 +242,11 @@ async function blockerProblem(task: Task, deps: EngineDeps): Promise<string | un
   const blockers = await Promise.all((task.blockedBy ?? []).map((id) => deps.tracker.fetch(id)))
   const open = blockers.filter((blocker) => blocker.status !== done)
   if (open.length === 0) return undefined
-  return `${task.id} is blocked by work not done yet: ${open.map((b) => `${b.id} (${b.status})`).join(", ")}`
+  return `${task.id} is blocked by work not done yet: ${open.map(blockerLabel).join(", ")}`
+}
+
+function blockerLabel(blocker: Task): string {
+  return `${blocker.id} (${blocker.status})`
 }
 
 // ── route ─────────────────────────────────────────────────────────────────
@@ -294,17 +321,19 @@ async function releaseCheckProblem(state: RunState, deps: EngineDeps): Promise<s
 
 async function restoreWorkspaces(deps: EngineDeps, state: RunState) {
   for (const leg of state.legs.filter((leg) => leg.status === "active")) {
-    for (const [repo, progress] of Object.entries(leg.repos)) {
-      if (!progress.workspace) continue
-      const workflow = state.workflows![repo]!
-      if (!workflow.pushBranch) throw new Error(`the task branch of ${repo} is local-only; resume on the machine that started this run`)
-      // A human merge can delete the task branch. Verify the PR before restoring from the target.
-      if (progress.prHeadSha && !progress.pushedSha) continue
-      progress.workspace = await deps.git.restoreWorkspace(progress.workspace, workflow.mainBranch, progress.pullRequest ? progress.pushedSha : undefined)
-      const { path, branch } = progress.workspace
-      deps.observe?.({ type: "workspace", repo, path, branch, target: workflow.mainBranch, action: "restored" })
-    }
+    for (const [repo, progress] of Object.entries(leg.repos)) await restoreWorkspace(deps, state, repo, progress)
   }
+}
+
+async function restoreWorkspace(deps: EngineDeps, state: RunState, repo: string, progress: RepoProgress) {
+  if (!progress.workspace) return
+  const workflow = state.workflows![repo]!
+  if (!workflow.pushBranch) throw new Error(`the task branch of ${repo} is local-only; resume on the machine that started this run`)
+  // A human merge can delete the task branch. Verify the PR before restoring from the target.
+  if (progress.prHeadSha && !progress.pushedSha) return
+  progress.workspace = await deps.git.restoreWorkspace(progress.workspace, workflow.mainBranch, progress.pullRequest ? progress.pushedSha : undefined)
+  const { path, branch } = progress.workspace
+  deps.observe?.({ type: "workspace", repo, path, branch, target: workflow.mainBranch, action: "restored" })
 }
 
 /**
@@ -341,28 +370,49 @@ async function resolveMainBranches(state: RunState, deps: EngineDeps): Promise<{
 function configureWorkflows(state: RunState, deps: EngineDeps, mains: Record<string, string> = {}): string | undefined {
   const workflows = (state.workflows ??= {})
   for (const repo of new Set(state.route.flatMap((leg) => leg.repos))) {
-    const config = configFor(deps, repo)
-    const frozen = workflows[repo]
-    const vcs = frozen ? { ...config.vcs, push_branch: frozen.pushBranch, merge: { ...config.vcs.merge, mode: frozen.mergeMode === "local-push" ? "local-merge" as const : frozen.mergeMode } } : config.vcs
-    if (frozen && frozen.ciAdapter !== config.ci.adapter) return `${repo}: restore the run's CI adapter "${frozen.ciAdapter}" before resuming`
-    const run_on = frozen?.ciTargets ?? deps.config.run.ci.run_on
-    const problem = workflowProblem({ ...config, vcs, run: { ...deps.config.run, ci: { ...deps.config.run.ci, run_on } } })
-    if (problem) return `${repo}: ${problem}`
-    if (config.ci.adapter !== "none" && run_on.length > 0 && !deps.ci) return `${repo}: no CI adapter is available`
-    if (vcs.merge.mode === "pull-request") {
-      try {
-        if (!deps.forgeFor?.(repo)) return `${repo}: no PR-capable forge adapter is available`
-      } catch (error) {
-        return `${repo}: ${error instanceof Error ? error.message : String(error)}`
-      }
-    }
-    workflows[repo] ??= {
-      pushBranch: vcs.push_branch, mergeMode: vcs.merge.mode, mainBranch: mainBranchOf(deps, repo, mains),
-      ciAdapter: config.ci.adapter, ciTargets: [...run_on],
-    }
-    // A branch re-resolved because no worktree was ever made for this repository replaces the frozen one.
-    const branch = mains[repo]
-    if (branch) workflows[repo]!.mainBranch = branch
+    const problem = configureWorkflow(deps, repo, workflows, mains)
+    if (problem) return problem
+  }
+  return undefined
+}
+
+function configureWorkflow(deps: EngineDeps, repo: string, workflows: NonNullable<RunState["workflows"]>, mains: Record<string, string>): string | undefined {
+  const config = configFor(deps, repo)
+  const frozen = workflows[repo]
+  if (frozen && frozen.ciAdapter !== config.ci.adapter) return `${repo}: restore the run's CI adapter "${frozen.ciAdapter}" before resuming`
+  const vcs = workflowVcs(config, frozen)
+  const run_on = frozen?.ciTargets ?? deps.config.run.ci.run_on
+  const problem = workflowProblem({ ...config, vcs, run: { ...deps.config.run, ci: { ...deps.config.run.ci, run_on } } })
+  if (problem) return `${repo}: ${problem}`
+  if (config.ci.adapter !== "none" && run_on.length > 0 && !deps.ci) return `${repo}: no CI adapter is available`
+  const forge = pullRequestProblem(deps, repo, vcs)
+  if (forge) return forge
+  workflows[repo] ??= {
+    pushBranch: vcs.push_branch, mergeMode: vcs.merge.mode, mainBranch: mainBranchOf(deps, repo, mains),
+    ciAdapter: config.ci.adapter, ciTargets: [...run_on],
+  }
+  // A branch re-resolved because no worktree was ever made for this repository replaces the frozen one.
+  const branch = mains[repo]
+  if (branch) workflows[repo]!.mainBranch = branch
+  return undefined
+}
+
+/** A run frozen on "local-push" merges locally now: the push is a step of its own. */
+function workflowVcs(config: DevRoverConfig, frozen: RepoWorkflow | undefined) {
+  if (!frozen) return config.vcs
+  return {
+    ...config.vcs,
+    push_branch: frozen.pushBranch,
+    merge: { ...config.vcs.merge, mode: frozen.mergeMode === "local-push" ? "local-merge" as const : frozen.mergeMode },
+  }
+}
+
+function pullRequestProblem(deps: EngineDeps, repo: string, vcs: DevRoverConfig["vcs"]): string | undefined {
+  if (vcs.merge.mode !== "pull-request") return undefined
+  try {
+    return deps.forgeFor?.(repo) ? undefined : `${repo}: no PR-capable forge adapter is available`
+  } catch (error) {
+    return `${repo}: ${error instanceof Error ? error.message : String(error)}`
   }
 }
 
@@ -382,6 +432,18 @@ function freshLegRun(): LegRun {
   return { step: "setup", phase: "pre-merge", devTurn: 1, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [] }
 }
 
+/** The leg's own loop, created on first use: with legs one at a time the run state holds it. */
+function legRunOf(state: RunState, leg: number): LegRun {
+  const progress = state.legs[leg]!
+  progress.run ??= freshLegRun()
+  return progress.run
+}
+
+function greensOf(state: RunState): Greens {
+  state.greens ??= {}
+  return state.greens
+}
+
 /** Legs go in parallel when the policy allows more than one at a time and the route has several. */
 function parallelLegs(config: DevRoverConfig, state: RunState): boolean {
   return (config.run.parallel?.legs ?? 1) > 1 && state.route.length > 1
@@ -395,6 +457,12 @@ function parallelLegs(config: DevRoverConfig, state: RunState): boolean {
  */
 async function driveRoute(deps: EngineDeps, state: RunState): Promise<RunState> {
   if (!parallelLegs(deps.config, state)) return new Run(deps, state).drive()
+  await driveParallelRoute(deps, state)
+  await deps.store.save(state)
+  return state
+}
+
+async function driveParallelRoute(deps: EngineDeps, state: RunState): Promise<void> {
   const width = deps.config.run.parallel.legs
   const running = new Map<number, Promise<void>>()
   const start = (index: number) => {
@@ -404,24 +472,25 @@ async function driveRoute(deps: EngineDeps, state: RunState): Promise<RunState> 
     running.set(index, loop)
   }
   for (;;) {
-    if (state.status === "active" && !deps.signal?.aborted) {
-      // Legs under way first (a resume), then the legs whose predecessors are done.
-      for (const [index, leg] of state.legs.entries()) {
-        if (running.size >= width) break
-        if (leg.status === "active" && !running.has(index)) start(index)
-      }
-      for (const [index, leg] of state.legs.entries()) {
-        if (running.size >= width) break
-        if (leg.status === "pending" && dependsOn(state.route, index).every((d) => state.legs[d]!.status === "done")) start(index)
-      }
-    }
+    startReadyLegs(deps, state, running, width, start)
     if (running.size === 0) break
     await Promise.race(running.values())
   }
   if (deps.signal?.aborted && state.status === "active") await new Run(deps, state, 0).stop(abortedBy(deps.signal))
   if (state.status === "active" && state.legs.every((leg) => leg.status === "done")) await new Run(deps, state, state.route.length - 1).closeRoute()
-  await deps.store.save(state)
-  return state
+}
+
+/** Legs under way first (a resume), then the legs whose predecessors are done, up to the allowed width. */
+function startReadyLegs(deps: EngineDeps, state: RunState, running: Map<number, Promise<void>>, width: number, start: (index: number) => void): void {
+  if (state.status !== "active" || deps.signal?.aborted) return
+  for (const [index, leg] of state.legs.entries()) {
+    if (running.size >= width) break
+    if (leg.status === "active" && !running.has(index)) start(index)
+  }
+  for (const [index, leg] of state.legs.entries()) {
+    if (running.size >= width) break
+    if (leg.status === "pending" && dependsOn(state.route, index).every((d) => state.legs[d]!.status === "done")) start(index)
+  }
 }
 
 function sameRepos(a: Leg, b: Leg | undefined): boolean {
@@ -446,8 +515,8 @@ class Run {
     this.deps = deps
     this.state = state
     this.fixedLeg = leg
-    this.s = leg === undefined ? state : (state.legs[leg]!.run ??= freshLegRun())
-    this.ledger = new GreenLedger((state.greens ??= {}), () => (this.multiLeg ? JSON.stringify(this.upstream()) : ""), (repo) => this.repoConfig(repo).checks)
+    this.s = leg === undefined ? state : legRunOf(state, leg)
+    this.ledger = new GreenLedger(greensOf(state), () => (this.multiLeg ? JSON.stringify(this.upstream()) : ""), (repo) => this.repoConfig(repo).checks)
   }
 
   private get at(): number {
@@ -506,51 +575,62 @@ class Run {
    */
   async amend(amendment: MarkerComment) {
     const live = this.state.legs.flatMap((leg, index) => (leg.status === "active" ? [index] : []))
-    if (live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.pushedSha))) {
-      return this.stop(`the plan of ${this.state.taskId} changed after the merge: plan the change as a new work item`)
-    }
-    if (live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.prHeadSha))) {
+    if (this.amendedAfterMerge(live)) return this.stop(`the plan of ${this.state.taskId} changed after the merge: plan the change as a new work item`)
+    if (this.amendedAfterPullRequest(live)) {
       this.state.invalidatedPullRequests = true
       return this.stop(`the plan of ${this.state.taskId} changed while a pull request is open: do not merge the old plan; handle the amendment manually`)
     }
     const fresh = readRoute(this.deps, this.state.task)
     if (fresh.problem) return this.stop(fresh.problem)
     const started = this.state.legs.flatMap((leg, index) => (leg.status !== "pending" ? [index] : []))
-    // A hub run without a route: the recon chose the repositories at setup, and an amendment cannot
-    // change them without a new recon. The legs under way keep the repositories they were given.
-    if (fresh.legs.length > 0) {
-      const changed = started.find((index) => !sameRepos(this.state.route[index]!, fresh.legs[index]))
-      if (changed !== undefined) {
-        return this.stop(`the plan amendment changes the repositories of leg ${changed + 1}, which is done or under way: plan the change as a new work item`)
-      }
-      const problem = routeProblem(this.state.task, fresh.legs, this.deps)
-      if (problem) return this.stop(problem)
-      this.state.route = fresh.legs
-      this.state.legs = fresh.legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
-      this.state.releaseParams = { ...releaseParams(this.deps, fresh.legs), ...this.state.releaseParams }
-      const amended = await resolveMainBranches(this.state, this.deps)
-      if (amended.problem) return this.stop(amended.problem)
-      const workflow = configureWorkflows(this.state, this.deps, amended.branches)
-      if (workflow) return this.stop(workflow)
-    }
-
-    for (const index of live) {
-      const run = parallelLegs(this.config, this.state) ? (this.state.legs[index]!.run ??= freshLegRun()) : this.state
-      run.phase = "pre-merge"
-      run.changeRequest = [{
-        severity: "MUST-FIX",
-        title: "the plan changed: address the plan amendment",
-        detail: amendment.body,
-        source: "plan-amendment",
-      }]
-      run.step = "dev"
-      // The requirement changed: what the reviewers said of the old one no longer stands.
-      delete run.reviews
-      delete run.lastReview
-      for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
-      this.emit({ type: "rework", name: `dev #${run.devTurn}`, turn: run.devTurn, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
-    }
+    const problem = await this.applyAmendedRoute(fresh.legs, started)
+    if (problem) return this.stop(problem)
+    for (const index of live) this.restartLeg(index, amendment)
     await this.transition("in_progress")
+  }
+
+  private amendedAfterMerge(live: number[]): boolean {
+    return live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.pushedSha))
+  }
+
+  private amendedAfterPullRequest(live: number[]): boolean {
+    return live.some((index) => Object.values(this.state.legs[index]!.repos).some((repo) => repo.prHeadSha))
+  }
+
+  /**
+   * The legs not started yet follow the amended route; the legs done or under way keep their
+   * repositories. A hub run without a route keeps the ones the recon chose.
+   */
+  private async applyAmendedRoute(legs: Leg[], started: number[]): Promise<string | undefined> {
+    if (legs.length === 0) return undefined
+    const changed = started.find((index) => !sameRepos(this.state.route[index]!, legs[index]))
+    if (changed !== undefined) return `the plan amendment changes the repositories of leg ${changed + 1}, which is done or under way: plan the change as a new work item`
+    const problem = routeProblem(this.state.task, legs, this.deps)
+    if (problem) return problem
+    this.state.route = legs
+    this.state.legs = legs.map((_, index) => (started.includes(index) ? this.state.legs[index]! : newLeg("pending")))
+    this.state.releaseParams = { ...releaseParams(this.deps, legs), ...this.state.releaseParams }
+    const amended = await resolveMainBranches(this.state, this.deps)
+    if (amended.problem) return amended.problem
+    return configureWorkflows(this.state, this.deps, amended.branches)
+  }
+
+  /** The requirement changed: the next development turn addresses it, without counting as a rework. */
+  private restartLeg(index: number, amendment: MarkerComment) {
+    const run = parallelLegs(this.config, this.state) ? legRunOf(this.state, index) : this.state
+    run.phase = "pre-merge"
+    run.changeRequest = [{
+      severity: "MUST-FIX",
+      title: "the plan changed: address the plan amendment",
+      detail: amendment.body,
+      source: "plan-amendment",
+    }]
+    run.step = "dev"
+    // The requirement changed: what the reviewers said of the old one no longer stands.
+    delete run.reviews
+    delete run.lastReview
+    for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
+    this.emit({ type: "rework", name: `dev #${run.devTurn}`, turn: run.devTurn, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
   }
 
   showBoard() {
@@ -578,7 +658,9 @@ class Run {
   }
 
   private repo(repo: string): RepoProgress {
-    return (this.progress.repos[repo] ??= {})
+    const progress = this.progress.repos[repo] ?? {}
+    this.progress.repos[repo] = progress
+    return progress
   }
 
   private workspace(repo: string): Workspace {
@@ -698,27 +780,47 @@ class Run {
     if (!this.state.route[this.at]) {
       const repos = await this.recon()
       if (!repos) return
-      this.state.route[this.at] = { repos, release: false, summary: this.state.task.title }
-      this.state.releaseParams = { ...releaseParams(this.deps, this.state.route), ...this.state.releaseParams }
-      const mains = await resolveMainBranches(this.state, this.deps)
-      if (mains.problem) return this.stop(mains.problem)
-      const workflow = configureWorkflows(this.state, this.deps, mains.branches)
-      if (workflow) return this.stop(workflow)
+      const problem = await this.installDiscoveredRoute(repos)
+      if (problem) return this.stop(problem)
     }
     // Every repository is gated before any worktree exists: a blocked repository must not leave
     // the others half-prepared. The check file is a repo fact the developer commits on the base
     // branch; the run never writes it.
+    if (!(await this.gateReadiness())) return
+    await this.createWorkspaces()
+    this.progress.status = "active"
+    this.s.step = "dev"
+    await this.transition("in_progress")
+    this.emit({ type: "leg", leg: this.at + 1, status: "started" })
+    await this.announceStart()
+    this.showBoard()
+  }
+
+  private async installDiscoveredRoute(repos: string[]): Promise<string | undefined> {
+    this.state.route[this.at] = { repos, release: false, summary: this.state.task.title }
+    this.state.releaseParams = { ...releaseParams(this.deps, this.state.route), ...this.state.releaseParams }
+    const mains = await resolveMainBranches(this.state, this.deps)
+    if (mains.problem) return mains.problem
+    return configureWorkflows(this.state, this.deps, mains.branches)
+  }
+
+  /** False when a repository blocks the run: the stop is already recorded. */
+  private async gateReadiness(): Promise<boolean> {
     for (const repo of this.leg.repos) {
       const readiness = this.deps.readiness?.(repo)
       if (readiness?.blocking) {
         await this.stop(`${repo === DEFAULT_REPO ? "the project" : repo}: ${readiness.message}`, false,
           "Set the check in the repository's main checkout, commit it on the base branch, then resume.")
-        return
+        return false
       }
       if (readiness && (readiness.status === "custom" || readiness.status === "disabled")) {
         this.emit({ type: "warning", message: `${repo}: ${readiness.message}` })
       }
     }
+    return true
+  }
+
+  private async createWorkspaces(): Promise<void> {
     for (const repo of this.leg.repos) {
       const progress = this.repo(repo)
       const input = {
@@ -728,28 +830,29 @@ class Run {
         mainBranch: this.mainBranch(repo),
       }
       try {
-        if (!progress.workspace) {
-          progress.workspace = await this.deps.git.createWorkspace(input)
-          const { path, branch } = progress.workspace
-          this.emit({ type: "workspace", repo, path, branch, target: input.mainBranch, action: "created" })
-        }
+        await this.createWorkspace(repo, progress, input)
       } catch (error) {
         // A git failure names no repository by itself, and a route can span many.
         throw new Error(`${repo === DEFAULT_REPO ? "the project" : repo}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    this.progress.status = "active"
-    this.s.step = "dev"
-    await this.transition("in_progress")
-    this.emit({ type: "leg", leg: this.at + 1, status: "started" })
+  }
+
+  private async createWorkspace(repo: string, progress: RepoProgress, input: Parameters<GitPort["createWorkspace"]>[0]): Promise<void> {
+    if (progress.workspace) return
+    progress.workspace = await this.deps.git.createWorkspace(input)
+    const { path, branch } = progress.workspace
+    this.emit({ type: "workspace", repo, path, branch, target: input.mainBranch, action: "created" })
+  }
+
+  private async announceStart(): Promise<void> {
     const { id, title } = this.state.task
     if (!this.multiLeg) {
       await this.comment("Started", `dev-rover started on ${id}: ${title}`, "the run started")
-    } else {
-      const route = this.at === 0 ? `\n\n${this.board()}` : ""
-      await this.comment("Started", `dev-rover started leg ${this.at + 1} of ${this.state.route.length} of ${id}: ${this.leg.summary}${route}`, `leg ${this.at + 1} started`)
+      return
     }
-    this.showBoard()
+    const route = this.at === 0 ? `\n\n${this.board()}` : ""
+    await this.comment("Started", `dev-rover started leg ${this.at + 1} of ${this.state.route.length} of ${id}: ${this.leg.summary}${route}`, `leg ${this.at + 1} started`)
   }
 
   private async dev() {
@@ -781,7 +884,7 @@ class Run {
     const one = async (repo: string) => {
       const brief: Brief = { ...this.brief("dev"), changeRequest: findings.get(repo)!, parallel: { repos: repos.filter((r) => r !== repo) } }
       brief.repos = brief.repos.filter((r) => r.repo === repo)
-      const report = await this.work("dev", brief, "work", [repo], `dev #${brief.turn}${repo === DEFAULT_REPO ? "" : ` in ${repo}`}`)
+      const report = await this.work("dev", brief, "work", [repo], `dev #${brief.turn}${this.where(repo)}`)
       if (report?.status === "BLOCKED") blocked.push({ reason: `dev in ${repo} is blocked: ${report.blocker ?? report.summary}`, ...(report.action ? { action: report.action } : {}) })
     }
     await Promise.all(Array.from({ length: Math.min(width, queue.length) }, async () => {
@@ -901,76 +1004,117 @@ class Run {
     const repos = this.activeRepos().filter((repo) => !this.repo(repo).mergedSha)
     const prs = repos.filter((repo) => this.workflow(repo).mergeMode === "pull-request")
     const heads = new Map<string, string>()
-    for (const repo of repos) {
-      if (this.repo(repo).pullRequest) continue
-      if (!this.watches(repo, "branch") && !prs.includes(repo)) continue
-      const workspace = this.workspace(repo)
-      let sha: string
-      try {
-        sha = await this.deps.git.publish(workspace, this.mainBranch(repo))
-      } catch (error) {
-        if (error instanceof HookRejected) return this.hookRefused(repo, error.detail)
-        throw error
-      }
-      this.emit({ type: "publish", repo, branch: workspace.branch, sha, why: prs.includes(repo) ? "for the pull request" : "for the branch CI" })
-      heads.set(repo, sha)
-      if (!this.watches(repo, "branch") || this.repo(repo).branchGreenSha === sha) continue
-      let result
-      try {
-        result = await this.waitForCi(repo, sha, workspace.branch, true)
-      } catch (error) {
-        if (this.deps.signal?.aborted) return this.stop(abortedBy(this.deps.signal))
-        return this.stop(`branch CI check failed for ${workspace.branch}${this.where(repo)}: ${error instanceof Error ? error.message : String(error)}. Check the CI connection and the push trigger for vcs.branch, then resume.`)
-      }
-      if (this.deps.signal?.aborted) return this.stop(abortedBy(this.deps.signal))
-      this.emit({ type: "ci", repo, branch: workspace.branch, result })
-      if (result.result === "success") {
-        this.repo(repo).branchGreenSha = sha
-      } else if (result.result === "failure") {
-        return this.requestRework([{
-          severity: "MUST-FIX", title: `CI failed on ${workspace.branch}${this.where(repo)}`, source: "ci",
-          ...(result.logTail ? { detail: result.logTail } : {}),
-          location: `${repo}: ${result.url ?? sha}`,
-        }], `branch CI is still red on ${workspace.branch}${this.where(repo)}`)
-      } else {
-        return this.stop(`branch CI gave no successful result for ${workspace.branch}${this.where(repo)} at ${sha}: ${result.result}${result.url ? ` (${result.url})` : ""}. Check the push trigger and branch filters against vcs.branch, then resume.`)
-      }
-    }
-    if (prs.length > 0) {
-      if (this.gatePoint() !== "never" && !this.mergeApproved && !(await this.ask("merge", "open a pull request for"))) return
-      for (const repo of prs) this.repo(repo).prHeadSha = heads.get(repo)!
-      this.s.step = "pullRequest"
-      await this.deps.store.save(this.state)
-      await this.comment("Merge ready", "The task branches are ready for pull requests.", "the branches are ready for pull requests")
-      return
-    }
+    if (!(await this.publishForMerge(repos, prs, heads))) return
+    if (prs.length > 0) return this.preparePullRequests(prs, heads)
     if (this.gatePoint() === "before-merge" && !this.mergeApproved) {
       if (!(await this.ask("merge"))) return
     }
-    for (const repo of repos) {
-      const main = this.mainBranch(repo)
-      const result = await this.deps.git.merge(this.workspace(repo), main, heads.get(repo))
-      this.emit({ type: "merge", repo, result })
-      if (result.kind === "conflict") {
-        const conflict: Finding = {
-          severity: "MUST-FIX",
-          title: `merge conflict with ${main}${this.where(repo)}`,
-          detail: `Bring the branch up to date with ${main} and resolve the conflicts in: ${result.files.join(", ")}`,
-          source: "merge",
-        }
-        return this.requestRework([conflict], "merge conflicts remain")
-      }
-      if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
-        const results = await this.checkOnce(repo, this.repoConfig(repo).checks)
-        this.emit({ type: "checks", repo, results })
-        const failing = blockingFailures(results)
-        if (failing.length > 0) return this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map((r) => r.id).join(", ")}`)
-      }
-      this.repo(repo).mergedSha = result.sha
-      if (result.base) this.repo(repo).mergedOn = result.base
-      else delete this.repo(repo).mergedOn
-    }
+    if (!(await this.mergeRepos(repos, heads))) return
     this.s.step = "push"
+  }
+
+  /** Publishes what the merge needs a branch CI on; false when that stopped the run or opened a rework. */
+  private async publishForMerge(repos: string[], prs: string[], heads: Map<string, string>): Promise<boolean> {
+    for (const repo of repos) {
+      if (!(await this.publishRepoForMerge(repo, prs, heads))) return false
+    }
+    return true
+  }
+
+  private async publishRepoForMerge(repo: string, prs: string[], heads: Map<string, string>): Promise<boolean> {
+    if (this.repo(repo).pullRequest) return true
+    if (!this.watches(repo, "branch") && !prs.includes(repo)) return true
+    const workspace = this.workspace(repo)
+    let sha: string
+    try {
+      sha = await this.deps.git.publish(workspace, this.mainBranch(repo))
+    } catch (error) {
+      if (!(error instanceof HookRejected)) throw error
+      await this.hookRefused(repo, error.detail)
+      return false
+    }
+    this.emit({ type: "publish", repo, branch: workspace.branch, sha, why: prs.includes(repo) ? "for the pull request" : "for the branch CI" })
+    heads.set(repo, sha)
+    if (!this.watches(repo, "branch") || this.repo(repo).branchGreenSha === sha) return true
+    return this.awaitBranchCi(repo, sha, workspace.branch)
+  }
+
+  private async awaitBranchCi(repo: string, sha: string, branch: string): Promise<boolean> {
+    let result
+    try {
+      result = await this.waitForCi(repo, sha, branch, true)
+    } catch (error) {
+      if (this.deps.signal?.aborted) await this.stop(abortedBy(this.deps.signal))
+      else await this.stop(`branch CI check failed for ${branch}${this.where(repo)}: ${error instanceof Error ? error.message : String(error)}. Check the CI connection and the push trigger for vcs.branch, then resume.`)
+      return false
+    }
+    if (this.deps.signal?.aborted) {
+      await this.stop(abortedBy(this.deps.signal))
+      return false
+    }
+    this.emit({ type: "ci", repo, branch, result })
+    if (result.result === "success") {
+      this.repo(repo).branchGreenSha = sha
+      return true
+    }
+    if (result.result === "failure") {
+      await this.requestRework([{
+        severity: "MUST-FIX", title: `CI failed on ${branch}${this.where(repo)}`, source: "ci",
+        ...(result.logTail ? { detail: result.logTail } : {}),
+        location: `${repo}: ${result.url ?? sha}`,
+      }], `branch CI is still red on ${branch}${this.where(repo)}`)
+      return false
+    }
+    const link = result.url ? ` (${result.url})` : ""
+    await this.stop(`branch CI gave no successful result for ${branch}${this.where(repo)} at ${sha}: ${result.result}${link}. Check the push trigger and branch filters against vcs.branch, then resume.`)
+    return false
+  }
+
+  private async preparePullRequests(prs: string[], heads: Map<string, string>): Promise<void> {
+    if (this.gatePoint() !== "never" && !this.mergeApproved) {
+      const approved = await this.ask("merge", "open a pull request for")
+      if (!approved) return
+    }
+    for (const repo of prs) this.repo(repo).prHeadSha = heads.get(repo)!
+    this.s.step = "pullRequest"
+    await this.deps.store.save(this.state)
+    await this.comment("Merge ready", "The task branches are ready for pull requests.", "the branches are ready for pull requests")
+  }
+
+  private async mergeRepos(repos: string[], heads: Map<string, string>): Promise<boolean> {
+    for (const repo of repos) {
+      if (!(await this.mergeRepo(repo, heads.get(repo)))) return false
+    }
+    return true
+  }
+
+  private async mergeRepo(repo: string, head: string | undefined): Promise<boolean> {
+    const main = this.mainBranch(repo)
+    const result = await this.deps.git.merge(this.workspace(repo), main, head)
+    this.emit({ type: "merge", repo, result })
+    if (result.kind === "conflict") {
+      const conflict: Finding = {
+        severity: "MUST-FIX",
+        title: `merge conflict with ${main}${this.where(repo)}`,
+        detail: `Bring the branch up to date with ${main} and resolve the conflicts in: ${result.files.join(", ")}`,
+        source: "merge",
+      }
+      await this.requestRework([conflict], "merge conflicts remain")
+      return false
+    }
+    if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
+      const results = await this.checkOnce(repo, this.repoConfig(repo).checks)
+      this.emit({ type: "checks", repo, results })
+      const failing = blockingFailures(results)
+      if (failing.length > 0) {
+        await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map((r) => r.id).join(", ")}`)
+        return false
+      }
+    }
+    this.repo(repo).mergedSha = result.sha
+    if (result.base) this.repo(repo).mergedOn = result.base
+    else delete this.repo(repo).mergedOn
+    return true
   }
 
   private async pullRequest() {
@@ -1019,31 +1163,51 @@ class Run {
     }
     if (this.gatePoint() === "before-push" && !(await this.ask("push"))) return
     for (const repo of repos) {
-      const progress = this.repo(repo)
-      const sha = progress.mergedSha!
-      const main = this.mainBranch(repo)
-      const result = await this.deps.git.push(this.workspace(repo), sha, main)
-      this.emit({ type: "push", repo, branch: main, sha, ok: result.ok })
-      if (!result.ok) {
-        if (result.reason === "rejected") return this.stop(`push to ${main}${this.where(repo)} rejected: ${result.detail}`)
-        if (result.reason === "hook") return this.hookRefused(repo, result.detail)
-        this.s.mergeAttempts++
-        if (this.s.mergeAttempts >= MAX_MERGE_ATTEMPTS) {
-          return this.stop(`${main}${this.where(repo)} kept moving: ${MAX_MERGE_ATTEMPTS} merge attempts failed to push`)
-        }
-        delete progress.mergedSha
-        this.s.step = "merge"
-        return
-      }
-      progress.pushedSha = sha
-      await this.land(repo, sha, progress.mergedOn)
+      if (!(await this.pushRepo(repo))) return
     }
     this.s.mergeAttempts = 0
     this.advanceAfterPush()
-    const pushed = repos.map((repo) => `${repo === DEFAULT_REPO ? "" : `${repo} `}into ${this.mainBranch(repo)} as ${this.repo(repo).pushedSha}`).join("; ")
+    await this.announcePush(repos)
+  }
+
+  private async pushRepo(repo: string): Promise<boolean> {
+    const progress = this.repo(repo)
+    const sha = progress.mergedSha!
+    const main = this.mainBranch(repo)
+    const result = await this.deps.git.push(this.workspace(repo), sha, main)
+    this.emit({ type: "push", repo, branch: main, sha, ok: result.ok })
+    if (result.ok) {
+      progress.pushedSha = sha
+      await this.land(repo, sha, progress.mergedOn)
+      return true
+    }
+    if (result.reason === "rejected") {
+      await this.stop(`push to ${main}${this.where(repo)} rejected: ${result.detail}`)
+      return false
+    }
+    if (result.reason === "hook") {
+      await this.hookRefused(repo, result.detail)
+      return false
+    }
+    this.s.mergeAttempts++
+    if (this.s.mergeAttempts >= MAX_MERGE_ATTEMPTS) {
+      await this.stop(`${main}${this.where(repo)} kept moving: ${MAX_MERGE_ATTEMPTS} merge attempts failed to push`)
+      return false
+    }
+    delete progress.mergedSha
+    this.s.step = "merge"
+    return false
+  }
+
+  private async announcePush(repos: string[]): Promise<void> {
+    const pushed = repos.map((repo) => `${repoLabel(repo)}into ${this.mainBranch(repo)} as ${this.repo(repo).pushedSha}`).join("; ")
     const into = [...new Set(repos.map((repo) => this.mainBranch(repo)))].join(", ")
-    if (this.s.phase === "post-merge") await this.comment("Post-merge fix", `Fix for the red CI pushed: ${pushed}`, `the fix for the red CI is on ${into}`)
-    else await this.comment("Merged", `${this.state.task.id}${this.multiLeg ? `, leg ${this.at + 1},` : ""} merged ${pushed}`, `the change is on ${into}`)
+    if (this.s.phase === "post-merge") {
+      await this.comment("Post-merge fix", `Fix for the red CI pushed: ${pushed}`, `the fix for the red CI is on ${into}`)
+      return
+    }
+    const leg = this.multiLeg ? `, leg ${this.at + 1},` : ""
+    await this.comment("Merged", `${this.state.task.id}${leg} merged ${pushed}`, `the change is on ${into}`)
   }
 
   private advanceAfterPush() {
@@ -1054,40 +1218,55 @@ class Run {
 
   private async ci() {
     for (const repo of this.activeRepos()) {
-      const progress = this.repo(repo)
-      const sha = progress.pushedSha!
-      const main = this.mainBranch(repo)
-      const result = await this.waitForCi(repo, sha, main, progress.pullRequest !== undefined)
-      this.emit({ type: "ci", repo, branch: main, result })
-      if (result.result === "success") {
-        progress.green = true
-        continue
-      }
-      const where = result.url ? ` (${result.url})` : ""
-      if (result.result !== "failure") return this.stop(`CI gave no result for ${sha}${this.where(repo)}: ${result.result}${where}`)
-      if (progress.pullRequest) return this.stop(`main is red: CI failed on ${sha}${this.where(repo)}${where}. Rerun CI if transient, or resolve the failure through a separate PR and reconcile this work item manually. Dev-rover will not push to ${main}.`, true)
-
-      const policy = this.config.run.ci
-      if (policy.on_red_main !== "fix-forward" || this.s.fixTurns >= policy.max_fix_turns) {
-        const why = policy.on_red_main === "fix-forward" ? `${this.s.fixTurns} fix turn(s) used` : `on_red_main is ${policy.on_red_main}`
-        return this.stop(`main is red: CI failed on ${sha}${this.where(repo)}${where}; ${why}`, true)
-      }
-      this.s.fixTurns++
-      this.s.phase = "post-merge"
-      this.s.changeRequest = [{
-        severity: "MUST-FIX",
-        title: `CI is red on ${main}${this.where(repo)}`,
-        source: "ci",
-        ...(result.logTail ? { detail: result.logTail } : {}),
-        ...(result.url ? { location: result.url } : {}),
-      }]
-      delete progress.mergedSha
-      this.emit({ type: "rework", name: `ci-fixer fix ${this.s.fixTurns}`, turn: this.s.fixTurns, max: policy.max_fix_turns, why: `CI is red on ${main}${this.where(repo)}${where}` })
-      await this.transition("in_progress")
-      this.s.step = "dev"
-      return
+      if (!(await this.watchRepoCi(repo))) return
     }
     this.s.step = this.afterGreen()
+  }
+
+  /** Waits for a repository's main CI; false when the run stopped or the fix went back to development. */
+  private async watchRepoCi(repo: string): Promise<boolean> {
+    const progress = this.repo(repo)
+    const sha = progress.pushedSha!
+    const main = this.mainBranch(repo)
+    const result = await this.waitForCi(repo, sha, main, progress.pullRequest !== undefined)
+    this.emit({ type: "ci", repo, branch: main, result })
+    if (result.result === "success") {
+      progress.green = true
+      return true
+    }
+    const where = result.url ? ` (${result.url})` : ""
+    if (result.result !== "failure") {
+      await this.stop(`CI gave no result for ${sha}${this.where(repo)}: ${result.result}${where}`)
+      return false
+    }
+    if (progress.pullRequest) {
+      await this.stop(`main is red: CI failed on ${sha}${this.where(repo)}${where}. Rerun CI if transient, or resolve the failure through a separate PR and reconcile this work item manually. Dev-rover will not push to ${main}.`, true)
+      return false
+    }
+    const policy = this.config.run.ci
+    if (policy.on_red_main !== "fix-forward" || this.s.fixTurns >= policy.max_fix_turns) {
+      const why = policy.on_red_main === "fix-forward" ? `${this.s.fixTurns} fix turn(s) used` : `on_red_main is ${policy.on_red_main}`
+      await this.stop(`main is red: CI failed on ${sha}${this.where(repo)}${where}; ${why}`, true)
+      return false
+    }
+    await this.startRedMainFix(repo, main, result, where)
+    return false
+  }
+
+  private async startRedMainFix(repo: string, main: string, result: { logTail?: string; url?: string }, where: string): Promise<void> {
+    this.s.fixTurns++
+    this.s.phase = "post-merge"
+    this.s.changeRequest = [{
+      severity: "MUST-FIX",
+      title: `CI is red on ${main}${this.where(repo)}`,
+      source: "ci",
+      ...(result.logTail ? { detail: result.logTail } : {}),
+      ...(result.url ? { location: result.url } : {}),
+    }]
+    delete this.repo(repo).mergedSha
+    this.emit({ type: "rework", name: `ci-fixer fix ${this.s.fixTurns}`, turn: this.s.fixTurns, max: this.config.run.ci.max_fix_turns, why: `CI is red on ${main}${this.where(repo)}${where}` })
+    await this.transition("in_progress")
+    this.s.step = "dev"
   }
 
   /**
@@ -1158,7 +1337,7 @@ class Run {
     await this.transition("done")
     const { id } = this.state.task
     if (!this.multiLeg) {
-      const pushed = this.leg.repos.map((repo) => `${repo === DEFAULT_REPO ? "" : `${repo} `}into ${this.mainBranch(repo)} as ${this.repo(repo).pushedSha}`).join("; ")
+      const pushed = this.leg.repos.map((repo) => `${repoLabel(repo)}into ${this.mainBranch(repo)} as ${this.repo(repo).pushedSha}`).join("; ")
       await this.comment("Closed", `${id} merged ${pushed}${this.releaseNotes()}`, "the work item is done")
     } else {
       await this.comment("Closed", `Every leg of ${id} is on main.\n\n${this.board()}${this.releaseNotes()}`, "the work item is done")
@@ -1223,26 +1402,32 @@ class Run {
   private async checkOnce(repo: string, checks: DevRoverConfig["checks"]): Promise<CheckResult[]> {
     const workspace = this.workspace(repo)
     const before = await this.fingerprint(workspace, "the checks run without reusing an earlier result")
-    const reused = new Map<string, CheckResult>()
-    if (before !== undefined) {
-      for (const check of checks) {
-        const green = this.ledger.green(repo, check.run, before)
-        if (green) reused.set(check.id, { id: check.id, ok: true, blocking: check.blocking ?? true, reused: true, ...(green.tail ? { tail: green.tail } : {}) })
-      }
-    }
+    const reused = this.reusedChecks(repo, checks, before)
     const pending = checks.filter((check) => !reused.has(check.id))
     if (checks.length > 0) this.emit({ type: "checks-run", repo, commands: pending.map((check) => check.run), reused: [...reused.keys()] })
     const ran = pending.length > 0 ? await this.deps.checks.run(workspace, pending) : []
-    if (before !== undefined && ran.some((result) => result.ok)) {
-      const after = await this.fingerprint(workspace, "their result is not recorded")
-      if (after === before) {
-        for (const result of ran) {
-          const check = pending.find((c) => c.id === result.id)
-          if (result.ok && check) this.ledger.record(repo, check.run, before)
-        }
-      }
-    }
+    await this.recordGreenChecks(repo, workspace, before, pending, ran)
     return checks.map((check) => reused.get(check.id) ?? ran.find((result) => result.id === check.id)!).filter(Boolean)
+  }
+
+  private reusedChecks(repo: string, checks: DevRoverConfig["checks"], before: string | undefined): Map<string, CheckResult> {
+    const reused = new Map<string, CheckResult>()
+    if (before === undefined) return reused
+    for (const check of checks) {
+      const green = this.ledger.green(repo, check.run, before)
+      if (green) reused.set(check.id, { id: check.id, ok: true, blocking: check.blocking ?? true, reused: true, ...(green.tail ? { tail: green.tail } : {}) })
+    }
+    return reused
+  }
+
+  private async recordGreenChecks(repo: string, workspace: Workspace, before: string | undefined, pending: DevRoverConfig["checks"], ran: CheckResult[]): Promise<void> {
+    if (before === undefined || !ran.some((result) => result.ok)) return
+    const after = await this.fingerprint(workspace, "their result is not recorded")
+    if (after !== before) return
+    for (const result of ran) {
+      const check = pending.find((c) => c.id === result.id)
+      if (result.ok && check) this.ledger.record(repo, check.run, before)
+    }
   }
 
   /**
@@ -1441,21 +1626,24 @@ class Run {
     const floor = reviewing && this.devLayer ? ladder.indexOf(this.devLayer) : 0
     const allowed = ladder.slice(Math.max(floor, 0))
     let layer = allowed.at(-1)!
-    let reason = floor > 0 && allowed.length === 1
-      ? "a review never goes below the model of the development it reviews"
-      : `the only model drive mode "${modes.default}" allows`
+    let reason = onlyLayerReason(floor, allowed, modes)
     let session: string | undefined
-    if (allowed.length > 1) {
-      const decision = this.deps.router ? await this.route(role, name, brief, allowed) : undefined
-      if (decision) ({ layer, reason, session } = decision)
-      else reason = this.deps.router ? `the router did not decide: the model of drive mode "${modes.default}"` : `the model of drive mode "${modes.default}"`
-    }
+    const choice = await this.chooseModel(role, name, brief, allowed)
+    if (choice) ({ layer, reason, session } = choice)
     const escalated = this.escalate(role, layer, ladder)
     if (escalated !== layer) reason = `${reason} — escalated from ${layer} after failed turns`
     if (role === "dev") this.devLayer = escalated
     const model = layerModel(modes, escalated)!
     this.emit({ type: "routed", role, name, layer: escalated, model, reason, ...(session ? { session } : {}) })
     return model
+  }
+
+  /** The router's pick when it can improve on the default; undefined keeps the default layer and reason. */
+  private async chooseModel(role: WorkerRole, name: string, brief: Brief, allowed: DriveLayer[]): Promise<{ layer: DriveLayer; reason: string; session?: string } | undefined> {
+    if (allowed.length <= 1) return undefined
+    const decision = this.deps.router ? await this.route(role, name, brief, allowed) : undefined
+    if (decision) return decision
+    return { layer: allowed.at(-1)!, reason: this.deps.router ? `the router did not decide: the model of drive mode "${this.config.drive_mode.default}"` : `the model of drive mode "${this.config.drive_mode.default}"` }
   }
 
   /** The router's pick among `allowed`; undefined when it fails or picks outside them. */
@@ -1479,7 +1667,7 @@ class Run {
   /** One layer of `ladder` up for every `after_failed_turns` failed turns of the role, never above the drive mode. */
   private escalate(role: WorkerRole, layer: DriveLayer, ladder: DriveLayer[]): DriveLayer {
     const { escalation } = this.config
-    const failedTurns = role === "dev" ? this.s.devTurn - 1 : role === "ci-fixer" ? this.s.fixTurns - 1 : 0
+    const failedTurns = failedTurnsOf(role, this.s)
     if (!escalation.enabled || failedTurns <= 0) return layer
     const target = ladder.indexOf(layer) + Math.floor(failedTurns / escalation.after_failed_turns)
     return ladder[Math.min(target, ladder.length - 1)]!
@@ -1508,24 +1696,28 @@ class Run {
   private async comment(marker: Marker, body: string, why?: string) {
     if (this.config.tracker.comments === "none") return
     this.state.seq++
-    if (this.s.phase === "pre-merge") {
-      for (const [repo, progress] of Object.entries(this.progress.repos)) {
-        if (progress.workspace && !progress.mergedSha && !progress.prHeadSha && this.workflow(repo).pushBranch) {
-          try {
-            const sha = await this.deps.git.publish(progress.workspace, this.mainBranch(repo))
-            this.emit({ type: "publish", repo, branch: progress.workspace.branch, sha, why: `with the ${marker} checkpoint, so another machine can resume` })
-          } catch (error) {
-            // Work in progress may not pass the hook yet: the checkpoint is written all the same,
-            // and the branch is published at the merge, when the hook must pass.
-            if (!(error instanceof HookRejected)) throw error
-            body += `\n\n_The task branch${this.where(repo)} was not published with this checkpoint: the pre-push hook refused the work in progress._`
-          }
-        }
+    const text = await this.publishCheckpoints(marker, body)
+    const data = toCheckpoint(this.state, this.config) as unknown as Record<string, unknown>
+    const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${text}`, data)
+    this.emit({ type: "comment", marker, ...(url ? { url } : {}), ...(why ? { why } : {}) })
+  }
+
+  /** Publishes the task branches before a checkpoint, so another machine can resume; a hook may still refuse work in progress. */
+  private async publishCheckpoints(marker: Marker, body: string): Promise<string> {
+    if (this.s.phase !== "pre-merge") return body
+    for (const [repo, progress] of Object.entries(this.progress.repos)) {
+      if (!progress.workspace || progress.mergedSha || progress.prHeadSha || !this.workflow(repo).pushBranch) continue
+      try {
+        const sha = await this.deps.git.publish(progress.workspace, this.mainBranch(repo))
+        this.emit({ type: "publish", repo, branch: progress.workspace.branch, sha, why: `with the ${marker} checkpoint, so another machine can resume` })
+      } catch (error) {
+        // Work in progress may not pass the hook yet: the checkpoint is written all the same,
+        // and the branch is published at the merge, when the hook must pass.
+        if (!(error instanceof HookRejected)) throw error
+        body += `\n\n_The task branch${this.where(repo)} was not published with this checkpoint: the pre-push hook refused the work in progress._`
       }
     }
-    const data = toCheckpoint(this.state, this.config) as unknown as Record<string, unknown>
-    const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${body}`, data)
-    this.emit({ type: "comment", marker, ...(url ? { url } : {}), ...(why ? { why } : {}) })
+    return body
   }
 
   async stop(reason: string, mainRed = false, action?: string) {
@@ -1673,6 +1865,18 @@ function turnName(role: WorkerRole, turn: number): string {
   return role === "ci-fixer" ? `ci-fixer fix ${turn}` : `${role} #${turn}`
 }
 
+/** Turns already used by the role that escalates: a review and a coordinator have none. */
+function failedTurnsOf(role: WorkerRole, run: LegRun): number {
+  if (role === "dev") return run.devTurn - 1
+  if (role === "ci-fixer") return run.fixTurns - 1
+  return 0
+}
+
+function onlyLayerReason(floor: number, allowed: DriveLayer[], modes: DevRoverConfig["drive_mode"]): string {
+  if (floor > 0 && allowed.length === 1) return "a review never goes below the model of the development it reviews"
+  return `the only model drive mode "${modes.default}" allows`
+}
+
 /** The verdict and the findings of a review, counted. Without a verdict, MUST-FIX findings decide. */
 export function tallyOf(findings: Finding[], verdict?: "GO" | "NO-GO"): ReviewTally {
   const mustFix = findings.filter((finding) => finding.severity === "MUST-FIX").length
@@ -1724,7 +1928,30 @@ function reviewersReport(reviews: Array<{ role: WorkerRole; report: ReviewReport
     : `- ${role}: BLOCKED — ${report.blocker ?? report.summary}`)).join("\n")
 }
 
+/** "<repo> " before a target branch: the project itself needs no prefix. */
+function repoLabel(repo: string): string {
+  return repo === DEFAULT_REPO ? "" : repo + " "
+}
+
 function branchName(template: string, task: Task): string {
-  const slug = task.title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "")
+  const slug = trimTrailingDashes(trimDashes(slugText(task.title)).slice(0, 40))
   return template.replaceAll("{id}", task.id).replaceAll("{slug}", slug)
+}
+
+function slugText(title: string): string {
+  return title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-")
+}
+
+function trimDashes(text: string): string {
+  let start = 0
+  let end = text.length
+  while (start < end && text[start] === "-") start++
+  while (end > start && text[end - 1] === "-") end--
+  return text.slice(start, end)
+}
+
+function trimTrailingDashes(text: string): string {
+  let end = text.length
+  while (end > 0 && text[end - 1] === "-") end--
+  return text.slice(0, end)
 }

@@ -90,7 +90,7 @@ export function builtinTemplates(): string[] {
   return readdirSync(BUILTIN_DIR)
     .filter((name) => MARKDOWN.test(name))
     .map((name) => `builtin:${name.replace(MARKDOWN, "")}`)
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
 }
 
 /** Markdown files under <projectDir>/.dev-rover/, as paths relative to it. */
@@ -100,7 +100,7 @@ export function projectTemplates(projectDir: string): string[] {
   return readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && MARKDOWN.test(entry.name))
     .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"))
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
 }
 
 /** Every template a project can name: the built-ins, then its own Markdown files. */

@@ -52,32 +52,18 @@ export function parseCommand(text: string): Command {
   if (first === undefined) return { kind: "help" }
 
   switch (first) {
-    case "capture": {
-      const description = text.replace(/^\s*capture(?:\s+|$)/, "").trim()
-      return { kind: "capture", ...(description ? { description } : {}) }
-    }
+    case "capture":
+      return parseCapture(text)
     case "explore":
       return parseExplore(rest)
-    case "plan": {
-      const [task, ...extra] = rest
-      if (task === undefined || task.startsWith("--")) throw new CommandError("plan needs a task id")
-      if (task === "new") throw new CommandError("an idea starts with /dev-rover explore new <idea>; plan refines a work item that exists")
-      if (extra.some((word) => word.startsWith("--"))) throw new CommandError("plan takes no flags")
-      if (extra.length > 0) {
-        throw new CommandError(`a plan works on one work item: got "${task}" and "${extra.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
-      }
-      return { kind: "plan", task }
-    }
+    case "plan":
+      return parsePlan(rest)
     case "run":
       return parseRun(rest)
     case "resume":
       return parseResume(rest)
-    case "stop": {
-      const [task, ...extra] = rest
-      if (task === undefined || task.startsWith("--")) throw new CommandError("stop needs a task id")
-      if (extra.length > 0) throw new CommandError(`unexpected arguments: ${extra.join(" ")}`)
-      return { kind: "stop", task }
-    }
+    case "stop":
+      return parseStop(rest)
     case "status":
       return optionalArgument(rest, "status", (task) => ({ kind: "status", ...(task ? { task } : {}) }))
     case "config":
@@ -87,19 +73,50 @@ export function parseCommand(text: string): Command {
     case "setup":
       return parseSetup(text, rest)
     case "doctor":
-      if (rest.length > 0) throw new CommandError(`unexpected arguments: ${rest.join(" ")}`)
-      return { kind: "doctor" }
+      return parseDoctor(rest)
     case "init":
       return parseInit(rest)
     default:
-      throw new CommandError(first.startsWith("--")
-        ? `start with a subcommand, e.g. /dev-rover run <TASK-ID> ${first}`
-        : `unknown subcommand "${first}": to plan it, /dev-rover plan ${first}; to develop it, /dev-rover run ${first}; to start from an idea, /dev-rover explore new <idea>`)
+      throw unknownSubcommand(first)
   }
 }
 
+function parseCapture(text: string): Command {
+  const description = text.replace(/^\s*capture(?:\s+|$)/, "").trim()
+  return { kind: "capture", ...(description ? { description } : {}) }
+}
+
+function parsePlan(rest: string[]): Command {
+  const [task, ...extra] = rest
+  if (task === undefined || task.startsWith("--")) throw new CommandError("plan needs a task id")
+  if (task === "new") throw new CommandError("an idea starts with /dev-rover explore new <idea>; plan refines a work item that exists")
+  if (extra.some((word) => word.startsWith("--"))) throw new CommandError("plan takes no flags")
+  if (extra.length > 0) {
+    throw new CommandError(`a plan works on one work item: got "${task}" and "${extra.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
+  }
+  return { kind: "plan", task }
+}
+
+function parseStop(rest: string[]): Command {
+  const [task, ...extra] = rest
+  if (task === undefined || task.startsWith("--")) throw new CommandError("stop needs a task id")
+  if (extra.length > 0) throw new CommandError(`unexpected arguments: ${extra.join(" ")}`)
+  return { kind: "stop", task }
+}
+
+function parseDoctor(rest: string[]): Command {
+  if (rest.length > 0) throw new CommandError(`unexpected arguments: ${rest.join(" ")}`)
+  return { kind: "doctor" }
+}
+
+function unknownSubcommand(first: string): CommandError {
+  return first.startsWith("--")
+    ? new CommandError(`start with a subcommand, e.g. /dev-rover run <TASK-ID> ${first}`)
+    : new CommandError(`unknown subcommand "${first}": to plan it, /dev-rover plan ${first}; to develop it, /dev-rover run ${first}; to start from an idea, /dev-rover explore new <idea>`)
+}
+
 function parseSetup(text: string, rest: string[]): Command {
-  const answer = /^\s*setup\s+answer\s+([\s\S]+)$/.exec(text)
+  const answer = /^\s*setup\s+answer\s+(\S[\s\S]*)$/.exec(text)
   if (answer?.[1]?.trim()) return { kind: "setup-answer", answer: answer[1].trim() }
   if (rest.length === 0) return { kind: "setup" }
   if (rest.length === 1 && (rest[0] === "chat" || rest[0] === "cancel")) return { kind: "setup", mode: rest[0] }
@@ -132,49 +149,68 @@ function parseResume(words: string[]): Command {
 
 /** A task id and its flags, for `run` or `resume`. */
 function parseTaskFlags(words: string[], kind: "run" | "resume"): { task: string; overrides: ConfigOverride[]; yes: boolean } {
-  let task: string | undefined
-  let yes = false
-  const overrides: ConfigOverride[] = []
+  const state: TaskFlagsState = { overrides: [], yes: false }
   const seen = new Set<string>()
 
-  for (let i = 0; i < words.length; i++) {
+  let i = 0
+  while (i < words.length) {
     const word = words[i]!
     if (!word.startsWith("--")) {
-      if (task !== undefined) throw new CommandError(`a ${kind} works on one task: got "${task}" and "${word}"`)
-      task = word
+      if (state.task !== undefined) throw new CommandError(`a ${kind} works on one task: got "${state.task}" and "${word}"`)
+      state.task = word
+      i++
       continue
     }
     const [name, inline] = splitFlag(word)
     if (seen.has(name)) throw new CommandError(`${name} given more than once`)
     seen.add(name)
-    if (name === "--yes") {
-      if (inline !== undefined) throw new CommandError("--yes takes no value")
-      if (kind === "resume") throw new CommandError("resume takes no --yes: it asks nothing before it goes on")
-      yes = true
-      continue
-    }
-    if (name.startsWith(RELEASE_FLAG) && kind === "resume") {
-      throw new CommandError(`${name} cannot change on resume: release parameters belong to the plan the run started with`)
-    }
-    const value = (): string => {
-      if (inline !== undefined) return inline
-      const next = words[i + 1]
-      if (next === undefined || next.startsWith("--")) throw new CommandError(`${name} needs a value`)
-      i++
-      return next
-    }
-    if (name.startsWith(RELEASE_FLAG)) {
-      const param = name.slice(RELEASE_FLAG.length)
-      if (!PARAM_NAME.test(param)) throw new CommandError(`${name}: a release parameter name uses lowercase letters, digits, dashes and underscores`)
-      overrides.push({ path: `release.params.${param}`, value: value(), source: `flag ${name}` })
-      continue
-    }
-    const flag = RUN_FLAGS[name]
-    if (!flag) throw new CommandError(`unknown flag ${name}; known flags: ${[...Object.keys(RUN_FLAGS), `${RELEASE_FLAG}<name>`, "--yes"].join(", ")}`)
-    overrides.push({ path: flag.path, value: convert(name, flag.kind, value()), source: `flag ${name}` })
+    i = applyTaskFlag(state, words, i, name, inline, kind) + 1
   }
-  if (task === undefined) throw new CommandError(`${kind} needs a task id`)
-  return { task, overrides, yes }
+  if (state.task === undefined) throw new CommandError(`${kind} needs a task id`)
+  return { task: state.task, overrides: state.overrides, yes: state.yes }
+}
+
+interface TaskFlagsState {
+  task?: string
+  overrides: ConfigOverride[]
+  yes: boolean
+}
+
+/** Applies one flag, returning the index of its last word: the value, when it takes one. */
+function applyTaskFlag(state: TaskFlagsState, words: string[], index: number, name: string, inline: string | undefined, kind: "run" | "resume"): number {
+  if (name === "--yes") {
+    if (inline !== undefined) throw new CommandError("--yes takes no value")
+    if (kind === "resume") throw new CommandError("resume takes no --yes: it asks nothing before it goes on")
+    state.yes = true
+    return index
+  }
+  if (name.startsWith(RELEASE_FLAG) && kind === "resume") {
+    throw new CommandError(`${name} cannot change on resume: release parameters belong to the plan the run started with`)
+  }
+  if (name.startsWith(RELEASE_FLAG)) {
+    const param = name.slice(RELEASE_FLAG.length)
+    if (!PARAM_NAME.test(param)) throw new CommandError(`${name}: a release parameter name uses lowercase letters, digits, dashes and underscores`)
+    const value = takeValue(words, index, name, inline)
+    state.overrides.push({ path: `release.params.${param}`, value: value.text, source: `flag ${name}` })
+    return value.index
+  }
+  const flag = RUN_FLAGS[name]
+  if (!flag) throw new CommandError(`unknown flag ${name}; known flags: ${knownFlags()}`)
+  const value = takeValue(words, index, name, inline)
+  state.overrides.push({ path: flag.path, value: convert(name, flag.kind, value.text), source: `flag ${name}` })
+  return value.index
+}
+
+/** The flag's value, inline or in the word after it, and the index that word was read from. */
+function takeValue(words: string[], index: number, name: string, inline: string | undefined): { text: string; index: number } {
+  if (inline !== undefined) return { text: inline, index }
+  const next = words[index + 1]
+  if (next === undefined || next.startsWith("--")) throw new CommandError(`${name} needs a value`)
+  return { text: next, index: index + 1 }
+}
+
+function knownFlags(): string {
+  return [...Object.keys(RUN_FLAGS), `${RELEASE_FLAG}<name>`, "--yes"].join(", ")
 }
 
 function parseInit(rest: string[]): Command {

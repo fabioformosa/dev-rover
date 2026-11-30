@@ -42,6 +42,9 @@ export function skillsSection(wanted: string[], available: readonly SkillText[])
   const found = wanted.map((id) => available.find((skill) => skill.id === id))
   const parts = found.flatMap((skill) => (skill ? [`## Skill \`${skill.id}\`\n\nBase directory: ${path.dirname(skill.path)}\n\n${skill.content.trim()}`] : []))
   const missing = wanted.filter((_, index) => !found[index])
-  if (missing.length > 0) parts.push(`## Skills not installed\n\n${missing.map((id) => `\`${id}\``).join(", ")}: apply their principles from what you know of them.`)
+  if (missing.length > 0) {
+    const named = missing.map((id) => `\`${id}\``).join(", ")
+    parts.push(`## Skills not installed\n\n${named}: apply their principles from what you know of them.`)
+  }
   return ["# Skills of your role\n\nAlready loaded for you: follow them, do not load them again.", ...parts].join("\n\n")
 }

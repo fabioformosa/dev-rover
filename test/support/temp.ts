@@ -95,33 +95,43 @@ export interface ReapResult {
  * run for its 30-minute timeout, a run may last hours, a day is beyond both.
  */
 function staleLogs(root: string, ageMs: number, now: number): string[] {
-  const stale: string[] = []
-  let branches: Dirent[]
+  return branchDirs(root).flatMap((dir) => staleLogsIn(dir, ageMs, now))
+}
+
+/** The branch folders under the log root, or none before a check has run on this machine. */
+function branchDirs(root: string): string[] {
   try {
-    branches = readdirSync(root, { withFileTypes: true })
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(root, entry.name))
   } catch {
-    return stale // no check has run on this machine yet
+    return [] // no check has run on this machine yet
   }
-  for (const branch of branches) {
-    if (!branch.isDirectory()) continue
-    const dir = path.join(root, branch.name)
-    let files: Dirent[]
-    try {
-      files = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      continue // removed by a concurrent cleanup
-    }
-    for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith(".log")) continue
-      const log = path.join(dir, file.name)
-      try {
-        if (now - statSync(log).mtimeMs > ageMs) stale.push(log)
-      } catch {
-        // Vanished between readdir and stat: nothing to do.
-      }
-    }
+}
+
+/** The logs of one branch folder that no run can still be writing. */
+function staleLogsIn(dir: string, ageMs: number, now: number): string[] {
+  let files: Dirent[]
+  try {
+    files = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return [] // removed by a concurrent cleanup
+  }
+  const stale: string[] = []
+  for (const file of files) {
+    const log = path.join(dir, file.name)
+    if (isOldLog(file, log, ageMs, now)) stale.push(log)
   }
   return stale
+}
+
+function isOldLog(file: Dirent, log: string, ageMs: number, now: number): boolean {
+  if (!file.isFile() || !file.name.endsWith(".log")) return false
+  try {
+    return now - statSync(log).mtimeMs > ageMs
+  } catch {
+    return false // vanished between readdir and stat: nothing to do.
+  }
 }
 
 /** Removes `dir` and its parents while they stay empty, never climbing past the temp folder. */

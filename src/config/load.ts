@@ -40,60 +40,84 @@ const SAFE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 export function loadConfig(options: LoadOptions): ResolvedConfig {
   const env = options.env ?? process.env
   const context: ReadContext = { env, issues: [], warnings: [], ...(options.onSubstitution ? { onSubstitution: options.onSubstitution } : {}) }
-  const userPath = options.userConfigPath ?? defaultUserConfigPath(env)
-  const projectFile = path.join(options.projectDir, ".dev-rover", "config.jsonc")
-  const localFile = path.join(options.projectDir, ".dev-rover", "config.local.jsonc")
   const label = (file: string) => configSourceLabel(file, options.projectDir)
+  const { layers, files } = readLayers(options, context)
+  const { user, local, project } = layers
 
-  const user = readValidated(userPath, label(userPath), "config", context, options.fileContents?.get(userPath))
-  const project = readValidated(projectFile, label(projectFile), "config", context, options.fileContents?.get(projectFile))
-  const local = readValidated(localFile, label(localFile), "config", context)
-  const hubFile = options.repoName && SAFE_NAME.test(options.repoName) ? hubRepoFile(options.projectDir, options.repoName) : undefined
-  const hub = hubFile ? readValidated(hubFile, label(hubFile), "repo", context, options.fileContents?.get(hubFile)) : undefined
-  const repoFile = options.repoDir ? path.join(options.repoDir, ".dev-rover", "repo.jsonc") : undefined
-  const repo = repoFile ? readValidated(repoFile, label(repoFile), "repo", context, options.fileContents?.get(repoFile)) : undefined
-
-  if (!project && !context.issues.some((issue) => issue.source === label(projectFile))) {
-    context.issues.push({ source: label(projectFile), message: "dev-rover is not configured for this project: run /dev-rover setup" })
+  if (!project && !context.issues.some((issue) => issue.source === label(files.project))) {
+    context.issues.push({ source: label(files.project), message: "dev-rover is not configured for this project: run /dev-rover setup" })
   }
-  for (const [layer, file] of [[user, userPath], [local, localFile]] as const) {
+  for (const [layer, file] of [[user, files.user], [local, files.local]] as const) {
     if (layer?.limits !== undefined) {
       context.issues.push({ source: label(file), path: "limits", message: "limits can only be set by the team in .dev-rover/config.jsonc" })
     }
   }
   if (context.issues.length > 0) throw new ConfigError(context.issues)
 
-  const merged: Record<string, unknown> = {}
-  const sources: Sources = {}
-  mergeLayer(merged, defaults(), "default", sources)
-  if (user) mergeLayer(merged, user, label(userPath), sources)
-  if (project) mergeLayer(merged, project, label(projectFile), sources)
-  if (local) mergeLayer(merged, local, label(localFile), sources)
-  if (options.repoDir) {
-    const derived = deriveChecks(options.repoDir)
-    if (derived.checks.length > 0) mergeLayer(merged, { checks: derived.checks }, derivedSource(derived.from), sources)
-  }
-  for (const [layer, file] of [[hub, hubFile], [repo, repoFile]] as const) {
-    if (!layer || !file) continue
-    checkMergeModeTightening(merged, layer, label(file), sources, context.issues)
-    mergeLayer(merged, layer, label(file), sources)
-  }
-  for (const override of options.overrides ?? []) setPath(merged, override.path, override.value, override.source, sources)
-  if (getPath(merged, "vcs.merge.mode") === "local-push") {
-    const source = sourceOf(sources, "vcs.merge.mode")
-    context.warnings.push(`${source}: vcs.merge.mode "local-push" is deprecated; use "local-merge" instead`)
-    setPath(merged, "vcs.merge.mode", "local-merge", source, sources)
-  }
+  const { merged, sources } = mergeLayers(options, layers, files, label, context)
+  if (getPath(merged, "vcs.merge.mode") === "local-push") deprecateLocalPush(merged, sources, context)
   normalize(merged)
 
   const issues = [
     ...validateLayer("effective", merged, (at) => sourceOf(sources, at)),
     ...context.issues,
   ]
-  if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(projectFile)))
+  if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(files.project)))
   if (issues.length > 0) throw new ConfigError(issues)
 
   return { config: merged as unknown as DevRoverConfig, sources, warnings: context.warnings }
+}
+
+/** Every file layer, read and validated; a file that is absent is undefined. */
+function readLayers(options: LoadOptions, context: ReadContext) {
+  const label = (file: string) => configSourceLabel(file, options.projectDir)
+  const userPath = options.userConfigPath ?? defaultUserConfigPath(options.env ?? process.env)
+  const projectFile = path.join(options.projectDir, ".dev-rover", "config.jsonc")
+  const localFile = path.join(options.projectDir, ".dev-rover", "config.local.jsonc")
+  const hubFile = options.repoName && SAFE_NAME.test(options.repoName) ? hubRepoFile(options.projectDir, options.repoName) : undefined
+  const repoFile = options.repoDir ? path.join(options.repoDir, ".dev-rover", "repo.jsonc") : undefined
+  const layers = {
+    user: readValidated(userPath, label(userPath), "config", context, options.fileContents?.get(userPath)),
+    project: readValidated(projectFile, label(projectFile), "config", context, options.fileContents?.get(projectFile)),
+    local: readValidated(localFile, label(localFile), "config", context),
+    hub: hubFile ? readValidated(hubFile, label(hubFile), "repo", context, options.fileContents?.get(hubFile)) : undefined,
+    repo: repoFile ? readValidated(repoFile, label(repoFile), "repo", context, options.fileContents?.get(repoFile)) : undefined,
+  }
+  return { layers, files: { user: userPath, project: projectFile, local: localFile, hub: hubFile, repo: repoFile } }
+}
+
+/** The defaults, then every layer in precedence order, then the run's overrides. */
+function mergeLayers(
+  options: LoadOptions,
+  layers: { user?: Record<string, unknown>; project?: Record<string, unknown>; local?: Record<string, unknown>; hub?: Record<string, unknown>; repo?: Record<string, unknown> },
+  files: { user: string; project: string; local: string; hub?: string; repo?: string },
+  label: (file: string) => string,
+  context: ReadContext,
+): { merged: Record<string, unknown>; sources: Sources } {
+  const merged: Record<string, unknown> = {}
+  const sources: Sources = {}
+  mergeLayer(merged, defaults(), "default", sources)
+  if (layers.user) mergeLayer(merged, layers.user, label(files.user), sources)
+  if (layers.project) mergeLayer(merged, layers.project, label(files.project), sources)
+  if (layers.local) mergeLayer(merged, layers.local, label(files.local), sources)
+  if (options.repoDir) {
+    const derived = deriveChecks(options.repoDir)
+    if (derived.checks.length > 0) mergeLayer(merged, { checks: derived.checks }, derivedSource(derived.from), sources)
+  }
+  for (const [layer, file] of [[layers.hub, files.hub], [layers.repo, files.repo]] as const) {
+    if (!layer || !file) continue
+    checkMergeModeTightening(merged, layer, label(file), sources, context.issues)
+    mergeLayer(merged, layer, label(file), sources)
+  }
+  for (const override of options.overrides ?? []) setPath(merged, override.path, override.value, override.source, sources)
+  return { merged, sources }
+}
+
+/** `local-push` was renamed to `local-merge`: keep reading old files, but say what to write instead. */
+function deprecateLocalPush(merged: Record<string, unknown>, sources: Sources, context: ReadContext) {
+  const source = sourceOf(sources, "vcs.merge.mode")
+  context.warnings.push(`${source}: vcs.merge.mode "local-push" is deprecated; use "local-merge" instead`)
+  setPath(merged, "vcs.merge.mode", "local-merge", source, sources)
 }
 
 function readValidated(file: string, source: string, kind: "config" | "repo", context: ReadContext, contents?: string) {

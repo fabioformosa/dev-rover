@@ -37,6 +37,12 @@ interface RunInfo {
   name?: unknown
 }
 
+/** The start of a wait and, once a run is going, the moment it began. */
+interface Timing {
+  started: number
+  running?: number
+}
+
 export interface Clock {
   now(): number
   sleep(ms: number, signal?: AbortSignal): Promise<void>
@@ -178,8 +184,7 @@ export class OperationCi implements CiPort {
 
   private async candidates(): Promise<string[]> {
     const answer = await this.run("candidates", {})
-    const list = Array.isArray(answer) ? answer : answer ? [answer] : []
-    return list.map((item) => (typeof item === "string" ? item : (item as { name?: unknown })?.name)).filter((name): name is string => typeof name === "string" && name.length > 0)
+    return asList(answer).map((item) => (typeof item === "string" ? item : (item as { name?: unknown })?.name)).filter((name): name is string => typeof name === "string" && name.length > 0)
   }
 
   /** The one candidate whose configuration names the repository's origin; the likely names first. */
@@ -201,22 +206,31 @@ export class OperationCi implements CiPort {
   }
 
   private async waitOne(input: Scope & { pipeline: string }, announce: Announce): Promise<CiResult> {
-    const started = this.clock.now()
-    let running: number | undefined
+    const timing: Timing = { started: this.clock.now() }
     let run: RunInfo | undefined
     for (;;) {
       if (this.signal?.aborted) return { result: "unknown", ...url(run) }
-      run = run?.id !== undefined && this.operations.status ? await this.status(run, input) : await this.find(input)
-      if (run?.sha !== undefined && String(run.sha) !== input.sha) run = undefined
+      run = await this.look(run, input)
       if (run) announce(run, input.pipeline)
       const status = run ? statusOf(run) : "missing"
       if (status === "completed") return this.finish(run!, input)
-      const now = this.clock.now()
-      if (status === "running") running ??= now
-      if (running === undefined && now - started > this.queueTimeout) return { result: "timeout", ...url(run) }
-      if (running !== undefined && now - running > this.runTimeout) return { result: "timeout", ...url(run) }
+      if (status === "running") timing.running ??= this.clock.now()
+      if (this.timedOut(timing, true)) return { result: "timeout", ...url(run) }
       await this.clock.sleep(this.poll, this.signal)
     }
+  }
+
+  /** The run of the commit: asked again through `status` when it has an id, looked up anew otherwise. */
+  private async look(run: RunInfo | undefined, input: Scope & { pipeline: string }): Promise<RunInfo | undefined> {
+    const found = run?.id !== undefined && this.operations.status ? await this.status(run, input) : await this.find(input)
+    return found?.sha !== undefined && String(found.sha) !== input.sha ? undefined : found
+  }
+
+  /** Whether the wait has gone past the queue (when nothing started yet) or run timeout. */
+  private timedOut(timing: Timing, queue: boolean): boolean {
+    const now = this.clock.now()
+    if (timing.running === undefined && queue && now - timing.started > this.queueTimeout) return true
+    return timing.running !== undefined && now - timing.running > this.runTimeout
   }
 
   /**
@@ -224,35 +238,43 @@ export class OperationCi implements CiPort {
    * when all its runs are completed and one more look finds no new one.
    */
   private async waitTriggered(input: Scope, announce: Announce): Promise<CiResult> {
-    const started = this.clock.now()
-    let running: number | undefined
+    const timing: Timing = { started: this.clock.now() }
     let settled: string | undefined
     for (;;) {
       if (this.signal?.aborted) return { result: "unknown" }
-      const answer = await this.run(this.operations.find_all ? "find_all" : "find", { ...input, pipeline: "" })
-      const runs = ((Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]).filter((run) => run.sha !== undefined && String(run.sha) === input.sha)
-      for (const run of runs) announce(run)
-      const now = this.clock.now()
-      if (runs.length > 0 && runs.every((run) => statusOf(run) === "completed")) {
-        const key = runs.map((run) => String(run.id)).sort().join(",")
-        if (settled === key) {
-          const results = await Promise.all(runs.map((run) => this.finish(run, input)))
-          return combine(runs.map((run, i) => (typeof run.name === "string" ? run.name : `run ${String(run.id ?? i + 1)}`)), results)
-        }
-        settled = key
-      } else {
+      const runs = await this.triggeredRuns(input, announce)
+      const key = completedKey(runs)
+      if (key === undefined) {
         settled = undefined
-        if (runs.length > 0) running ??= now
+        if (runs.length > 0) timing.running ??= this.clock.now()
+      } else if (key === settled) {
+        return this.completed(runs, input)
+      } else {
+        settled = key
       }
-      if (running === undefined && settled === undefined && now - started > this.queueTimeout) return { result: "timeout" }
-      if (running !== undefined && now - running > this.runTimeout) return { result: "timeout" }
+      if (this.timedOut(timing, settled === undefined)) return { result: "timeout" }
       await this.clock.sleep(this.poll, this.signal)
     }
   }
 
+  /** The runs of the pushed commit, whatever the pipeline, each announced as it is found. */
+  private async triggeredRuns(input: Scope, announce: Announce): Promise<RunInfo[]> {
+    const answer = await this.run(this.operations.find_all ? "find_all" : "find", { ...input, pipeline: "" })
+    const runs = (asList(answer) as RunInfo[]).filter((run) => run.sha !== undefined && String(run.sha) === input.sha)
+    for (const run of runs) announce(run)
+    return runs
+  }
+
+  /** One result per completed run, each named after its pipeline. */
+  private async completed(runs: RunInfo[], input: Scope): Promise<CiResult> {
+    const results = await Promise.all(runs.map((run) => this.finish(run, input)))
+    const names = runs.map((run, index) => (typeof run.name === "string" ? run.name : `run ${String(run.id ?? index + 1)}`))
+    return combine(names, results)
+  }
+
   private async find(input: Scope & { pipeline: string }): Promise<RunInfo | undefined> {
     const answer = await this.run("find", input)
-    const runs = (Array.isArray(answer) ? answer : answer ? [answer] : []) as RunInfo[]
+    const runs = asList(answer) as RunInfo[]
     return runs.find((run) => run.sha !== undefined && String(run.sha) === input.sha)
       ?? (!input.requireSha && runs.length === 1 && runs[0]!.sha === undefined ? runs[0] : undefined)
   }
@@ -268,7 +290,7 @@ export class OperationCi implements CiPort {
     if (result === "failure" && this.operations.logs) {
       try {
         const log = await this.run("logs", { ...input, run })
-        logTail = (typeof log === "string" ? log : JSON.stringify(log)).replace(/\s+$/, "").split(/\r?\n/).slice(-40).join("\n")
+        logTail = (typeof log === "string" ? log : JSON.stringify(log)).trimEnd().split(/\r?\n/).slice(-40).join("\n")
       } catch {
         logTail = undefined
       }
@@ -325,7 +347,9 @@ function combine(names: string[], results: CiResult[]): CiResult {
   const red = results.findIndex((result) => result.result === "failure")
   if (red >= 0) {
     const { logTail, ...rest } = results[red]!
-    return { ...rest, ...(logTail !== undefined ? { logTail: `${label(red)}${logTail}` } : names.length > 1 && names[red] ? { logTail: `${names[red]} failed` } : {}) }
+    let log = logTail !== undefined ? `${label(red)}${logTail}` : undefined
+    if (log === undefined && names.length > 1 && names[red]) log = `${names[red]} failed`
+    return { ...rest, ...(log !== undefined ? { logTail: log } : {}) }
   }
   return results.find((result) => result.result !== "success") ?? results[0] ?? { result: "unknown" }
 }
@@ -347,6 +371,18 @@ export class CiByRepo implements CiPort {
     const adapter = this.adapterOf(repo)
     return adapter instanceof OperationCi ? adapter.resolve() : undefined
   }
+}
+
+/** An answer that may be a single item or a list, as a list: a falsy answer is no item. */
+function asList(answer: unknown): unknown[] {
+  if (Array.isArray(answer)) return answer
+  return answer ? [answer] : []
+}
+
+/** The key of a set of runs when all of them are completed; undefined while any is still going. */
+function completedKey(runs: RunInfo[]): string | undefined {
+  if (runs.length === 0 || !runs.every((run) => statusOf(run) === "completed")) return undefined
+  return runs.map((run) => String(run.id)).sort((a, b) => a.localeCompare(b)).join(",")
 }
 
 function statusOf(run: RunInfo): "queued" | "running" | "completed" {

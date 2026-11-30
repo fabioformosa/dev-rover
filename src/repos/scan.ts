@@ -85,7 +85,7 @@ export function originOf(dir: string): string | undefined {
     const stats = statSync(dotGit)
     let gitDir = dotGit
     if (!stats.isDirectory()) {
-      const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))
+      const match = /^gitdir:\s*(\S.*)$/m.exec(readFileSync(dotGit, "utf8"))
       if (!match) return undefined
       gitDir = path.resolve(dir, match[1]!.trim())
     }
@@ -115,25 +115,32 @@ function originUrl(config: string): string | undefined {
       continue
     }
     if (!inOrigin) continue
-    const url = /^\s*url\s*=\s*(.+?)\s*$/i.exec(line)
+    const url = /^\s*url\s*=(.*)$/i.exec(line)
     // Git stores a local path origin with escaped backslashes: C:\\repos\\x.
-    if (url) return url[1]!.replace(/\\\\/g, "\\")
+    if (url) return url[1]!.trim().replace(/\\\\/g, "\\")
   }
   return undefined
 }
 
 /** `git@host:org/repo.git` or `https://host/org/repo` -> "repo". */
 export function slugOf(url: string): string | undefined {
-  const clean = url.trim().replace(/[/\\]+$/, "").replace(/\.git$/i, "")
+  const clean = trimSlashes(url.trim()).replace(/\.git$/i, "")
   const name = clean.split(/[/:\\]/).filter(Boolean).pop()
   return name || undefined
 }
 
 /** `git@host:org/repo.git` or `https://host/org/repo` -> "org": the segment before the slug. */
 export function ownerOf(url: string): string | undefined {
-  const clean = url.trim().replace(/[/\\]+$/, "").replace(/\.git$/i, "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").replace(/^[^@/\\]+@[^:/\\]+:/, "")
+  const clean = trimSlashes(url.trim()).replace(/\.git$/i, "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "").replace(/^[^@/\\]+@[^:/\\]+:/, "")
   const segments = clean.split(/[/:\\]/).filter(Boolean)
   return segments.length >= 2 ? segments[segments.length - 2] : undefined
+}
+
+/** Trailing slashes and backslashes removed, without backtracking over a run of them. */
+function trimSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) end--
+  return value.slice(0, end)
 }
 
 function unique(values: string[]): string[] {

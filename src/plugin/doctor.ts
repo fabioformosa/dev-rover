@@ -6,7 +6,7 @@ import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
+import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { templateProblems, type TemplateProblem } from "../template/index.ts"
@@ -39,6 +39,8 @@ interface DoctorCheck {
   finding?: DoctorFinding
 }
 
+type AdapterPort = "tracker" | "ci" | "release"
+
 export interface DoctorReport {
   lines: string[]
   findings: DoctorFinding[]
@@ -54,6 +56,12 @@ function issue(severity: DoctorFinding["severity"], area: string, line: string, 
 
 function sentence(text: string): string {
   return text.endsWith(".") ? text : `${text}.`
+}
+
+/** A failure as the report says it, naming the configuration problems whose text carries the cause. */
+function errorText(error: unknown): string {
+  if (error instanceof ConfigError) return `dev-rover configuration problems:\n${error.message}`
+  return error instanceof Error ? error.message : String(error)
 }
 
 /** What `origin`'s HEAD names: the target branch of a repository whose configuration leaves it open. */
@@ -80,8 +88,7 @@ export function projectFailure(
   error: unknown,
   options: Pick<LoadOptions, "userConfigPath" | "onSubstitution" | "fileContents"> = {},
 ): DoctorReport {
-  const message = error instanceof ConfigError ? `dev-rover configuration problems:\n${error.message}`
-    : error instanceof Error ? error.message : String(error)
+  const message = errorText(error)
   const action = error instanceof ConfigError && error.issues.some(({ message }) => message.includes("run /dev-rover setup"))
     ? "**Configuration is incomplete.** Run `/dev-rover setup` to create or complete it."
     : "**Doctor could not complete its checks.** Fix the setting or integration named above, then run `/dev-rover doctor` again."
@@ -100,43 +107,64 @@ export function renderDoctorReport(report: DoctorReport): string {
   const next = [...new Set((["error", "warning"] as const).flatMap((severity) =>
     report.findings.filter((finding) => finding.severity === severity).map((finding) => finding.action)))]
   const limit = 5
-  return [
-    `\`\`\`text\n${report.lines.join("\n")}\n\`\`\``,
-    next.length ? `**What to fix**\n\n${next.slice(0, limit).map((action) => `- ${action}`).join("\n")}${next.length > limit ? "\n\nSee the report above for the remaining findings." : ""}` : "**No problems found by doctor.** Start with `/dev-rover explore new <idea>`, or use `/dev-rover plan <ID>` for an existing task.",
-  ].join("\n\n")
+  const fixes = next.slice(0, limit).map((action) => `- ${action}`).join("\n")
+  const more = next.length > limit ? "\n\nSee the report above for the remaining findings." : ""
+  const advice = next.length
+    ? `**What to fix**\n\n${fixes}${more}`
+    : "**No problems found by doctor.** Start with `/dev-rover explore new <idea>`, or use `/dev-rover plan <ID>` for an existing task."
+  return [`\`\`\`text\n${report.lines.join("\n")}\n\`\`\``, advice].join("\n\n")
+}
+
+/** Whether a script tracker is the GitHub Issues adapter, whose tools come through an MCP server. */
+function isGithubIssues(port: AdapterPort, resolved: ResolvedAdapter): boolean {
+  return port === "tracker" && resolved.base === "script"
+    && sameModule(resolved.options.module, fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url)))
+}
+
+/** The line that names an adapter: where it comes from, and the preset it resolves through. */
+function adapterHead(label: string, resolved: ResolvedAdapter): string {
+  const origin = resolved.source === "built-in" ? "" : ` (preset ${resolved.source})`
+  const base = resolved.base !== resolved.name ? ` → ${resolved.base}` : ""
+  return `${label.padEnd(13)} ${resolved.name}${base}${origin}`
+}
+
+/** The hint that names the header a remote GitHub MCP server needs for its Actions tools. */
+function actionsHint(port: AdapterPort, resolved: ResolvedAdapter, server: string): string {
+  if (port !== "ci" || resolved.name !== "github-actions") return ""
+  return `For the remote GitHub MCP, add \`"X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions"\` under \`mcp.servers.${server}.headers\` in the \`opencode.json(c)\` that defines it (in the project root, under \`.opencode/\`, or under \`~/.config/opencode/\`). If you already set that header, append \`actions\` to the existing list. Then run doctor again.`
+}
+
+/** What to do about the tools a GitHub Issues server lacks, from the ones that are missing. */
+function githubIssuesFix(missing: string[], retry: string): string {
+  const missingFeature = missing.includes("issue_dependency_read") && missing.includes("issue_dependency_write")
+  const writesMissing = missing.some((tool) => tool === "issue_write" || tool === "issue_dependency_write" || tool === "add_issue_comment")
+  const feature = missingFeature ? GITHUB_ISSUES_MCP_SETUP : "Check that the `issues` toolset is enabled."
+  const readonly = writesMissing ? "Make sure the server isn't in read-only mode." : ""
+  return [feature, "Make sure the missing tools aren't filtered out.", readonly, retry].filter(Boolean).join(" ")
 }
 
 /** One line per port: the adapter, where it comes from, and for MCP the tools it needs. */
-async function describeAdapter(port: "tracker" | "ci" | "release", label: string, resolved: ResolvedAdapter, tools?: DoctorInput["tools"]): Promise<DoctorCheck> {
-  const prefix = label.padEnd(13)
-  const origin = resolved.source === "built-in" ? "" : ` (preset ${resolved.source})`
-  const head = `${prefix} ${resolved.name}${resolved.base !== resolved.name ? ` → ${resolved.base}` : ""}${origin}`
-  const githubIssues = port === "tracker" && resolved.base === "script"
-    && sameModule(resolved.options.module, fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url)))
+async function describeAdapter(port: AdapterPort, label: string, resolved: ResolvedAdapter, tools?: DoctorInput["tools"]): Promise<DoctorCheck> {
+  const githubIssues = isGithubIssues(port, resolved)
+  const head = adapterHead(label, resolved)
   if (resolved.base !== "mcp" && !githubIssues) return ok(head)
   const server = String(resolved.options.server ?? "")
   if (!tools) return ok(`${head} · MCP server ${server}`)
   const offered = await tools(server)
-  const actionsHint = port === "ci" && resolved.name === "github-actions"
-    ? `For the remote GitHub MCP, add \`"X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions"\` under \`mcp.servers.${server}.headers\` in the \`opencode.json(c)\` that defines it (in the project root, under \`.opencode/\`, or under \`~/.config/opencode/\`). If you already set that header, append \`actions\` to the existing list. Then run doctor again.`
-    : ""
+  const hint = actionsHint(port, resolved, server)
   const retryIssues = "Then run `/reload` and `/dev-rover doctor` again."
-  if (offered.length === 0) return issue("error", port, `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
-    `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in, or check the server name in \`/dev-rover setup\`.${actionsHint ? ` If Actions tools are still missing: ${actionsHint}` : ""}${githubIssues ? ` If GitHub Issues tools are still missing: ${GITHUB_ISSUES_MCP_SETUP} ${retryIssues}` : ""}`)
+  if (offered.length === 0) {
+    const actions = hint ? ` If Actions tools are still missing: ${hint}` : ""
+    const issues = githubIssues ? ` If GitHub Issues tools are still missing: ${GITHUB_ISSUES_MCP_SETUP} ${retryIssues}` : ""
+    return issue("error", port, `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
+      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in, or check the server name in \`/dev-rover setup\`.${actions}${issues}`)
+  }
   const needed = githubIssues ? GITHUB_ISSUES_TOOLS : toolsOf(resolved)
   const missing = needed.filter((tool) => !offered.includes(tool))
   if (missing.length === 0) return ok(`${head} · MCP server ${server}: ${needed.length} tools found`)
-  let fix = actionsHint || "Enable the required tools listed above in OpenCode's server configuration, then run doctor again."
-  if (githubIssues) {
-    const missingFeature = missing.includes("issue_dependency_read") && missing.includes("issue_dependency_write")
-    const writesMissing = missing.some((tool) => tool === "issue_write" || tool === "issue_dependency_write" || tool === "add_issue_comment")
-    fix = [
-      missingFeature ? GITHUB_ISSUES_MCP_SETUP : "Check that the `issues` toolset is enabled.",
-      "Make sure the missing tools aren't filtered out.",
-      writesMissing ? "Make sure the server isn't in read-only mode." : "",
-      retryIssues,
-    ].filter(Boolean).join(" ")
-  }
+  const fix = githubIssues
+    ? githubIssuesFix(missing, retryIssues)
+    : hint || "Enable the required tools listed above in OpenCode's server configuration, then run doctor again."
   return issue("error", port, `${head} · MCP server "${server}" lacks: ${missing.join(", ")}`,
     `**MCP server \`${server}\` is missing tools.** ${fix}`)
 }
@@ -151,13 +179,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
   results.push(ok(`work item templates: ${templates.join(" · ")}`))
 
   const tracker = resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters })
-  if (tracker.base === "local-md") {
-    const dir = typeof tracker.options.dir === "string" ? tracker.options.dir : "tasks"
-    const line = `tracker       local-md in ${dir}`
-    results.push(existsSync(path.resolve(project.dir, dir)) ? ok(line)
-      : issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
-        `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Task Tracker at their folder.`))
-  } else results.push(await describeAdapter("tracker", "tracker", tracker, tools))
+  results.push(...await describeTracker(project, tracker, tools))
   results.push(describeCaptureFields(tracker))
 
   if (config.repos?.catalog || config.repos?.resolve) {
@@ -167,58 +189,134 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
   const roots = config.repos?.discovery?.roots ?? ["."]
   const configured = project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc")) || existsSync(hubRepoFile(project.dir, hit.name)))
   const repos = [DEFAULT_REPO, ...configured.map((hit) => hit.name)]
-  const unchecked = project.discovered.length - configured.length
-  results.push(project.discovered.length > 0
-    ? ok(`repositories  ${project.discovered.length} found under ${roots.join(", ")}: ${configured.length} with their own settings${unchecked > 0 ? `, ${unchecked} with derived settings only (checked when a run uses them)` : ""}`)
-    : issue("warning", "repository", `repositories  no git repository under ${roots.join(", ")}`,
-      `**No repository was found.** Add the directories that hold your clones to \`repos.discovery.roots\`, and make sure each has an \`origin\`.`))
-  for (const repo of repos) {
-    const label = repo === DEFAULT_REPO ? "repository" : `repo ${repo}`
-    try {
-      const dir = project.repoDir(repo)
-      const remote = await exec("git", ["remote", "get-url", "origin"], { cwd: dir })
-      const main = project.repoConfig(repo).vcs.main_branch ?? (remote.code === 0 ? await remoteDefaultBranch(dir) : undefined) ?? "main"
-      if (remote.code !== 0) {
-        const rootWithoutOrigin = repo === DEFAULT_REPO && repos.length > 1
-        results.push(issue(rootWithoutOrigin ? "warning" : "error", "repository", `${label.padEnd(13)} ${dir}: no remote "origin" (dev-rover merges by pushing to it)`,
-          rootWithoutOrigin
-            ? "**The project root has no `origin`.** Ignore this if only the configured child repositories receive changes; otherwise add the root's Git remote."
-            : `**${label} has no Git remote named \`origin\`.** From \`${dir}\`, run \`git remote add origin <repo-url>\` with the repository's push URL.`))
-        if (rootWithoutOrigin) continue
-      }
-      const checks = project.repoConfig(repo).checks
-      const from = project.repoSources(repo).checks
-      const line = `${label.padEnd(13)} ${dir} · main ${main} · checks: `
-      if (checks.length) {
-        if (remote.code === 0) results.push(ok(`${line}${checks.map((c) => c.id).join(", ")}${from && from !== "default" ? ` (${from})` : ""}`))
-      } else if (from && from !== "default") {
-        results.push(ok(`${line}none, as ${from} says`))
-      } else results.push(issue("warning", "repository", `${line}none found in the build files (a run will ask for them)`,
-        `**${label} has no local checks.** No build file states them: set the commands that verify a change in \`${path.join(dir, ".dev-rover", "repo.jsonc")}\` under \`checks\`, or \`[]\` if the repository has none.`))
-      const hook = await prePushHook(dir)
-      if (hook) {
-        const overlap = compareHook(hook, checks)
-        const repeated = describeOverlap(label, hook, overlap)
-        if (repeated) {
-          results.push(issue("warning", "repository", `${label.padEnd(13)} pre-push hook ${hook.file} repeats ${overlap.repeated.map((r) => r.check).join(", ")}: they run twice before every push`,
-            `**${repeated}** To run them once, remove them from the hook or from the checks; or keep both if the time is acceptable.`))
-        } else results.push(ok(`${label.padEnd(13)} pre-push hook ${hook.file}: repeats no check${overlap.hookOnly.length ? ` (only in the hook: ${overlap.hookOnly.join(", ")})` : ""}`))
-      }
-    } catch (error) {
-      results.push(issue("error", "repository", `${label.padEnd(13)} ${String(error)}`,
-        `**Couldn't check ${label}.** Verify its path and configuration from the error above, and make sure Git is installed.`))
-    }
+  results.push(describeDiscovery(project, roots, configured.length))
+  results.push(...await describeRepositories(project, repos))
+  results.push(...await describeCis(project, repos, tools))
+  results.push(...await describeWorkflows(project, repos))
+  results.push(...await describeReleases(project, repos, tools))
+  results.push(ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`))
+
+  results.push(describeModels(config, models), describeRouter(config, models))
+  results.push(...describeSkillChecks(project, repos, skills))
+  return { lines: results.map(({ line }) => line), findings: results.flatMap(({ finding }) => finding ? [finding] : []) }
+}
+
+/** The tracker line, or the folder a local tracker still lacks. */
+async function describeTracker(project: Project, tracker: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+  if (tracker.base !== "local-md") return [await describeAdapter("tracker", "tracker", tracker, tools)]
+  const dir = typeof tracker.options.dir === "string" ? tracker.options.dir : "tasks"
+  const line = `tracker       local-md in ${dir}`
+  if (existsSync(path.resolve(project.dir, dir))) return [ok(line)]
+  return [issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
+    `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Task Tracker at their folder.`)]
+}
+
+/** The repositories discovery found, and how many carry settings of their own. */
+function describeDiscovery(project: Project, roots: string[], configured: number): DoctorCheck {
+  const under = roots.join(", ")
+  if (project.discovered.length === 0) {
+    return issue("warning", "repository", `repositories  no git repository under ${under}`,
+      `**No repository was found.** Add the directories that hold your clones to \`repos.discovery.roots\`, and make sure each has an \`origin\`.`)
   }
-  for (const repo of repos.length === 1 ? repos : repos.slice(1)) {
+  const unchecked = project.discovered.length - configured
+  const derived = unchecked > 0 ? `, ${unchecked} with derived settings only (checked when a run uses them)` : ""
+  return ok(`repositories  ${project.discovered.length} found under ${under}: ${configured} with their own settings${derived}`)
+}
+
+/** Every repository of the project, one block of lines each: its origin, main branch, checks and hook. */
+async function describeRepositories(project: Project, repos: string[]): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  for (const repo of repos) results.push(...await describeRepository(project, repo, repos.length > 1))
+  return results
+}
+
+async function describeRepository(project: Project, repo: string, hub: boolean): Promise<DoctorCheck[]> {
+  const label = repo === DEFAULT_REPO ? "repository" : `repo ${repo}`
+  try {
+    const dir = project.repoDir(repo)
+    const remote = await exec("git", ["remote", "get-url", "origin"], { cwd: dir })
+    const main = project.repoConfig(repo).vcs.main_branch ?? (remote.code === 0 ? await remoteDefaultBranch(dir) : undefined) ?? "main"
+    if (remote.code !== 0) {
+      const rootWithoutOrigin = repo === DEFAULT_REPO && hub
+      if (rootWithoutOrigin) return [noOrigin(label, dir, true)]
+      return [noOrigin(label, dir, false), ...await describeChecks(project, repo, label, dir, main, false)]
+    }
+    return await describeChecks(project, repo, label, dir, main, true)
+  } catch (error) {
+    return [issue("error", "repository", `${label.padEnd(13)} ${String(error)}`,
+      `**Couldn't check ${label}.** Verify its path and configuration from the error above, and make sure Git is installed.`)]
+  }
+}
+
+/** A repository without `origin`: a warning for a hub root, an error for one that must push. */
+function noOrigin(label: string, dir: string, root: boolean): DoctorCheck {
+  const severity = root ? "warning" : "error"
+  const action = root
+    ? "**The project root has no `origin`.** Ignore this if only the configured child repositories receive changes; otherwise add the root's Git remote."
+    : `**${label} has no Git remote named \`origin\`.** From \`${dir}\`, run \`git remote add origin <repo-url>\` with the repository's push URL.`
+  return issue(severity, "repository", `${label.padEnd(13)} ${dir}: no remote "origin" (dev-rover merges by pushing to it)`, action)
+}
+
+/** The configured checks of a repository and the pre-push hook that may repeat them. */
+async function describeChecks(project: Project, repo: string, label: string, dir: string, main: string, hasOrigin: boolean): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  const checks = project.repoConfig(repo).checks
+  const from = project.repoSources(repo).checks
+  const line = `${label.padEnd(13)} ${dir} · main ${main} · checks: `
+  const source = from && from !== "default" ? ` (${from})` : ""
+  if (checks.length === 0) {
+    results.push(from && from !== "default"
+      ? ok(`${line}none, as ${from} says`)
+      : issue("warning", "repository", `${line}none found in the build files (a run will ask for them)`,
+        `**${label} has no local checks.** No build file states them: set the commands that verify a change in \`${path.join(dir, ".dev-rover", "repo.jsonc")}\` under \`checks\`, or \`[]\` if the repository has none.`))
+  } else if (hasOrigin) results.push(ok(`${line}${checks.map((c) => c.id).join(", ")}${source}`))
+  results.push(...await describePrePushHook(label, dir, checks))
+  return results
+}
+
+/** The pre-push hook of a repository, and the checks it runs twice before every push. */
+async function describePrePushHook(label: string, dir: string, checks: CheckConfig[]): Promise<DoctorCheck[]> {
+  const hook = await prePushHook(dir)
+  if (!hook) return []
+  const overlap = compareHook(hook, checks)
+  const repeated = describeOverlap(label, hook, overlap)
+  if (repeated) {
+    return [issue("warning", "repository", `${label.padEnd(13)} pre-push hook ${hook.file} repeats ${overlap.repeated.map((r) => r.check).join(", ")}: they run twice before every push`,
+      `**${repeated}** To run them once, remove them from the hook or from the checks; or keep both if the time is acceptable.`)]
+  }
+  const only = overlap.hookOnly.length ? ` (only in the hook: ${overlap.hookOnly.join(", ")})` : ""
+  return [ok(`${label.padEnd(13)} pre-push hook ${hook.file}: repeats no check${only}`)]
+}
+
+/** The repositories with an adapter of their own: the project alone, or the children of a hub. */
+function adaptersOf(repos: string[]): string[] {
+  return repos.length === 1 ? repos : repos.slice(1)
+}
+
+/** Where to fix a CI adapter of a repository: Setup for the project, its repo.jsonc for a child. */
+function ciFix(repo: string): string {
+  return repo === DEFAULT_REPO ? "Open `/dev-rover setup` → CI" : `Edit the CI options in the \`${repo}\` repository's \`repo.jsonc\``
+}
+
+/** The CI adapter of every repository, checked against the tools its MCP server offers. */
+async function describeCis(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  for (const repo of adaptersOf(repos)) {
     const label = repo === DEFAULT_REPO ? "ci" : `ci (${repo})`
     try {
-      results.push(await describeAdapter("ci", label, resolveAdapter("ci", project.repoConfig(repo).ci, { projectDir: project.dir, packages: config.adapters }), tools))
+      results.push(await describeAdapter("ci", label, resolveAdapter("ci", project.repoConfig(repo).ci, { projectDir: project.dir, packages: project.config.adapters }), tools))
     } catch (error) {
-      results.push(issue("error", "ci", `${label.padEnd(13)} ${error instanceof Error ? error.message : String(error)}`,
-        `**${label} isn't configured correctly.** ${repo === DEFAULT_REPO ? "Open `/dev-rover setup` → CI" : `Edit the CI options in the \`${repo}\` repository's \`repo.jsonc\``} and fill in the missing settings shown above.`))
+      results.push(issue("error", "ci", `${label.padEnd(13)} ${errorText(error)}`,
+        `**${label} isn't configured correctly.** ${ciFix(repo)} and fill in the missing settings shown above.`))
     }
   }
-  for (const repo of repos.length === 1 ? repos : repos.slice(1)) {
+  return results
+}
+
+/** The workflows of every repository, as the merge and CI expectations they set. */
+async function describeWorkflows(project: Project, repos: string[]): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  for (const repo of adaptersOf(repos)) {
     const label = repo === DEFAULT_REPO ? "workflow" : `workflow (${repo})`
     try {
       const effective = project.repoConfig(repo)
@@ -227,40 +325,64 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
         results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} is inconsistent.** ${problem}.`))
         continue
       }
-      if (effective.vcs.merge.mode === "pull-request") {
-        project.forgeFor(repo)
-        if (effective.forge.adapter === "github") {
-          await githubRepository(project.repoDir(repo))
-          const auth = await exec("gh", ["auth", "status", "--hostname", "github.com"], {
-            cwd: project.repoDir(repo), timeout: 15_000, env: { GH_PROMPT_DISABLED: "1" },
-          }).catch(() => undefined)
-          if (auth?.code !== 0) throw new Error("install GitHub CLI and authenticate with `gh auth login --hostname github.com`")
-        }
-        results.push(ok(`${label}: manual pull request merge (${effective.forge.adapter})`))
-      }
-      if (effective.ci.adapter !== "none" && effective.run.ci.run_on.includes("branch")) {
-        results.push(ok(`${label}: branch CI expects push runs matching vcs.branch "${effective.vcs.branch}" (pipeline trigger not verified)`))
-      }
+      results.push(...await describeWorkflow(project, repo, label, effective))
     } catch (error) {
-      const problem = error instanceof Error ? error.message : String(error)
+      const problem = errorText(error)
       results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} needs attention.** ${problem}.`))
     }
   }
+  return results
+}
+
+/** The pull-request merge and branch-CI expectations of one repository's workflow. */
+async function describeWorkflow(project: Project, repo: string, label: string, effective: DevRoverConfig): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  if (effective.vcs.merge.mode === "pull-request") {
+    project.forgeFor(repo)
+    if (effective.forge.adapter === "github") {
+      await githubRepository(project.repoDir(repo))
+      const auth = await exec("gh", ["auth", "status", "--hostname", "github.com"], {
+        cwd: project.repoDir(repo), timeout: 15_000, env: { GH_PROMPT_DISABLED: "1" },
+      }).catch(() => undefined)
+      if (auth?.code !== 0) throw new Error("install GitHub CLI and authenticate with `gh auth login --hostname github.com`")
+    }
+    results.push(ok(`${label}: manual pull request merge (${effective.forge.adapter})`))
+  }
+  if (effective.ci.adapter !== "none" && effective.run.ci.run_on.includes("branch")) {
+    results.push(ok(`${label}: branch CI expects push runs matching vcs.branch "${effective.vcs.branch}" (pipeline trigger not verified)`))
+  }
+  return results
+}
+
+/** The release adapter of every repository, checked against what it needs. */
+async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
   for (const repo of repos) {
     try {
       const release = project.repoConfig(repo).release
       if (release.adapter === "none" || release.adapter === "skill") continue
-      results.push(await describeAdapter("release", repo === DEFAULT_REPO ? "release" : `release (${repo})`, resolveAdapter("release", release, { projectDir: project.dir, packages: config.adapters }), tools))
+      const label = repo === DEFAULT_REPO ? "release" : `release (${repo})`
+      results.push(await describeAdapter("release", label, resolveAdapter("release", release, { projectDir: project.dir, packages: project.config.adapters }), tools))
     } catch (error) {
-      results.push(issue("error", "release", `release       ${repo === DEFAULT_REPO ? "" : `${repo}: `}${error instanceof Error ? error.message : String(error)}`,
-        `**Release settings${repo === DEFAULT_REPO ? "" : ` for \`${repo}\``} need attention.** Fix the adapter or options shown above${repo === DEFAULT_REPO ? " in `/dev-rover setup` → Release" : " in that repository's `repo.jsonc`"}.`))
+      results.push(describeReleaseFailure(repo, error))
     }
   }
-  results.push(ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`))
+  return results
+}
 
-  results.push(describeModels(config, models), describeRouter(config, models))
+/** The error line of a release adapter that does not resolve, pointing at where its settings live. */
+function describeReleaseFailure(repo: string, error: unknown): DoctorCheck {
+  const name = repo === DEFAULT_REPO ? "" : `${repo}: `
+  const forRepo = repo === DEFAULT_REPO ? "" : ` for \`${repo}\``
+  const where = repo === DEFAULT_REPO ? " in `/dev-rover setup` → Release" : " in that repository's `repo.jsonc`"
+  return issue("error", "release", `release       ${name}${errorText(error)}`,
+    `**Release settings${forRepo} need attention.** Fix the adapter or options shown above${where}.`)
+}
 
-  const wanted = requiredSkills(config)
+/** The skills the run needs, and the release skills that are not installed. */
+function describeSkillChecks(project: Project, repos: string[], skills: string[]): DoctorCheck[] {
+  const results: DoctorCheck[] = []
+  const wanted = requiredSkills(project.config)
   const absent = wanted.filter((id) => !skills.includes(id))
   results.push(absent.length === 0
     ? ok(`skills        ${wanted.join(", ")}`)
@@ -270,16 +392,19 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     try {
       const release = project.repoConfig(repo).release
       if (release.adapter !== "skill") continue
-      const id = String(release.options.skill)
-      const where = repo === DEFAULT_REPO ? "" : ` of ${repo}`
-      results.push(skills.includes(id) ? ok(`release       skill ${id}${where}`)
-        : issue("error", "release", `release       skill ${id}${where} not found: the [release] legs would fail`,
-          `**Release skill \`${id}\`${where} isn't installed.** Install it in OpenCode or choose an available skill or a different release adapter.`))
+      results.push(describeReleaseSkill(repo, String(release.options.skill), skills))
     } catch {
       // reported with the repository above
     }
   }
-  return { lines: results.map(({ line }) => line), findings: results.flatMap(({ finding }) => finding ? [finding] : []) }
+  return results
+}
+
+function describeReleaseSkill(repo: string, id: string, skills: string[]): DoctorCheck {
+  const where = repo === DEFAULT_REPO ? "" : ` of ${repo}`
+  if (skills.includes(id)) return ok(`release       skill ${id}${where}`)
+  return issue("error", "release", `release       skill ${id}${where} not found: the [release] legs would fail`,
+    `**Release skill \`${id}\`${where} isn't installed.** Install it in OpenCode or choose an available skill or a different release adapter.`)
 }
 
 /** The placement fields `capture` will ask, and for an operation adapter the ones no argument writes. */
@@ -288,7 +413,7 @@ function describeCaptureFields(tracker: ResolvedAdapter): DoctorCheck {
   try {
     fields = captureFields(tracker.options, tracker.name)
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorText(error)
     return issue("error", "tracker", `capture fields  ${detail}`,
       `**The capture fields of \`${tracker.name}\` are invalid.** Fix \`tracker.options.capture.fields\` in its preset or in the project configuration.`)
   }
@@ -346,9 +471,12 @@ function describeModels(config: DevRoverConfig, models: string[]): DoctorCheck {
   if (missing.length > 0) return issue("error", "models", `models        not offered by OpenCode: ${missing.join(", ")}`,
     "**One or more configured models are unavailable.** Open `/dev-rover setup` → AI Models and replace the mappings listed above with models available in OpenCode.")
   const listed = mapped.map((layer) => `${layer} ${modes[layer]}`).join(", ")
-  return modes.default === "manual"
-    ? ok(`models        default drive mode "manual": every role uses the model of the session${listed ? ` (mapped: ${listed})` : ""}`)
-    : ok(`models        default drive mode "${modes.default}": at most ${allowedLayers(modes).map((layer) => `${layer} ${modes[layer]}`).join(", ")}`)
+  if (modes.default === "manual") {
+    const mappedNote = listed ? ` (mapped: ${listed})` : ""
+    return ok(`models        default drive mode "manual": every role uses the model of the session${mappedNote}`)
+  }
+  const layers = allowedLayers(modes).map((layer) => `${layer} ${modes[layer]}`).join(", ")
+  return ok(`models        default drive mode "${modes.default}": at most ${layers}`)
 }
 
 function describeRouter(config: DevRoverConfig, models: string[]): DoctorCheck {

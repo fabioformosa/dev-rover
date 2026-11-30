@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
+import { resolveExecutable } from "../adapters/exec.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
@@ -12,7 +13,7 @@ import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
-import { planContainer, runContainer, type ContainerPlan } from "../engine/container.ts"
+import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome, type ContainerPlan } from "../engine/container.ts"
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
@@ -125,21 +126,36 @@ export class DevRover {
     switch (command.kind) {
       case "help":
         return reply(`\`\`\`text\n${USAGE}\n\`\`\``)
-      case "init": {
-        const dir = await this.sessionDir(sessionID)
-        const notes = command.repo
-          ? await initRepo(path.resolve(dir, command.repo))
-          : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
-        return reply(initReport(notes))
-      }
       case "setup":
-        return this.launchSetup(sessionID, command.mode, notifier, reply, trackSubstitution, delivery)
-      case "setup-answer": {
-        const chat = this.setups.get(sessionID)?.chat
-        if (!chat) return reply("No chat wizard is waiting for an answer. Open one with `/dev-rover setup chat`.")
-        if (!chat.answer(command.answer)) return reply("That answer did not match an open question. Use a listed number (such as `#1`), or repeat the question with `/dev-rover setup chat`.")
-        return
-      }
+      case "setup-answer":
+        return this.dispatchSetup(sessionID, command, notifier, reply, trackSubstitution, delivery)
+      case "config":
+      case "doctor":
+      case "status":
+      case "stop":
+        return this.dispatchInspect(sessionID, command, reply, trackSubstitution)
+      case "capture":
+        return this.dispatchCapture(sessionID, command, notifier, reply, trackSubstitution, delivery)
+      case "init":
+      case "plan":
+      case "explore":
+      case "run":
+      case "resume":
+        return this.dispatchStart(sessionID, command, notifier, reply, substitutions, trackSubstitution, delivery)
+    }
+  }
+
+  /** `setup`, and the answer to a question of its chat wizard. */
+  private async dispatchSetup(sessionID: string, command: Extract<Command, { kind: "setup" | "setup-answer" }>, notifier: Notifier, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+    if (command.kind === "setup") return this.launchSetup(sessionID, command.mode, notifier, reply, trackSubstitution, delivery)
+    const chat = this.setups.get(sessionID)?.chat
+    if (!chat) return reply("No chat wizard is waiting for an answer. Open one with `/dev-rover setup chat`.")
+    if (!chat.answer(command.answer)) return reply("That answer did not match an open question. Use a listed number (such as `#1`), or repeat the question with `/dev-rover setup chat`.")
+  }
+
+  /** The commands that read the project: config, doctor, status and stop. */
+  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" }>, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
+    switch (command.kind) {
       case "config":
         return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, redactCredentialFields))
       case "doctor": {
@@ -162,26 +178,41 @@ export class DevRover {
         controller.abort(STOPPED_BY_HUMAN)
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
-      case "capture": {
-        if (command.description === undefined) return this.startCapture(sessionID, delivery)
-        const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-        const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-        const main = await this.ctx.session.get({ sessionID })
-        const ask = await captureQuestions(this.ctx, sessionID, main.agent ?? "build")
-        const { session } = this.ctx
-        const result = await capture({
-          config: project.config, tracker: project.tracker,
-          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
-          trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
-          async prepare(input) {
-            // Transient generation uses this session's model without adding a turn.
-            // https://opencode.ai/docs/build/plugins/server#sessions
-            const { text } = await session.generate({ sessionID, prompt: draftPrompt(input) })
-            return extractReport(text)
-          },
-        }, command.description)
-        if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
-        return reply(captureWritten(result))
+    }
+  }
+
+  /** The capture command: an agent turn, or the answers a typed description already holds. */
+  private async dispatchCapture(sessionID: string, command: Extract<Command, { kind: "capture" }>, notifier: Notifier, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+    if (command.description === undefined) return this.startCapture(sessionID, delivery)
+    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
+    const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
+    const main = await this.ctx.session.get({ sessionID })
+    const ask = await captureQuestions(this.ctx, sessionID, main.agent ?? "build")
+    const { session } = this.ctx
+    const result = await capture({
+      config: project.config, tracker: project.tracker,
+      gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+      trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
+      async prepare(input) {
+        // Transient generation uses this session's model without adding a turn.
+        // https://opencode.ai/docs/build/plugins/server#sessions
+        const { text } = await session.generate({ sessionID, prompt: draftPrompt(input) })
+        return extractReport(text)
+      },
+    }, command.description)
+    if (result.status === "not-approved") return reply("Capture not approved; nothing was created. Revise the description and run `/dev-rover capture` again.")
+    return reply(captureWritten(result))
+  }
+
+  /** The commands that start work: init, plan, explore, and the run requests. */
+  private async dispatchStart(sessionID: string, command: Extract<Command, { kind: "init" | "plan" | "explore" | "run" | "resume" }>, notifier: Notifier, reply: CommandReply, substitutions: Set<string>, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+    switch (command.kind) {
+      case "init": {
+        const dir = await this.sessionDir(sessionID)
+        const notes = command.repo
+          ? await initRepo(path.resolve(dir, command.repo))
+          : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
+        return reply(initReport(notes))
       }
       case "plan":
         return this.startPlan(sessionID, command.task, delivery)
@@ -377,7 +408,7 @@ export class DevRover {
     const project = await this.project(sessionID)
     const brief = await startExplore(this.exploreDeps(project, sessionID), source)
     await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir)) })
-    const what = source.kind === "work-item" ? source.id : source.idea ? `the idea "${source.idea}"` : "a new idea (ask the human for it)"
+    const what = exploreWhat(source)
     await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover explore: explore ${what}. Follow the dev-rover explore playbook in the dev-rover context, from the echo; deliver with the dev_rover_explore tool.`,
@@ -671,56 +702,28 @@ export class DevRover {
     notifier.header(runHeader(plan.container, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project)))
     void notifier.say(parametersNote(id, project.config, (at) => project.sources[at] ?? "default"))
     const startedAt = Date.now()
-    const title = () => notifier.beacon(id, "running", `${finished} of ${total} done${children.size > 0 ? ` · ${[...children.keys()].join(", ")} running` : ""}`)
+    const title = () => notifier.beacon(id, "running", runningLine(finished, total, [...children.keys()]))
 
     const run = (async (): Promise<string> => {
       try {
         await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, preview, yes, source)
         await title()
+        const observe = (event: ContainerEvent) => {
+          if (event.type === "started") void notifier.say(`▸ ${id}: ${event.resumed ? "resuming" : "starting"} ${event.id}`)
+          if (event.type === "finished") {
+            children.delete(event.id)
+            this.active.delete(`${project.key}/${event.id}`)
+            if (event.status === "done") finished++
+            void notifier.say(finishedLine(id, event))
+          }
+          void title()
+        }
         const outcome = await runContainer({
-          config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal,
-          observe: (event) => {
-            if (event.type === "started") void notifier.say(`▸ ${id}: ${event.resumed ? "resuming" : "starting"} ${event.id}`)
-            if (event.type === "finished") {
-              children.delete(event.id)
-              this.active.delete(`${project.key}/${event.id}`)
-              if (event.status === "done") finished++
-              void notifier.say(`${event.status === "done" ? "✓" : "■"} ${id}: ${event.id} ${event.status}${event.reason ? `: ${event.reason}` : ""}`)
-            }
-            void title()
-          },
+          config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal, observe,
         }, plan)
-        const lines = [`**${id}**: ${outcome.done.length + plan.done.length} of ${total} work items done.`]
-        if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
-        if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
-        if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
-        lines.push("", `**Time** — ${elapsed(Date.now() - startedAt)} in this session.`)
-        const byHuman = controller.signal.aborted || (outcome.stopped.length > 0 && outcome.stopped.every((s) => s.reason === STOPPED_BY_HUMAN))
-        const label = plan.container.title
-        if (byHuman) {
-          await notifier.beacon(id, "paused")
-          return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines].join("\n")
-        }
-        if (outcome.stopped.length > 0 || outcome.left.length > 0) {
-          await notifier.beacon(id, "waiting", outcome.stopped.length > 0 ? `${outcome.stopped.length} stopped` : "partly done")
-          return [`🟥 **${outcome.stopped.length > 0 ? "STOPPED" : "PARTLY DONE"}** · ${id} · ${label}`, "", ...lines].join("\n")
-        }
-        await notifier.beacon(id, "done")
-        return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
+        return await containerReport(id, plan, outcome, startedAt, controller.signal.aborted, notifier)
       } catch (error) {
-        if (error instanceof Stopped || error instanceof NotConfirmed) {
-          const stopped = error instanceof Stopped
-          await notifier.beacon(id, "paused")
-          return stopped
-            ? `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
-            : `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
-        }
-        if (controller.signal.aborted) {
-          await notifier.beacon(id, "paused")
-          return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
-        }
-        await notifier.beacon(id, "waiting", "did not start")
-        return didNotStart(id, describeError(error))
+        return await containerFailure(error, id, invocation, notifier, controller.signal.aborted)
       } finally {
         turn.removeEventListener("abort", stopTurn)
         this.active.delete(key)
@@ -737,15 +740,15 @@ export class DevRover {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${container.id} not started: ${problem}`)
     if (plan.runnable.length === 0) {
-      const why = plan.skipped.length > 0 ? `\n\n${plan.skipped.map((s) => `- ${s.id}: ${s.reason}`).join("\n")}` : ""
-      throw new Refusal(`${container.id} has no work item to develop${plan.done.length > 0 ? ` (${plan.done.length} already done)` : ""}.${why}`)
+      const alreadyDone = plan.done.length > 0 ? ` (${plan.done.length} already done)` : ""
+      throw new Refusal(`${container.id} has no work item to develop${alreadyDone}.${skippedWhy(plan)}`)
     }
     if (yes) return
     const lines = [
       `**${container.id}** · ${container.title} — ${plan.runnable.length} work items, up to ${project.config.run.parallel.work_items} at a time`,
       "", runParameters(project), "", driveModeLine(project), "",
     ]
-    lines.push(...plan.runnable.map(({ task, resume }) => `- ${task.id} · ${task.title}${resume ? " (resumed)" : ""}${task.blockedBy?.length ? ` — after ${task.blockedBy.join(", ")}` : ""}`))
+    lines.push(...plan.runnable.map(runnableLine))
     if (plan.done.length > 0) lines.push("", `Already done: ${plan.done.join(", ")}`)
     if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
     lines.push("", "Every work item stops at its own merge gate, as the policy says.")
@@ -803,13 +806,12 @@ export class DevRover {
     const route = routeOf(templateFor(project.templates, task.type), task.description)
     // A hub without a route has no repositories yet: the run's recon discovers them before any
     // worktree. The preview has no hook lines for repositories it does not know.
-    const repos = route && route.legs.length > 0
-      ? route.legs.flatMap((leg) => leg.repos)
-      : (deps.hub ? [] : [DEFAULT_REPO])
+    const repos = launchRepos(route, deps.hub)
     const launch: LaunchInput = {}
     if (yes) return launch
+    const status = task.url ? `${task.status} · ${task.url}` : task.status
     const lines = [
-      `**${task.id}** · ${task.title}`, `${task.status}${task.url ? ` · ${task.url}` : ""}`,
+      `**${task.id}** · ${task.title}`, status,
       "", runParameters(project), "", driveModeLine(project),
     ]
     const hooks = await hookLines(project, repos)
@@ -838,13 +840,17 @@ export class DevRover {
     if (!taskId) {
       const runs = (await store.runs()).filter((run) => run.status !== "done")
       if (runs.length === 0) return "No open run in this project."
-      return runs.map((run) => `- ${describeState(run, this.active.has(`${project.key}/${run.taskId}`))}`).join("\n")
+      const live = (id: string) => this.active.has(`${project.key}/${id}`)
+      return runs.map((run) => `- ${describeState(run, live(run.taskId))}`).join("\n")
     }
     const state = await store.load(taskId)
     if (!state) return `This machine knows no run of ${taskId}. A run started elsewhere resumes here with \`/dev-rover resume ${taskId}\`.`
     const board = state.route.length > 1 ? `\n\n${routeBoard(state, project.config.run.legs)}` : ""
     const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
-    return `${describeState(state, this.active.has(`${project.key}/${taskId}`))}${state.stopReason ? `\n\nStopped: ${state.stopReason}` : ""}${prs.length ? `\n\nPull requests: ${prs.join(", ")}` : ""}${board}`
+    const stopped = state.stopReason ? `\n\nStopped: ${state.stopReason}` : ""
+    const pullRequests = prs.length > 0 ? `\n\nPull requests: ${prs.join(", ")}` : ""
+    const live = this.active.has(`${project.key}/${taskId}`)
+    return `${describeState(state, live)}${stopped}${pullRequests}${board}`
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────
@@ -887,9 +893,10 @@ export class DevRover {
 
   private committed(file: string): boolean {
     try {
+      const git = resolveExecutable("git")
       const cwd = path.dirname(file)
-      const root = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-      return execFileSync("git", ["-C", root, "status", "--porcelain", "--", file], { encoding: "utf8" }).trim() === ""
+      const root = execFileSync(git, ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+      return execFileSync(git, ["-C", root, "status", "--porcelain", "--", file], { encoding: "utf8" }).trim() === ""
     } catch {
       return false
     }
@@ -916,6 +923,103 @@ function didNotStart(id: string, reason: string): string {
   return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again."].join("\n")
 }
 
+/** The card's running line: how much is done, and which work items are in flight. */
+function runningLine(finished: number, total: number, running: string[]): string {
+  const active = running.length > 0 ? ` · ${running.join(", ")} running` : ""
+  return `${finished} of ${total} done${active}`
+}
+
+/** The card line of a finished work item: its mark, status and, if any, why it stopped. */
+function finishedLine(id: string, event: Extract<ContainerEvent, { type: "finished" }>): string {
+  const mark = event.status === "done" ? "✓" : "■"
+  const reason = event.reason ? `: ${event.reason}` : ""
+  return `${mark} ${id}: ${event.id} ${event.status}${reason}`
+}
+
+/** The summary lines of a container run: what is done, what stopped, what is left, and how long it took. */
+function containerLines(id: string, plan: ContainerPlan, outcome: ContainerOutcome, startedAt: number): string[] {
+  const total = plan.runnable.length + plan.done.length
+  const lines = [`**${id}**: ${outcome.done.length + plan.done.length} of ${total} work items done.`]
+  if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
+  if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
+  if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
+  lines.push("", `**Time** — ${elapsed(Date.now() - startedAt)} in this session.`)
+  return lines
+}
+
+/** The card text a container run ends with: done, paused on request, stopped, or partly done. */
+async function containerReport(id: string, plan: ContainerPlan, outcome: ContainerOutcome, startedAt: number, aborted: boolean, notifier: Notifier): Promise<string> {
+  const lines = containerLines(id, plan, outcome, startedAt)
+  const label = plan.container.title
+  const byHuman = aborted || (outcome.stopped.length > 0 && outcome.stopped.every((s) => s.reason === STOPPED_BY_HUMAN))
+  if (byHuman) {
+    await notifier.beacon(id, "paused")
+    return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines].join("\n")
+  }
+  if (outcome.stopped.length > 0 || outcome.left.length > 0) {
+    const waiting = outcome.stopped.length > 0 ? `${outcome.stopped.length} stopped` : "partly done"
+    const headline = outcome.stopped.length > 0 ? "STOPPED" : "PARTLY DONE"
+    await notifier.beacon(id, "waiting", waiting)
+    return [`🟥 **${headline}** · ${id} · ${label}`, "", ...lines].join("\n")
+  }
+  await notifier.beacon(id, "done")
+  return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
+}
+
+/** Why a container launch did not run: a stop, a missing confirmation, or an error. */
+async function containerFailure(error: unknown, id: string, invocation: string, notifier: Notifier, aborted: boolean): Promise<string> {
+  if (error instanceof Stopped || error instanceof NotConfirmed) {
+    await notifier.beacon(id, "paused")
+    return error instanceof Stopped ? stoppedLaunch(id, invocation) : unconfirmedLaunch(id, invocation)
+  }
+  if (aborted) {
+    await notifier.beacon(id, "paused")
+    return stoppedLaunch(id, invocation)
+  }
+  await notifier.beacon(id, "waiting", "did not start")
+  return didNotStart(id, describeError(error))
+}
+
+function stoppedLaunch(id: string, invocation: string): string {
+  return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+}
+
+function unconfirmedLaunch(id: string, invocation: string): string {
+  return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+}
+
+/** The skipped work items as a block added to a refusal; empty when none were left out. */
+function skippedWhy(plan: ContainerPlan): string {
+  if (plan.skipped.length === 0) return ""
+  const lines = plan.skipped.map((s) => `- ${s.id}: ${s.reason}`).join("\n")
+  return `\n\n${lines}`
+}
+
+/** One work item of the launch confirmation: its id, title, resume mark, and blocked-by list. */
+function runnableLine({ task, resume }: ContainerPlan["runnable"][number]): string {
+  const resumed = resume ? " (resumed)" : ""
+  const blockedBy = task.blockedBy?.length ? ` — after ${task.blockedBy.join(", ")}` : ""
+  return `- ${task.id} · ${task.title}${resumed}${blockedBy}`
+}
+
+/** The repositories a launch previews: the route's, or the project alone when the route has none. */
+function launchRepos(route: ReturnType<typeof routeOf>, hub: boolean | undefined): string[] {
+  if (route && route.legs.length > 0) return route.legs.flatMap((leg) => leg.repos)
+  return hub ? [] : [DEFAULT_REPO]
+}
+
+/** What an explore is about, as the kickoff names it. */
+function exploreWhat(source: Extract<Command, { kind: "explore" }>["source"]): string {
+  if (source.kind === "work-item") return source.id
+  return source.idea ? `the idea "${source.idea}"` : "a new idea (ask the human for it)"
+}
+
+/** The answer to a rejected submission: the problems, one per line. */
+function rejected(problems: string[]): string {
+  const lines = problems.map((p) => `- ${p}`).join("\n")
+  return `Rejected: fix exactly these problems (ask the human when a fix needs a decision), then submit again.\n${lines}`
+}
+
 /** Why a launch was stopped, in the card's words: the human's own stop, or whatever aborted the turn. */
 function stoppedWhy(signal: AbortSignal): string {
   const reason = typeof signal.reason === "string" && signal.reason ? signal.reason : STOPPED_BY_HUMAN
@@ -930,7 +1034,8 @@ function waitingOn(notifier: Notifier) {
 }
 
 function initReport(notes: string[]): string {
-  return `**dev-rover init**\n\n${notes.map((note) => `- ${note}`).join("\n")}\n\nThen \`/dev-rover doctor\`.`
+  const lines = notes.map((note) => `- ${note}`).join("\n")
+  return `**dev-rover init**\n\n${lines}\n\nThen \`/dev-rover doctor\`.`
 }
 
 /** The title and description the agent submits for a bare capture: both required, both non-empty. */
@@ -944,16 +1049,24 @@ function captureInput(input: unknown): { title: string; description: string } {
 
 /** What the human reads after a capture, typed or from a bare capture: the item, and what it is not. */
 function captureWritten(result: { id: string; url?: string; warnings?: string[] }): string {
-  const created = `Created **${result.id}**${result.url ? ` (${result.url})` : ""}.`
+  const url = result.url ? ` (${result.url})` : ""
+  const created = `Created **${result.id}**${url}.`
   const next = `It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
-  const warnings = result.warnings?.length ? `\n\n${result.warnings.map((warning) => `⚠ ${warning}`).join("\n")}\n\n` : " "
+  const listed = result.warnings?.map((warning) => `⚠ ${warning}`).join("\n") ?? ""
+  const warnings = listed ? `\n\n${listed}\n\n` : " "
   return `${created}${warnings}${next}`
 }
 
 function describeState(state: RunState, live: boolean): string {
   const leg = state.route.length > 1 ? ` · leg ${state.leg + 1} of ${state.route.length}` : ""
-  const where = state.status === "done" ? "done" : `${state.status} at ${state.step}${leg} · turn ${state.devTurn}${state.fixTurns ? ` · fix ${state.fixTurns}` : ""}`
+  const where = state.status === "done" ? "done" : runningWhere(state, leg)
   return `**${state.taskId}** ${state.task.title} — ${where}${state.status === "active" && !live ? " (not running here: resume it)" : ""}`
+}
+
+/** The position of an unfinished run: its step, leg, development turn and fix turns. */
+function runningWhere(state: RunState, leg: string): string {
+  const fixes = state.fixTurns ? ` · fix ${state.fixTurns}` : ""
+  return `${state.status} at ${state.step}${leg} · turn ${state.devTurn}${fixes}`
 }
 
 /** The pre-push hooks of the run's repositories that repeat one of their checks: reported, never bypassed. */
@@ -1029,7 +1142,8 @@ function headerParameters(config: Pick<DevRoverConfig, "run" | "drive_mode"> & {
 /** The run's parameters as one compact inbox message: the flag, its value and where it comes from. */
 export function parametersNote(taskId: string, config: Pick<DevRoverConfig, "run" | "drive_mode">, sourceOf: (at: string) => string): string {
   const { flags } = parameterRows(config, sourceOf)
-  return `**Run parameters** · ${taskId}\n${packLines(flags.map(([value, source]) => `\`${value}\` ${source}`))}`
+  const lines = packLines(flags.map(([value, source]) => `\`${value}\` ${source}`))
+  return `**Run parameters** · ${taskId}\n${lines}`
 }
 
 /** A few items to a line, about 100 columns wide. */
@@ -1059,31 +1173,36 @@ function configTable(project: Project, key: string | undefined, renderValue: (at
   const width = Math.max(...rows.map(([at]) => at.length))
   const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
   const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
-  return `**dev-rover config${key ? ` ${key}` : ""}** — ${project.dir}\n\n\`\`\`text\n${table}\n\`\`\``
+  const title = key ? ` ${key}` : ""
+  return `**dev-rover config${title}** — ${project.dir}\n\n\`\`\`text\n${table}\n\`\`\``
 }
 
 function describePlan(outcome: PlanOutcome): string {
   switch (outcome.status) {
     case "rejected":
-      return `Rejected: fix exactly these problems (ask the human when a fix needs a decision), then submit again.\n${outcome.problems.map((p) => `- ${p}`).join("\n")}`
+      return rejected(outcome.problems)
     case "not-approved":
       return "The human did not approve what would be written. Ask what to change, revise, and submit again."
-    case "written":
-      return outcome.amendment
-        ? `Written: ${outcome.id} amended. Next: \`/dev-rover resume ${outcome.id}\`.`
-        : `Written: ${outcome.id} is planned and in "${outcome.state}"${outcome.url ? ` (${outcome.url})` : ""}. Next: \`/dev-rover run ${outcome.id}\` in a new session.`
+    case "written": {
+      if (outcome.amendment) return `Written: ${outcome.id} amended. Next: \`/dev-rover resume ${outcome.id}\`.`
+      const url = outcome.url ? ` (${outcome.url})` : ""
+      return `Written: ${outcome.id} is planned and in "${outcome.state}"${url}. Next: \`/dev-rover run ${outcome.id}\` in a new session.`
+    }
   }
 }
 
 function describeExplore(outcome: ExploreOutcome): string {
   switch (outcome.status) {
     case "rejected":
-      return `Rejected: fix exactly these problems (ask the human when a fix needs a decision), then submit again.\n${outcome.problems.map((p) => `- ${p}`).join("\n")}`
+      return rejected(outcome.problems)
     case "not-approved":
       return "The human did not approve what would be written. Ask what to change, revise, and submit again."
-    case "written":
+    case "written": {
       if (outcome.discarded) return "Written: the exploration is recorded as dropped."
-      return `Written${outcome.root ? `: container ${outcome.root}` : ""}; work items: ${outcome.items.map((i) => `${i.key} → ${i.id}`).join(", ") || "none"}. Next: plan each work item with \`/dev-rover plan <ID>\`, each in a new session.`
+      const root = outcome.root ? `: container ${outcome.root}` : ""
+      const items = outcome.items.map((i) => `${i.key} → ${i.id}`).join(", ") || "none"
+      return `Written${root}; work items: ${items}. Next: plan each work item with \`/dev-rover plan <ID>\`, each in a new session.`
+    }
   }
 }
 
@@ -1101,6 +1220,9 @@ function taskOf(command: Command): string | undefined {
 
 /** The session title: the command, the work item it names, and how it ended. */
 function sessionTitle(kind: Command["kind"] | undefined, subject: string | undefined, failed: boolean): string {
-  const command = `dev-rover${kind ? ` ${kind}` : ""}${subject ? ` ${subject}` : ""}`
-  return `${command}${failed ? " · failed" : kind === "init" ? " · complete" : ""}`
+  const name = kind ? ` ${kind}` : ""
+  const task = subject ? ` ${subject}` : ""
+  const outcome = failed ? " · failed" : ""
+  const complete = !failed && kind === "init" ? " · complete" : ""
+  return `dev-rover${name}${task}${outcome}${complete}`
 }

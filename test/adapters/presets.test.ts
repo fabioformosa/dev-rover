@@ -430,10 +430,12 @@ describe("preset github-issues", () => {
   }
   function tracker(answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>, options: Record<string, unknown> = {}) {
     const read = answers.issue_read
-    const recorded = recorder({ ...answers, ...(read ? { issue_read: (args: Record<string, unknown>) =>
-      args.method === "get_parent"
-        ? wrapRead("get_parent", null)
-        : wrapRead(args.method, typeof read === "function" ? read(args) : read) } : {}) })
+    const readAnswer = (args: Record<string, unknown>) => {
+      if (args.method === "get_parent") return wrapRead("get_parent", null)
+      const value = typeof read === "function" ? read(args) : read
+      return wrapRead(args.method, value)
+    }
+    const recorded = recorder({ ...answers, ...(read ? { issue_read: readAnswer } : {}) })
     const ctx = context((c) => {
       c.tracker.adapter = "github-issues"
       c.tracker.options = { owner: "acme", repo: "app", ...options }
@@ -467,9 +469,11 @@ describe("preset github-issues", () => {
 
   it("reads each child's dependencies and paginated comments", async () => {
     const { port } = tracker({
-      issue_read: (args: Record<string, unknown>) => args.method === "get_sub_issues" ? [{ number: 12 }] : args.method === "get_comments"
-        ? (args.page === 1 ? Array.from({ length: 100 }, () => ({ body: "ordinary" })) : [{ body: "**[dev-rover] Planned**\n\nReady." }])
-        : issue,
+      issue_read: (args: Record<string, unknown>): unknown => {
+        if (args.method === "get_sub_issues") return [{ number: 12 }]
+        if (args.method !== "get_comments") return issue
+        return args.page === 1 ? Array.from({ length: 100 }, () => ({ body: "ordinary" })) : [{ body: "**[dev-rover] Planned**\n\nReady." }]
+      },
       issue_dependency_read: dependencies,
     })
     assert.equal((await port.children("1"))[0]!.status, "ready")

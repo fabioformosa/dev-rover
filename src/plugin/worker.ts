@@ -193,15 +193,9 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       metadata: { devRover: turn.metadata },
       permissions: turn.permissions,
     })
-    const tell = (notice: WorkerNotice) => {
-      try {
-        this.options.notice?.(notice)
-      } catch {
-        // The card is never a reason for a turn to fail.
-      }
-    }
+    const tell = this.teller()
     const { name } = turn
-    tell({ type: "started", name, session: session.id, ...(model ? { model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}` } : {}) })
+    tell({ type: "started", name, session: session.id, ...modelNotice(model) })
     const unwatch = turn.checks && this.options.replay
       ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory, onReplay: (command, at) => tell({ type: "replayed", name, command, at }) })
       : undefined
@@ -231,22 +225,45 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       await this.ctx.session.wait({ sessionID: session.id })
       if (signal?.aborted) return { stopped: true }
       if (stall) return { stalled: true, sessionID: session.id, stall }
-      let text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
-      for (let nudge = 0; turn.settle && !turn.settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
-        tell({ type: "nudged", name, attempt: nudge + 1, max: MAX_NUDGES })
-        await this.ctx.session.prompt({ sessionID: session.id, text: turn.settle.nudge })
-        await this.ctx.session.wait({ sessionID: session.id })
-        if (signal?.aborted) return { stopped: true }
-        if (stall) return { stalled: true, sessionID: session.id, stall }
-        text = lastAssistantText(await this.ctx.session.context({ sessionID: session.id }))
-      }
-      return { text }
+      const result = await this.settleTurn(turn, session.id, tell, () => stall)
+      return result
     } finally {
       watchdog.stop()
       signal?.removeEventListener("abort", stop)
       unwatch?.()
       tell({ type: "finished", name })
     }
+  }
+
+  /** The card is never a reason for a turn to fail. */
+  private teller(): (notice: WorkerNotice) => void {
+    return (notice) => {
+      try {
+        this.options.notice?.(notice)
+      } catch {
+        // A broken card must not stop the turn.
+      }
+    }
+  }
+
+  /**
+   * The report the turn ends with: while the last message is not it, ask again in the same session,
+   * so the context and the work done so far are kept.
+   */
+  private async settleTurn(turn: Turn, sessionID: string, tell: (notice: WorkerNotice) => void, stalled: () => Stall | undefined): Promise<TurnResult> {
+    let text = lastAssistantText(await this.ctx.session.context({ sessionID }))
+    const settle = turn.settle
+    if (!settle) return { text }
+    for (let nudge = 0; !settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
+      tell({ type: "nudged", name: turn.name, attempt: nudge + 1, max: MAX_NUDGES })
+      await this.ctx.session.prompt({ sessionID, text: settle.nudge })
+      await this.ctx.session.wait({ sessionID })
+      if (this.options.signal?.aborted) return { stopped: true }
+      const stall = stalled()
+      if (stall) return { stalled: true, sessionID, stall }
+      text = lastAssistantText(await this.ctx.session.context({ sessionID }))
+    }
+    return { text }
   }
 
   /** The skills of the role, as OpenCode resolves them from the worktree: global, project and configured ones. */
@@ -261,6 +278,13 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const main = await this.ctx.session.get({ sessionID: this.options.mainSessionID })
     return main.model ? { providerID: main.model.providerID, id: main.model.id, ...(main.model.variant ? { variant: main.model.variant } : {}) } : undefined
   }
+}
+
+/** The model as the card names it, with its reasoning variant when the turn has one. */
+function modelNotice(model: { providerID: string; id: string; variant?: string } | undefined): { model?: string } {
+  if (!model) return {}
+  const variant = model.variant ? `#${model.variant}` : ""
+  return { model: `${model.providerID}/${model.id}${variant}` }
 }
 
 /** The text of the last assistant message that has any. */

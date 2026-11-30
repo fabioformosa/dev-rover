@@ -275,7 +275,7 @@ describe("doctor: skills", () => {
   it("confirms them when OpenCode can load them all", async () => {
     const all = ["idea-refine", "interview-me", "spec-driven-development", "planning-and-task-breakdown", "test-driven-development", "incremental-implementation", "code-simplification", "api-and-interface-design", "frontend-ui-engineering", "debugging-and-error-recovery", "shipping-and-launch", "code-review-and-quality", "security-and-hardening"]
     const { lines } = await doctor({ project: project({ reviewers: ["code", "security", "test"] }), models: [], skills: all })
-    assert.match(skillsLine(lines), /^✓ skills +.*security-and-hardening/)
+    assert.match(skillsLine(lines), /^✓ skills .*security-and-hardening/)
   })
 })
 
@@ -310,7 +310,7 @@ describe("doctor: the repositories discovery found", () => {
     const h = repositoryHub()
     const { lines, findings } = await doctor({ project: h.project, models: [], skills: [] })
 
-    assert.ok(lines.some((line) => /^⚠ repository +.*no remote "origin"/.test(line)))
+    assert.ok(lines.some((line) => /^⚠ repository .*no remote "origin"/.test(line)))
     assert.equal(findings.some((finding) => finding.area === "repository" && finding.severity === "error" && finding.action.includes("project root")), false)
   })
 })

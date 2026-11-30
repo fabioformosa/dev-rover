@@ -96,26 +96,25 @@ export function applyFlagValue(text: string, flagName: string, value: string, op
   if (!encoded.ok) return encoded
   const rejected = rejectedValue(flagName, value)
   if (rejected !== undefined) return { ok: false, reason: rejected }
+  return replaceFlag(text, command, flagName, valueless, encoded.text)
+}
 
+/** Writes the flag's value: replaces it when the flag is there, else appends it to the command's line. */
+function replaceFlag(text: string, command: DraftCommand, flagName: string, valueless: boolean, encoded: string): EditResult {
   for (let i = 0; i < command.tokens.length; i++) {
     const token = command.tokens[i]!
     const [name, inline] = splitFlag(token.value)
     if (name !== flagName) continue
-    if (valueless) {
-      return inline === undefined ? { ok: true, text } : { ok: false, reason: `${flagName} takes no value.` }
-    }
+    if (valueless) return inline === undefined ? { ok: true, text } : { ok: false, reason: `${flagName} takes no value.` }
     if (inline !== undefined) {
       const start = token.start + flagName.length + 1
-      return verifyEdit(splice(text, start, token.end, encoded.text))
+      return verifyEdit(splice(text, start, token.end, encoded))
     }
     const next = command.tokens[i + 1]
-    if (next !== undefined && !next.value.startsWith("--")) {
-      return verifyEdit(splice(text, next.start, next.end, encoded.text))
-    }
-    return verifyEdit(splice(text, token.end, token.end, ` ${encoded.text}`))
+    if (next !== undefined && !next.value.startsWith("--")) return verifyEdit(splice(text, next.start, next.end, encoded))
+    return verifyEdit(splice(text, token.end, token.end, ` ${encoded}`))
   }
-
-  return verifyEdit(appendToLine(text, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded.text}`))
+  return verifyEdit(appendToLine(text, command.end, valueless ? ` ${flagName}` : ` ${flagName} ${encoded}`))
 }
 
 /** The value written in the draft for a positional slot, when it is visible. */
@@ -141,41 +140,52 @@ export function applyPositionalValue(text: string, slot: number, value: string):
   if (value.trim() === "") return { ok: false, reason: "A value is required." }
 
   if (command.subcommand === "setup") {
-    if (command.tokens[2]?.value === "answer") {
-      if (slot !== 2) return { ok: false, reason: "setup answer takes one value after the answer keyword." }
-      const answer = setupAnswerValue(value)
-      if (!answer.ok) return answer
-      const first = command.tokens[3]
-      if (first) return verifyEdit(splice(text, first.start, command.end, answer.text))
-      return verifyEdit(appendToLine(text, command.end, ` ${answer.text}`))
-    }
-    if (slot === 2) {
-      const answer = setupAnswerValue(value)
-      if (!answer.ok) return answer
-      if (command.tokens[2] !== undefined) {
-        return { ok: false, reason: "Clear the setup mode first: the answer follows /dev-rover setup answer." }
-      }
-      return verifyEdit(appendToLine(text, command.end, ` answer ${answer.text}`))
-    }
+    const setup = applySetupPositional(text, command, slot, value)
+    if (setup) return setup
   }
 
   const encoded = encodeValue(value)
   if (!encoded.ok) return encoded
 
-  if (command.subcommand === "explore" && slot === 1 && command.tokens[2]?.value !== "new") {
-    return { ok: false, reason: "An idea follows /dev-rover explore new <idea>." }
+  if (command.subcommand === "explore") {
+    const explore = applyExplorePositional(text, command, slot, encoded.text)
+    if (explore) return explore
   }
 
-  if (command.subcommand === "explore" && command.tokens[2]?.value === "new" && slot === 1) {
-    const first = command.tokens[3]
-    if (first) return verifyEdit(splice(text, first.start, command.end, encoded.text))
-    return verifyEdit(appendToLine(text, command.end, ` ${encoded.text}`))
-  }
-
-  const positionals = positionalTokens(command)
-  const token = positionals[slot]
+  const token = positionalTokens(command)[slot]
   if (token) return verifyEdit(splice(text, token.start, token.end, encoded.text))
   return verifyEdit(appendToLine(text, command.end, ` ${encoded.text}`))
+}
+
+/**
+ * The setup value of a slot: the raw answer after `answer`, or the keyword that turns the setup into
+ * its chat mode. Undefined when the slot is not one setup owns, so the generic edit applies.
+ */
+function applySetupPositional(text: string, command: DraftCommand, slot: number, value: string): EditResult | undefined {
+  if (command.tokens[2]?.value === "answer") {
+    if (slot !== 2) return { ok: false, reason: "setup answer takes one value after the answer keyword." }
+    const answer = setupAnswerValue(value)
+    if (!answer.ok) return answer
+    const first = command.tokens[3]
+    if (first) return verifyEdit(splice(text, first.start, command.end, answer.text))
+    return verifyEdit(appendToLine(text, command.end, ` ${answer.text}`))
+  }
+  if (slot !== 2) return undefined
+  const answer = setupAnswerValue(value)
+  if (!answer.ok) return answer
+  if (command.tokens[2] !== undefined) {
+    return { ok: false, reason: "Clear the setup mode first: the answer follows /dev-rover setup answer." }
+  }
+  return verifyEdit(appendToLine(text, command.end, ` answer ${answer.text}`))
+}
+
+/** The idea of an explore command; undefined for any other slot, so the generic edit applies. */
+function applyExplorePositional(text: string, command: DraftCommand, slot: number, encoded: string): EditResult | undefined {
+  if (slot !== 1) return undefined
+  if (command.tokens[2]?.value !== "new") return { ok: false, reason: "An idea follows /dev-rover explore new <idea>." }
+  const first = command.tokens[3]
+  if (first) return verifyEdit(splice(text, first.start, command.end, encoded))
+  return verifyEdit(appendToLine(text, command.end, ` ${encoded}`))
 }
 
 export function applyReleaseParamValue(text: string, name: string, value: string): EditResult {

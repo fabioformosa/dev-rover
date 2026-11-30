@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
+import { resolveExecutable } from "../src/adapters/exec.ts"
 
 /**
  * Runs the tests that cover what the branch changed.
@@ -14,6 +15,7 @@ import path from "node:path"
  * is not a reason to check less.
  */
 const root = process.cwd()
+const gitExecutable = resolveExecutable("git")
 const dryRun = process.argv.includes("--dry-run")
 const changed = changedFiles()
 const code = changed.filter((file) => !isDocs(file))
@@ -62,7 +64,7 @@ function changedFiles(): string[] {
 function mergeBase(): string {
   for (const candidate of ["origin/main", "main", "origin/master", "master"]) {
     try {
-      return execFileSync("git", ["merge-base", "HEAD", candidate], { cwd: root, encoding: "utf8" }).trim()
+      return execFileSync(gitExecutable, ["merge-base", "HEAD", candidate], { cwd: root, encoding: "utf8" }).trim()
     } catch {
       // The branch or the remote does not exist here: try the next one.
     }
@@ -71,7 +73,7 @@ function mergeBase(): string {
 }
 
 function git(args: string[]): string[] {
-  return execFileSync("git", args, { cwd: root, encoding: "utf8" }).split("\n")
+  return execFileSync(gitExecutable, args, { cwd: root, encoding: "utf8" }).split("\n")
 }
 
 /** `src/adapters/git.ts` -> `test/adapters/git.test.ts`: the layout the repository already uses. */

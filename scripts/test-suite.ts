@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
 
 /**
@@ -22,6 +23,7 @@ const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN 
 const reporter = args.find((argument) => argument.startsWith("--reporter="))
 const globs = args.filter((argument) => !argument.startsWith("--"))
 const root = process.cwd()
+const gitExecutable = resolveExecutable("git")
 const lock = path.join(tmpdir(), `dev-rover-suite-${hash(root)}.lock`)
 
 const { removed, remaining, logs } = reapStale()
@@ -103,14 +105,14 @@ function activeSuite(): { pid: number; startedAt: string } | undefined {
 
 /** True when this checkout is a linked worktree rather than the main one (`git worktree add`). */
 function linkedWorktree(): boolean {
-  const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: root, encoding: "utf8" }).trim()
-  const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8" }).trim()
+  const gitDir = execFileSync(gitExecutable, ["rev-parse", "--git-dir"], { cwd: root, encoding: "utf8" }).trim()
+  const common = execFileSync(gitExecutable, ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8" }).trim()
   return path.resolve(root, gitDir) !== path.resolve(root, common)
 }
 
 /** The first run worktree of this repository that is being written right now, if any. */
 function activeRun(): string | undefined {
-  const listed = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })
+  const listed = execFileSync(gitExecutable, ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })
   const worktrees = listed
     .split("\n\n")
     .map((block) => block.split("\n"))
@@ -131,7 +133,7 @@ function activeRun(): string | undefined {
 
 /** The modification time of the newest file git reports as changed, if the worktree is dirty. */
 function newestChange(worktree: string): number | undefined {
-  const status = execFileSync("git", ["-C", worktree, "status", "--porcelain", "-z"], { cwd: root, encoding: "utf8" })
+  const status = execFileSync(gitExecutable, ["-C", worktree, "status", "--porcelain", "-z"], { cwd: root, encoding: "utf8" })
   const paths = status
     .split("\0")
     .filter(Boolean)

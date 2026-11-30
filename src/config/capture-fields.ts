@@ -32,50 +32,59 @@ export function captureFields(options: Record<string, unknown>, adapter: string)
   if (list === undefined) return []
   if (!Array.isArray(list)) throw new Error(`${at}: options.capture.fields must be a list`)
   const seen = new Set<string>()
-  return list.map((value, index) => {
-    if (!isPlainObject(value)) throw new Error(`${at}: capture field ${index + 1} must be an object`)
-    const rawKey = value.key
-    const name = typeof rawKey === "string" && rawKey ? `capture field "${rawKey}"` : `capture field ${index + 1}`
-    const fail = (why: string): never => {
-      throw new Error(`${at}: ${name} ${why}`)
-    }
-    for (const property of Object.keys(value)) {
-      if (!PROPERTIES.includes(property)) fail(`has an unknown property "${property}" (allowed: ${PROPERTIES.join(", ")})`)
-    }
-    if (typeof rawKey !== "string" || !KEY.test(rawKey)) fail("needs a lowercase identifier as key")
-    const key = rawKey as string
-    if ((RESERVED_CAPTURE_KEYS as readonly string[]).includes(key)) fail(`is reserved: the engine writes ${key} itself`)
-    if (seen.has(key)) fail("repeats another field")
-    seen.add(key)
-    if (typeof value.prompt !== "string" || !value.prompt.trim()) fail("needs a non-empty prompt")
-    if (value.required !== undefined && typeof value.required !== "boolean") fail("has a required that is not a boolean")
-    let values: string[] | undefined
-    if (value.values !== undefined) {
-      if (!Array.isArray(value.values) || value.values.length === 0) fail("needs a non-empty values list")
-      for (const item of value.values as unknown[]) {
-        if (typeof item !== "string") fail("has a value that is not a string")
-      }
-      const items = value.values as string[]
-      const repeated = items.find((item, position) => items.indexOf(item) !== position)
-      if (repeated !== undefined) fail(`repeats the value "${repeated}"`)
-      values = [...items]
-    }
-    let pattern: string | undefined
-    if (value.pattern !== undefined) {
-      if (typeof value.pattern !== "string") fail("has a pattern that is not a string")
-      try {
-        new RegExp(value.pattern as string)
-      } catch {
-        fail("has a pattern that is not a valid regular expression")
-      }
-      pattern = value.pattern as string
-    }
-    return {
-      key,
-      prompt: value.prompt as string,
-      required: value.required === true,
-      ...(values ? { values } : {}),
-      ...(pattern !== undefined ? { pattern } : {}),
-    }
-  })
+  return list.map((value, index) => captureField(at, value, index, seen))
+}
+
+/** One declared field, validated: its key is unique, and its prompt, values and pattern hold. */
+function captureField(at: string, value: unknown, index: number, seen: Set<string>): CaptureField {
+  if (!isPlainObject(value)) throw new Error(`${at}: capture field ${index + 1} must be an object`)
+  const rawKey = value.key
+  const name = typeof rawKey === "string" && rawKey ? `capture field "${rawKey}"` : `capture field ${index + 1}`
+  const fail = (why: string): never => {
+    throw new Error(`${at}: ${name} ${why}`)
+  }
+  for (const property of Object.keys(value)) {
+    if (!PROPERTIES.includes(property)) fail(`has an unknown property "${property}" (allowed: ${PROPERTIES.join(", ")})`)
+  }
+  if (typeof rawKey !== "string" || !KEY.test(rawKey)) fail("needs a lowercase identifier as key")
+  const key = rawKey as string
+  if ((RESERVED_CAPTURE_KEYS as readonly string[]).includes(key)) fail(`is reserved: the engine writes ${key} itself`)
+  if (seen.has(key)) fail("repeats another field")
+  seen.add(key)
+  if (typeof value.prompt !== "string" || !value.prompt.trim()) fail("needs a non-empty prompt")
+  if (value.required !== undefined && typeof value.required !== "boolean") fail("has a required that is not a boolean")
+  const values = valuesOf(value, fail)
+  const pattern = patternOf(value, fail)
+  return {
+    key,
+    prompt: value.prompt as string,
+    required: value.required === true,
+    ...(values ? { values } : {}),
+    ...(pattern !== undefined ? { pattern } : {}),
+  }
+}
+
+/** The closed list of answers, when the field declares one: non-empty, of strings, without repeats. */
+function valuesOf(value: Record<string, unknown>, fail: (why: string) => never): string[] | undefined {
+  if (value.values === undefined) return undefined
+  if (!Array.isArray(value.values) || value.values.length === 0) fail("needs a non-empty values list")
+  for (const item of value.values as unknown[]) {
+    if (typeof item !== "string") fail("has a value that is not a string")
+  }
+  const items = value.values as string[]
+  const repeated = items.find((item, position) => items.indexOf(item) !== position)
+  if (repeated !== undefined) fail(`repeats the value "${repeated}"`)
+  return [...items]
+}
+
+/** The answer's regular expression, when the field declares one: a string that compiles. */
+function patternOf(value: Record<string, unknown>, fail: (why: string) => never): string | undefined {
+  if (value.pattern === undefined) return undefined
+  if (typeof value.pattern !== "string") fail("has a pattern that is not a string")
+  try {
+    new RegExp(value.pattern as string)
+  } catch {
+    fail("has a pattern that is not a valid regular expression")
+  }
+  return value.pattern as string
 }

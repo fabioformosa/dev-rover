@@ -130,49 +130,75 @@ export async function submitExplore(deps: ExploreDeps, raw: unknown): Promise<Ex
 }
 
 function check(deps: ExploreDeps, draft: ExploreDraft, source: Task | undefined): { prepared: Prepared } | { problems: string[] } {
-  const { config, templates } = deps
+  const { config } = deps
   const problems: string[] = []
   const sourceIsContainer = source !== undefined && isContainer(config, source.type)
   const prepared: Prepared = { items: [] }
 
   if (draft.outcome === "discard") {
-    if (!draft.note) problems.push(`"note" must say why the idea is dropped`)
-    if (draft.container || draft.items.length > 0) problems.push("a discarded exploration writes no work items")
+    checkDiscard(draft, problems)
     return problems.length > 0 ? { problems } : { prepared }
   }
-  if (draft.outcome === "single") {
-    if (sourceIsContainer) problems.push(`${source!.id} holds work items: use "split" to add to it`)
-    if (draft.container) problems.push(`a single work item has no container: use "split"`)
-    if (source && draft.items.length > 0) problems.push(`${source.id} stays as it is: plan it next. Leave "items" empty, and say why in "note"`)
-    if (!source && draft.items.length !== 1) problems.push(`an idea that stays one work item needs exactly one item`)
-  }
-  if (draft.outcome === "split") {
-    if (draft.items.length === 0) problems.push(`"split" needs at least one item`)
-    if (sourceIsContainer) {
-      if (draft.container?.type !== undefined) problems.push(`${source!.id} keeps its type`)
-    } else if (!draft.container) {
-      problems.push(`"split" needs a container: the work item that holds the others`)
-    } else if (config.tracker.hierarchy.container_types.length === 0) {
-      problems.push("the tracker has no container types (tracker.hierarchy.container_types): split into separate explorations instead")
-    }
-    if (draft.container) {
-      const type = sourceIsContainer ? source!.type! : draft.container.type ?? config.tracker.hierarchy.container_types[0] ?? ""
-      if (!sourceIsContainer && !isContainer(config, type)) {
-        problems.push(`container type "${type}" is not one of: ${config.tracker.hierarchy.container_types.join(", ")}`)
-      }
-      const conformed = conform(templates.container, toSections(draft.container.sections))
-      problems.push(...conformed.problems.map((p) => `container: ${p}`))
-      prepared.container = {
-        type,
-        title: draft.container.title,
-        description: renderWorkItem(conformed.sections),
-        ...(sourceIsContainer ? { existing: source!.id } : {}),
-      }
-    }
-  }
+  if (draft.outcome === "single") checkSingle(draft, source, sourceIsContainer, problems)
+  if (draft.outcome === "split") checkSplit(deps, draft, source, sourceIsContainer, prepared, problems)
 
+  const keys = checkItems(deps, draft, source, sourceIsContainer, prepared, problems)
+  checkBlocks(sourceIsContainer, keys, prepared, problems)
+  const cycle = findCycle(prepared.items)
+  if (cycle) problems.push(`"blocks" has a cycle: ${cycle.join(" → ")}`)
+  return problems.length > 0 ? { problems } : { prepared }
+}
+
+/** A discarded idea writes nothing, and says why it is dropped. */
+function checkDiscard(draft: ExploreDraft, problems: string[]) {
+  if (!draft.note) problems.push(`"note" must say why the idea is dropped`)
+  if (draft.container || draft.items.length > 0) problems.push("a discarded exploration writes no work items")
+}
+
+/** An idea, or an existing work item, stays one work item: it must not also bring a container or items. */
+function checkSingle(draft: ExploreDraft, source: Task | undefined, sourceIsContainer: boolean, problems: string[]) {
+  if (sourceIsContainer) problems.push(`${source!.id} holds work items: use "split" to add to it`)
+  if (draft.container) problems.push(`a single work item has no container: use "split"`)
+  if (source && draft.items.length > 0) problems.push(`${source.id} stays as it is: plan it next. Leave "items" empty, and say why in "note"`)
+  if (!source && draft.items.length !== 1) problems.push(`an idea that stays one work item needs exactly one item`)
+}
+
+/** A split names the container that holds the work items, and the items it holds. */
+function checkSplit(deps: ExploreDeps, draft: ExploreDraft, source: Task | undefined, sourceIsContainer: boolean, prepared: Prepared, problems: string[]) {
+  const { config, templates } = deps
+  if (draft.items.length === 0) problems.push(`"split" needs at least one item`)
+  if (sourceIsContainer) {
+    if (draft.container?.type !== undefined) problems.push(`${source!.id} keeps its type`)
+  } else if (!draft.container) {
+    problems.push(`"split" needs a container: the work item that holds the others`)
+  } else if (config.tracker.hierarchy.container_types.length === 0) {
+    problems.push("the tracker has no container types (tracker.hierarchy.container_types): split into separate explorations instead")
+  }
+  if (!draft.container) return
+  const type = containerType(config, draft.container, source, sourceIsContainer)
+  if (!sourceIsContainer && !isContainer(config, type)) {
+    problems.push(`container type "${type}" is not one of: ${config.tracker.hierarchy.container_types.join(", ")}`)
+  }
+  const conformed = conform(templates.container, toSections(draft.container.sections))
+  problems.push(...conformed.problems.map((p) => `container: ${p}`))
+  prepared.container = {
+    type,
+    title: draft.container.title,
+    description: renderWorkItem(conformed.sections),
+    ...(sourceIsContainer ? { existing: source!.id } : {}),
+  }
+}
+
+/** The type a split's container gets: the explored item keeps its own type. */
+function containerType(config: DevRoverConfig, container: NonNullable<ExploreDraft["container"]>, source: Task | undefined, sourceIsContainer: boolean): string {
+  if (sourceIsContainer) return source!.type!
+  return container.type ?? config.tracker.hierarchy.container_types[0] ?? ""
+}
+
+/** Every item's key is unique and its sections conform; the accepted keys tell a link from a mistake. */
+function checkItems(deps: ExploreDeps, draft: ExploreDraft, source: Task | undefined, sourceIsContainer: boolean, prepared: Prepared, problems: string[]): Set<string> {
+  const { config, templates } = deps
   const keys = new Set<string>()
-  const existing = new Set<string>()
   for (const item of draft.items) {
     if (keys.has(item.key)) problems.push(`item key "${item.key}" appears twice`)
     keys.add(item.key)
@@ -184,6 +210,12 @@ function check(deps: ExploreDeps, draft: ExploreDraft, source: Task | undefined)
     problems.push(...conformed.problems.map((p) => `item "${item.key}": ${p}`))
     prepared.items.push({ key: item.key, ...(item.type ? { type: item.type } : {}), title: item.title, description: renderWorkItem(conformed.sections), blocks: item.blocks ?? [] })
   }
+  return keys
+}
+
+/** Links must name another item of this draft, or an existing item of an explored container. */
+function checkBlocks(sourceIsContainer: boolean, keys: Set<string>, prepared: Prepared, problems: string[]) {
+  const existing = new Set<string>()
   for (const item of prepared.items) {
     for (const target of item.blocks) {
       if (target === item.key) problems.push(`item "${item.key}" cannot block itself`)
@@ -191,42 +223,58 @@ function check(deps: ExploreDeps, draft: ExploreDraft, source: Task | undefined)
     }
   }
   if (existing.size > 0 && !sourceIsContainer) problems.push(`unknown keys in "blocks": ${[...existing].join(", ")}`)
-  const cycle = findCycle(prepared.items)
-  if (cycle) problems.push(`"blocks" has a cycle: ${cycle.join(" → ")}`)
-  return problems.length > 0 ? { problems } : { prepared }
 }
 
 /** Writes in a fixed order, recording progress in the session so that a retry never duplicates anything. */
 async function write(deps: ExploreDeps, record: SessionRecord, draft: ExploreDraft, prepared: Prepared): Promise<ExploreOutcome & { status: "written" }> {
-  const { config, tracker } = deps
+  const { config } = deps
   const explore = record.activeExplore!
   const progress: ExploreProgress = explore.progress
   const source = explore.task
   const save = () => deps.store.saveSession(record)
 
-  if (draft.outcome === "discard") {
-    if (source) await comment(deps, source.id, "Explored", `Dropped: ${draft.note}`, { outcome: "discard" })
-    return { status: "written", discarded: true, items: [] }
-  }
-  if (draft.outcome === "single" && source) {
-    await comment(deps, source.id, "Explored", `Kept as one work item${draft.note ? `: ${draft.note}` : ""}. Next: \`/dev-rover plan ${source.id}\` in a new session.`, { outcome: "single" })
-    return { status: "written", discarded: false, items: [] }
-  }
+  if (draft.outcome === "discard") return discardOutcome(deps, source, draft)
+  if (draft.outcome === "single" && source) return keptOutcome(deps, source, draft)
 
-  // The container
-  if (draft.outcome === "split" && !progress.root) {
-    if (source && isContainer(config, source.type)) {
-      if (prepared.container) await tracker.update(source.id, { title: prepared.container.title, description: prepared.container.description })
-      progress.root = source.id
-    } else {
-      const { type, title, description } = prepared.container!
-      progress.root = (await tracker.create({ type, title, description })).id
-    }
-    await save()
+  if (draft.outcome === "split") await ensureContainer(deps, progress, source, prepared, save)
+  const statuses = await createItems(deps, progress, source, prepared, save)
+  const idOf = (ref: string) => progress.items[ref] ?? ref
+  await linkItems(deps, progress, prepared, idOf, save)
+  await settleItems(deps, config, progress, prepared, statuses, idOf, save)
+  return recordOutcome(deps, draft, prepared, source, progress, idOf)
+}
+
+/** The idea is dropped: one comment on the explored item says why, and no work item is written. */
+async function discardOutcome(deps: ExploreDeps, source: Task | undefined, draft: ExploreDraft): Promise<ExploreOutcome & { status: "written" }> {
+  if (source) await comment(deps, source.id, "Explored", `Dropped: ${draft.note}`, { outcome: "discard" })
+  return { status: "written", discarded: true, items: [] }
+}
+
+/** The explored item stays as it is: the comment points its plan at the next step. */
+async function keptOutcome(deps: ExploreDeps, source: Task, draft: ExploreDraft): Promise<ExploreOutcome & { status: "written" }> {
+  const note = draft.note ? `: ${draft.note}` : ""
+  await comment(deps, source.id, "Explored", `Kept as one work item${note}. Next: \`/dev-rover plan ${source.id}\` in a new session.`, { outcome: "single" })
+  return { status: "written", discarded: false, items: [] }
+}
+
+/** Creates the container, or updates the explored item that already is one. */
+async function ensureContainer(deps: ExploreDeps, progress: ExploreProgress, source: Task | undefined, prepared: Prepared, save: () => Promise<void>) {
+  const { config, tracker } = deps
+  if (progress.root) return
+  if (source && isContainer(config, source.type)) {
+    if (prepared.container) await tracker.update(source.id, { title: prepared.container.title, description: prepared.container.description })
+    progress.root = source.id
+  } else {
+    const { type, title, description } = prepared.container!
+    progress.root = (await tracker.create({ type, title, description })).id
   }
+  await save()
+}
+
+/** Creates the items the exploration has not written yet, recording each id as it goes. */
+async function createItems(deps: ExploreDeps, progress: ExploreProgress, source: Task | undefined, prepared: Prepared, save: () => Promise<void>): Promise<Map<string, string>> {
+  const { tracker } = deps
   const parent = progress.root
-
-  // The items, then their order
   const statuses = new Map<string, string>()
   for (const item of prepared.items) {
     if (progress.items[item.key]) continue
@@ -240,7 +288,12 @@ async function write(deps: ExploreDeps, record: SessionRecord, draft: ExploreDra
     }
     await save()
   }
-  const idOf = (ref: string) => progress.items[ref] ?? ref
+  return statuses
+}
+
+/** Writes the order between the items, once: a link already recorded is not written again. */
+async function linkItems(deps: ExploreDeps, progress: ExploreProgress, prepared: Prepared, idOf: (ref: string) => string, save: () => Promise<void>) {
+  const { tracker } = deps
   for (const item of prepared.items) {
     for (const target of item.blocks) {
       const link = `${idOf(item.key)}>${idOf(target)}`
@@ -250,8 +303,11 @@ async function write(deps: ExploreDeps, record: SessionRecord, draft: ExploreDra
       await save()
     }
   }
+}
 
-  // Leave every item where plan picks it up
+/** Leaves every item where plan picks it up, recording each one settled as it goes. */
+async function settleItems(deps: ExploreDeps, config: DevRoverConfig, progress: ExploreProgress, prepared: Prepared, statuses: Map<string, string>, idOf: (ref: string) => string, save: () => Promise<void>) {
+  const { tracker } = deps
   const accepted = stateNames(config, config.plan.entry_states)
   const target = config.explore.target_state
   for (const item of prepared.items) {
@@ -266,23 +322,36 @@ async function write(deps: ExploreDeps, record: SessionRecord, draft: ExploreDra
     progress.settled.push(id)
     await save()
   }
+}
 
+/** The record comments: what was written, and where the next plan starts. */
+async function recordOutcome(deps: ExploreDeps, draft: ExploreDraft, prepared: Prepared, source: Task | undefined, progress: ExploreProgress, idOf: (ref: string) => string): Promise<ExploreOutcome & { status: "written" }> {
   const items = prepared.items.map((item) => ({ key: item.key, id: idOf(item.key) }))
-  const index = prepared.items.map((item) => {
-    const blocks = item.blocks.length > 0 ? ` — blocks ${item.blocks.map(idOf).join(", ")}` : ""
-    return `- ${idOf(item.key)} ${item.title}${blocks}`
-  }).join("\n")
-  const next = "Next: plan each work item with `/dev-rover plan <ID>`, each in a new session, in dependency order."
   const data = { outcome: draft.outcome, items: Object.fromEntries(items.map((i) => [i.key, i.id])) }
-  if (parent) {
-    await comment(deps, parent, "Explored", `${draft.note ? `${draft.note}\n\n` : ""}Work items:\n${index}\n\n${next}`, data)
-    if (source && source.id !== parent && !progress.items.source) {
-      await comment(deps, source.id, "Explored", `Explored into ${parent}, which holds the work.`, { outcome: "split", root: parent })
-    }
-  } else {
-    await comment(deps, items[0]!.id, "Explored", `${draft.note ? `${draft.note}\n\n` : ""}Next: \`/dev-rover plan ${items[0]!.id}\` in a new session.`, data)
+  const parent = progress.root
+  if (!parent) {
+    const first = items[0]!
+    await comment(deps, first.id, "Explored", `${notePrefix(draft)}Next: \`/dev-rover plan ${first.id}\` in a new session.`, data)
+    return { status: "written", discarded: false, items }
   }
-  return { status: "written", discarded: false, ...(parent ? { root: parent } : {}), items }
+  const index = prepared.items.map((item) => indexLine(item, idOf)).join("\n")
+  const next = "Next: plan each work item with `/dev-rover plan <ID>`, each in a new session, in dependency order."
+  await comment(deps, parent, "Explored", `${notePrefix(draft)}Work items:\n${index}\n\n${next}`, data)
+  if (source && source.id !== parent && !progress.items.source) {
+    await comment(deps, source.id, "Explored", `Explored into ${parent}, which holds the work.`, { outcome: "split", root: parent })
+  }
+  return { status: "written", discarded: false, root: parent, items }
+}
+
+/** The exploration's note, when it has one, as the opening paragraph of its comment. */
+function notePrefix(draft: ExploreDraft): string {
+  return draft.note ? `${draft.note}\n\n` : ""
+}
+
+/** One work item of the record, with the items it blocks. */
+function indexLine(item: Prepared["items"][number], idOf: (ref: string) => string): string {
+  const blocks = item.blocks.length > 0 ? ` — blocks ${item.blocks.map(idOf).join(", ")}` : ""
+  return `- ${idOf(item.key)} ${item.title}${blocks}`
 }
 
 /** Exploration records are written even with tracker.comments "none": plan reads them. */
@@ -293,20 +362,31 @@ async function comment(deps: ExploreDeps, id: string, marker: Marker, body: stri
 
 function preview(draft: ExploreDraft, prepared: Prepared, source: Task | undefined): string {
   if (draft.outcome === "discard") return `Drop ${source ? source.id : "the idea"}: ${draft.note}`
-  if (draft.outcome === "single" && source) return `Keep ${source.id} as one work item${draft.note ? `: ${draft.note}` : ""}`
+  if (draft.outcome === "single" && source) return previewSingle(draft, source)
   const lines: string[] = []
-  if (prepared.container) {
-    const what = prepared.container.existing ? `Update ${prepared.container.existing}` : `Create ${prepared.container.type}`
-    lines.push(`${what}: ${prepared.container.title}`, "", prepared.container.description)
-  } else if (source) {
-    lines.push(`Add work items to ${source.id}`)
-  }
-  for (const item of prepared.items) {
-    const what = item.key === "source" ? `Update ${source!.id} and move it under the container` : `Create ${item.type ?? "work item"} [${item.key}]`
-    const blocks = item.blocks.length > 0 ? ` (blocks: ${item.blocks.join(", ")})` : ""
-    lines.push("", `${what}: ${item.title}${blocks}`, "", item.description)
-  }
+  if (prepared.container) lines.push(...containerPreview(prepared.container))
+  else if (source) lines.push(`Add work items to ${source.id}`)
+  for (const item of prepared.items) lines.push(itemPreview(item, source))
   return lines.join("\n").trim()
+}
+
+/** A work item kept whole, with the conclusion of the exploration when there is one. */
+function previewSingle(draft: ExploreDraft, source: Task): string {
+  const note = draft.note ? `: ${draft.note}` : ""
+  return `Keep ${source.id} as one work item${note}`
+}
+
+/** The container as the preview writes it: created, or updated when it is the explored item. */
+function containerPreview(container: NonNullable<Prepared["container"]>): string[] {
+  const what = container.existing ? `Update ${container.existing}` : `Create ${container.type}`
+  return [`${what}: ${container.title}`, "", container.description]
+}
+
+/** One work item of the preview, as the lines that follow the one before it. */
+function itemPreview(item: Prepared["items"][number], source: Task | undefined): string {
+  const what = item.key === "source" ? `Update ${source!.id} and move it under the container` : `Create ${item.type ?? "work item"} [${item.key}]`
+  const blocks = item.blocks.length > 0 ? ` (blocks: ${item.blocks.join(", ")})` : ""
+  return `\n${what}: ${item.title}${blocks}\n\n${item.description}`
 }
 
 function findCycle(items: Prepared["items"]): string[] | undefined {

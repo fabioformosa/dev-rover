@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process"
+import { existsSync } from "node:fs"
+import path from "node:path"
 
 export interface ExecResult {
   code: number
@@ -19,6 +21,26 @@ export interface ExecOptions {
 
 /** How long to wait for the output to close once the process has exited. */
 const GRACE = 2_000
+
+/**
+ * Resolves a command to an absolute path before it reaches `child_process`.
+ *
+ * dev-rover runs the tools the user installed, so the user's `PATH` is the source of truth. Looking
+ * the command up here keeps that dependency explicit instead of leaving it to `child_process`, and
+ * gives the caller an absolute path in the normal case. When the command is missing the bare name
+ * is returned unchanged, so the spawn still fails with the platform's usual `ENOENT`.
+ */
+export function resolveExecutable(name: string): string {
+  const extensions = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean) : [""]
+  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!directory) continue
+    for (const extension of extensions) {
+      const candidate = path.join(directory, name + extension)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return name
+}
 
 /** Runs a program without a shell. Never throws on a non-zero exit: the caller decides. */
 export function exec(file: string, args: string[], options: ExecOptions): Promise<ExecResult> {
@@ -87,7 +109,7 @@ function collect(child: ChildProcess, options: ExecOptions): Promise<ExecResult>
 function killTree(child: ChildProcess) {
   if (child.pid === undefined) return
   try {
-    if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => {})
+    if (process.platform === "win32") spawn(resolveExecutable("taskkill"), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => {})
     else process.kill(-child.pid, "SIGKILL")
   } catch {
     child.kill("SIGKILL")

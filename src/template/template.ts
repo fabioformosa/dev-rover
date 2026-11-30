@@ -38,12 +38,12 @@ export interface SectionContent {
   content: string
 }
 
-const DIRECTIVE = /^<!--\s*dev-rover:\s*(.*?)\s*-->$/
+const DIRECTIVE = /^<!--\s*dev-rover:(.*?)-->$/
 const FLAGS = new Set(["optional", "acceptance-criteria", "route"])
-const HEADING = /^##\s+(.+?)\s*#*\s*$/
 const FENCE = /^\s{0,3}(```|~~~)/
-const LIST_ITEM = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)\s*$/
+const LIST_ITEM = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$/
 const PLACEHOLDER = /\bTBD\b/i
+const BLANK = /\s/
 
 export function parseTemplate(text: string, name: string): Template {
   const { preamble, sections } = splitSections(text)
@@ -84,8 +84,8 @@ export function splitSections(markdown: string): { preamble: string; sections: S
   let fenced = false
   for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
     if (FENCE.test(line)) fenced = !fenced
-    const heading = fenced ? null : HEADING.exec(line)
-    if (heading) sections.push({ title: heading[1]!, lines: [] })
+    const title = fenced ? undefined : headingOf(line)
+    if (title !== undefined) sections.push({ title, lines: [] })
     else (sections.at(-1)?.lines ?? preamble).push(line)
   }
   return {
@@ -94,12 +94,48 @@ export function splitSections(markdown: string): { preamble: string; sections: S
   }
 }
 
+/** The title of a level-2 heading (`## …`), without its trailing whitespace and `#`s. */
+function headingOf(line: string): string | undefined {
+  if (!line.startsWith("##")) return undefined
+  const rest = line.slice(2)
+  if (rest.length < 2 || !BLANK.test(rest[0]!)) return undefined
+  let at = 0
+  while (at < rest.length && BLANK.test(rest[at]!)) at++
+  if (at === rest.length) return rest.slice(-1)
+  let end = trimEnd(rest, rest.length, (character) => BLANK.test(character))
+  end = trimEnd(rest, end, (character) => character === "#")
+  end = trimEnd(rest, end, (character) => BLANK.test(character))
+  return rest.slice(at, Math.max(at + 1, end))
+}
+
+function trimEnd(text: string, end: number, matches: (character: string) => boolean): number {
+  let cut = end
+  while (cut > 0 && matches(text[cut - 1]!)) cut--
+  return cut
+}
+
 /**
  * Matches content to the template: what is missing, empty, unknown or still a placeholder.
  * Returns the problems and the content in template order.
  */
 export function conform(template: Template, input: SectionContent[]): { problems: string[]; sections: Array<{ section: TemplateSection; content: string }> } {
   const problems: string[] = []
+  const byKey = sectionsByKey(template, input, problems)
+  const sections: Array<{ section: TemplateSection; content: string }> = []
+  for (const section of template.sections) {
+    const content = byKey.get(normalize(section.title))
+    if (!content) {
+      if (section.required) problems.push(`section "${section.title}" is ${content === undefined ? "missing" : "empty"}`)
+      continue
+    }
+    problems.push(...sectionProblems(section, content))
+    sections.push({ section, content })
+  }
+  return { problems, sections }
+}
+
+/** The content of the given sections by key; unknown and duplicate sections are problems. */
+function sectionsByKey(template: Template, input: SectionContent[], problems: string[]): Map<string, string> {
   const byKey = new Map<string, string>()
   for (const { title, content } of input) {
     const key = normalize(title)
@@ -111,21 +147,18 @@ export function conform(template: Template, input: SectionContent[]): { problems
       byKey.set(key, content.trim())
     }
   }
-  const sections: Array<{ section: TemplateSection; content: string }> = []
-  for (const section of template.sections) {
-    const content = byKey.get(normalize(section.title))
-    if (!content) {
-      if (section.required) problems.push(`section "${section.title}" is ${content === undefined ? "missing" : "empty"}`)
-      continue
-    }
-    if (PLACEHOLDER.test(content)) problems.push(`section "${section.title}" still has a placeholder (TBD)`)
-    if (section.acceptanceCriteria && listItems(content).length === 0) {
-      problems.push(`section "${section.title}" must list the acceptance criteria, one per item`)
-    }
-    if (section.route) problems.push(...parseRoute(content).problems.map((problem) => `section "${section.title}": ${problem}`))
-    sections.push({ section, content })
+  return byKey
+}
+
+/** What is wrong with the content of one present section; empty when it conforms. */
+function sectionProblems(section: TemplateSection, content: string): string[] {
+  const problems: string[] = []
+  if (PLACEHOLDER.test(content)) problems.push(`section "${section.title}" still has a placeholder (TBD)`)
+  if (section.acceptanceCriteria && listItems(content).length === 0) {
+    problems.push(`section "${section.title}" must list the acceptance criteria, one per item`)
   }
-  return { problems, sections }
+  if (section.route) problems.push(...parseRoute(content).problems.map((problem) => `section "${section.title}": ${problem}`))
+  return problems
 }
 
 /** The work item description: the sections in template order, as markdown. */
@@ -155,7 +188,7 @@ export function routeOf(template: Template, description: string): { legs: Leg[];
 function listItems(content: string): string[] {
   return content.split("\n").flatMap((line) => {
     const match = LIST_ITEM.exec(line)
-    return match ? [match[1]!] : []
+    return match ? [match[1]!.trimEnd()] : []
   })
 }
 

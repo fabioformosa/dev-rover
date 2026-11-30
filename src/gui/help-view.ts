@@ -135,7 +135,7 @@ function releaseParamsView(analysis: DraftAnalysis, effective: EffectiveConfig):
   }
 
   const names = new Set([...Object.keys(effective.releaseParams ?? {}), ...explicit.keys()])
-  return [...names].sort().map((name) => {
+  return [...names].sort((a, b) => a.localeCompare(b)).map((name) => {
     const configured = effective.releaseParams[name]
     const view: ReleaseParamView = { name }
     const draftValue = explicit.get(name)

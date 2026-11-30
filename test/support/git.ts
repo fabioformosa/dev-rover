@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { resolveExecutable } from "../../src/adapters/exec.ts"
 import { tempDir } from "./temp.ts"
 
+const gitExecutable = resolveExecutable("git")
+
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  return execFileSync(gitExecutable, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
 }
 
 function identity(dir: string): void {

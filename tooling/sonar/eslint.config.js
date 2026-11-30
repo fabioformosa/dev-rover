@@ -2,7 +2,7 @@ import parser from "@typescript-eslint/parser"
 import sonarjs from "eslint-plugin-sonarjs"
 
 export default [
-  { ignores: ["dist/**", "**/node_modules/**"] },
+  { ignores: ["dist/**", "**/node_modules/**", "docs/local/**"] },
   {
     ...sonarjs.configs.recommended,
     files: ["**/*.{js,mjs,cjs,ts,tsx}"],

@@ -178,7 +178,8 @@ export class LocalMdTracker implements TrackerPort {
     const front = keys.flatMap((key) => {
       const value = item.fields[key]
       if (value === undefined || (Array.isArray(value) && value.length === 0)) return []
-      return [`${key}: ${Array.isArray(value) ? `[${value.map(scalar).join(", ")}]` : scalar(value)}`]
+      const text = Array.isArray(value) ? `[${value.map(scalar).join(", ")}]` : scalar(value)
+      return [`${key}: ${text}`]
     })
     const log = item.log ? `\n\n${LOG}\n\n${item.log}\n` : "\n"
     // Written aside and renamed: a crash never leaves half a file, nor loses the log the run resumes from.
@@ -197,7 +198,7 @@ function inert(text: string): string {
 function parseFields(text: string): Record<string, string | string[]> {
   const fields: Record<string, string | string[]> = {}
   for (const line of text.split("\n")) {
-    const match = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line)
+    const match = /^([A-Za-z_][\w-]*):(.*)$/.exec(line)
     if (!match) continue
     const raw = match[2]!.trim()
     fields[match[1]!] = raw.startsWith("[") && raw.endsWith("]")
@@ -228,5 +229,21 @@ function list(value: string | string[] | undefined): string[] {
 }
 
 function slug(title: string): string {
-  return title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "item"
+  const dashes = title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-")
+  return trimTrailingDash(trimDashes(dashes).slice(0, 40)) || "item"
+}
+
+/** Leading and trailing dashes removed, without backtracking over a run of them. */
+function trimDashes(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value[start] === "-") start++
+  while (end > start && value[end - 1] === "-") end--
+  return value.slice(start, end)
+}
+
+function trimTrailingDash(value: string): string {
+  let end = value.length
+  while (end > 0 && value[end - 1] === "-") end--
+  return value.slice(0, end)
 }

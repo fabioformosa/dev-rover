@@ -125,11 +125,11 @@ function isWarnings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((warning) => typeof warning === "string")
 }
 
-const DATA = /\n*```dev-rover-data[^\n]*\n([\s\S]*?)\n```\s*$/
+const DATA = /```dev-rover-data[^\n]*\n([\s\S]*?)\n```\s*$/
 /** The marker line; a tracker that renders markdown back may escape the brackets: `**\[dev-rover\] …**`. */
 const HEADER = /^\s*\*\*\\?\[dev-rover\\?\] ([^*\n]+)\*\*/
 /** The same comment given back as HTML (some trackers do, for some comments). */
-const HTML_HEADER = /^\s*(?:<p>)?\s*<strong>\[dev-rover\] ([^<]+)<\/strong>/
+const HTML_HEADER = /^\s*(?:<p>\s*)?<strong>\[dev-rover\] ([^<]+)<\/strong>/
 const HTML_DATA = /<code[^>]*>(\{[\s\S]*?\})<\/code>\s*<\/pre>\s*$/
 
 /** The marker's data in a code block at the end of the comment: readable, and left alone by every tracker. */

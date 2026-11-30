@@ -88,7 +88,11 @@ describe("container — work items in parallel", () => {
 
   it("resumes a stopped work item instead of starting it again", async () => {
     const { deps, h } = epic(1)
-    h.worker.run = async (input: WorkerInput) => (input.role === "coordinator" && input.brief.task.id === "A" ? findings(mustFix("x")) : input.role === "coordinator" || input.role.startsWith("reviewer") ? { status: "DONE", summary: "ok", verdict: "GO", findings: [] } : done())
+    h.worker.run = async (input: WorkerInput) => {
+      if (input.role === "coordinator" && input.brief.task.id === "A") return findings(mustFix("x"))
+      if (input.role === "coordinator" || input.role.startsWith("reviewer")) return { status: "DONE", summary: "ok", verdict: "GO", findings: [] }
+      return done()
+    }
     await runContainer(deps, await planContainer(deps, "EPIC"))
 
     const plan = await planContainer(deps, "EPIC")

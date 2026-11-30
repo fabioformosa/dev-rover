@@ -29,7 +29,7 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
  */
 const WAIT_TIMEOUT = 180_000
 
-let script: Parameters<typeof startFakeLlm>[0] = () => undefined
+let script: Parameters<typeof startFakeLlm>[0] = (_request) => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
 const roverWithPlacementProbe = Plugin.define({
   ...devRover,

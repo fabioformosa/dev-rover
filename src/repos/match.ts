@@ -55,40 +55,53 @@ export function matchRepo<T extends MatchTarget>(mention: string, targets: reado
   if (!wanted) return { status: "missing", nearest: [] }
   const maxEdits = options.maxEdits ?? 1
 
-  const alias = options.aliases?.[mention] ?? options.aliases?.[wanted]
-  if (alias) {
-    const target = targets.find((candidate) => namesOf(candidate).some((name) => normalize(name) === normalize(alias)))
-    if (target) return { status: "matched", hit: { target, score: 1, rule: "alias", name: target.name } }
-  }
+  const alias = aliasHit(mention, wanted, targets, options.aliases)
+  if (alias) return { status: "matched", hit: alias }
 
-  const hits: MatchHit<T>[] = []
-  for (const target of targets) {
-    let best: MatchHit<T> | undefined
-    for (const name of namesOf(target)) {
-      const scored = scoreName(wanted, name, maxEdits)
-      if (scored && (!best || scored.score > best.score)) best = { target, ...scored, name }
-    }
-    if (best) hits.push(best)
-  }
-
+  const hits = targets.flatMap((target) => bestHit(wanted, target, maxEdits))
   for (const rule of ["exact", "suffix", "typo"] as const) {
-    const tier = hits.filter((hit) => hit.rule === rule)
-    if (tier.length === 1) return { status: "matched", hit: tier[0]! }
-    if (tier.length > 1) {
-      const top = Math.max(...tier.map((hit) => hit.score))
-      const best = tier.filter((hit) => hit.score === top).sort((a, b) => a.target.name.localeCompare(b.target.name))
-      return best.length === 1 ? { status: "matched", hit: best[0]! } : { status: "ambiguous", candidates: best }
-    }
+    const result = decide(hits.filter((hit) => hit.rule === rule))
+    if (result) return result
   }
 
-  const nearest = targets
+  return { status: "missing", nearest: nearest(wanted, targets) }
+}
+
+/** The target an alias points to, before any rule runs. */
+function aliasHit<T extends MatchTarget>(mention: string, wanted: string, targets: readonly T[], aliases?: Record<string, string>): MatchHit<T> | undefined {
+  const alias = aliases?.[mention] ?? aliases?.[wanted]
+  if (!alias) return undefined
+  const target = targets.find((candidate) => namesOf(candidate).some((name) => normalize(name) === normalize(alias)))
+  return target ? { target, score: 1, rule: "alias", name: target.name } : undefined
+}
+
+/** The best-scored name of one target, as a single hit when there is one. */
+function bestHit<T extends MatchTarget>(wanted: string, target: T, maxEdits: number): MatchHit<T>[] {
+  let best: MatchHit<T> | undefined
+  for (const name of namesOf(target)) {
+    const scored = scoreName(wanted, name, maxEdits)
+    if (scored && (!best || scored.score > best.score)) best = { target, ...scored, name }
+  }
+  return best ? [best] : []
+}
+
+/** The result of a tier of hits: one winner, an ambiguity at the top score, or none. */
+function decide<T extends MatchTarget>(tier: MatchHit<T>[]): MatchResult<T> | undefined {
+  if (tier.length === 0) return undefined
+  const top = Math.max(...tier.map((hit) => hit.score))
+  const best = tier.filter((hit) => hit.score === top).sort((a, b) => a.target.name.localeCompare(b.target.name))
+  return best.length === 1 ? { status: "matched", hit: best[0]! } : { status: "ambiguous", candidates: best }
+}
+
+/** The targets closest to the mention, by whole name and by tokens. */
+function nearest<T extends MatchTarget>(wanted: string, targets: readonly T[]): Array<{ target: T; distance: number }> {
+  return targets
     .map((target) => ({
       target,
       distance: Math.min(...namesOf(target).map((name) => Math.min(editDistance(wanted, normalize(name)), tokenDistance(tokens(wanted), tokens(name))))),
     }))
     .sort((a, b) => a.distance - b.distance)
     .slice(0, 3)
-  return { status: "missing", nearest }
 }
 
 function namesOf(target: MatchTarget): string[] {

@@ -13,13 +13,18 @@ const SUPPRESSIONS: Array<[RegExp, string]> = [
   [/pytest\.mark\.skip|@unittest\.skip/, "test skipped"],
 ]
 
-const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|Test\.(java|kt)$/i
+const TEST_DIRECTORY = /(^|\/)(tests?|__tests__|spec)\//i
+const TEST_FILE_NAME = /\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|Test\.(java|kt)$/i
 const ASSERTION = /\b(assert\w*|expect)\s*[.(]/
+
+function isTestFile(path: string): boolean {
+  return TEST_DIRECTORY.test(path) || TEST_FILE_NAME.test(path)
+}
 
 export function integrityFindings(diff: string): Finding[] {
   const findings: Finding[] = []
   for (const file of splitFiles(diff)) {
-    if (file.deleted && TEST_FILE.test(file.path)) {
+    if (file.deleted && isTestFile(file.path)) {
       findings.push(finding(file.path, "test file deleted"))
       continue
     }
@@ -27,7 +32,7 @@ export function integrityFindings(diff: string): Finding[] {
       const match = SUPPRESSIONS.find(([pattern]) => pattern.test(line))
       if (match) findings.push(finding(file.path, match[1], line.trim()))
     }
-    if (TEST_FILE.test(file.path)) {
+    if (isTestFile(file.path)) {
       const removed = file.removed.filter((line) => ASSERTION.test(line)).length
       const added = file.added.filter((line) => ASSERTION.test(line)).length
       if (removed > added) findings.push(finding(file.path, `${removed - added} assertion(s) removed from a test file`))
