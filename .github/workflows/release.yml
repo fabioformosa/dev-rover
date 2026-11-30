@@ -27,7 +27,7 @@ jobs:
         run: node scripts/release-guards.ts
         env:
           TAG: ${{ github.event.release.tag_name }}
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm pack --pack-destination "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4

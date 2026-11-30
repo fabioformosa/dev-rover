@@ -15,7 +15,8 @@ function announcer(onRun: CiInput["onRun"]): Announce {
   const told = new Map<string, boolean>()
   return (run, pipeline) => {
     if (!onRun) return
-    const key = String(run.id ?? run.url ?? pipeline ?? "")
+    const fallback = typeof run.url === "string" ? run.url : pipeline ?? ""
+    const key = typeof run.id === "string" || typeof run.id === "number" ? String(run.id) : fallback
     const link = typeof run.url === "string" && run.url.length > 0
     if (told.has(key) && (told.get(key) || !link)) return
     told.set(key, link)

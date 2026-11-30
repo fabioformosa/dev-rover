@@ -37,7 +37,7 @@ export class OperationTracker implements TrackerPort {
   private readonly templates: Templates
   private readonly adapter: string
   /** The configured state names, by logical state: what a fetched status is reported as. */
-  private states: Record<string, string | null | undefined>
+  private readonly states: Record<string, string | null | undefined>
   /** The tracker's own id for each configured state name; resolved once, empty when it has none. */
   private resolvedStates?: Promise<Map<string, string>>
 
@@ -105,7 +105,8 @@ export class OperationTracker implements TrackerPort {
     const comments = await this.run("comments", { id })
     if (!Array.isArray(comments)) throw new Error(`tracker adapter "${this.adapter}": comments must answer a list`)
     return comments.flatMap((comment) => {
-      const parsed = parseMarker(typeof comment === "string" ? comment : String((comment as { body?: unknown })?.body ?? ""))
+      const body = typeof comment === "string" ? comment : (comment as { body?: unknown })?.body
+      const parsed = parseMarker(typeof body === "string" ? body : "")
       return parsed ? [parsed] : []
     })
   }
@@ -122,7 +123,7 @@ export class OperationTracker implements TrackerPort {
    * whose id matches a configured state is reported under that configured name.
    */
   private async configuredStatus(status: string, id: unknown): Promise<string> {
-    if (id === undefined || id === null || id === "") return status
+    if ((typeof id !== "string" && typeof id !== "number") || id === "") return status
     const wanted = String(id)
     for (const [name, stateId] of await this.stateIds()) if (stateId === wanted) return name
     return status
@@ -155,7 +156,7 @@ export class OperationTracker implements TrackerPort {
       await Promise.all(names.map(async (name) => {
         try {
           const answer = (await this.run("state", { state: name })) as { id?: unknown } | undefined
-          if (answer?.id !== undefined && answer.id !== null && answer.id !== "") ids.set(name, String(answer.id))
+          if ((typeof answer?.id === "string" && answer.id !== "") || typeof answer?.id === "number") ids.set(name, String(answer.id))
         } catch {
           // A tracker that does not know the name, or cannot resolve it, keeps the name as written.
         }
@@ -167,6 +168,9 @@ export class OperationTracker implements TrackerPort {
 
   private async toTask(value: unknown, fallbackId?: string): Promise<Task> {
     const item = (value ?? {}) as Record<string, unknown>
+    if (item.id !== undefined && typeof item.id !== "string" && typeof item.id !== "number") {
+      throw new Error(`tracker adapter "${this.adapter}": invalid work item id`)
+    }
     const id = item.id !== undefined ? String(item.id) : fallbackId
     if (!id) throw new Error(`tracker adapter "${this.adapter}": a work item without id`)
     const type = typeof item.type === "string" && item.type ? item.type : undefined
@@ -175,16 +179,20 @@ export class OperationTracker implements TrackerPort {
     const blockedBy = Array.isArray(item.blocked_by) ? item.blocked_by.map(String) : []
     return {
       id,
-      title: String(item.title ?? ""),
-      status: await this.configuredStatus(String(item.status ?? ""), await this.statusIdOf(item, id)),
+      title: scalarText(item.title),
+      status: await this.configuredStatus(scalarText(item.status), await this.statusIdOf(item, id)),
       description,
       acceptanceCriteria: criteria,
       ...(typeof item.url === "string" ? { url: item.url } : {}),
       ...(type ? { type } : {}),
-      ...(item.parent ? { parent: String(item.parent) } : {}),
+      ...(scalarText(item.parent) ? { parent: scalarText(item.parent) } : {}),
       ...(blockedBy.length > 0 ? { blockedBy } : {}),
     }
   }
+}
+
+function scalarText(value: unknown): string {
+  return typeof value === "string" || typeof value === "number" ? String(value) : ""
 }
 
 /** What `create` may answer as warnings: a list of strings. */

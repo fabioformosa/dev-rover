@@ -92,7 +92,7 @@ export class LocalMdTracker implements TrackerPort {
   async comment(id: string, marker: Marker, body: string, data?: Record<string, unknown>): Promise<{ url?: string }> {
     const item = this.find(id)
     // ">" never occurs in JSON outside strings: escaping it keeps "-->" out of the HTML comment.
-    const header = JSON.stringify({ marker, at: new Date().toISOString(), ...(data ? { data } : {}) }).replaceAll(">", "\\u003e")
+    const header = JSON.stringify({ marker, at: new Date().toISOString(), ...(data ? { data } : {}) }).replaceAll(">", String.raw`\u003e`)
     item.log = `${item.log}${item.log ? "\n\n" : ""}<!-- dev-rover:marker ${header} -->\n${inert(body.trim())}`
     this.write(item)
     return { url: pathToFileURL(item.file).href }

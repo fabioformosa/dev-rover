@@ -108,6 +108,27 @@ const OPERATIONS = {
 describe("generic tracker", () => {
   const description = "## Summary\n\nX.\n\n## Context\n\nY.\n\n## Acceptance criteria\n\n- one row per invoice\n\n## Tasks\n\n- [ ] t\n\n## Testability\n\n**Steps**\n1. s"
 
+  it("rejects object identifiers instead of turning them into a misleading work item ID", async () => {
+    const tools = invoker(() => ({ id: { key: "ABC-1" }, title: "Test", status: "Ready" }))
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations: { ...OPERATIONS, fetch: { tool: "get_issue" } } }, invoker: tools, templates })
+    await assert.rejects(tracker.fetch("ABC-1"), /invalid work item id/)
+  })
+
+  it("ignores non-scalar tracker status IDs rather than matching object stringification", async () => {
+    const tools = invoker((tool) => tool === "get_issue" ? { id: "ABC-1", title: "Test", status: "Localized", status_id: {} } : { id: {} })
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations: { ...OPERATIONS, fetch: { tool: "get_issue" }, state: { tool: "state" } } }, invoker: tools, templates, states: { ready: "Ready" } })
+    assert.equal((await tracker.fetch("ABC-1")).status, "Localized")
+  })
+
+  it("does not expose object-valued tracker fields as object string representations", async () => {
+    const tools = invoker(() => ({ id: "ABC-1", title: {}, status: {}, parent: {} }))
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations: { ...OPERATIONS, fetch: { tool: "get_issue" } } }, invoker: tools, templates })
+    const task = await tracker.fetch("ABC-1")
+    assert.equal(task.title, "")
+    assert.equal(task.status, "")
+    assert.equal(task.parent, undefined)
+  })
+
   it("normalizes a work item, reading the acceptance criteria from the template's section", async () => {
     const tools = fakeTrackerTools([testTask({ description, acceptanceCriteria: [] })])
     const tracker = new OperationTracker({ adapter: "fake", options: { operations: OPERATIONS }, invoker: tools, templates })
@@ -223,6 +244,17 @@ describe("generic CI", () => {
     const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "1m", runTimeout: "60m", clock: clock(), options: { poll: 10, operations: { find: { tool: "builds" } } } })
 
     assert.deepEqual(await ci.waitFor({ repo: ".", sha: "[object Object]", branch: "main" }), { result: "timeout" })
+  })
+
+  it("announces distinct CI links even when their run IDs are malformed objects", async () => {
+    const tools = invoker(() => [
+      { id: {}, sha: "abc", status: "completed", result: "success", url: "https://ci.test/1" },
+      { id: {}, sha: "abc", status: "completed", result: "success", url: "https://ci.test/2" },
+    ])
+    const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "1m", runTimeout: "60m", clock: clock(), options: { poll: 1, pipelines: "triggered", operations: { find: { tool: "builds" } } } })
+    const runs: unknown[] = []
+    assert.equal((await ci.waitFor({ repo: ".", sha: "abc", branch: "main", onRun: (run) => runs.push(run) })).result, "success")
+    assert.deepEqual(runs, [{ url: "https://ci.test/1" }, { url: "https://ci.test/2" }])
   })
 
   it("tells the run as soon as it finds the pipeline run, and again once a queued run gets its link", async () => {
