@@ -186,13 +186,13 @@ export class DevRover {
     if (command.description === undefined) return this.startCapture(sessionID, delivery)
     const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
     const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-    const main = await this.ctx.session.get({ sessionID })
-    const ask = await captureQuestions(this.ctx, sessionID, main.agent ?? "build")
     const { session } = this.ctx
+    // The command executor has no tool call of its own, so there is nowhere to draw the placement
+    // form: capture leaves those optional fields out and names them, instead of waiting unseen.
     const result = await capture({
       config: project.config, tracker: project.tracker,
       gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
-      trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
+      trackerOptions: resolved.options, adapter: resolved.name,
       async prepare(input) {
         // Transient generation uses this session's model without adding a turn.
         // https://opencode.ai/docs/build/plugins/server#sessions
@@ -433,7 +433,8 @@ export class DevRover {
       const project = await this.project(call.sessionID)
       const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
       const main = await this.ctx.session.get({ sessionID: call.sessionID })
-      const ask = await captureQuestions(this.ctx, call.sessionID, main.agent ?? "build")
+      // This tool call is the place the form can be drawn on, so the bare capture can ask its fields.
+      const ask = await captureQuestions(this.ctx, call.sessionID, main.agent ?? "build", call)
       const result = await capture(
         {
           config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }),

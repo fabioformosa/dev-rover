@@ -122,8 +122,14 @@ the approval. The approval summary lists title, description, and every answered 
 it creates nothing. Dismissing the form creates nothing either: the reply says capture was not
 approved, which is not an error. An answer that is empty for a `required` field, is not one of a
 field's `values`, or does not match its `pattern` is asked again, that field only, with the reason
-in the question. The answers reach the tracker’s `create` under their own keys; an optional field
+in the question. The answers reach the tracker's `create` under their own keys; an optional field
 left empty is not sent at all. The preset decides where each answer lands.
+
+The form is drawn with the tool call it belongs to, so it is asked only where a capture runs in one:
+the bare `/dev-rover capture` through `dev_rover_capture`. A typed `/dev-rover capture <description>`
+runs in the command itself, which has no call of its own: it creates the item without the optional
+placement fields and names them in the reply (`placement not asked (…)`), and it refuses before
+creating anything when a declared field is `required`, pointing to the bare form.
 
 A field declaration has only these properties:
 
@@ -526,9 +532,12 @@ To use Jira Cloud for work items, add this to your project’s `.dev-rover/confi
 - Required: `cloudId` (site UUID, hostname, or URL) and `project` (the key for issues created by `explore`).
 - Optional: `server` defaults to `atlassian-jira`; `issue_type` defaults to `Story` for new issues
   with no explicit type; `site` is the hostname used to build issue links.
-- Map the rover’s states to your Jira status names with `tracker.states`. Jira transitions are
-  selected by destination status, not transition name. Set `tracker.hierarchy.container_types`
-  for the issue types that hold child work items.
+- Map the rover's states to your Jira status names with `tracker.states`. Use the name Jira stores
+  (the untranslated one, the same for every account): dev-rover resolves it to the status id, so
+  the configuration keeps working when an account displays the status in another language, and
+  transitions are selected by destination id rather than by their translated label. A localized
+  name works too, for that account only. Set `tracker.hierarchy.container_types` for the issue
+  types that hold child work items.
 - `capture.fields` declares `parent` (an issue key such as `APP-42`), `assignee` (account ID, email,
   or display name), and `sprint` (a sprint name or `active`), asked in that order. The answers are
   sent to `createJiraIssue` as `parent`, `assignee`, and `assignToSprint`; the sprint travels by

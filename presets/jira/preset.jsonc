@@ -3,6 +3,9 @@
 //   "tracker": { "adapter": "jira", "options": { "cloudId": "acme.atlassian.net", "project": "ABC" },
 //                "states": { "ready": "Ready for Development", "in_progress": "In Progress", … },
 //                "hierarchy": { "container_types": ["Epic"] } }
+// A state is named as Jira stores it, not as an account translates it: the status id it resolves to
+// is what dev-rover compares and what the transition selects, so an Italian account showing "Bozza"
+// still matches `"draft": "Draft"`.
 // Descriptions and comments travel as markdown. A description holding what markdown cannot carry
 // (panels, media, mentions) comes back as HTML and does not match a template: plan rewrites it.
 // Comments are read newest first, the last 100: enough for the markers of a work item.
@@ -39,6 +42,9 @@
           "title": "fields.summary",
           "type": "fields.issuetype.name",
           "status": "fields.status.name",
+          // Jira localizes the status name to the language of the account making the call; the id is
+          // the same for everyone. The tracker reports the configured name that shares this id.
+          "status_id": "fields.status.id",
           "description": "fields.description",
           "parent": "fields.parent.key",
           "blocked_by": "[fields.issuelinks[type.name = 'Blocks' and $exists(inwardIssue)].inwardIssue.key]",
@@ -57,6 +63,7 @@
           "title": "fields.summary",
           "type": "fields.issuetype.name",
           "status": "fields.status.name",
+          "status_id": "fields.status.id",
           "parent": "fields.parent.key",
           "blocked_by": "[fields.issuelinks[type.name = 'Blocks' and $exists(inwardIssue)].inwardIssue.key]"
         }
@@ -72,9 +79,25 @@
         "select": "$exists(data) ? $merge([data, $exists(sprintAssignment) ? { 'sprintAssignment': sprintAssignment } : {}]) : $",
         // A sprint that could not be assigned still leaves the issue created: report it, never retry.
         "map": {
-          "id": "key", "status": "fields.status.name",
+          "id": "key", "status": "fields.status.name", "status_id": "fields.status.id",
           "warnings": "$exists(sprintAssignment) and sprintAssignment.assigned = false ? ['sprint not assigned'] : []"
         }
+      },
+      // The status id of an issue. `getJiraIssue` never returns it, whatever the view; the JQL search
+      // does. The adapter asks for it when a fetched or created item carries only the status name.
+      "status_id": {
+        "tool": "searchJiraIssuesUsingJql",
+        "args": { "cloudId": "{options.cloudId}", "jql": "key = {id}", "maxResults": 1, "view": "full", "fields": ["status"] },
+        "select": "(($exists(data) ? data : $).issues)[0]",
+        "map": { "id": "fields.status.id" }
+      },
+      // The id of a configured status name. Jira resolves it by its canonical, untranslated name,
+      // so the configuration does not depend on the language of the account running dev-rover.
+      "state": {
+        "tool": "executeRead",
+        "args": { "name": "listJiraStatuses", "cloudId": "{options.cloudId}", "inputs": { "mode": "status", "statusIdOrName": "{state}" } },
+        "select": "(($exists(data) ? data : $).statuses)[0]",
+        "map": { "id": "id" }
       },
       "update": {
         "tool": "editJiraIssue",
@@ -95,15 +118,21 @@
         "steps": [
           {
             "tool": "executeRead",
-            "args": { "name": "listJiraIssueTransitions", "cloudId": "{options.cloudId}", "inputs": { "issueIdOrKey": "{id}" } },
+            // The destination id, which the default projection omits: transition names are localized too.
+            "args": {
+              "name": "listJiraIssueTransitions", "cloudId": "{options.cloudId}", "inputs": { "issueIdOrKey": "{id}" },
+              "responseFields": ["transitions.id", "transitions.to.id", "transitions.to.name"]
+            },
             "as": "available"
           },
           {
             // The transition that leads to the state, whatever the transition itself is called.
+            // The destination id travels when the configured name was resolved (see `state`), because
+            // the transition names are localized too; otherwise the name is compared as before.
             "tool": "transitionJiraIssue",
             "args": {
               "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}",
-              "transitionId": "{= ((($exists(available.data) ? available.data : available).transitions)[to.name = $state].id)[0] }"
+              "transitionId": "{= ($t := ($exists(available.data) ? available.data : available).transitions; $hit := $state_id ? $t[to.id = $state_id] : $t[to.name = $state]; ($hit.id)[0]) }"
             }
           }
         ]

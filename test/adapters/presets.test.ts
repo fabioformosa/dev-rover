@@ -47,6 +47,32 @@ const TRANSITIONS = {
   },
 }
 
+/** The ids the Jira statuses of the fixtures have: the same for every account, unlike their names. */
+const STATUS_IDS: Record<string, string> = {
+  Draft: "10018", Ready: "10026", "In Progress": "3", "In Review": "10095", Done: "10004",
+  "Ready for Sign-off": "10019", "Ready for Development": "10094",
+}
+
+/** What `listJiraStatuses` answers for one configured state name. */
+const statusOf = (args: Record<string, unknown>) => {
+  const name = String((args.inputs as Record<string, unknown>).statusIdOrName)
+  return { data: { mode: "status", statuses: [{ id: STATUS_IDS[name] ?? "", name, category: "new", scope: "GLOBAL" }] } }
+}
+
+/** `executeRead` answers both the status lookup and the transition list. */
+const executeRead = (transitions: unknown) => (args: Record<string, unknown>) =>
+  args.name === "listJiraStatuses" ? statusOf(args) : transitions
+
+/** The answer of a Jira issue whose status the account shows translated, as `getJiraIssue` gives it: no id. */
+const localizedIssue = () => {
+  const issue = structuredClone(JIRA_ISSUE) as { data: { fields: Record<string, unknown> } }
+  issue.data.fields.status = { name: "Bozza", statusCategory: { name: "Da fare" } }
+  return issue
+}
+
+/** What the JQL search by key answers for an issue in Draft: the status id `getJiraIssue` omits. */
+const JIRA_STATUS = { data: { issues: [{ key: "MOSS-2801", fields: { status: { name: "Bozza", id: "10018" } } }] } }
+
 /** Newest first, as asked; markdown brackets escaped, as Jira gives them back. */
 const COMMENTS = {
   data: {
@@ -79,14 +105,19 @@ function context(edit: Parameters<typeof testConfig>[0], tools: ToolCaller): Ada
   return { projectDir: dir, repoDir: () => dir, templates: loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: true }), config, tools }
 }
 
-const jira = (tools: ToolCaller) => createTracker(context((c) => {
+const jira = (tools: ToolCaller, edit: Parameters<typeof testConfig>[0] = () => {}) => createTracker(context((c) => {
   c.tracker.adapter = "jira"
   c.tracker.options = { cloudId: CLOUD, project: "MOSS", site: "acme.atlassian.net" }
+  edit(c)
 }, tools))
 
 describe("preset jira", () => {
   it("reads a work item: type, parent, the issues that block it, the criteria from its section", async () => {
-    const { caller, calls } = recorder({ getJiraIssue: JIRA_ISSUE })
+    const { caller, calls } = recorder({
+      getJiraIssue: JIRA_ISSUE,
+      // The status id the JQL search adds: no configured state has it, so the name stays as reported.
+      searchJiraIssuesUsingJql: { data: { issues: [{ fields: { status: { name: "Ready for Development", id: "10094" } } }] } },
+    })
 
     const task = await jira(caller).fetch("MOSS-2801")
 
@@ -102,12 +133,45 @@ describe("preset jira", () => {
   })
 
   it("moves a work item through the transition that leads to the state", async () => {
-    const { caller, calls } = recorder({ executeRead: TRANSITIONS, transitionJiraIssue: { data: { status: "Ready for Sign-off" } } })
+    const { caller, calls } = recorder({ executeRead: executeRead(TRANSITIONS), transitionJiraIssue: { data: { status: "Ready for Sign-off" } } })
 
     await jira(caller).transition("MOSS-2801", "Ready for Sign-off")
 
-    assert.deepEqual(calls[0]!.args, { name: "listJiraIssueTransitions", cloudId: CLOUD, inputs: { issueIdOrKey: "MOSS-2801" } })
-    assert.deepEqual(calls[1]!.args, { cloudId: CLOUD, issueIdOrKey: "MOSS-2801", transitionId: "161" })
+    const listed = calls.find((call) => call.tool === "executeRead" && call.args.name === "listJiraIssueTransitions")
+    assert.deepEqual(listed!.args, {
+      name: "listJiraIssueTransitions", cloudId: CLOUD, inputs: { issueIdOrKey: "MOSS-2801" },
+      responseFields: ["transitions.id", "transitions.to.id", "transitions.to.name"],
+    })
+    const moved = calls.find((call) => call.tool === "transitionJiraIssue")
+    assert.deepEqual(moved!.args, { cloudId: CLOUD, issueIdOrKey: "MOSS-2801", transitionId: "161" })
+  })
+
+  it("reports a translated status under the configured name", async () => {
+    const { caller } = recorder({ getJiraIssue: localizedIssue(), searchJiraIssuesUsingJql: JIRA_STATUS, executeRead: executeRead(undefined) })
+
+    const task = await jira(caller).fetch("MOSS-2801")
+
+    assert.equal(task.status, "Draft")
+  })
+
+  it("reads a created item's translated status as the configured name", async () => {
+    const { caller } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Bozza", id: "10018" } } } },
+      executeRead: executeRead(undefined),
+    })
+
+    assert.deepEqual(await jira(caller).create({ title: "Export", description: "X" }), { id: "MOSS-3000", status: "Draft" })
+  })
+
+  it("picks the transition by destination id when the account shows translated names", async () => {
+    const translated = { data: { transitions: [{ id: "42", name: "Avvia", to: { id: "10094", name: "Pronto per lo sviluppo" } }] } }
+    const { caller, calls } = recorder({ executeRead: executeRead(translated), transitionJiraIssue: { data: {} } })
+
+    await jira(caller, (c) => { c.tracker.states.ready = "Ready for Development" }).transition("MOSS-2801", "Ready for Development")
+
+    assert.ok(calls.some((call) => call.tool === "executeRead" && call.args.name === "listJiraStatuses"
+      && (call.args.inputs as Record<string, unknown>).statusIdOrName === "Ready for Development"))
+    assert.equal(calls.find((call) => call.tool === "transitionJiraIssue")!.args.transitionId, "42")
   })
 
   it("reads its markers back oldest first, with the data, though Jira escapes the brackets", async () => {
@@ -125,6 +189,7 @@ describe("preset jira", () => {
     const { caller, calls } = recorder({
       addOrEditJiraIssueComment: { data: { commentId: "9" } },
       createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Draft" } } } },
+      searchJiraIssuesUsingJql: JIRA_STATUS,
       editJiraIssue: { data: {} },
       executeWrite: { data: {} },
     })
@@ -136,13 +201,14 @@ describe("preset jira", () => {
     await tracker.update("MOSS-3000", { title: "Export CSV", description: "## Summary\n\nZ." })
     await tracker.link("MOSS-3000", "MOSS-2801", "blocks")
 
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
     assert.match(String(calls[0]!.args.commentBody), /```dev-rover-data\n\{"seq":2\}\n```$/)
     assert.deepEqual(created, { id: "MOSS-3000", status: "Draft" })
-    assert.deepEqual(calls[1]!.args, { cloudId: CLOUD, projectKey: "MOSS", summary: "Export", issueType: "Story", description: "## Summary\n\nX.", parent: "MOSS-2789" })
-    assert.equal(calls[2]!.args.issueType, "Epic")
-    assert.equal(calls[2]!.args.parent, undefined)
-    assert.deepEqual(calls[3]!.args.fields, { summary: "Export CSV", description: "## Summary\n\nZ." })
-    assert.deepEqual(calls[4]!.args, { name: "createJiraIssueLink", cloudId: CLOUD, inputs: { linkType: "Blocks", inwardIssue: "MOSS-3000", outwardIssue: "MOSS-2801" } })
+    assert.deepEqual(creates[0]!.args, { cloudId: CLOUD, projectKey: "MOSS", summary: "Export", issueType: "Story", description: "## Summary\n\nX.", parent: "MOSS-2789" })
+    assert.equal(creates[1]!.args.issueType, "Epic")
+    assert.equal(creates[1]!.args.parent, undefined)
+    assert.deepEqual(calls.find((call) => call.tool === "editJiraIssue")!.args.fields, { summary: "Export CSV", description: "## Summary\n\nZ." })
+    assert.deepEqual(calls.find((call) => call.tool === "executeWrite")!.args, { name: "createJiraIssueLink", cloudId: CLOUD, inputs: { linkType: "Blocks", inwardIssue: "MOSS-3000", outwardIssue: "MOSS-2801" } })
   })
 
   it("lists the children of a container with what a container run needs", async () => {
