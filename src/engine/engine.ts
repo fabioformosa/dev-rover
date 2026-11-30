@@ -904,11 +904,10 @@ class Run {
         if (!green) return
       }
     }
-    const integrity: Finding[] = []
-    for (const repo of this.developmentRepos()) {
+    const integrity = (await Promise.all(this.developmentRepos().map(async (repo) => {
       const found = integrityFindings(await this.deps.git.diff(this.workspace(repo), this.diffBase(repo)))
-      integrity.push(...found.map((f) => (repo === DEFAULT_REPO ? f : { ...f, location: `${repo}: ${f.location}` })))
-    }
+      return found.map((f) => (repo === DEFAULT_REPO ? f : { ...f, location: `${repo}: ${f.location}` }))
+    }))).flat()
     this.s.integrity = integrity
     this.s.step = "review"
   }
@@ -988,16 +987,16 @@ class Run {
 
   /** The head of each repository of the turn: the base of the next review's delta. Empty when git cannot tell. */
   private async reviewHeads(): Promise<Record<string, string>> {
-    const heads: Record<string, string> = {}
-    for (const repo of this.developmentRepos()) {
+    const heads = await Promise.all(this.developmentRepos().map(async (repo): Promise<[string, string] | undefined> => {
       try {
-        heads[repo] = await this.deps.git.head(this.workspace(repo))
+        return [repo, await this.deps.git.head(this.workspace(repo))]
       } catch (error) {
         // The review still runs: without a head the next one falls back to the whole branch.
         this.emit({ type: "warning", message: `could not read the head of ${repo} for the next review: ${error instanceof Error ? error.message : String(error)}` })
+        return undefined
       }
-    }
-    return heads
+    }))
+    return Object.fromEntries(heads.filter((entry): entry is [string, string] => entry !== undefined))
   }
 
   private async merge() {
@@ -1675,12 +1674,11 @@ class Run {
 
   /** Lines added or removed so far, in the repositories of the turn: a fact for the router. */
   private async diffLines(): Promise<number> {
-    let lines = 0
-    for (const repo of this.developmentRepos()) {
+    const counts = await Promise.all(this.developmentRepos().map(async (repo) => {
       const diff = await this.deps.git.diff(this.workspace(repo), this.diffBase(repo))
-      lines += diff.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line)).length
-    }
-    return lines
+      return diff.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line)).length
+    }))
+    return counts.reduce((total, count) => total + count, 0)
   }
 
   private async transition(logical: LogicalState) {

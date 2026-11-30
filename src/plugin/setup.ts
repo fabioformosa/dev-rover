@@ -281,7 +281,7 @@ async function placeRepositoryKeys(dir: string, taken: Record<string, unknown>, 
 type SetupMode = Section | typeof FULL_SETUP_OPTION | typeof WARNINGS
 
 async function configure(input: SetupInput, migrated: string): Promise<string> {
-  const { draft, view } = await openDraft(input)
+  const { draft, view } = openDraft(input)
   seedDriveModes(input, draft, view)
   const wizard = new Wizard(input, draft)
   let mode: SetupMode | undefined = await wizard.menu()
@@ -298,8 +298,8 @@ async function configure(input: SetupInput, migrated: string): Promise<string> {
 }
 
 /** The draft, repaired when its only problem is a tracker that has not been chosen yet. */
-async function openDraft(input: SetupInput): Promise<{ draft: SetupDraft; view: ResolvedConfig }> {
-  const draft = await SetupDraft.open(input.dir, input.userFile, input.onSubstitution)
+function openDraft(input: SetupInput): { draft: SetupDraft; view: ResolvedConfig } {
+  const draft = SetupDraft.open(input.dir, input.userFile, input.onSubstitution)
   try {
     return { draft, view: draft.resolve() }
   } catch (error) {
@@ -702,7 +702,8 @@ class Wizard {
   }
 
   private templatePrompt(view: ResolvedConfig, field: TemplateField, offers: readonly Choice[]) {
-    const current = String(getPath(view.config, field.key) ?? "")
+    const configured = getPath(view.config, field.key)
+    const current = typeof configured === "string" ? configured : ""
     const source = this.draft.override(view, field.key, "project")
     const keep = keepChoice(current, source, choiceHolding(offers, current))
     const choices: Choice[] = source ? [keep] : [keep, ...offers.filter(([label]) => label !== current)]

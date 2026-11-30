@@ -69,12 +69,8 @@ async function shape(value: unknown, spec: { select?: string; map?: Record<strin
   if (!spec.map) return selected
   const map = spec.map
   const one = async (item: unknown) => {
-    const out: Record<string, unknown> = {}
-    for (const [field, expression] of Object.entries(map)) {
-      const fieldValue = await evaluate(expression, item, scope)
-      if (fieldValue !== undefined) out[field] = fieldValue
-    }
-    return out
+    const entries = await Promise.all(Object.entries(map).map(async ([field, expression]) => [field, await evaluate(expression, item, scope)] as const))
+    return Object.fromEntries(entries.filter(([, fieldValue]) => fieldValue !== undefined))
   }
   return Array.isArray(selected) ? Promise.all(selected.map(one)) : one(selected)
 }
@@ -93,17 +89,14 @@ export async function expand(value: unknown, scope: Record<string, unknown>): Pr
     return value.replace(PART, (_, path: string) => {
       const found = lookup(scope, path)
       if (found === undefined || found === null) return ""
-      return typeof found === "object" ? JSON.stringify(found) : String(found)
+      if (typeof found === "string" || typeof found === "number" || typeof found === "boolean" || typeof found === "bigint") return String(found)
+      return typeof found === "object" ? JSON.stringify(found) : ""
     })
   }
   if (Array.isArray(value)) return Promise.all(value.map((item) => expand(item, scope)))
   if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) {
-      const expanded = await expand(item, scope)
-      if (expanded !== undefined) out[key] = expanded
-    }
-    return out
+    const entries = await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await expand(item, scope)] as const))
+    return Object.fromEntries(entries.filter(([, expanded]) => expanded !== undefined))
   }
   return value
 }

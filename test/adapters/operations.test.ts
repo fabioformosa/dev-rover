@@ -70,6 +70,7 @@ describe("operations", () => {
     const answer = await command.invoke({ run: "node echo.mjs {id}" }, { scope: { id: "ABC-1", title: "a; rm -rf /" } })
     assert.deepEqual(JSON.parse(answer as string), { argv: "ABC-1", input: { id: "ABC-1", title: "a; rm -rf /" } })
     await assert.rejects(command.invoke({ run: "node echo.mjs {title}" }, { scope: { title: "a; rm -rf /" } }), /cannot go into a command line/)
+    await assert.rejects(command.invoke({ run: "node echo.mjs {id}" }, { scope: { id: ["ABC-1", "ABC-2"] } }), /cannot go into a command line/)
   })
 })
 

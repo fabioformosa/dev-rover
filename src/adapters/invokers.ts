@@ -47,7 +47,9 @@ export class CommandInvoker implements Invoker {
       .map((match) => match[1]!)
       .filter((path) => {
         const value = lookup(call.scope, path)
-        return !PLAIN.test(value === undefined || value === null ? "" : String(value))
+        if (value === undefined || value === null) return false
+        if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return true
+        return !PLAIN.test(String(value))
       })
     if (unsafe.length > 0) throw new Error(`{${unsafe.join("}, {")}} cannot go into a command line as it is: read it from stdin (JSON) instead`)
     const command = String(await expand(step.run, call.scope))

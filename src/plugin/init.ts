@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { exec } from "../adapters/exec.ts"
 import { DRIVE_LAYERS, type CheckConfig, type DriveLayer } from "../config/index.ts"
@@ -21,7 +22,7 @@ export async function detectMainBranch(dir: string): Promise<string | undefined>
 }
 
 /** Project settings only: the checks and the main branch are read from the repository at every run. */
-export async function projectScaffold(_dir: string) {
+export function projectScaffold(_dir: string) {
   return {
     $schema: CONFIG_SCHEMA,
     tracker: { adapter: "local-md", options: { dir: "tasks", prefix: "DR" } },
@@ -31,7 +32,7 @@ export async function projectScaffold(_dir: string) {
   }
 }
 
-export function projectConfigText(config: Awaited<ReturnType<typeof projectScaffold>>): string {
+export function projectConfigText(config: ReturnType<typeof projectScaffold>): string {
   return `// dev-rover configuration of the project, committed. See docs/design.md §5.\n${JSON.stringify(config, null, 2)}\n`
 }
 
@@ -53,9 +54,9 @@ export async function initProject(dir: string): Promise<string[]> {
   if (existsSync(file)) {
     notes.push(`${file} already exists: left as it is`)
   } else {
-    const config = await projectScaffold(dir)
-    mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, projectConfigText(config))
+    const config = projectScaffold(dir)
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, projectConfigText(config))
     notes.push(`wrote ${file}`)
     const checks = detectChecks(dir)
     const commands = checks.map((c) => `${c.id} (${c.run})`).join(", ")
@@ -83,8 +84,8 @@ export async function initRepo(dir: string): Promise<string[]> {
   if (!existsSync(dir)) return [`${dir} does not exist`]
   const checks = detectChecks(dir)
   const repo = { $schema: REPO_SCHEMA, checks }
-  mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(file, `// dev-rover facts of this repository, committed with it.\n${JSON.stringify(repo, null, 2)}\n`)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, `// dev-rover facts of this repository, committed with it.\n${JSON.stringify(repo, null, 2)}\n`)
   return [`wrote ${file}`, checks.length > 0 ? `checks found: ${checks.map((c) => c.id).join(", ")}` : "no checks found: add them to \"checks\""]
 }
 

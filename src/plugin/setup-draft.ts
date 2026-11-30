@@ -45,9 +45,9 @@ export class SetupDraft {
     this.userExists = this.original.get(userFile) !== undefined
   }
 
-  static async open(dir: string, userFile: string, onSubstitution: NonNullable<LoadOptions["onSubstitution"]>) {
+  static open(dir: string, userFile: string, onSubstitution: NonNullable<LoadOptions["onSubstitution"]>) {
     const draft = new SetupDraft(dir, userFile, onSubstitution)
-    if (draft.fresh) draft.contents.set(draft.projectFile, projectConfigText(await projectScaffold(dir)))
+    if (draft.fresh) draft.contents.set(draft.projectFile, projectConfigText(projectScaffold(dir)))
     const ignored = draft.original.get(draft.ignoreFile) ?? ""
     const updated = ignoreLocalConfig(ignored)
     if (updated !== ignored) draft.contents.set(draft.ignoreFile, updated)

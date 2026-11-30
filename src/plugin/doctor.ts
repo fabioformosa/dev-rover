@@ -148,7 +148,7 @@ async function describeAdapter(port: AdapterPort, label: string, resolved: Resol
   const githubIssues = isGithubIssues(port, resolved)
   const head = adapterHead(label, resolved)
   if (resolved.base !== "mcp" && !githubIssues) return ok(head)
-  const server = String(resolved.options.server ?? "")
+  const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
   if (!tools) return ok(`${head} · MCP server ${server}`)
   const offered = await tools(server)
   const hint = actionsHint(port, resolved, server)

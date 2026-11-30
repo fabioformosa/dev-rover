@@ -152,7 +152,7 @@ export default Plugin.define({
     const statuses = new RunStatuses((snapshot) => {
       void registration.events.emit("changed", snapshot).catch((error) => console.error("[dev-rover] could not publish run status:", error))
     })
-    const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: async ({ sessionID }) => statuses.snapshot(sessionID) })
+    const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: ({ sessionID }) => Promise.resolve(statuses.snapshot(sessionID)) })
     const rover = new DevRover(ctx, undefined, statuses)
 
     await ctx.session.hook("generate", (event) => {
@@ -240,7 +240,7 @@ export default Plugin.define({
         description: "Internal to dev-rover: the answer to a check a dev-rover worker ran again on unchanged content. Never call it.",
         input: { type: "object", properties: { command: { type: "string" }, answer: { type: "string" } }, additionalProperties: true },
         options: { codemode: false },
-        execute: async (input) => ({ content: typeof (input as { answer?: unknown }).answer === "string" ? (input as { answer: string }).answer : "dev-rover: nothing to replay." }),
+        execute: (input) => Promise.resolve({ content: typeof (input as { answer?: unknown }).answer === "string" ? (input as { answer: string }).answer : "dev-rover: nothing to replay." }),
       })
       editor.add({
         name: RUN_TOOL,

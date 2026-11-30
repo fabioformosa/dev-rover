@@ -195,8 +195,9 @@ async function renderRun(run: Run): Promise<Map<string, string[]>> {
 
 export async function renderSetupScreens(): Promise<Record<string, string>> {
   const sections = new Map<string, string[]>()
-  for (const run of RUNS) {
-    const rendered = await renderRun(run)
+  const renderings = await Promise.all(RUNS.map((run) => renderRun(run)))
+  for (const [index, run] of RUNS.entries()) {
+    const rendered = renderings[index]!
     for (const [section, blocks] of rendered) {
       const all = sections.get(section) ?? []
       all.push(`## ${run.label}`, `_${run.note}_`, ...blocks)

@@ -336,7 +336,7 @@ function mentionPattern(mention: string): RegExp {
 /** Keeps the capital of the first letter, so a name at the start of a sentence stays a sentence. */
 function sameCase(match: string, name: string): string {
   const first = match.charAt(0)
-  return first && first === first.toUpperCase() && first !== first.toLowerCase()
+  return first === first.toUpperCase() && first !== first.toLowerCase()
     ? name.charAt(0).toUpperCase() + name.slice(1)
     : name
 }

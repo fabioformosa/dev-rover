@@ -115,7 +115,7 @@ export function takeRepositoryKeys(text: string): { text: string; taken: Partial
     const node = findNodeAtLocation(root, key.split("."))
     if (!node) continue
     // getNodeValue builds prototype-less objects: plain ones compare equal to the derived values.
-    taken[key] = JSON.parse(JSON.stringify(getNodeValue(node)))
+    taken[key] = structuredClone(getNodeValue(node))
     text = applyEdits(text, modify(text, key.split("."), undefined, {}))
   }
   return { text, taken }

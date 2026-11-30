@@ -149,7 +149,8 @@ export function progressOf(messages: ReadonlyArray<unknown>): Progress {
 
 function progressValue(value: unknown): string {
   if (value === undefined || value === null) return ""
-  if (typeof value !== "object") return String(value)
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value)
+  if (typeof value !== "object") return ""
   try {
     return JSON.stringify(value) ?? ""
   } catch {

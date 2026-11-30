@@ -262,12 +262,12 @@ export class DevRover {
     let report: string
     try {
       report = await this.isContainerTask(call.sessionID, task)
-        ? await this.launchContainer(call.sessionID, task, card, invocation, options, preview, command.kind === "run" && command.yes, source, call.signal)
-        : await this.launch(call.sessionID, task, card, invocation, command.kind, async (deps, project) => {
+        ? await this.launchContainer({ sessionID: call.sessionID, id: task, notifier: card, invocation, options, preview, yes: command.kind === "run" && command.yes, source, turn: call.signal })
+        : await this.launch({ sessionID: call.sessionID, taskId: task, notifier: card, invocation, kind: command.kind, start: async (deps, project) => {
           if (command.kind === "resume") return resumeRun(deps, task, command.overrides)
           const launch = await this.confirm(deps, project, task, preview, command.yes)
           return startRun(deps, task, launch)
-        }, options, source, call.signal)
+        }, options, source, turn: call.signal })
     } catch (error) {
       await card.beacon(task, "waiting", "did not start")
       report = `🟥 **DID NOT START** · ${task}\n\n${describeError(error)}`
@@ -506,17 +506,11 @@ export class DevRover {
   }
 
   /** Runs one work item to its stop or its end, and answers with the card for the human. */
-  private async launch(
-    sessionID: string,
-    taskId: string,
-    notifier: Notifier,
-    invocation: string,
-    kind: "run" | "resume",
-    start: (deps: EngineDeps, project: Project) => Promise<RunState>,
-    options: OpenOptions,
-    source: ToolSource,
-    turn: AbortSignal,
-  ): Promise<string> {
+  private async launch({ sessionID, taskId, notifier, invocation, kind, start, options, source, turn }: {
+    sessionID: string; taskId: string; notifier: Notifier; invocation: string; kind: "run" | "resume"
+    start: (deps: EngineDeps, project: Project) => Promise<RunState>
+    options: OpenOptions; source: ToolSource; turn: AbortSignal
+  }): Promise<string> {
     const startedAt = Date.now()
     const controller = new AbortController()
     const worker = new SessionWorker(this.ctx, {
@@ -545,7 +539,7 @@ export class DevRover {
         await checkSession(store, sessionID, "run")
         let task: Task | undefined
         const observe = notifier.observer(taskId)
-        deps = await this.engineDeps(project, sessionID, store, controller.signal, worker, notifier, (event) => {
+        deps = await this.engineDeps({ project, sessionID, store, signal: controller.signal, worker, notifier, observe: (event) => {
           // A resumed run goes on with the settings it was launched with, unless this resume sets them again.
           if (event.type === "resumed" && event.config && task) {
             const sourceOf = (at: string) => changed.get(at) ?? "frozen at the launch"
@@ -553,7 +547,7 @@ export class DevRover {
             void notifier.say(parametersNote(taskId, event.config, sourceOf))
           }
           observe(event)
-        }, () => (stopped = true), source)
+        }, onStopped: () => (stopped = true), source })
         await project.tracker.fetch(taskId).then((fetched) => {
           task = fetched
           notifier.label(taskId, fetched.title)
@@ -602,10 +596,10 @@ export class DevRover {
     return run
   }
 
-  private async engineDeps(
-    project: Project, sessionID: string, store: PluginStore, signal: AbortSignal, worker: SessionWorker, notifier: Notifier,
-    observe: (event: RunEvent) => void, onStopped: () => void, source: ToolSource,
-  ): Promise<EngineDeps> {
+  private async engineDeps({ project, sessionID, store, signal, worker, notifier, observe, onStopped, source }: {
+    project: Project; sessionID: string; store: PluginStore; signal: AbortSignal; worker: SessionWorker; notifier: Notifier
+    observe: (event: RunEvent) => void; onStopped: () => void; source: ToolSource
+  }): Promise<EngineDeps> {
     return {
       config: project.config,
       tracker: project.tracker,
@@ -637,10 +631,10 @@ export class DevRover {
    * A run of a container: its planned work items, up to `run.parallel.work_items` at a time, each
    * a run of its own. One confirmation for all of them; the merge gates stay per work item.
    */
-  private async launchContainer(
-    sessionID: string, id: string, notifier: Notifier, invocation: string, options: OpenOptions, preview: RunPreview, yes: boolean,
-    source: ToolSource, turn: AbortSignal,
-  ): Promise<string> {
+  private async launchContainer({ sessionID, id, notifier, invocation, options, preview, yes, source, turn }: {
+    sessionID: string; id: string; notifier: Notifier; invocation: string; options: OpenOptions; preview: RunPreview
+    yes: boolean; source: ToolSource; turn: AbortSignal
+  }): Promise<string> {
     const controller = new AbortController()
     const project = await this.project(sessionID, {
       ...options, signal: controller.signal,
@@ -707,7 +701,7 @@ export class DevRover {
 
     const run = (async (): Promise<string> => {
       try {
-        await this.confirmContainer(project, plan, sessionID, controller.signal, notifier, preview, yes, source)
+        await this.confirmContainer({ project, plan, sessionID, signal: controller.signal, notifier, preview, yes, source })
         await title()
         const observe = (event: ContainerEvent) => {
           if (event.type === "started") void notifier.say(`▸ ${id}: ${event.resumed ? "resuming" : "starting"} ${event.id}`)
@@ -736,7 +730,10 @@ export class DevRover {
     return run
   }
 
-  private async confirmContainer(project: Project, plan: ContainerPlan, sessionID: string, signal: AbortSignal, notifier: Notifier, preview: RunPreview, yes: boolean, source: ToolSource) {
+  private async confirmContainer({ project, plan, sessionID, signal, notifier, preview, yes, source }: {
+    project: Project; plan: ContainerPlan; sessionID: string; signal: AbortSignal; notifier: Notifier
+    preview: RunPreview; yes: boolean; source: ToolSource
+  }) {
     const { container } = plan
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${container.id} not started: ${problem}`)
@@ -1072,17 +1069,17 @@ function runningWhere(state: RunState, leg: string): string {
 
 /** The pre-push hooks of the run's repositories that repeat one of their checks: reported, never bypassed. */
 async function hookLines(project: Project, repos: string[]): Promise<string[]> {
-  const lines: string[] = []
-  for (const repo of repos) {
+  const lines = await Promise.all(repos.map(async (repo): Promise<string | undefined> => {
     try {
       const hook = await prePushHook(project.repoDir(repo))
       const line = hook && describeOverlap(repo === DEFAULT_REPO ? "the project" : repo, hook, compareHook(hook, project.repoConfig(repo).checks))
-      if (line) lines.push(line)
+      return line || undefined
     } catch {
       // An unknown repository: the run refuses the route with its own reason.
+      return undefined
     }
-  }
-  return lines
+  }))
+  return lines.filter((line): line is string => line !== undefined)
 }
 
 /** The drive mode of the run and the models it may use, for the launch confirmation. */
