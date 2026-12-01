@@ -598,8 +598,8 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata })` | ✅ But OpenCode's baseline policy **allows everything** (`* * allow`): without a rule, `assert` passes without asking. The plugin registers a `permission.evaluate` hook that turns `allow` into `ask` for `dev-rover.*` actions; an explicit `deny` remains final |
 | Startup, explore, and plan gates (`dev-rover.run`, `.explore`, `.plan`) with text | `ctx.permission.assert` with the text in metadata; for run, also a message containing the text | ✅ (plan and run in plugin tests) |
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
-| Session → phase binding (explore, plan, or run) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ |
-| Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore`, `plan` and a bare `capture` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
+| Session → phase binding (explore, plan, run, or bot) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ The bot conversation binds its session too: `explore`, `plan`, `run` and `resume` are refused in it, and `bot` is refused in a phase session |
+| Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore`, `plan`, `bot` and a bare `capture` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
 | Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open; chat notices (`ctx.session.synthetic`) would only reach the session after the call, all at once, so a run does not post them. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch, with the values its own flags set again), what runs now with its elapsed time (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev #2 of 3`) and why they start, the checks run and the ones not run again, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes that the run still works. The card's progress is an **ephemeral** event (`session.tool.progress`): it is never stored, so a tab opened later, a client that was not subscribed, or a resumed run would show an empty card. Every line is therefore also appended to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log`, whose path the header names, and a resume starts its card with the last lines of the turn it goes on with. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
@@ -622,6 +622,7 @@ There is one slash command. The first argument is always a subcommand:
 /dev-rover init [--repo <path>]    configuration wizard (project or single repository)
 /dev-rover doctor                  check config, adapters, MCP/CLI, checks, models, skills, templates
 /dev-rover config [<key>]          effective config with each value's source
+/dev-rover bot                     chat about dev-rover and what is new (installed package only)
 /dev-rover help [<topic>]          help
 ```
 
@@ -639,6 +640,36 @@ There is one slash command. The first argument is always a subcommand:
 - Team `limits` apply (§5.4): a flag outside the limits is an error, not silently ignored.
 - In natural language, “resume” or “continue” in the same session is equivalent to
   `/dev-rover resume` on the active run. *(Not yet implemented: currently the command is required.)*
+
+### The bot session
+
+`/dev-rover bot` answers questions about dev-rover and reports what changed, without starting any
+work. It starts one agent turn in the main session, like `capture` and `plan`; the playbook is
+`skills/dev-rover/bot.md` under the `dev-rover` instructions entry, and the prompt is one line. The
+session is bound to the new `SessionKind` `bot`. The binding and the last-seen version need no
+project configuration, so the bot also works in a directory where `.dev-rover/config.jsonc` does not
+exist; it opens no project.
+
+The plugin, not the model, computes the delta. `package.json` gives the installed version and
+`CHANGELOG.md` gives the released sections, both shipped with the package. The last-seen version is
+a global storage key, `bot/last-seen`, because the news is about the product, not the project. On a
+first bot it announces the installed version's section. A last-seen older than the installed version
+announces every section in between, newest first, and advances the key when the greeting turn is
+admitted. An equal last-seen answers in one line that nothing changed; a newer last-seen (a
+downgrade) announces nothing and resets the key to the installed version. An installed version with
+no section, such as a `-dev` build, or a missing changelog, still greets and says what is new is
+unavailable. `CHANGELOG.md` is written at each release (`docs/release.md`) and shipped, so the file
+never invents a version: `0.1.0` and `0.1.1` are tags without published notes and have no section.
+
+The model reads the documents through the `dev_rover_docs` tool, not the filesystem, because the
+installed package sits outside the project directory the session's file tools may reach. The tool
+returns one document at a time from the package root: `README.md`, `CHANGELOG.md`,
+`docs/reference.md`, `docs/getting-started.md` and `docs/integration-presets.md`; the README is
+automatic in the npm package and the other four are listed in `files`. The playbook tells the model
+to name only real commands and settings, to say when the documents do not cover a question, and to
+report a release the changelog does not contain as unavailable instead of inventing it. The bot
+checks no network and reads no runs, configuration or tracker: `status`, `config` and `doctor` stay
+the commands for the project.
 
 Consistent names elsewhere: tools `dev_rover_plan` and `dev_rover_explore`, permission actions
 `dev-rover.explore` / `dev-rover.plan` / `dev-rover.run` / `dev-rover.merge` / `dev-rover.push`,

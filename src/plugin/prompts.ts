@@ -99,6 +99,11 @@ export function releaserKickoff(run: SkillRun): string {
   return `dev-rover ${run.input.taskId} · release ${run.operation} of ${run.input.repo}. Your playbook, the skill \`${run.skill}\` and your brief are in the dev-rover context. Do the ${run.operation}, then answer with the JSON only.`
 }
 
+/** What a bot session receives: its playbook and the greeting data the plugin computed. */
+export function botContext(greeting: string): string {
+  return [playbook("bot.md"), greeting].join("\n\n")
+}
+
 /** What the main session receives when an explore or a plan starts: the playbook, its skills and the brief. */
 export function phaseContext(phase: "explore" | "plan", brief: unknown, skills = ""): string {
   return [

@@ -15,6 +15,16 @@ it("shows the description of capture as optional", () => {
   assert.match(USAGE, /\/dev-rover capture \[<description>\]/)
 })
 
+it("parses bot without arguments and rejects any argument or flag", () => {
+  assert.deepEqual(parseCommand("bot"), { kind: "bot" })
+  assert.throws(() => parseCommand("bot now"), /bot takes no arguments/)
+  assert.throws(() => parseCommand("bot --verbose"), /bot takes no arguments/)
+})
+
+it("lists bot in the usage text", () => {
+  assert.match(USAGE, /\/dev-rover bot\s+chat about dev-rover and what is new/)
+})
+
 it("accepts setup without arguments and supports chat answers and cancellation", () => {
   assert.deepEqual(parseCommand("setup"), { kind: "setup" })
   assert.deepEqual(parseCommand("setup chat"), { kind: "setup", mode: "chat" })

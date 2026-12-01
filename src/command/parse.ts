@@ -14,6 +14,7 @@ export type Command =
   | { kind: "setup-answer"; answer: string }
   | { kind: "doctor" }
   | { kind: "config"; key?: string }
+  | { kind: "bot" }
   | { kind: "help"; topic?: string }
 
 export class CommandError extends Error {
@@ -23,7 +24,7 @@ export class CommandError extends Error {
   }
 }
 
-export const SUBCOMMANDS = ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"] as const
+export const SUBCOMMANDS = ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "bot", "help"] as const
 
 export const USAGE = `Usage:
   /dev-rover capture [<description>]  quickly record one work item
@@ -41,10 +42,11 @@ export const USAGE = `Usage:
   /dev-rover init [--repo <path>]       generate starter configuration without questions
   /dev-rover doctor                     check configuration and integrations
   /dev-rover config [<key>]             show the effective configuration and its sources
+  /dev-rover bot                        chat about dev-rover and what is new
   /dev-rover help [<topic>]             help
 
 Without a description, capture records what this conversation has raised.
-Explore, plan and run each need a session of their own.`
+Explore, plan, run and bot each need a session of their own.`
 
 export function parseCommand(text: string): Command {
   const words = tokenize(text)
@@ -76,6 +78,8 @@ export function parseCommand(text: string): Command {
       return parseDoctor(rest)
     case "init":
       return parseInit(rest)
+    case "bot":
+      return parseBot(rest)
     default:
       throw unknownSubcommand(first)
   }
@@ -107,6 +111,11 @@ function parseStop(rest: string[]): Command {
 function parseDoctor(rest: string[]): Command {
   if (rest.length > 0) throw new CommandError(`unexpected arguments: ${rest.join(" ")}`)
   return { kind: "doctor" }
+}
+
+function parseBot(rest: string[]): Command {
+  if (rest.length > 0) throw new CommandError(`bot takes no arguments: ${rest.join(" ")}`)
+  return { kind: "bot" }
 }
 
 function unknownSubcommand(first: string): CommandError {

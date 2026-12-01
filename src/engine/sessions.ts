@@ -15,6 +15,8 @@ const WHY: Record<SessionKind, string> = {
     "decided but did not write shows up as a gap now",
   run: "a run starts from the work item alone, so whatever a plan decided but did not write shows up as a gap " +
     "now, not as a guess during development; and the earlier conversation does not weigh on every turn of the run",
+  bot: "a bot conversation is about the product, not about a work item or a run, so starting work here " +
+    "would mix the two and the work would lack the context its own phase gives it",
 }
 
 /** Refused because the session already hosts another phase. */

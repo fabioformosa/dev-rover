@@ -4,10 +4,12 @@
 
 All commands start with `/dev-rover`. See the [workflow overview](../README.md#workflow) for how
 `capture`, `explore`, `plan`, and `run` fit together. Start each of the `explore`, `plan`, and
-`run` phases in a fresh session; `capture` does not bind the session to a phase.
+`run` phases in a fresh session; `capture` does not bind the session to a phase. `bot` also needs a
+session of its own: it is refused in a session bound to a phase, and `explore`, `plan`, `run` and
+`resume` are refused in a bot session.
 
-Every command gets a reply in the chat, including command errors. `explore` and `plan` start a
-conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
+Every command gets a reply in the chat, including command errors. `explore`, `plan` and `bot` start
+a conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
 startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
 one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
 the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
@@ -42,6 +44,7 @@ before sending the report to the model.
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
+| [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
 
 See also: [Workflow configuration](#workflow-configuration) · [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
@@ -364,6 +367,38 @@ If the session model returns no text, dev-rover posts the result as a session no
 | Flag | Value | Effect |
 |---|---|---|
 | `--repo` | Repository path | Configures that repository instead of the project. Use `--repo <path>` or `--repo=<path>`. |
+
+### `bot`
+
+Use `/dev-rover bot` to ask how dev-rover works or what changed after an update. It starts one agent
+turn in a session of its own and writes nothing: it starts no work item, plan, exploration or run.
+`bot` takes no arguments and no flags. In a session that already hosts a phase, `bot` is refused with
+the session to use instead; in a bot session, `explore`, `plan`, `run` and `resume` are refused
+before any approval is asked.
+
+The first reply greets you with the installed version and the changelog entries this installation
+has not seen. The plugin computes that delta from `CHANGELOG.md`, which ships with the package:
+
+| Last seen | Greeting |
+|---|---|
+| No value, first bot | The installed version's section only. |
+| Older than the installed version | Every section in between, newest first; then it records the installed version. |
+| Equal to the installed version | One line saying nothing changed since that version. |
+| Newer than the installed version (a downgrade) | Nothing is announced; the last-seen value resets to the installed version. |
+| No section for the installed version (a `-dev` build), or no changelog | It still greets and says what is new is unavailable for that version. |
+
+The last-seen version is global to the installation, not per project: the news is about the product.
+After the greeting you can keep asking in the same session. Answers come from the documents shipped
+with the package through the `dev_rover_docs` tool, one document at a time: `README.md`,
+`CHANGELOG.md`, `docs/reference.md`, `docs/getting-started.md` and
+`docs/integration-presets.md`. A release the changelog does not contain is reported as unavailable,
+never invented; a question the documents do not cover is answered by naming the closest real command
+or setting and saying that the documents do not cover it.
+
+`bot` reads only the installed package: it needs no network and no project configuration, so it also
+works in a directory where dev-rover is not set up yet. It does not check npm or GitHub for a newer
+version and does not read runs, configuration, tracker items or checks; `status`, `config` and
+`doctor` remain the commands for the project.
 
 ## Workflow configuration
 

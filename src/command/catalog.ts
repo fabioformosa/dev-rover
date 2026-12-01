@@ -236,6 +236,15 @@ export const COMMANDS: readonly CommandHelp[] = [
     flags: [],
   },
   {
+    name: "bot",
+    summary: "Chat about dev-rover and what is new in the installed version.",
+    usage: "/dev-rover bot",
+    sample: "bot",
+    positionals: [],
+    flags: [],
+    note: "Bot takes no arguments. It reads only the installed package and needs no project configuration.",
+  },
+  {
     name: "help",
     summary: "Show help.",
     usage: "/dev-rover help [<topic>]",
@@ -246,7 +255,7 @@ export const COMMANDS: readonly CommandHelp[] = [
         label: "[<topic>]",
         description: "A subcommand to describe.",
         required: false,
-        values: ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "help"].map((value) => ({
+        values: ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "bot", "help"].map((value) => ({
           value,
           description: `Help for /dev-rover ${value}.`,
         })),

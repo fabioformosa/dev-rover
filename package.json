@@ -32,7 +32,11 @@
   },
   "files": [
     "dist",
-    "gui"
+    "gui",
+    "CHANGELOG.md",
+    "docs/reference.md",
+    "docs/getting-started.md",
+    "docs/integration-presets.md"
   ],
   "scripts": {
     "release:version": "npm version -m \"Release %s\"",

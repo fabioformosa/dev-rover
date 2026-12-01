@@ -13,8 +13,9 @@ The maintainer prepares the first stable version and publishes it manually
 from a clean, reviewed checkout when no OpenCode run is active:
 
 ```sh
+# Add the 0.1.0 section to CHANGELOG.md first (see Changelog below).
 npm version 0.1.0 --no-git-tag-version
-git add package.json package-lock.json
+git add CHANGELOG.md package.json package-lock.json
 git commit -m "Release 0.1.0"
 git push origin main
 npm ci
@@ -58,13 +59,25 @@ After verifying trusted publishing works, restrict token publishing in npm
 settings and revoke unused publish tokens. See
 [npm's trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/).
 
+## Changelog
+
+`CHANGELOG.md` at the package root describes what each release changed, in Keep a Changelog style:
+one section per released version, `## [<version>] - <date>`, with Added, Changed, Fixed and similar
+lists. Write the section in the release commit before tagging, and never invent a release that was
+not published. The file ships with the package (it is listed in `files`), so `/dev-rover bot` reads
+it from the installed copy: a first bot announces the installed version's section, and a bot whose
+last-seen version is older announces every section in between. A version with no section, such as a
+`-dev` build, is reported as unavailable. `README.md` ships automatically, so the bot can read it
+too.
+
 ## Subsequent release flow
 
-1. On main, make a release commit changing the version in both package files:
+1. On main, add the release's section to `CHANGELOG.md` and make a release commit changing the
+   version in both package files:
 
    ```sh
    npm version 0.2.0 --no-git-tag-version
-   git add package.json package-lock.json
+   git add CHANGELOG.md package.json package-lock.json
    git commit -m "Release 0.2.0"
    git push origin main
    ```

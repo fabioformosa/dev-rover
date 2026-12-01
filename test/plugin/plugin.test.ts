@@ -7,6 +7,7 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 import { OpenCode } from "@opencode/sdk"
 import devRover from "../../src/index.ts"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
+import { packageRoot, parseChangelog } from "../../src/plugin/bot.ts"
 import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { startFakeLlm, type LlmAnswer, type LlmRequest } from "../support/fake-llm.ts"
@@ -1399,6 +1400,111 @@ it("asks the declared capture fields on the bare capture's own tool call", async
     assert.deepEqual(children.map((child) => child.title), [`dev-rover · ${id} · release check app`])
     assert.equal(effectiveDirectory(requestsOf(children[0]!.id)[0]!), fx.project)
     assert.equal(fx.remoteMain(), remoteBefore)
+  })
+
+  it("starts a bot conversation from the installed package without project configuration, then admits nothing new", async () => {
+    const directory = mkdtempSync(path.join(root, "bot-"))
+    const sessionID = await mainSession(directory)
+    script = commandReport
+    // The greeting mirrors whatever this checkout ships: a release with its changelog section, or a
+    // -dev target whose version has none yet. Pinning a version here would fail at the next release.
+    const installed = JSON.parse(readFileSync(path.join(packageRoot(), "package.json"), "utf8")) as { version: string }
+    const shipped = parseChangelog(readFileSync(path.join(packageRoot(), "CHANGELOG.md"), "utf8"))
+    const section = shipped.find((candidate) => candidate.version === installed.version)
+    const entryText = async () => {
+      const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string; value?: string }>
+      const entry = entries.find((candidate) => candidate.key === "dev-rover")
+      assert.ok(entry, JSON.stringify(entries))
+      return entry.value ?? ""
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID })
+
+    const first = await entryText()
+    assert.match(first, /dev_rover_docs/)
+    assert.match(first, /CHANGELOG\.md/)
+    if (section) {
+      assert.ok(first.includes(`Installed version: **${installed.version}**`), "the greeting names the installed version")
+      assert.ok(first.includes(section.body), "the installed version's shipped section is announced")
+    } else {
+      assert.match(first, /What is new is unavailable/, "a build without a section says so instead of inventing one")
+      assert.ok(first.includes(installed.version), first)
+    }
+    assert.ok((await history(sessionID)).some((message) => message.type === "user" && message.text?.startsWith("/dev-rover bot")))
+    assert.equal(existsSync(path.join(directory, ".dev-rover")), false, "bot needs no project configuration")
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID })
+
+    const second = await entryText()
+    if (section) assert.ok(second.includes(`Nothing changed since **${installed.version}**`), second)
+    else {
+      assert.match(second, /What is new is unavailable/, "still no section to announce")
+      assert.ok(second.includes(installed.version), second)
+    }
+  })
+
+  it("offers dev_rover_docs in a bot session and answers from the shipped files, refusing a name it does not ship", async () => {
+    const directory = mkdtempSync(path.join(root, "bot-docs-"))
+    const sessionID = await mainSession(directory)
+    // Read the shipped changelog from its own file: the tool must return exactly what this package carries,
+    // whichever version that is. Its oldest section is already released, so it stays in the file.
+    const shipped = readFileSync(path.join(packageRoot(), "CHANGELOG.md"), "utf8")
+    const oldest = parseChangelog(shipped).at(-1)!
+    let offered: string[] = []
+    script = (request) => {
+      const reply = commandReport(request)
+      if (reply) return reply
+      offered = (request.body.tools ?? []).map((tool) => tool.function?.name ?? "")
+      if (!offered.includes("dev_rover_docs")) return { text: "No documents tool." }
+      const results = (request.body.messages ?? []).filter((message) => message.role === "tool")
+      if (results.length === 0) return { tool: { name: "dev_rover_docs", input: { name: "CHANGELOG.md" } } }
+      if (results.length === 1) return { tool: { name: "dev_rover_docs", input: { name: "docs/deploy.md" } } }
+      return { text: "Answered from the shipped documents." }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID })
+
+    assert.ok(offered.includes("dev_rover_docs"), "a bot turn offers the documents tool")
+    const results = (requestsOf(sessionID).at(-1)?.body.messages ?? [])
+      .filter((message) => message.role === "tool").map((message) => String(message.content))
+    assert.equal(results.length, 2)
+    assert.ok(results[0]!.includes(`## [${oldest.version}]`), "the shipped changelog came back")
+    assert.ok(results[0]!.includes(oldest.body), "with the section text intact")
+    // The tool's input schema lists the shipped names: a name it does not ship comes back as an error
+    // naming the tool and the documents it does have, never as another file.
+    assert.match(results[1]!, /dev_rover_docs/)
+    assert.match(results[1]!, /README\.md[\s\S]*CHANGELOG\.md[\s\S]*docs\/integration-presets\.md/)
+    assert.match(results[1]!, /docs\/deploy\.md/, "the refusal names the requested document")
+    assert.doesNotMatch(results[1]!, /## \[/, "an unshipped name returns no document")
+  })
+
+  it("refuses bot in a phase session and refuses every phase in a bot session without an approval", async () => {
+    const { id } = await tracker.create({ title: "Bot refusal", description: "## Summary\n\nTo do." })
+    await tracker.transition(id, "draft")
+    script = commandReport
+
+    const phase = await mainSession()
+    await host.session.command({ sessionID: phase, name: "dev-rover", text: `plan ${id}` })
+    await host.session.wait({ sessionID: phase })
+    await host.session.command({ sessionID: phase, name: "dev-rover", text: "bot" })
+    const refused = await assistantSays(phase, /this session hosts a plan: start the bot in a new session/)
+    assert.match(refused, /start the bot in a new session/, "a phase session refuses bot")
+
+    const bot = await mainSession(fx.project, "bot", false)
+    await host.session.command({ sessionID: bot, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID: bot })
+
+    for (const [text, phaseName] of [["plan DR-404", "plan"], ["explore DR-404", "explore"], ["run DR-404", "run"], ["resume DR-404", "run"]] as const) {
+      await host.session.command({ sessionID: bot, name: "dev-rover", text })
+      const refusal = await assistantSays(bot, new RegExp(`this session hosts a bot: start the ${phaseName} in a new session`))
+      assert.match(refusal, /Each phase gets its own session|start the/, text)
+    }
+
+    assert.deepEqual(await host.permission.list({ sessionID: bot }), [], "no approval is asked in a bot session")
+    assert.ok(!(await messages(bot)).some((text) => /launch confirmation|DID NOT START/.test(text)), "the run request never reaches the tool")
   })
 
   it("plans a work item: the model delivers with the plan tool, the engine writes after the gate", async () => {
