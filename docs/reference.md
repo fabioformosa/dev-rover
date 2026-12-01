@@ -123,13 +123,15 @@ it creates nothing. Dismissing the form creates nothing either: the reply says c
 approved, which is not an error. An answer that is empty for a `required` field, is not one of a
 field's `values`, or does not match its `pattern` is asked again, that field only, with the reason
 in the question. The answers reach the tracker's `create` under their own keys; an optional field
-left empty is not sent at all. The preset decides where each answer lands.
+left empty is sent as its `default` when it declares one, and not sent at all otherwise. The preset
+decides where each answer lands.
 
 The form is drawn with the tool call it belongs to, so it is asked only where a capture runs in one:
 the bare `/dev-rover capture` through `dev_rover_capture`. A typed `/dev-rover capture <description>`
-runs in the command itself, which has no call of its own: it creates the item without the optional
-placement fields and names them in the reply (`placement not asked (…)`), and it refuses before
-creating anything when a declared field is `required`, pointing to the bare form.
+runs in the command itself, which has no call of its own: it creates the item with every declared
+`default` applied, without the other optional placement fields, and names those in the reply
+(`placement not asked (…)`). It refuses before creating anything when a declared field is `required`
+and declares no default, pointing to the bare form.
 
 A field declaration has only these properties:
 
@@ -138,6 +140,7 @@ A field declaration has only these properties:
 | `key` | A lowercase identifier (`^[a-z][a-z0-9_]*$`), unique in the list: the name the answer reaches `create` under. `title`, `description`, `type`, and `options` are reserved. |
 | `prompt` | The question shown in the form; required and non-empty. |
 | `required` | A boolean; when `true`, an empty answer is asked again. Optional fields may be left empty. |
+| `default` | A string sent when the form cannot be shown, or when its answer is left empty. It must be one of `values` and match `pattern`. |
 | `values` | A non-empty list of strings: the only accepted answers. Without it the field is free text. |
 | `pattern` | A regular expression the answer must match, such as an issue-key format. |
 
@@ -277,16 +280,19 @@ stopped during setup can continue after the default branch is found, including o
 
 ### `setup`
 
-Run `/dev-rover setup`. You should see **dev-rover setup started** in chat before the first
-interactive form. You don't need to run `init` first: if `.dev-rover/config.jsonc` is missing,
-setup prepares the same starter configuration. It never writes repository settings into it: each
-run reads the checks and the target branch from the repository.
+Run `/dev-rover setup`. The wizard asks its questions in chat, one at a time: pick a numbered
+option or type a value with `/dev-rover setup answer`. It uses chat because a native form created
+by a plugin tool reaches Desktop without the `location` Desktop stores forms under, so Desktop
+never draws it; a chat question is a normal command reply and always appears. You don't need to run
+`init` first: if `.dev-rover/config.jsonc` is missing, setup prepares the same starter configuration.
+It never writes repository settings into it: each run reads the checks and the target branch from
+the repository.
 
 | Command | What it does |
 |---|---|
-| `/dev-rover setup` | Open the wizard with native OpenCode forms. |
-| `/dev-rover setup chat` | Use chat instead if the form doesn't appear. In the same session, this replaces the open form and starts from the saved configuration. Run it again to repeat the current chat question. |
-| `/dev-rover setup answer <value>` | Answer a chat question in the same session. Use `#1`, `#2`, and so on to select a listed option, or type a value for a free-text field. |
+| `/dev-rover setup` | Start the wizard in chat. |
+| `/dev-rover setup chat` | Repeat the current question in the same session, for example after scrolling it away. |
+| `/dev-rover setup answer <value>` | Answer the current question. Use `#1`, `#2`, and so on to select a listed option, or type a value for a free-text field. |
 | `/dev-rover setup cancel` | Discard the open draft in the current session. |
 
 When the configuration still has keys an earlier version wrote (for example `policy`, now `run`), setup first offers to migrate each file in place, keeping comments; the loader refuses those keys until then.
@@ -573,9 +579,13 @@ To use GitHub Issues and map the rover’s `ready` state to your own label, add 
   Transitions to `done` close the issue.
 - Use `tracker.states` with matching `state_labels` keys for custom state names; `done` must
   remain `done`.
-- `capture.fields` declares `assignee` (a GitHub login), sent as `assignees` when the issue is
-  created. Any other declared key is a configuration error at load, because the GitHub Issues
-  adapter consumes only `assignee`; remove it from the list or leave the preset’s.
+- `capture.fields` declares `assignee` (a GitHub login, sent as `assignees` when the issue is
+  created) and `milestone` (a milestone title, sent as `milestone`). Any other declared key is a
+  configuration error at load, because the GitHub Issues adapter consumes only those two.
+- `milestones` maps the milestone titles a capture may name to the numbers `issue_write` wants,
+  such as `{ "Release 1.0.0": 2 }`; the number is the one in the milestone’s URL. A title missing
+  from the map fails at creation, naming the ones declared. Pair a title with a
+  `capture.fields` entry for `milestone`, typically with a `default`, to place every issue there.
 
 ### Jenkins (`jenkins`)
 

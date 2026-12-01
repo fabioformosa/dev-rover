@@ -293,6 +293,51 @@ it("leaves an unanswered optional field out of the create call", async () => {
   assert.equal("parent" in created, false)
 })
 
+const MILESTONE = { key: "milestone", prompt: "Milestone", values: ["Go Live", "Release 1.0.0"], default: "Release 1.0.0" }
+
+it("offers a field's default first in the form", async () => {
+  const h = exploreHarness()
+  const { calls, ask } = scripted([["Release 1.0.0"]])
+
+  await capture({ ...fieldDeps({ capture: { fields: [MILESTONE] } }, h), ask }, "Export")
+
+  assert.deepEqual(calls[0]![0]!.options.map((option) => option.label), ["Release 1.0.0", "Go Live"])
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+})
+
+it("uses a field's default when its answer is left empty, and shows it in the approval summary", async () => {
+  const h = exploreHarness()
+  const { ask } = scripted([[""]])
+  const milestone = { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }
+
+  const result = await capture({ ...fieldDeps({ capture: { fields: [milestone] } }, h), ask }, "Export")
+
+  assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+  assert.match(h.gate.summaries[0]!, /milestone: Release 1\.0\.0/)
+})
+
+it("applies the declared defaults, and names only the fields without one, when this context shows no form", async () => {
+  const h = exploreHarness()
+
+  const result = await capture(fieldDeps({ capture: { fields: [MILESTONE, SPRINT] } }, h), "Export")
+
+  assert.deepEqual(result, {
+    status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1",
+    warnings: ["placement not asked (sprint): this context shows no form; set it in the tracker if it matters"],
+  })
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+  assert.equal("sprint" in h.tracker.created[0]!, false)
+})
+
+it("does not stop for a required field its default answers without a form", async () => {
+  const h = exploreHarness()
+  const milestone = { key: "milestone", prompt: "Milestone", required: true, default: "Release 1.0.0" }
+
+  assert.equal((await capture(fieldDeps({ capture: { fields: [milestone] } }, h), "Export")).status, "written")
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+})
+
 it("creates without the optional placement, and names it, when this context shows no form", async () => {
   const h = exploreHarness()
 
@@ -353,6 +398,10 @@ const INVALID: Array<[string, unknown[], RegExp]> = [
   ["a repeated value", [{ key: "sprint", prompt: "Sprint", values: ["one", "one"] }], /capture field "sprint".*repeats the value/],
   ["a pattern that is not a regular expression", [{ key: "parent", prompt: "Parent", pattern: "(" }], /capture field "parent".*regular expression/],
   ["a required that is not a boolean", [{ key: "assignee", prompt: "Assignee", required: "yes" }], /capture field "assignee".*boolean/],
+  ["a default that is not a string", [{ key: "sprint", prompt: "Sprint", default: 2 }], /capture field "sprint".*default.*not a string/],
+  ["an empty default", [{ key: "sprint", prompt: "Sprint", default: "  " }], /capture field "sprint".*empty default/],
+  ["a default outside its values", [{ key: "sprint", prompt: "Sprint", values: ["Sprint 1"], default: "Sprint 2" }], /capture field "sprint".*default.*not one of/],
+  ["a default that fails its pattern", [{ key: "parent", prompt: "Parent", pattern: "^[A-Z]+-[0-9]+$", default: "nope" }], /capture field "parent".*default.*format/],
   ["a field that is not an object", ["sprint"], /capture field 1.*object/],
 ]
 

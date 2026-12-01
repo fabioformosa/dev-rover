@@ -5,7 +5,17 @@
     "adapter": "github-issues",
     "options": {
       "owner": "fabioformosa",
-      "repo": "dev-rover"
+      "repo": "dev-rover",
+      // Milestone each new issue lands in, by title: the number is the one in the milestone URL.
+      "milestones": { "Release 1.0.0": 2 },
+      // Placement asked by `/dev-rover capture`; `milestone` falls back to its default so every
+      // issue opened by a typed capture lands in the release too.
+      "capture": {
+        "fields": [
+          { "key": "assignee", "prompt": "Assignee (GitHub login)" },
+          { "key": "milestone", "prompt": "Milestone", "values": ["Release 1.0.0"], "default": "Release 1.0.0" }
+        ]
+      }
     }
   },
   "ci": {

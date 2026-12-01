@@ -20,18 +20,36 @@ function labelNames(issue: Issue): string[] {
   return (issue.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").filter(Boolean)
 }
 
+/** `options.milestones`: the milestone titles a capture names, each with the number `issue_write` wants. */
+function milestoneNumbers(value: unknown): Record<string, number> {
+  if (value === undefined) return {}
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("github-issues: options.milestones must be an object of milestone title to number")
+  }
+  const milestones: Record<string, number> = {}
+  for (const [title, number] of Object.entries(value)) {
+    if (!title.trim()) throw new Error("github-issues: options.milestones has an empty title")
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
+      throw new Error(`github-issues: options.milestones["${title}"] must be a positive milestone number`)
+    }
+    milestones[title] = number
+  }
+  return milestones
+}
+
 /** Required MCP tools, checked by doctor without calling GitHub. */
 export const GITHUB_ISSUES_TOOLS = ["issue_read", "issue_write", "add_issue_comment", "issue_dependency_read", "issue_dependency_write"] as const
 
 /** The capture fields this adapter consumes: any other key would be asked and then dropped. */
-export const GITHUB_ISSUES_CAPTURE_FIELDS = ["assignee"] as const
+export const GITHUB_ISSUES_CAPTURE_FIELDS = ["assignee", "milestone"] as const
 
 /** A script preset because paginated dependencies must also be read for every child. */
 export default function githubIssues(options: Record<string, unknown>, context: ScriptContext): TrackerPort {
-  const { owner, repo, server = "github", state_labels: configured } = options
+  const { owner, repo, server = "github", state_labels: configured, milestones: declared } = options
   if (typeof owner !== "string" || !owner || typeof repo !== "string" || !repo || typeof server !== "string" || !server) {
     throw new Error("github-issues requires options.owner, options.repo and options.server")
   }
+  const milestones = milestoneNumbers(declared)
   if (!configured || typeof configured !== "object" || Array.isArray(configured)) throw new Error("github-issues requires options.state_labels")
   const labels = configured as Record<string, string>
   if (Object.entries(labels).some(([key, value]) => !key || key === "done" || typeof value !== "string" || !value)
@@ -44,6 +62,17 @@ export default function githubIssues(options: Record<string, unknown>, context: 
   const number = (id: string) => {
     if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) throw new Error(`github-issues: invalid issue number "${id}"`)
     return Number(id)
+  }
+  /** The number `issue_write` wants: the answer itself when numeric, otherwise the declared title. */
+  const milestone = (title: string) => {
+    if (/^[1-9]\d*$/.test(title) && Number.isSafeInteger(Number(title))) return Number(title)
+    const found = milestones[title]
+    if (found === undefined) {
+      const known = Object.keys(milestones)
+      const named = known.length > 0 ? ` (known: ${known.join(", ")})` : ""
+      throw new Error(`github-issues: unknown milestone "${title}": declare it in options.milestones${named}`)
+    }
+    return found
   }
   async function call(tool: string, args: Record<string, unknown>): Promise<any> {
     const value = await callTool(server as string, tool, { ...coordinate, ...args })
@@ -131,6 +160,7 @@ export default function githubIssues(options: Record<string, unknown>, context: 
         ...(input.type ? { type: input.type } : {}),
         ...(input.parent ? { parent_issue_number: number(input.parent) } : {}),
         ...(input.assignee ? { assignees: [input.assignee] } : {}),
+        ...(input.milestone ? { milestone: milestone(input.milestone) } : {}),
       })
       // issue_write returns a global database ID, not the repository-local issue number.
       const created = (result?.issue ?? result) as Issue

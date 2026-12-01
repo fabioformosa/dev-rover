@@ -130,41 +130,57 @@ async function prepareDraft(deps: CaptureDeps, request: string) {
 /**
  * Asks every declared field in one form, then re-asks only the fields whose answer is not valid.
  * `ask` is absent when this context cannot show a form (a command has no tool call to draw it on):
- * an optional field is then left out and named in the capture's warnings, while a required one stops
- * the capture before anything is written, saying which field and why.
+ * a field that declares a `default` is then answered by it, an optional one without a default is left
+ * out and named in the capture's warnings, and a required one stops the capture before anything is
+ * written, saying which field and why. An empty answer also falls back to the field's default.
  */
 async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<{ values: Record<string, string>; skipped: string[] } | undefined> {
   if (!deps.ask) {
-    const required = fields.filter((field) => field.required).map((field) => field.key)
+    const required = fields.filter((field) => field.required && !field.default).map((field) => field.key)
     if (required.length > 0) {
       throw new Error(`capture needs ${required.join(", ")}, declared required by tracker adapter "${deps.adapter}", but this context shows no form to ask it: run \`/dev-rover capture\` without a description, which asks it in a tool call, or declare the field optional`)
     }
-    return { values: {}, skipped: fields.map((field) => field.key) }
+    return { values: defaultsOf(fields), skipped: fields.filter((field) => !field.default).map((field) => field.key) }
   }
   const ask = deps.ask
   const answers = await ask(fields.map((field) => inputFor(field)))
   if (!answers) return undefined
   const values: Record<string, string> = {}
   for (const [index, field] of fields.entries()) {
-    let answer = normalize(answers[index]?.[0])
+    let answer = normalize(answers[index]?.[0]) || field.default || ""
     for (;;) {
       const problem = problemOf(field, answer)
       if (!problem) break
       const again = await ask([inputFor(field, problem)])
       if (!again) return undefined
-      answer = normalize(again[0]?.[0])
+      answer = normalize(again[0]?.[0]) || field.default || ""
     }
     if (answer) values[field.key] = answer
   }
   return { values, skipped: [] }
 }
 
+/** The answers the declarations supply themselves, for a context that cannot show the form. */
+function defaultsOf(fields: CaptureField[]): Record<string, string> {
+  const values: Record<string, string> = {}
+  for (const field of fields) if (field.default) values[field.key] = field.default
+  return values
+}
+
 function inputFor(field: CaptureField, problem?: string): CaptureQuestion {
   return {
     header: field.key,
     question: problem ? `${field.prompt}\n\n${problem}` : field.prompt,
-    options: (field.values ?? []).map((value) => ({ label: value, description: "" })),
+    options: optionsOf(field).map((value) => ({ label: value, description: "" })),
   }
+}
+
+/** The closed answers offered, the default first so it is the one confirmed without typing. */
+function optionsOf(field: CaptureField): string[] {
+  const values = field.values ?? []
+  return field.default && values.includes(field.default)
+    ? [field.default, ...values.filter((value) => value !== field.default)]
+    : values
 }
 
 /** Empty when the answer is acceptable; otherwise the reason shown in the question asked again. */

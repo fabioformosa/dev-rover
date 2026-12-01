@@ -9,6 +9,11 @@
     "server": "github",
     "owner": null,
     "repo": null,
+    // Milestone titles a capture answer may name, each with the number `issue_write` wants
+    // (the milestone's `number`, not its database id). Only what the project places issues into.
+    "milestones": {},
+    // Placement asked by `/dev-rover capture`, before the approval: each answer reaches `create`
+    // under its own key. The project config can replace this list (arrays replace, they do not merge).
     "capture": {
       "fields": [
         { "key": "assignee", "prompt": "Assignee (GitHub login)" }

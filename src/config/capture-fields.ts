@@ -8,6 +8,8 @@ export interface CaptureField {
   key: string
   prompt: string
   required: boolean
+  /** The answer used when the form is not shown, or when its answer is left empty. */
+  default?: string
   /** A closed list of answers; absent means free text. */
   values?: string[]
   /** The regular expression the answer must match. */
@@ -16,7 +18,7 @@ export interface CaptureField {
 
 /** Keys the engine builds itself: an answer may not overwrite them. */
 export const RESERVED_CAPTURE_KEYS = ["title", "description", "type", "options"] as const
-const PROPERTIES = ["key", "prompt", "required", "values", "pattern"]
+const PROPERTIES = ["key", "prompt", "required", "default", "values", "pattern"]
 const KEY = /^[a-z][a-z0-9_]*$/
 
 /**
@@ -55,13 +57,26 @@ function captureField(at: string, value: unknown, index: number, seen: Set<strin
   if (value.required !== undefined && typeof value.required !== "boolean") fail("has a required that is not a boolean")
   const values = valuesOf(value, fail)
   const pattern = patternOf(value, fail)
+  const fallback = defaultOf(value, values, pattern, fail)
   return {
     key,
     prompt: value.prompt as string,
     required: value.required === true,
+    ...(fallback !== undefined ? { default: fallback } : {}),
     ...(values ? { values } : {}),
     ...(pattern !== undefined ? { pattern } : {}),
   }
+}
+
+/** The answer a field falls back to, when it declares one: already accepted by its values and pattern. */
+function defaultOf(value: Record<string, unknown>, values: string[] | undefined, pattern: string | undefined, fail: (why: string) => never): string | undefined {
+  if (value.default === undefined) return undefined
+  if (typeof value.default !== "string") fail("has a default that is not a string")
+  const fallback = (value.default as string).trim()
+  if (!fallback) fail("has an empty default")
+  if (values && !values.includes(fallback)) fail(`has a default that is not one of: ${values.join(", ")}`)
+  if (pattern && !new RegExp(pattern).test(fallback)) fail(`has a default that does not match the expected format (${pattern})`)
+  return fallback
 }
 
 /** The closed list of answers, when the field declares one: non-empty, of strings, without repeats. */

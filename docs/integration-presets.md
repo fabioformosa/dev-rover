@@ -56,8 +56,10 @@ below are specific to each integration.
 - Choose which issue types act as containers. Any type used when creating issues must be enabled
   in the repository. Issues, parents, children, and dependencies must be in the configured
   repository, and an existing child cannot be moved to another parent by the integration.
-- `capture` asks for an assignee (a GitHub login) and sends it as `assignees` to `issue_write`.
-  Declaring any other capture key fails at load because this adapter consumes only `assignee`.
+- `capture` asks for an assignee (a GitHub login) and sends it as `assignees` to `issue_write`; it
+  also accepts a `milestone` title, sent as `milestone` after `milestones` maps the title to its
+  number. Declaring any other capture key fails at load because this adapter consumes only those
+  two. A milestone field with a `default` places every issue, including typed captures, in it.
 
 [Configure GitHub Issues in the reference](reference.md#github-issues-github-issues).
 

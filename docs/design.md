@@ -94,9 +94,15 @@ text. A bare capture binds no phase.
 
 The placement form of a tracker contract (`capture.fields`) is drawn with the tool call it belongs
 to, so only a capture that runs in one asks it: the bare one, through `dev_rover_capture`. The typed
-form runs in the command, which has no call of its own: it writes the item without the optional
-placement fields and says which ones in the reply, and it stops before writing when a field is
-`required`.
+form runs in the command, which has no call of its own: it writes the item with every declared
+`default` applied, without the other optional placement fields, and says which ones in the reply; it
+stops before writing when a field is `required` and declares no default.
+
+The same rule shapes `/dev-rover setup`: its native forms need a tool call to be drawn on, but a
+form created by a plugin tool reaches Desktop without the `location` its client stores forms under,
+so Desktop drops it and the tool call waits forever. The wizard therefore asks its questions in
+chat, one at a time; each question is a normal command reply, and the answer comes back through
+`/dev-rover setup answer`. This holds until OpenCode emits a plugin-created form with its location.
 
 Capture does not interview, refine, split, or implement the request. The item has no Planned marker
 and cannot be run until `plan <ID>` replaces its draft description with the spec. Use `explore <ID>`
@@ -577,7 +583,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 
 | dev-rover feature | V2 API | Result |
 |---|---|---|
-| `/dev-rover` command with subcommands (see below) | `ctx.command.transform` | ✅ The caller **awaits** the executor. `run` and `resume` only post the request: the next model turn is given a single tool, `dev_rover_run`, and the run lives inside that call, so the session is busy until it stops or is done |
+| `/dev-rover` command with subcommands (see below) | `ctx.command.transform` | ✅ The caller **awaits** the executor. `run` and `resume` only post the request: the next model turn is given a single tool, `dev_rover_run`, and the run lives inside that call, so the session is busy until it stops or is done. `setup` asks its questions in chat, one at a time |
 | Worker sessions | `ctx.session.create({ parentID, model, permissions, metadata })` → child `move` if needed → `wait` for the move → `get` to verify placement → `prompt` → `wait` → `context` | ✅ Fresh native children of the invoking session. The parent never moves; native child navigation works even when the child's directory differs. |
 | Model and effort per tier (drive mode) | `model: { providerID, id, variant }` when creating the session | ✅ The variant reaches the provider request (e.g. `reasoning_effort: "high"`) |
 | Context injected into the worker | `ctx.session.instructions.entry.put` | ✅ Role playbook, role skills (§10), and brief, in `skills/dev-rover/roles/` |

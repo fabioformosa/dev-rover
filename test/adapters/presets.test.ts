@@ -572,10 +572,35 @@ describe("preset github-issues", () => {
     assert.equal("assignees" in calls[0]!.args, true)
   })
 
+  it("accepts a declared milestone beside the preset's assignee", () => {
+    const fields = [{ key: "assignee", prompt: "Assignee" }, { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }]
+    assert.doesNotThrow(() => tracker({}, { capture: { fields } }))
+  })
+
+  it("resolves a milestone title to the number issue_write wants", async () => {
+    const { port, calls } = tracker(
+      { issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" } },
+      { milestones: { "Release 1.0.0": 2 } },
+    )
+
+    await port.create({ title: "A", description: "B", milestone: "Release 1.0.0" })
+
+    assert.equal(calls[0]!.args.milestone, 2)
+  })
+
+  it("accepts a numeric milestone and rejects a title the map does not know", async () => {
+    const { port, calls } = tracker({ issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" } })
+
+    await port.create({ title: "A", description: "B", milestone: "2" })
+    assert.equal(calls[0]!.args.milestone, 2)
+
+    await assert.rejects(port.create({ title: "A", description: "B", milestone: "Release 1.0.0" }), /unknown milestone "Release 1\.0\.0"/)
+  })
+
   it("rejects at load a capture field it does not consume, and local-md rejects any capture field", () => {
     assert.throws(
       () => tracker({}, { capture: { fields: [{ key: "sprint", prompt: "Sprint" }] } }),
-      /tracker adapter "github-issues": capture field "sprint" is not supported: GitHub Issues consumes only assignee/,
+      /tracker adapter "github-issues": capture field "sprint" is not supported: GitHub Issues consumes only assignee, milestone/,
     )
     const local = context((c) => {
       c.tracker.adapter = "local-md"
