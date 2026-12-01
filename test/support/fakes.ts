@@ -285,7 +285,8 @@ export class FakeChecks implements ChecksPort {
       id: check.id,
       ok: !failing.includes(check.id),
       blocking: check.blocking ?? true,
-      ...(failing.includes(check.id) ? { tail: `${check.id} failed: expected 3, got 2` } : {}),
+      tail: failing.includes(check.id) ? `${check.id} failed: expected 3, got 2` : `${check.id} passed`,
+      logPath: `/logs/${check.id}.log`,
     }))
   }
 }

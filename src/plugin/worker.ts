@@ -29,9 +29,77 @@ const OFFLINE: Rule[] = [
   { action: "websearch", resource: "*", effect: "deny" },
 ]
 
+/** The reviewer and coordinator turn: no edit, and a shell limited to read-only git (see readOnlyGit). */
+export function isReviewRole(role: WorkerRole): boolean {
+  return role.startsWith("reviewer.") || role === "coordinator"
+}
+
+/** Only these roles run checks: a review reads the green evidence in its brief instead. */
+const CHECK_ROLES: ReadonlySet<WorkerRole> = new Set(["dev", "check-fixer", "ci-fixer"])
+
+const READ_ONLY_GIT = new Set(["diff", "log", "show", "status", "rev-parse", "merge-base", "blame", "ls-files"])
+
+/**
+ * What a review session may run: only one read-only git command, as `git <subcommand> …`. OpenCode
+ * asks permission for every parsed sub-command of a shell line; a review is allowed only when each
+ * one passes, so `git diff && npm test` is denied on the second. Arguments that write or execute are
+ * rejected too (`--output`, `-o`, `--ext-diff`). A role rule, not a sandbox.
+ */
+export function readOnlyGit(command: string): boolean {
+  return isSingleCommand(command) && isReadOnlyGit(command)
+}
+
+/**
+ * Whether the shell reads the line as one plain command. A quoted span is matched whole, escapes
+ * included, so the shell's quote state decides what is literal: text inside single quotes cannot run
+ * anything, while a `$`, a backtick or a backslash inside double quotes still does. A leftover quote,
+ * a separator or a redirect means the line is not one plain command.
+ */
+const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/gs
+/** What the shell acts on before git sees the word. */
+const EVALUATED = /[`\\$]/
+/** A separator or a redirect starts another command. */
+const SEPARATOR = /[\n;&|<>]/
+
+function isSingleCommand(command: string): boolean {
+  // The ordered alternation reads a quoted span whole, so an apostrophe inside double quotes is
+  // literal and cannot pair with a later one and hide `$(npm test)` from the checks below.
+  const structural = command.replace(QUOTED, "")
+  if (/["']/.test(structural)) return false
+  const evaluated = command.replace(QUOTED, (span) => (span.startsWith("'") ? "" : span))
+  return !EVALUATED.test(evaluated) && !SEPARATOR.test(structural)
+}
+
+function isReadOnlyGit(command: string): boolean {
+  const words = shellWords(command)
+  const [program, subcommand] = words
+  return program === "git" && READ_ONLY_GIT.has(subcommand ?? "") && !words.some(writesOrExecutes)
+}
+
+/** The reason a review session reads when its shell call is not read-only git. */
+export const REVIEW_SHELL_DENIAL = [
+  "dev-rover: a review session is read-only: it does not run builds or tests.",
+  "The declared checks already run on exactly this content are the brief's `verified` block: one entry per check, with its command, fingerprint, head, timestamp, tail and `logPath`. Use those as the evidence. An empty `verified` block means no declared check has run on this content.",
+  "If a finding needs runtime proof the declared checks do not give, report it as a MUST-FIX that names the check needed: the next development turn produces it, and the repository owner adds a missing check to `.dev-rover/repo.jsonc`.",
+  "Only read-only git is allowed here: git diff, log, show, status, rev-parse, merge-base, blame, ls-files.",
+].join("\n")
+
+function writesOrExecutes(word: string): boolean {
+  return word === "-o"
+    || (word.startsWith("-o") && word.length > 2 && !word.startsWith("--"))
+    || word === "--output"
+    || word.startsWith("--output=")
+    || word === "--ext-diff"
+}
+
+/** The words of one command, quoted by the shell as a whole or spliced: the quotes are gone by then. */
+function shellWords(segment: string): string[] {
+  return segment.trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/['"]/g, ""))
+}
+
 export function permissionsFor(role: WorkerRole): Rule[] {
   if (role === "recon") return [...UNATTENDED, ...READ_ONLY, ...OFFLINE]
-  if (role.startsWith("reviewer.") || role === "coordinator") return [...UNATTENDED, ...READ_ONLY]
+  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY]
   if (role === "check-fixer") return [...UNATTENDED, ...OFFLINE]
   return UNATTENDED
 }
@@ -61,14 +129,26 @@ const IDLE_TIMEOUT = 15 * 60_000
 /** The guard against an agent that is active and useless: it ends the turn whatever it is doing. */
 const TURN_CEILING = 6 * 60 * 60_000
 
-/** Whether a session is a dev-rover worker, from the metadata it was created with. */
-export async function isWorkerSession(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+/** The dev-rover metadata a worker session was created with, when the session is one. */
+async function devRoverMetadata(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<Record<string, unknown> | undefined> {
   try {
     const session = await ctx.session.get({ sessionID })
-    return typeof session.metadata?.devRover === "object" && session.metadata.devRover !== null
+    const metadata = session.metadata?.devRover
+    return typeof metadata === "object" && metadata !== null ? metadata as Record<string, unknown> : undefined
   } catch {
-    return false
+    return undefined
   }
+}
+
+/** Whether a session is a dev-rover worker, from the metadata it was created with. */
+export async function isWorkerSession(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+  return (await devRoverMetadata(ctx, sessionID)) !== undefined
+}
+
+/** The role of a dev-rover worker session, as `SessionWorker` wrote it: undefined for any other session. */
+export async function workerRole(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<WorkerRole | undefined> {
+  const metadata = await devRoverMetadata(ctx, sessionID)
+  return typeof metadata?.role === "string" ? metadata.role as WorkerRole : undefined
 }
 
 export interface SessionWorkerOptions {
@@ -150,7 +230,8 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       ceiling,
       name,
       settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
-      ...(input.ledger ? { checks: { ledger: input.ledger, workspaces } } : {}),
+      // A review never runs the checks: its brief carries the green evidence instead.
+      ...(input.ledger && CHECK_ROLES.has(role) ? { checks: { ledger: input.ledger, workspaces } } : {}),
     })
     if ("stopped" in result) return STOPPED
     if ("stalled" in result) {

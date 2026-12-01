@@ -681,6 +681,68 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.match(second!, /already passed on exactly the content of this worktree[\s\S]+v\d+\./, "the second one was answered")
   })
 
+  it("denies a build in a review session with the verified evidence, and lets it read the diff", async () => {
+    const id = await planned("Review the evidence")
+    const sessionID = await mainSession(fx.project, "main")
+    const sentinel = path.join(root, "review-sentinel.txt")
+    const sentinelPath = sentinel.replaceAll("\\", "/")
+    const sentinelCommand = `node -e "require('node:fs').writeFileSync('${sentinelPath}','x')"`
+    // The apostrophe in `it's` is literal inside double quotes: it must not pair with the one around
+    // `x` and let `${IFS}--output` through. Executed, git log writes the sentinel.
+    const quoteTrick = `git log "it's" \${IFS}--output=${sentinelPath} 'x'`
+    let reviewer: SessionInfo | undefined
+    let coordinator: SessionInfo | undefined
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      const session = await host.session.get({ sessionID: requester })
+      const answers = request.body.messages?.filter((message) => message.role === "tool").length ?? 0
+      if (session.title?.includes(" · reviewer.code #")) {
+        reviewer = session
+        // Read-only git goes through; anything else would be denied.
+        return answers === 0 ? { tool: { name: "shell", input: { command: "git diff HEAD~1 --stat" } } } : { text: REPORT }
+      }
+      if (session.title?.includes(" · coordinator #")) {
+        coordinator = session
+        // The declared check is already green on this content: a review must neither replay nor run it.
+        if (answers === 0) return { tool: { name: "shell", input: { command: "node --version" } } }
+        // A build would write this file: the review must never run it, even behind a read-only git command.
+        if (answers === 1) return { tool: { name: "shell", input: { command: `git diff && ${sentinelCommand}` } } }
+        // A substitution hidden behind a literal apostrophe: it must be denied like any other.
+        return answers === 2 ? { tool: { name: "shell", input: { command: quoteTrick } } } : { text: REPORT }
+      }
+      return { text: REPORT }
+    }
+
+    await launch(sessionID, `run ${id} --reviewers=code`)
+    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)))
+
+    assert.ok(reviewer, "the reviewer ran")
+    assert.ok(coordinator, "the coordinator ran")
+    assert.equal(existsSync(sentinel), false, "the denied command created nothing")
+    const toolResults = (session: SessionInfo) =>
+      (requestsOf(session.id).at(-1)?.body.messages ?? []).filter((message) => message.role === "tool").map((message) => String(message.content))
+    const denied = toolResults(coordinator)
+    assert.equal(denied.length, 3)
+    assert.match(denied[0]!, /does not run builds or tests/, "the declared check is denied in a review")
+    assert.doesNotMatch(denied[0]!, /already passed on exactly the content/, "the review is not answered with a replay")
+    assert.match(denied[1]!, /does not run builds or tests/, "the chained build is denied")
+    assert.match(denied[1]!, /`verified`/)
+    assert.doesNotMatch(denied[1]!, /already passed on exactly the content/)
+    assert.match(denied[2]!, /does not run builds or tests/, "the substitution behind a literal apostrophe is denied")
+    assert.match(denied[2]!, /`verified`/)
+    assert.doesNotMatch(denied[2]!, /already passed on exactly the content/)
+    const diff = toolResults(reviewer)
+    assert.equal(diff.length, 1)
+    assert.doesNotMatch(diff[0]!, /does not run builds or tests/, "read-only git is not denied")
+    assert.match(diff[0]!, /\|/, "git diff returned its stat")
+    const coordinatorMessages = requestsOf(coordinator.id)
+      .flatMap((request) => request.body.messages ?? [])
+      .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content))
+      .join("\n")
+    assert.match(coordinatorMessages, /"verified":/, "the coordinator's brief carries the green evidence")
+  })
+
   it("asks a worker again when its turn ends on a progress note instead of the report", async () => {
     const id = await planned("Say hello")
     const sessionID = await mainSession(fx.project, "main")

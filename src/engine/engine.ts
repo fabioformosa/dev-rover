@@ -1,18 +1,18 @@
-import { allowedLayers, driveModeProblem, duration, layerModel, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, driveModeProblem, duration, layerModel, type CheckConfig, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { integrityFindings } from "./integrity.ts"
-import { GreenLedger, type Greens } from "./ledger.ts"
+import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
   HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type ReviewTally, type RouterPort,
-  type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type WorkReport, type WorkerPort,
+  type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
 import { isContainer, lastIndexOf, stateName, stateNames } from "./work-items.ts"
@@ -442,6 +442,29 @@ function legRunOf(state: RunState, leg: number): LegRun {
 function greensOf(state: RunState): Greens {
   state.greens ??= {}
   return state.greens
+}
+
+/** The heads the reviewers saw, kept for the next review's delta: only the repositories git could read. */
+function headsOf(round: ReviewRound): Record<string, string> {
+  const heads: Record<string, string> = {}
+  for (const [repo, evidence] of Object.entries(round.repos ?? {})) {
+    if (evidence.head) heads[repo] = evidence.head
+  }
+  return heads
+}
+
+/** One green check as the review brief shows it: the ledger's evidence, plus the head it was read at. */
+function verifiedCheck(repo: string, check: CheckConfig, head: string | undefined, green: GreenEntry): VerifiedCheck {
+  return {
+    repo,
+    check: check.id,
+    command: check.run,
+    fingerprint: green.fingerprint,
+    ...(head ? { head } : {}),
+    at: green.at,
+    ...(green.tail ? { tail: green.tail } : {}),
+    ...(green.logPath ? { logPath: green.logPath } : {}),
+  }
 }
 
 /** Legs go in parallel when the policy allows more than one at a time and the route has several. */
@@ -943,20 +966,35 @@ class Run {
     // The review that opens the next turn: the findings to verify (notes included, so they are not
     // re-litigated) and the heads it saw, so the next review reads only the delta. Set before the
     // report and change-request comments, so their checkpoints (tracker and local) carry it.
-    this.s.lastReview = { heads: await this.reviewHeads(), findings: [...merged, ...this.s.integrity] }
+    this.s.lastReview = { heads: headsOf(round), findings: [...merged, ...this.s.integrity] }
     await this.deps.store.save(this.state)
     await this.requestRework(actionable, "the review still requires changes", () => this.comment("Review report", report, `review ${describeTally(tally)}`))
   }
 
-  /** The review of the content the reviewers have in front of them: a new content starts a new round. */
+  /**
+   * The review of the content the reviewers have in front of them: a new content starts a new round.
+   * The round also keeps, per repository, the fingerprint the checks are keyed on and the head seen
+   * here: the brief's `verified` reads the former, the next review's delta starts from the latter.
+   */
   private async reviewRound(): Promise<ReviewRound> {
-    const content = await this.reviewContent()
+    const repos = this.developmentRepos()
     // Without a fingerprint there is no way to tell one content from another: nothing is reused.
-    if (!content) {
-      delete this.s.reviews
-      return { content: "unknown", reports: [] }
+    const evidence: Record<string, { fingerprint: string; head?: string }> = {}
+    const parts: string[] = []
+    for (const repo of repos) {
+      const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
+      if (!fingerprint) {
+        delete this.s.reviews
+        return { content: "unknown", reports: [] }
+      }
+      parts.push(`${repo}:${fingerprint}`)
+      const head = await this.headOf(repo)
+      evidence[repo] = { fingerprint, ...(head ? { head } : {}) }
     }
-    if (this.s.reviews?.content !== content) this.s.reviews = { content, reports: [] }
+    const content = parts.length === 0 ? "none" : parts.join("|")
+    if (this.s.reviews?.content !== content) this.s.reviews = { content, reports: [], repos: evidence }
+    // A round written before the brief carried the evidence recomputes it: same entries on resume.
+    else this.s.reviews.repos = evidence
     return this.s.reviews
   }
 
@@ -972,31 +1010,33 @@ class Run {
     return report
   }
 
-  /** What the reviewers see: the fingerprints of the repositories of the turn, or undefined when git cannot take them. */
-  private async reviewContent(): Promise<string | undefined> {
-    const repos = this.developmentRepos()
-    if (repos.length === 0) return "none"
-    const parts: string[] = []
-    for (const repo of repos) {
-      const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
-      if (!fingerprint) return undefined
-      parts.push(`${repo}:${fingerprint}`)
+  /** The head of a repository of the turn, when git can tell: the base of the next review's delta. */
+  private async headOf(repo: string): Promise<string | undefined> {
+    try {
+      return await this.deps.git.head(this.workspace(repo))
+    } catch (error) {
+      // The review still runs: without a head the next one falls back to the whole branch.
+      this.emit({ type: "warning", message: `could not read the head of ${repo} for the next review: ${error instanceof Error ? error.message : String(error)}` })
+      return undefined
     }
-    return parts.join("|")
   }
 
-  /** The head of each repository of the turn: the base of the next review's delta. Empty when git cannot tell. */
-  private async reviewHeads(): Promise<Record<string, string>> {
-    const heads = await Promise.all(this.developmentRepos().map(async (repo): Promise<[string, string] | undefined> => {
-      try {
-        return [repo, await this.deps.git.head(this.workspace(repo))]
-      } catch (error) {
-        // The review still runs: without a head the next one falls back to the whole branch.
-        this.emit({ type: "warning", message: `could not read the head of ${repo} for the next review: ${error instanceof Error ? error.message : String(error)}` })
-        return undefined
-      }
-    }))
-    return Object.fromEntries(heads.filter((entry): entry is [string, string] => entry !== undefined))
+  /**
+   * The declared checks already green on exactly the content under review, read from the ledger for
+   * the fingerprints the round captured. Only a reviewer or the coordinator receives them.
+   */
+  private verifiedChecks(): VerifiedCheck[] {
+    const repos = this.s.reviews?.repos
+    if (!repos) return []
+    return this.developmentRepos().flatMap((repo) => this.verifiedChecksOf(repo, repos[repo]))
+  }
+
+  private verifiedChecksOf(repo: string, evidence: { fingerprint: string; head?: string } | undefined): VerifiedCheck[] {
+    if (!evidence) return []
+    return this.repoConfig(repo).checks.flatMap((check) => {
+      const green = this.ledger.green(repo, check.run, evidence.fingerprint)
+      return green ? [verifiedCheck(repo, check, evidence.head, green)] : []
+    })
   }
 
   private async merge() {
@@ -1414,7 +1454,16 @@ class Run {
     if (before === undefined) return reused
     for (const check of checks) {
       const green = this.ledger.green(repo, check.run, before)
-      if (green) reused.set(check.id, { id: check.id, ok: true, blocking: check.blocking ?? true, reused: true, ...(green.tail ? { tail: green.tail } : {}) })
+      if (green) {
+        reused.set(check.id, {
+          id: check.id,
+          ok: true,
+          blocking: check.blocking ?? true,
+          reused: true,
+          ...(green.tail ? { tail: green.tail } : {}),
+          ...(green.logPath ? { logPath: green.logPath } : {}),
+        })
+      }
     }
     return reused
   }
@@ -1425,7 +1474,7 @@ class Run {
     if (after !== before) return
     for (const result of ran) {
       const check = pending.find((c) => c.id === result.id)
-      if (result.ok && check) this.ledger.record(repo, check.run, before)
+      if (result.ok && check) this.ledger.record(repo, check.run, before, result.tail, result.logPath)
     }
   }
 
@@ -1575,7 +1624,8 @@ class Run {
   private brief(role: WorkerRole): Brief {
     const { id, title, description, acceptanceCriteria } = this.state.task
     // Only a review sees the review before it: the developer addresses the change request, not the history.
-    const previous = role.startsWith("reviewer.") || role === "coordinator" ? this.s.lastReview : undefined
+    const reviewing = role.startsWith("reviewer.") || role === "coordinator"
+    const previous = reviewing ? this.s.lastReview : undefined
     const brief: Brief = {
       role,
       task: { id, title, description, acceptanceCriteria },
@@ -1589,6 +1639,8 @@ class Run {
         return { repo, path, branch, baseSha: this.diffBase(repo), ...(reviewFrom ? { reviewFrom } : {}) }
       }),
     }
+    // A review reads the checks already green on the content: it does not run them again.
+    if (reviewing) brief.verified = this.verifiedChecks()
     if (this.multiLeg) {
       brief.leg = { number: this.at + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
       const upstream = this.upstream()

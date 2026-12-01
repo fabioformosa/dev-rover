@@ -48,7 +48,8 @@ export class ShellChecks implements ChecksPort {
       writeFileSync(logPath, output)
       const ok = result.code === 0
       const why = result.killed === "timeout" ? `\n${check.id} ran past its timeout and was killed` : ""
-      results.push({ id: check.id, ok, blocking: check.blocking ?? true, logPath, ...(ok ? {} : { tail: tail(`${result.stdout}\n${result.stderr}${why}`) }) })
+      // A passing check carries its tail too: the review brief shows it as the evidence of the green.
+      results.push({ id: check.id, ok, blocking: check.blocking ?? true, logPath, tail: tail(`${result.stdout}\n${result.stderr}${why}`) })
     }
     return results
   }

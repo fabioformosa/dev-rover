@@ -665,7 +665,7 @@ describe("loop — checks never repeated on the same content", () => {
 
     assert.equal(state.status, "done")
     assert.equal(h.checks.calls, 1)
-    assert.deepEqual(checksEvents(h)[1], [{ id: "test", ok: true, blocking: true, reused: true }])
+    assert.deepEqual(checksEvents(h)[1], [{ id: "test", ok: true, blocking: true, reused: true, tail: "test passed", logPath: "/logs/test.log" }])
     assert.equal(Object.keys(state.greens?.["."] ?? {}).length, 1)
   })
 

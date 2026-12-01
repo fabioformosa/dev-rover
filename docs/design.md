@@ -131,6 +131,8 @@ first if the scope needs shaping.
    │             run.local_checks: off skips this step
    ▼
  4 REVIEW (n)    selected reviewers in parallel (code / security / test) → coordinator
+   │             read-only: no build or test, only read-only git; the brief's `verified` block is
+   │             the evidence of every declared check already green on this content (§7)
    │             each verdict recorded on the work item ("Reviews") as soon as the reviewer answers,
    │             so a resume reuses the reports already given for that content
    ├── review gate blocks  &&  n < max_dev_turns ──▶ 2 DEV (n+1)
@@ -1518,6 +1520,7 @@ must be committed on the base branch. The run never creates or edits the file.
 | Repository entry | engine | `checkReadiness` on the base checkout; `missing`/`derived`/`stale`/`uncommitted` STOP before the worktree |
 | Development | dev worker | only the tests that validate the change (`targeted` when the repository has one) |
 | Before the push | engine | every check, full; red → check-fixer, up to `run.max_check_fixes` (default 3), then STOP |
+| Review | reviewer and coordinator | no build or test: read-only git, and the brief's `verified` block (every declared check already green on the fingerprint under review); missing evidence is a MUST-FIX, never an improvised command |
 | Push + branch CI | engine waits | every pipeline (§6.4); red → ci-fixer, then back to the step above |
 | Gate | human | approval, as `run.human_review_point` says |
 | Merge on main | engine | every check again, only if the merge changed the content (a merge commit) |
@@ -1566,6 +1569,17 @@ runs** removes the repetition:
 - The registry lives in the run state (`greens`), so it survives resume.
 - The dev and check-fixer briefs say that the full gate belongs to dev-rover and runs right after
   them; from the repository's instructions they take only *how* to run a single test.
+- **A review reads the green, it never runs it.** The brief of every reviewer and the coordinator
+  carries `verified`: one entry per declared check already green on the fingerprint of the content
+  under review — repository, check id, command, fingerprint, head (when git can tell), timestamp,
+  tail and log path (`GreenEntry.logPath`; an old checkpoint shows the entry without it). A green
+  recorded on another content is absent; an empty block means no declared check has run on this
+  content. A review session's `shell` is limited to the
+  read-only git subcommands (`diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `blame`,
+  `ls-files`; no `--output`, `-o` or `--ext-diff`): a build or a test is denied with the reason,
+  and `CheckReplay` is not registered for a review role. When the declared checks do not prove what
+  the review needs, that is a MUST-FIX naming the check needed, produced by the next development
+  turn (the repository owner adds it to `.dev-rover/repo.jsonc` when it is missing).
 
 **Pre-push hooks are never bypassed.** A hook (`core.hooksPath`, `.husky/pre-push`,
 `.git/hooks/pre-push`) is the developer's rule: dev-rover pushes without `--no-verify`. A push the

@@ -270,6 +270,27 @@ export interface Finding {
   source?: string
 }
 
+/**
+ * A declared check already green on exactly the content a reviewer reads: the evidence a review
+ * relies on instead of running the check again.
+ */
+export interface VerifiedCheck {
+  repo: string
+  /** The check's id in the repository's `.dev-rover/repo.jsonc`. */
+  check: string
+  command: string
+  /** The content the green is keyed on: what the ledger recorded. */
+  fingerprint: string
+  /** The commit under review, when git could tell. */
+  head?: string
+  /** When the check passed. */
+  at: string
+  /** Last lines of its output. */
+  tail?: string
+  /** The full log of that run, when the checkpoint knows it. */
+  logPath?: string
+}
+
 export interface Brief {
   role: WorkerRole
   task: Pick<Task, "id" | "title" | "description" | "acceptanceCriteria">
@@ -278,6 +299,11 @@ export interface Brief {
   /** What this turn must address: review findings, merge conflicts or a red CI. */
   changeRequest: Finding[]
   failingChecks?: CheckResult[]
+  /**
+   * The declared checks already green on the content under review: reviewer.* and coordinator briefs
+   * only. Empty when no declared check has run on this content.
+   */
+  verified?: VerifiedCheck[]
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
   /** The review that opened this turn, for the next review: what to verify and what changed since. */
@@ -458,6 +484,11 @@ export interface ReviewRound {
   /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
   content: string
   reports: Array<{ role: WorkerRole; report: ReviewReport }>
+  /**
+   * The evidence under review, per repository: the fingerprint the ledger keys on and the head the
+   * reviewers saw. Kept in the round, so a resume reuses the same `verified` entries.
+   */
+  repos?: Record<string, { fingerprint: string; head?: string }>
 }
 
 /**
