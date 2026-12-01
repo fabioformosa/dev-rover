@@ -35,7 +35,7 @@ test("SonarQube analyzes pushes and trusted pull requests with full history", ()
   assert.match(properties, /^sonar\.javascript\.lcov\.reportPaths=coverage\/lcov\.info$/m)
   assert.match(properties, /^sonar\.sources=\.$/m)
   assert.match(properties, /^sonar\.tests=test$/m)
-  assert.match(properties, /^sonar\.exclusions=test\/\*\*$/m)
+  assert.match(properties, /^sonar\.exclusions=test\/\*\*,gui\/\*\*$/m)
 })
 
 test("release checks the tagged commit before tokenless trusted publishing", () => {
