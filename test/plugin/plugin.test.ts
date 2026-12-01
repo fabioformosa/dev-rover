@@ -673,6 +673,54 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.match(second!, /already passed on exactly the content of this worktree[\s\S]+v\d+\./, "the second one was answered")
   })
 
+  it("denies a build in a review session with the verified evidence, and lets it read the diff", async () => {
+    const id = await planned("Review the evidence")
+    const sessionID = await mainSession(fx.project, "main")
+    const sentinel = path.join(root, "review-sentinel.txt")
+    const sentinelCommand = `node -e "require('node:fs').writeFileSync('${sentinel.replaceAll("\\", "/")}','x')"`
+    let reviewer: SessionInfo | undefined
+    let coordinator: SessionInfo | undefined
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      const session = await host.session.get({ sessionID: requester })
+      const answers = request.body.messages?.filter((message) => message.role === "tool").length ?? 0
+      if (session.title?.includes(" · reviewer.code #")) {
+        reviewer = session
+        // Read-only git goes through; anything else would be denied.
+        return answers === 0 ? { tool: { name: "shell", input: { command: "git diff HEAD~1 --stat" } } } : { text: REPORT }
+      }
+      if (session.title?.includes(" · coordinator #")) {
+        coordinator = session
+        // A build would write this file: the review must never run it.
+        return answers === 0 ? { tool: { name: "shell", input: { command: sentinelCommand } } } : { text: REPORT }
+      }
+      return { text: REPORT }
+    }
+
+    await launch(sessionID, `run ${id} --reviewers=code`)
+    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)))
+
+    assert.ok(reviewer, "the reviewer ran")
+    assert.ok(coordinator, "the coordinator ran")
+    assert.equal(existsSync(sentinel), false, "the denied command created nothing")
+    const toolResults = (session: SessionInfo) =>
+      (requestsOf(session.id).at(-1)?.body.messages ?? []).filter((message) => message.role === "tool").map((message) => String(message.content))
+    const denied = toolResults(coordinator)
+    assert.equal(denied.length, 1)
+    assert.match(denied[0]!, /does not run builds or tests/)
+    assert.match(denied[0]!, /`verified`/)
+    const diff = toolResults(reviewer)
+    assert.equal(diff.length, 1)
+    assert.doesNotMatch(diff[0]!, /does not run builds or tests/, "read-only git is not denied")
+    assert.match(diff[0]!, /\|/, "git diff returned its stat")
+    const coordinatorMessages = requestsOf(coordinator.id)
+      .flatMap((request) => request.body.messages ?? [])
+      .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content))
+      .join("\n")
+    assert.match(coordinatorMessages, /"verified":/, "the coordinator's brief carries the green evidence")
+  })
+
   it("asks a worker again when its turn ends on a progress note instead of the report", async () => {
     const id = await planned("Say hello")
     const sessionID = await mainSession(fx.project, "main")

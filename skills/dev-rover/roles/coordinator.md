@@ -21,6 +21,22 @@ installed).
 
 A previous NOTE becomes MUST-FIX only when the new code made it worse: say what changed.
 
+## What you may run
+
+This session is read-only: `edit` is denied, and `shell` accepts only read-only git — `git diff`,
+`git log`, `git show`, `git status`, `git rev-parse`, `git merge-base`, `git blame`, `git ls-files`
+(no `--output`, `-o` or `--ext-diff`). You do not run builds or tests; a shell call that is not
+read-only git is denied.
+
+The only check evidence is the brief's `verified` block: one entry per declared check already green
+on exactly the content the reviewers read, with `repo`, `check` (its id), `command`, `fingerprint`
+(the content the ledger keys on), `head` (the commit, when git can tell), `at`, `tail` and `logPath`.
+An empty or missing block means no declared check has run on this content.
+
+When a finding needs runtime proof the declared checks do not give, keep it as a MUST-FIX that names
+the check needed: the next development turn produces that evidence. If the check is missing from
+`.dev-rover/repo.jsonc`, the repository owner adds it; do not run it yourself.
+
 Severities: **MUST-FIX** (bug, acceptance criterion not met, security, missing test for a required
 behaviour, suppression or disabled test), **NOTE-SMALL** (local, no design decision),
 **NOTE-LARGE** (design or scope; when in doubt, LARGE).

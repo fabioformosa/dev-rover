@@ -4,7 +4,8 @@ import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPL
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
-import { isWorkerSession } from "./plugin/worker.ts"
+import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
+import type { WorkerRole } from "./engine/types.ts"
 import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
@@ -263,16 +264,33 @@ export default Plugin.define({
     // policy of the run, so it always asks; a team can still deny one with an explicit rule.
     // Nobody watches a worker session: a request that would wait for an answer is denied at once,
     // with the reason, instead of blocking the run forever. That includes the dev-rover gates.
-    const workers = new Map<string, boolean>()
+    // A review is also read-only on the shell: it reads the diff, the code and the brief's green
+    // evidence, and a build or a test is denied with the reason the model reads.
+    const roles = new Map<string, WorkerRole | null>()
+    const roleOf = async (sessionID: string): Promise<WorkerRole | undefined> => {
+      if (!roles.has(sessionID)) roles.set(sessionID, (await workerRole(ctx, sessionID)) ?? null)
+      return roles.get(sessionID) ?? undefined
+    }
     await ctx.permission.hook("evaluate", async (event) => {
       const gate = event.action.startsWith("dev-rover.")
-      if (!gate && event.effect !== "ask") return
-      if (!workers.has(event.sessionID)) workers.set(event.sessionID, await isWorkerSession(ctx, event.sessionID))
-      if (workers.get(event.sessionID)) {
+      const shell = event.action === "shell"
+      if (!gate && !shell && event.effect !== "ask") return
+      const role = shell || event.effect === "ask" ? await roleOf(event.sessionID) : undefined
+      if (role && isReviewRole(role) && shell) {
+        if (event.effect !== "deny" && event.resources.length > 0 && event.resources.every(readOnlyGit)) {
+          event.effect = "allow"
+          return
+        }
+        event.effect = "deny"
+        event.message = REVIEW_SHELL_DENIAL
+        return
+      }
+      if (role && event.effect === "ask") {
         event.effect = "deny"
         event.message = `dev-rover worker sessions run unattended: nobody can approve "${event.action}" here. If the work needs it, allow it in the OpenCode permissions; otherwise report BLOCKED with what is missing.`
         return
       }
+      if (role) return
       if (gate && event.effect === "allow") event.effect = "ask"
     })
 

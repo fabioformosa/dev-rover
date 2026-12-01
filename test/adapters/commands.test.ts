@@ -62,7 +62,8 @@ describe("shell checks", () => {
     assert.deepEqual(results.map((r) => [r.id, r.ok, r.blocking]), [["build", true, true], ["test", false, true], ["sonar", false, false]])
     assert.match(results[1]!.tail!, /expected 3, got 2/)
     assert.match(readFileSync(results[1]!.logPath!, "utf8"), /line 1[\s\S]*exit 1/)
-    assert.equal(results[0]!.tail, undefined)
+    assert.match(results[0]!.tail!, /fine/, "a passing check carries its tail too: the review brief shows it")
+    assert.match(readFileSync(results[0]!.logPath!, "utf8"), /exit 0/)
   })
 })
 

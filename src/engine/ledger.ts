@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto"
 import type { CheckConfig } from "../config/index.ts"
 
-/** A check that passed: on which content, when, and the last lines of its output. */
+/** A check that passed: on which content, when, and the last lines and full log of its output. */
 export interface GreenEntry {
   fingerprint: string
   at: string
   tail?: string
+  /** The full log of that run; absent on a checkpoint written before the brief carried it. */
+  logPath?: string
 }
 
 /** Repository -> normalized command -> its last green run. Kept in the run state, so it survives resume. */
@@ -49,8 +51,13 @@ export class GreenLedger {
     return entry?.fingerprint === this.key(tree) ? entry : undefined
   }
 
-  record(repo: string, command: string, tree: string, tail?: string): void {
-    const entry: GreenEntry = { fingerprint: this.key(tree), at: new Date().toISOString(), ...(tail ? { tail: lastLines(tail, 5) } : {}) }
+  record(repo: string, command: string, tree: string, tail?: string, logPath?: string): void {
+    const entry: GreenEntry = {
+      fingerprint: this.key(tree),
+      at: new Date().toISOString(),
+      ...(tail ? { tail: lastLines(tail, 5) } : {}),
+      ...(logPath ? { logPath } : {}),
+    }
     this.greens[repo] ??= {}
     this.greens[repo][normalizeCommand(command)] = entry
   }
