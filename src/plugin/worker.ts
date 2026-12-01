@@ -49,11 +49,19 @@ export function readOnlyGit(command: string): boolean {
   return !hasSeparator(command) && isReadOnlyGit(command)
 }
 
-/** One command only: a separator outside quotes, a substitution or a redirect is something else. */
+/** One command only: a separator outside quotes, a redirect or an unbalanced quote is something else. */
 const QUOTED = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs
-const NOT_A_SINGLE_COMMAND = /[\n;&|<>`"']|\$\(/
+const NOT_A_SINGLE_COMMAND = /[\n;&|<>"']/
+/** A single-quoted string: the only place a `$`, a backtick or a backslash is literal. */
+const SINGLE_QUOTED = /'[^']*'/gs
+/** What the shell evaluates before git sees the word: a variable, a substitution, an escape. */
+const EVALUATED = /[`\\$]/
 
 function hasSeparator(command: string): boolean {
+  // The shell evaluates these before git reads the line, and a quoted segment would hide them from
+  // the check below: `git show "HEAD:$(npm test)"` runs npm test. Look at the raw line, where only
+  // single quotes make `$`, a backtick and a backslash literal.
+  if (EVALUATED.test(command.replace(SINGLE_QUOTED, ""))) return true
   return NOT_A_SINGLE_COMMAND.test(command.replace(QUOTED, ""))
 }
 
@@ -79,12 +87,9 @@ function writesOrExecutes(word: string): boolean {
     || word === "--ext-diff"
 }
 
-/** The words of one command, with a word quoted as a whole unquoted. */
+/** The words of one command, quoted by the shell as a whole or spliced: the quotes are gone by then. */
 function shellWords(segment: string): string[] {
-  return segment.trim().split(/\s+/).filter(Boolean).map((word) => {
-    const quoted = /^(['"])(.*)\1$/.exec(word)
-    return quoted ? quoted[2]! : word
-  })
+  return segment.trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/['"]/g, ""))
 }
 
 export function permissionsFor(role: WorkerRole): Rule[] {

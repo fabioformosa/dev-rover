@@ -16,6 +16,8 @@ describe("review shell policy", () => {
       "git blame src/export.ts",
       "git ls-files",
       "git log --format='%h|%s'",
+      "git log --format=\"%h %s\"",
+      "git show 'HEAD:$(not a substitution)'",
     ]
     for (const command of allowed) assert.equal(readOnlyGit(command), true, command)
   })
@@ -37,6 +39,13 @@ describe("review shell policy", () => {
       "git log --ext-diff",
       "git diff > out.patch",
       "git show HEAD:src/export.ts | head -20",
+      "git log ${IFS}--output=/tmp/x",
+      "git log --out\\put=/tmp/x",
+      "git diff --ext\\-diff",
+      "git log --out\"put=/tmp/x\"",
+      'git show "HEAD:$(npm test)"',
+      'git show "HEAD:`npm test`"',
+      "git show HEAD:$(npm test)",
       "",
     ]
     for (const command of denied) assert.equal(readOnlyGit(command), false, command)

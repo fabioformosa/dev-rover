@@ -692,8 +692,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       }
       if (session.title?.includes(" · coordinator #")) {
         coordinator = session
-        // A build would write this file: the review must never run it.
-        return answers === 0 ? { tool: { name: "shell", input: { command: sentinelCommand } } } : { text: REPORT }
+        // The declared check is already green on this content: a review must neither replay nor run it.
+        if (answers === 0) return { tool: { name: "shell", input: { command: "node --version" } } }
+        // A build would write this file: the review must never run it, even behind a read-only git command.
+        return answers === 1 ? { tool: { name: "shell", input: { command: `git diff && ${sentinelCommand}` } } } : { text: REPORT }
       }
       return { text: REPORT }
     }
@@ -707,9 +709,12 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const toolResults = (session: SessionInfo) =>
       (requestsOf(session.id).at(-1)?.body.messages ?? []).filter((message) => message.role === "tool").map((message) => String(message.content))
     const denied = toolResults(coordinator)
-    assert.equal(denied.length, 1)
-    assert.match(denied[0]!, /does not run builds or tests/)
-    assert.match(denied[0]!, /`verified`/)
+    assert.equal(denied.length, 2)
+    assert.match(denied[0]!, /does not run builds or tests/, "the declared check is denied in a review")
+    assert.doesNotMatch(denied[0]!, /already passed on exactly the content/, "the review is not answered with a replay")
+    assert.match(denied[1]!, /does not run builds or tests/, "the chained build is denied")
+    assert.match(denied[1]!, /`verified`/)
+    assert.doesNotMatch(denied[1]!, /already passed on exactly the content/)
     const diff = toolResults(reviewer)
     assert.equal(diff.length, 1)
     assert.doesNotMatch(diff[0]!, /does not run builds or tests/, "read-only git is not denied")
