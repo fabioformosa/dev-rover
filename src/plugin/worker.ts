@@ -46,23 +46,28 @@ const READ_ONLY_GIT = new Set(["diff", "log", "show", "status", "rev-parse", "me
  * rejected too (`--output`, `-o`, `--ext-diff`). A role rule, not a sandbox.
  */
 export function readOnlyGit(command: string): boolean {
-  return !hasSeparator(command) && isReadOnlyGit(command)
+  return isSingleCommand(command) && isReadOnlyGit(command)
 }
 
-/** One command only: a separator outside quotes, a redirect or an unbalanced quote is something else. */
-const QUOTED = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gs
-const NOT_A_SINGLE_COMMAND = /[\n;&|<>"']/
-/** A single-quoted string: the only place a `$`, a backtick or a backslash is literal. */
-const SINGLE_QUOTED = /'[^']*'/gs
-/** What the shell evaluates before git sees the word: a variable, a substitution, an escape. */
+/**
+ * Whether the shell reads the line as one plain command. A quoted span is matched whole, escapes
+ * included, so the shell's quote state decides what is literal: text inside single quotes cannot run
+ * anything, while a `$`, a backtick or a backslash inside double quotes still does. A leftover quote,
+ * a separator or a redirect means the line is not one plain command.
+ */
+const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/gs
+/** What the shell acts on before git sees the word. */
 const EVALUATED = /[`\\$]/
+/** A separator or a redirect starts another command. */
+const SEPARATOR = /[\n;&|<>]/
 
-function hasSeparator(command: string): boolean {
-  // The shell evaluates these before git reads the line, and a quoted segment would hide them from
-  // the check below: `git show "HEAD:$(npm test)"` runs npm test. Look at the raw line, where only
-  // single quotes make `$`, a backtick and a backslash literal.
-  if (EVALUATED.test(command.replace(SINGLE_QUOTED, ""))) return true
-  return NOT_A_SINGLE_COMMAND.test(command.replace(QUOTED, ""))
+function isSingleCommand(command: string): boolean {
+  // The ordered alternation reads a quoted span whole, so an apostrophe inside double quotes is
+  // literal and cannot pair with a later one and hide `$(npm test)` from the checks below.
+  const structural = command.replace(QUOTED, "")
+  if (/["']/.test(structural)) return false
+  const evaluated = command.replace(QUOTED, (span) => (span.startsWith("'") ? "" : span))
+  return !EVALUATED.test(evaluated) && !SEPARATOR.test(structural)
 }
 
 function isReadOnlyGit(command: string): boolean {

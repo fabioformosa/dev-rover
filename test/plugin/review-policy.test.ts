@@ -46,6 +46,11 @@ describe("review shell policy", () => {
       'git show "HEAD:$(npm test)"',
       'git show "HEAD:`npm test`"',
       "git show HEAD:$(npm test)",
+      // An apostrophe inside double quotes is literal: it must not pair with a later one and hide
+      // the substitution from the check.
+      'git show "x\'$(npm test)\'"',
+      'git show "x\'`npm test`\'"',
+      'git log "it\'s" ${IFS}--output=/tmp/x \'x\'',
       "",
     ]
     for (const command of denied) assert.equal(readOnlyGit(command), false, command)

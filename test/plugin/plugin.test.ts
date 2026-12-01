@@ -677,7 +677,11 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const id = await planned("Review the evidence")
     const sessionID = await mainSession(fx.project, "main")
     const sentinel = path.join(root, "review-sentinel.txt")
-    const sentinelCommand = `node -e "require('node:fs').writeFileSync('${sentinel.replaceAll("\\", "/")}','x')"`
+    const sentinelPath = sentinel.replaceAll("\\", "/")
+    const sentinelCommand = `node -e "require('node:fs').writeFileSync('${sentinelPath}','x')"`
+    // The apostrophe in `it's` is literal inside double quotes: it must not pair with the one around
+    // `x` and let `${IFS}--output` through. Executed, git log writes the sentinel.
+    const quoteTrick = `git log "it's" \${IFS}--output=${sentinelPath} 'x'`
     let reviewer: SessionInfo | undefined
     let coordinator: SessionInfo | undefined
     script = async (request) => {
@@ -695,7 +699,9 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
         // The declared check is already green on this content: a review must neither replay nor run it.
         if (answers === 0) return { tool: { name: "shell", input: { command: "node --version" } } }
         // A build would write this file: the review must never run it, even behind a read-only git command.
-        return answers === 1 ? { tool: { name: "shell", input: { command: `git diff && ${sentinelCommand}` } } } : { text: REPORT }
+        if (answers === 1) return { tool: { name: "shell", input: { command: `git diff && ${sentinelCommand}` } } }
+        // A substitution hidden behind a literal apostrophe: it must be denied like any other.
+        return answers === 2 ? { tool: { name: "shell", input: { command: quoteTrick } } } : { text: REPORT }
       }
       return { text: REPORT }
     }
@@ -709,12 +715,15 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const toolResults = (session: SessionInfo) =>
       (requestsOf(session.id).at(-1)?.body.messages ?? []).filter((message) => message.role === "tool").map((message) => String(message.content))
     const denied = toolResults(coordinator)
-    assert.equal(denied.length, 2)
+    assert.equal(denied.length, 3)
     assert.match(denied[0]!, /does not run builds or tests/, "the declared check is denied in a review")
     assert.doesNotMatch(denied[0]!, /already passed on exactly the content/, "the review is not answered with a replay")
     assert.match(denied[1]!, /does not run builds or tests/, "the chained build is denied")
     assert.match(denied[1]!, /`verified`/)
     assert.doesNotMatch(denied[1]!, /already passed on exactly the content/)
+    assert.match(denied[2]!, /does not run builds or tests/, "the substitution behind a literal apostrophe is denied")
+    assert.match(denied[2]!, /`verified`/)
+    assert.doesNotMatch(denied[2]!, /already passed on exactly the content/)
     const diff = toolResults(reviewer)
     assert.equal(diff.length, 1)
     assert.doesNotMatch(diff[0]!, /does not run builds or tests/, "read-only git is not denied")
