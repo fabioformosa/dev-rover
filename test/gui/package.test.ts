@@ -11,16 +11,16 @@ describe("Desktop GUI package", () => {
       exports: Record<string, string>
       files: string[]
     }
-    assert.equal(manifest.exports["./gui-experimental"], "./dist/gui-experimental.cjs")
-    assert.ok(manifest.files.includes("dist"))
+    assert.equal(manifest.exports["./gui-experimental"], "./gui/gui-experimental.cjs")
+    assert.ok(manifest.files.includes("gui"))
 
     // OpenCode Desktop resolves the package subpath from the checkout, as a self-reference.
     const resolved = import.meta.resolve("dev-rover/gui-experimental")
-    assert.ok(resolved.endsWith("/dist/gui-experimental.cjs"), resolved)
+    assert.ok(resolved.endsWith("/gui/gui-experimental.cjs"), resolved)
   })
 
   it("ships a CommonJS bundle with the composer contribution", () => {
-    const bundle = path.join(root, "dist", "gui-experimental.cjs")
+    const bundle = path.join(root, "gui", "gui-experimental.cjs")
     assert.equal(existsSync(bundle), true, "run npm run build:gui")
     const source = readFileSync(bundle, "utf8")
     assert.match(source, /dev-rover-help/)
@@ -29,7 +29,7 @@ describe("Desktop GUI package", () => {
   })
 
   it("loads without dialing an external service", () => {
-    const source = readFileSync(path.join(root, "dist", "gui-experimental.cjs"), "utf8")
+    const source = readFileSync(path.join(root, "gui", "gui-experimental.cjs"), "utf8")
     assert.doesNotMatch(source, /\bfetch\s*\(/)
     assert.doesNotMatch(source, /\bXMLHttpRequest\b/)
     assert.doesNotMatch(source, /\bWebSocket\b/)

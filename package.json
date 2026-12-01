@@ -28,10 +28,11 @@
     ".": "./dist/src/index.js",
     "./config": "./dist/src/config/index.js",
     "./tui": "./dist/tui.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/gui-experimental.cjs"
   },
   "files": [
-    "dist"
+    "dist",
+    "gui"
   ],
   "scripts": {
     "release:version": "npm version -m \"Release %s\"",

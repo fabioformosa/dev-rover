@@ -74,8 +74,9 @@ prompt composer only. A bare `/dev-rover` draft lists every command with its sum
 - **Nothing leaves your machine.** The help reads the composer's draft and your local configuration
   files only. It does not send either to a service.
 
-The GUI contribution is built by `npm run build:gui` into `dist/gui-experimental.cjs`, which the
-package maps as `./gui-experimental`; `npm run check` builds it before the tests.
+The GUI contribution is built by `npm run build:gui` into `gui/gui-experimental.cjs`, which the
+package maps as `./gui-experimental`. The bundle is committed because OpenCode Desktop loads it from
+the checkout, and it sits outside `dist/`, which is generated and never committed.
 
 ### Work item IDs
 

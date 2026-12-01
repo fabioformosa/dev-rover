@@ -13,15 +13,17 @@ Stick to erasable TypeScript syntax.
 ```sh
 npm install
 npm run build         # dist/, the plugin OpenCode loads
-npm run build:gui     # rebuild dist/gui-experimental.cjs after GUI changes
+npm run build:gui     # rebuild gui/gui-experimental.cjs after GUI changes
 npm run test:unit     # quick feedback: levels 1-3, seconds
 npm run test:changed  # while editing an adapter or the plugin: only the tests that cover the diff
 npm run check         # typecheck and full test suite
 ```
 
-The Desktop GUI contribution is a separate CommonJS bundle, `dist/gui-experimental.cjs`, built with
+The Desktop GUI contribution is a separate CommonJS bundle, `gui/gui-experimental.cjs`, built with
 Vite from `src/gui.tsx`. It is committed because OpenCode Desktop loads it from the installed
-checkout; rebuild it whenever the GUI or the command help changes.
+checkout; rebuild it whenever the GUI or the command help changes. It lives outside `dist/` on
+purpose: that folder is generated and wiped by `npm run build`, which would delete a committed file
+on every build.
 
 The workflow engine is independent of OpenCode. Engine tests use in-memory fakes, adapter tests exercise real Git repositories, and plugin tests run in OpenCode with a fake model. Add or update tests alongside behavior changes.
 

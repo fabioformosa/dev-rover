@@ -106,7 +106,7 @@ Do not run a build while an OpenCode run is active: it rewrites files OpenCode
 watches and aborts the run. At release time, inspect the local package with
 `npm pack --dry-run` only when no run is active. After the first publish,
 `npm pack dev-rover@0.1.0 --dry-run` should list `dist/src/index.js` and
-`dist/gui-experimental.cjs`.
+`gui/gui-experimental.cjs`.
 
 ## Trust boundary and recovery
 
