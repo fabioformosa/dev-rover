@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { loadConfig } from "../../src/config/index.ts"
-import { detectChecks, initDriveModes, initRepo, proposeDriveModes, type OfferedModel } from "../../src/plugin/init.ts"
+import { detectChecks, initDriveModes, initRepo, proposeDriveModes, REPO_SCHEMA, type OfferedModel } from "../../src/plugin/init.ts"
 import { tempDir } from "../support/temp.ts"
 
 const efforts = ["low", "medium", "high", "xhigh"]
@@ -20,7 +20,7 @@ describe("init: check detection", () => {
     assert.deepEqual(detectChecks(dir), [{ id: "test", run: "npm test" }, { id: "gradle-check", run: `${wrapper} check` }])
 
     await initRepo(dir)
-    assert.match(readFileSync(path.join(dir, ".dev-rover", "repo.jsonc"), "utf8"), /https:\/\/dev-rover\.ai\/repo\.schema\.json/)
+    assert.ok(readFileSync(path.join(dir, ".dev-rover", "repo.jsonc"), "utf8").includes(`"$schema": "${REPO_SCHEMA}"`))
   })
 
   it("does not propose make test for a Makefile without a test target", () => {

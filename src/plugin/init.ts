@@ -4,9 +4,9 @@ import path from "node:path"
 import { exec } from "../adapters/exec.ts"
 import { DRIVE_LAYERS, type CheckConfig, type DriveLayer } from "../config/index.ts"
 import { deriveChecks } from "../config/derive.ts"
-import { REPO_SCHEMA } from "../config/pin.ts"
+import { REPO_SCHEMA, SCHEMA_BASE } from "../config/pin.ts"
 
-export const CONFIG_SCHEMA = "https://dev-rover.ai/config.schema.json"
+export const CONFIG_SCHEMA = `${SCHEMA_BASE}/config.schema.json`
 export { REPO_SCHEMA } from "../config/pin.ts"
 
 /** Conventional checks suggested from files in the repository root. Never runs the build. */

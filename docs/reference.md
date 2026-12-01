@@ -366,7 +366,7 @@ exceptions go in `<repo>/.dev-rover/repo.jsonc` or, for a repository the team do
 personal local configuration can also supply settings. See
 [configuration layers](../README.md#how-do-team-settings-and-personal-settings-interact) and the
 [configuration schema](../schema/config.schema.json) for constraints. The `$schema` URL for
-project configuration is `https://dev-rover.ai/config.schema.json`. Use
+project configuration is `https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/config.schema.json`. Use
 `/dev-rover config [<key>]` to inspect effective values and their origins.
 
 Keys below use dotted paths for nested JSON properties; `[]` denotes an array entry. Adapter

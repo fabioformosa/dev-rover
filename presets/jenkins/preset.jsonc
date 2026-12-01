@@ -9,7 +9,7 @@
 // does not report it. dev-rover waits for the build of exactly the pushed commit on every job; a
 // newer build of another commit does not count.
 {
-  "$schema": "https://dev-rover.ai/preset.schema.json",
+  "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/preset.schema.json",
   "port": "ci",
   "extends": "mcp",
   "description": "Jenkins multibranch pipelines via the Jenkins MCP server",
