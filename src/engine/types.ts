@@ -382,11 +382,12 @@ export interface GatePort {
 }
 
 /**
- * A session hosts one phase only: explorations, plans or runs. Each phase starts from what the
- * previous one wrote in the tracker, not from the conversation that wrote it. The first phase
- * started in a session binds it.
+ * A session hosts one phase only: an exploration, a plan, a run or the bot conversation. Each phase
+ * starts from what the previous one wrote in the tracker, not from the conversation that wrote it.
+ * The bot is the exception that proves the rule: it only reads the installed package, and no work
+ * moves into its session either. The first phase started in a session binds it.
  */
-export type SessionKind = "explore" | "plan" | "run"
+export type SessionKind = "explore" | "plan" | "run" | "bot"
 
 export type ExploreSource = { kind: "work-item"; id: string } | { kind: "idea"; idea?: string }
 

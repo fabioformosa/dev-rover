@@ -1393,6 +1393,60 @@ it("asks the declared capture fields on the bare capture's own tool call", async
     assert.equal(fx.remoteMain(), remoteBefore)
   })
 
+  it("starts a bot conversation from the installed package without project configuration, then admits nothing new", async () => {
+    const directory = mkdtempSync(path.join(root, "bot-"))
+    const sessionID = await mainSession(directory)
+    script = commandReport
+    const entryText = async () => {
+      const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string; value?: string }>
+      const entry = entries.find((candidate) => candidate.key === "dev-rover")
+      assert.ok(entry, JSON.stringify(entries))
+      return entry.value ?? ""
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID })
+
+    const first = await entryText()
+    assert.match(first, /Installed version: \*\*0\.1\.2\*\*/)
+    assert.match(first, /First release/)
+    assert.match(first, /dev_rover_docs/)
+    assert.match(first, /CHANGELOG\.md/)
+    assert.ok((await history(sessionID)).some((message) => message.type === "user" && message.text?.startsWith("/dev-rover bot")))
+    assert.equal(existsSync(path.join(directory, ".dev-rover")), false, "bot needs no project configuration")
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID })
+
+    assert.match(await entryText(), /Nothing changed since \*\*0\.1\.2\*\*/)
+  })
+
+  it("refuses bot in a phase session and refuses every phase in a bot session without an approval", async () => {
+    const { id } = await tracker.create({ title: "Bot refusal", description: "## Summary\n\nTo do." })
+    await tracker.transition(id, "draft")
+    script = commandReport
+
+    const phase = await mainSession()
+    await host.session.command({ sessionID: phase, name: "dev-rover", text: `plan ${id}` })
+    await host.session.wait({ sessionID: phase })
+    await host.session.command({ sessionID: phase, name: "dev-rover", text: "bot" })
+    const refused = await assistantSays(phase, /this session hosts a plan: start the bot in a new session/)
+    assert.match(refused, /start the bot in a new session/, "a phase session refuses bot")
+
+    const bot = await mainSession(fx.project, "bot", false)
+    await host.session.command({ sessionID: bot, name: "dev-rover", text: "bot" })
+    await host.session.wait({ sessionID: bot })
+
+    for (const [text, phaseName] of [["plan DR-404", "plan"], ["explore DR-404", "explore"], ["run DR-404", "run"], ["resume DR-404", "run"]] as const) {
+      await host.session.command({ sessionID: bot, name: "dev-rover", text })
+      const refusal = await assistantSays(bot, new RegExp(`this session hosts a bot: start the ${phaseName} in a new session`))
+      assert.match(refusal, /Each phase gets its own session|start the/, text)
+    }
+
+    assert.deepEqual(await host.permission.list({ sessionID: bot }), [], "no approval is asked in a bot session")
+    assert.ok(!(await messages(bot)).some((text) => /launch confirmation|DID NOT START/.test(text)), "the run request never reaches the tool")
+  })
+
   it("plans a work item: the model delivers with the plan tool, the engine writes after the gate", async () => {
     const { id } = await tracker.create({ title: "Say goodbye", description: "## Summary\n\nTo do." })
     await tracker.transition(id, "draft")

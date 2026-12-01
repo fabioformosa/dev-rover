@@ -102,11 +102,11 @@ describe("buildHelpView", () => {
   })
 
   it("describes every command it is asked about", () => {
-    for (const draft of ["/dev-rover explore new idea", "/dev-rover plan ABC-1", "/dev-rover status", "/dev-rover setup chat", "/dev-rover init", "/dev-rover doctor", "/dev-rover config", "/dev-rover help"]) {
+    for (const draft of ["/dev-rover bot", "/dev-rover explore new idea", "/dev-rover plan ABC-1", "/dev-rover status", "/dev-rover setup chat", "/dev-rover init", "/dev-rover doctor", "/dev-rover config", "/dev-rover help"]) {
       const view = buildHelpView(draft, configured)
       assert.equal(view.shown, true, draft)
       assert.ok(view.command?.usage, draft)
-      assert.ok(view.arguments.length > 0 || view.command?.name === "doctor", draft)
+      assert.ok(view.arguments.length > 0 || ["doctor", "bot"].includes(view.command?.name ?? ""), draft)
     }
   })
 })

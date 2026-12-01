@@ -17,10 +17,11 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { checkSession } from "../engine/sessions.ts"
+import { bindSession, checkSession } from "../engine/sessions.ts"
 import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
+import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
 import { captureQuestions } from "./capture-questions.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
@@ -29,7 +30,7 @@ import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
 import { runCard, runHeader } from "./card.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
+import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
@@ -136,6 +137,8 @@ export class DevRover {
         return this.dispatchInspect(sessionID, command, reply, trackSubstitution)
       case "capture":
         return this.dispatchCapture(sessionID, command, notifier, reply, trackSubstitution, delivery)
+      case "bot":
+        return this.startBot(sessionID, delivery)
       case "init":
       case "plan":
       case "explore":
@@ -220,6 +223,9 @@ export class DevRover {
         return this.startExplore(sessionID, command.source, delivery)
       case "run":
       case "resume": {
+        // The binding is checked before the request reaches the model: a session that hosts a
+        // conversation (or another phase) must refuse at once, without a launch approval.
+        await checkSession(this.sessionStore(), sessionID, "run")
         // The run lives in a tool call, so the session stays busy while it works: the model only starts it.
         this.requests.set(sessionID, { command, substitutions, onSubstitution: trackSubstitution })
         const invocation = `/dev-rover ${command.kind} ${command.task}`
@@ -375,6 +381,38 @@ export class DevRover {
     const skills = (await this.ctx.skill.list({ location })).data.map((s) => String(s.id))
     const tools = new OpenCodeTools(this.ctx, sessionID)
     return doctor({ project, models, skills, tools: (server) => tools.tools(server) })
+  }
+
+  // ── bot: a conversation about the installed package ────────────────────
+
+  /**
+   * `/dev-rover bot`: one agent turn in this session, opened by the greeting the plugin computes
+   * from the installed package. No project is opened: it works before a project is configured, and
+   * a session that already hosts a phase is refused before anything is posted.
+   */
+  private async startBot(sessionID: string, delivery?: "steer" | "queue") {
+    const sessions = this.sessionStore()
+    await checkSession(sessions, sessionID, "bot")
+    const root = packageRoot()
+    const installed = readPackageVersion(root)
+    const lastSeen = lastSeenOf(await this.ctx.storage.get(LAST_SEEN_KEY))
+    const greeting = renderGreeting(whatsNew(readChangelog(root), installed, lastSeen))
+    await bindSession(sessions, sessionID, "bot")
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: botContext(greeting) })
+    await this.ctx.session.prompt({
+      sessionID,
+      text: "/dev-rover bot: greet the human with the installed version and the changelog entries in the dev-rover context, then answer their questions about dev-rover and its releases. Follow the dev-rover bot playbook; start no work.",
+      ...(delivery ? { delivery } : {}),
+    })
+    // The greeting turn is admitted: the next bot in this installation has seen this version.
+    await this.ctx.storage.set(LAST_SEEN_KEY, installed as never)
+  }
+
+  /** The dev_rover_docs tool: one document shipped with the installed package, or why it is absent. */
+  async docsTool(input: unknown): Promise<string> {
+    const name = typeof (input as { name?: unknown } | null)?.name === "string" ? (input as { name: string }).name : ""
+    const result = readDocument(name)
+    return result.ok ? result.text : result.message
   }
 
   // ── explore and plan: the main session's model interviews the human ─────
@@ -865,6 +903,11 @@ export class DevRover {
 
   private store(project: Project): PluginStore {
     return new PluginStore(this.ctx.storage as never, project.key)
+  }
+
+  /** Session bindings are global, as session ids are: bot reads them without a project. */
+  private sessionStore(): PluginStore {
+    return new PluginStore(this.ctx.storage as never, "bot")
   }
 
   /** The check readiness of a repository, read from its main checkout before any worktree exists. */

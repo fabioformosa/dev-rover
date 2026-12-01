@@ -31,6 +31,7 @@ const REQUIRED = [
   "templates/work-item.md",
   "templates/draft.md",
   "skills/dev-rover/router.md",
+  "skills/dev-rover/bot.md",
   "presets/github/preset.jsonc",
   "presets/github/forge.js",
   "schema/config.schema.json",

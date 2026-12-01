@@ -170,6 +170,23 @@ During `run`, dev-rover works in an isolated Git worktree on a dedicated task br
 
 Track execution progress with [`/dev-rover status`](docs/reference.md#commands).
 
+### Ask about dev-rover and what changed
+
+Run `/dev-rover bot` in a fresh session to talk about the workflow instead of starting work. It
+greets you with the installed version and the changelog entries this installation has not seen, then
+answers your questions from the README and the documents shipped with the package. It reads only the
+installed copy, so it works offline and before a project is configured, and it starts no work item,
+plan, exploration or run. `explore`, `plan`, `run` and `resume` are refused in a bot session; `bot`
+is refused in a session that already hosts a phase.
+
+The what's-new delta comes from `CHANGELOG.md`, which ships with the package and gets one section per
+released version. The first bot announces only the installed version's section; a bot whose last-seen
+version is older announces every section in between, newest first, then records the installed
+version; an equal last-seen version answers in one line that nothing changed; a newer last-seen
+version (a downgrade) announces nothing and resets to the installed version. A `-dev` build without
+a changelog section, or a package without a changelog, still greets and says what is new is
+unavailable. See [`/dev-rover bot`](docs/reference.md#bot).
+
 ### Adaptability as a first principle
 
 Every project has its own development practices, quality gates, tools and policies.

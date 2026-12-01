@@ -30,6 +30,22 @@ describe("command catalog", () => {
     assert.equal(explore.positionals[1]?.required, false)
   })
 
+  it("documents bot with no arguments and no flags", () => {
+    const bot = commandHelp("bot")
+    assert.ok(bot)
+    assert.equal(bot.sample, "bot")
+    assert.equal(bot.usage, "/dev-rover bot")
+    assert.deepEqual(bot.positionals, [])
+    assert.deepEqual(bot.flags, [])
+    assert.match(bot.summary, /what is new/i)
+  })
+
+  it("offers bot as a help topic", () => {
+    const help = commandHelp("help")
+    assert.ok(help)
+    assert.ok(help.positionals[0]?.values?.some((value) => value.value === "bot"), "bot is a help topic")
+  })
+
   it("lists the run flags with the parser's config paths", () => {
     const run = commandHelp("run")
     assert.ok(run)

@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
+import { DOCUMENTS } from "./plugin/bot.ts"
 import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -56,6 +57,19 @@ const WORK_ITEM = {
     blocks: { type: "array", items: { type: "string" }, description: "Keys (or ids) of the work items that can start only after this one is done." },
   },
   required: ["key", "title", "sections"],
+  additionalProperties: false,
+} as const
+
+const DOCS_INPUT = {
+  type: "object",
+  properties: {
+    name: {
+      type: "string",
+      enum: [...DOCUMENTS],
+      description: "The document to read, one at a time. Use CHANGELOG.md for a released version, README.md for the workflow overview, docs/reference.md for commands and settings, docs/getting-started.md for setup, docs/integration-presets.md for tracker and CI presets.",
+    },
+  },
+  required: ["name"],
   additionalProperties: false,
 } as const
 
@@ -209,7 +223,7 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "dev-rover",
-        description: "capture · explore · plan · run · resume · status · stop · setup · init · doctor · config · help",
+        description: "capture · explore · plan · run · resume · status · stop · setup · init · doctor · config · bot · help",
         execute: ({ sessionID, prompt, delivery }) => rover.command(sessionID, prompt.text, delivery),
       })
     })
@@ -235,6 +249,13 @@ export default Plugin.define({
         input: EXPLORE_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
+        name: "dev_rover_docs",
+        description: "Read one document shipped with the installed dev-rover package: the README, the changelog, the reference, getting started, or the integration presets. Use it during /dev-rover bot to answer about a release or the workflow. It reads the installed package, never the project.",
+        input: DOCS_INPUT,
+        options: { codemode: false },
+        execute: async (input) => ({ content: await rover.docsTool(input) }),
       })
       editor.add({
         name: REPLAY_TOOL,
