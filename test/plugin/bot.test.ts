@@ -143,7 +143,6 @@ describe("shipped documents", () => {
     const version = JSON.parse(readFileSync(path.join(packageRoot(), "package.json"), "utf8")) as { version: string }
 
     assert.equal(readPackageVersion(), version.version)
-    assert.equal(readPackageVersion(), "0.1.2")
   })
 
   it("reads every document shipped with the package", () => {
