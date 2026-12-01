@@ -157,6 +157,38 @@ export interface AdapterContext {
 
 export function createTracker(context: AdapterContext): TrackerPort {
   const resolved = resolveAdapter("tracker", context.config.tracker, { projectDir: context.projectDir, packages: context.config.adapters })
+  return withCaptureDefaults(trackerFor(resolved, context), resolved)
+}
+
+/**
+ * Fills every declared capture default the creation leaves out, so a default reaches `explore` and
+ * its containers too, not only the capture form. An explicit value always wins; capture keeps its
+ * own application so the default still shows in the approval summary.
+ */
+function withCaptureDefaults(port: TrackerPort, resolved: ResolvedAdapter): TrackerPort {
+  const defaults: Record<string, string> = {}
+  for (const field of captureFields(resolved.options, resolved.name)) if (field.default) defaults[field.key] = field.default
+  if (Object.keys(defaults).length === 0) return port
+  const normalizeDescription = port.normalizeDescription?.bind(port)
+  return {
+    fetch: (id) => port.fetch(id),
+    children: (id) => port.children(id),
+    create: (input) => {
+      const filled = { ...input }
+      for (const [key, value] of Object.entries(defaults)) if (filled[key] === undefined) filled[key] = value
+      return port.create(filled)
+    },
+    ...(normalizeDescription ? { normalizeDescription } : {}),
+    update: (id, input) => port.update(id, input),
+    link: (from, to, kind) => port.link(from, to, kind),
+    transition: (id, state) => port.transition(id, state),
+    comment: (id, marker, body, data) => port.comment(id, marker, body, data),
+    markers: (id) => port.markers(id),
+  }
+}
+
+/** The port the configured adapter builds, before the capture defaults wrap it. */
+function trackerFor(resolved: ResolvedAdapter, context: AdapterContext): TrackerPort {
   const { options } = resolved
   switch (resolved.base) {
     case "local-md": {

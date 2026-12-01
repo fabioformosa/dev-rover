@@ -96,7 +96,9 @@ The placement form of a tracker contract (`capture.fields`) is drawn with the to
 to, so only a capture that runs in one asks it: the bare one, through `dev_rover_capture`. The typed
 form runs in the command, which has no call of its own: it writes the item with every declared
 `default` applied, without the other optional placement fields, and says which ones in the reply; it
-stops before writing when a field is `required` and declares no default.
+stops before writing when a field is `required` and declares no default. A declared `default` is
+applied to every creation, not only to capture: `explore` and its containers get it too, and an
+explicit value wins.
 
 The same rule shapes `/dev-rover setup`: its native forms need a tool call to be drawn on, but a
 form created by a plugin tool reaches Desktop without the `location` its client stores forms under,

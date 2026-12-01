@@ -59,7 +59,8 @@ below are specific to each integration.
 - `capture` asks for an assignee (a GitHub login) and sends it as `assignees` to `issue_write`; it
   also accepts a `milestone` title, sent as `milestone` after `milestones` maps the title to its
   number. Declaring any other capture key fails at load because this adapter consumes only those
-  two. A milestone field with a `default` places every issue, including typed captures, in it.
+  two. A milestone field with a `default` places every issue in it — typed captures, `explore`, and
+  its containers — unless a creation names another value.
 
 [Configure GitHub Issues in the reference](reference.md#github-issues-github-issues).
 

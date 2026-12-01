@@ -154,6 +154,36 @@ describe("preset jira", () => {
     assert.equal(task.status, "Draft")
   })
 
+  it("fills a declared capture default on a creation that names no placement, such as an explore container", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Bozza", id: "10018" } } } },
+      executeRead: executeRead(undefined),
+    })
+    const port = jira(caller, (c) => {
+      c.tracker.options.capture = { fields: [{ key: "sprint", prompt: "Sprint", default: "active" }] }
+    })
+
+    await port.create({ title: "Epic", description: "Container" })
+
+    const created = calls.find((call) => call.tool === "createJiraIssue")
+    assert.equal(created!.args.assignToSprint, "active")
+  })
+
+  it("keeps a value the creation gives over the declared default", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Bozza", id: "10018" } } } },
+      executeRead: executeRead(undefined),
+    })
+    const port = jira(caller, (c) => {
+      c.tracker.options.capture = { fields: [{ key: "sprint", prompt: "Sprint", default: "active" }] }
+    })
+
+    await port.create({ title: "Export", description: "X", sprint: "Sprint 12" })
+
+    const created = calls.find((call) => call.tool === "createJiraIssue")
+    assert.equal(created!.args.assignToSprint, "Sprint 12")
+  })
+
   it("reads a created item's translated status as the configured name", async () => {
     const { caller } = recorder({
       createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Bozza", id: "10018" } } } },
@@ -575,6 +605,18 @@ describe("preset github-issues", () => {
   it("accepts a declared milestone beside the preset's assignee", () => {
     const fields = [{ key: "assignee", prompt: "Assignee" }, { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }]
     assert.doesNotThrow(() => tracker({}, { capture: { fields } }))
+  })
+
+  it("fills a declared capture default on a creation that names no placement", async () => {
+    const fields = [{ key: "assignee", prompt: "Assignee" }, { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }]
+    const { port, calls } = tracker(
+      { issue_write: { id: "1234567", url: "https://github.com/acme/app/issues/20" } },
+      { milestones: { "Release 1.0.0": 2 }, capture: { fields } },
+    )
+
+    await port.create({ title: "A", description: "B" })
+
+    assert.equal(calls[0]!.args.milestone, 2)
   })
 
   it("resolves a milestone title to the number issue_write wants", async () => {

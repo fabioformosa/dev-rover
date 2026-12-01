@@ -124,7 +124,9 @@ approved, which is not an error. An answer that is empty for a `required` field,
 field's `values`, or does not match its `pattern` is asked again, that field only, with the reason
 in the question. The answers reach the tracker's `create` under their own keys; an optional field
 left empty is sent as its `default` when it declares one, and not sent at all otherwise. The preset
-decides where each answer lands.
+decides where each answer lands. A `default` is not only for the form: every creation that names no
+value for the key — `explore` and the containers it writes included — receives it, and a value given
+explicitly always wins.
 
 The form is drawn with the tool call it belongs to, so it is asked only where a capture runs in one:
 the bare `/dev-rover capture` through `dev_rover_capture`. A typed `/dev-rover capture <description>`
@@ -690,16 +692,101 @@ and replace `run` with a `tool` and its `args`. Use `select` and `map` (JSONata 
 reshape responses, or `steps` when an operation requires more than one call. CLI operations receive
 their input as JSON on stdin by default and can return JSON on stdout.
 
-- **Tracker:** map `fetch`, `transition`, `comment`, and `comments`. Add `create`, `update`,
-  `children`, and `link` for planning and organizing work items as needed. See the
-  [tracker operation contract](../src/adapters/tracker-ops.ts).
-- **CI:** map `find` to look up the pushed commit. Return its `sha` when available so the rover can
-  verify it. Optionally map `status` to poll a specific run and `logs` to retrieve failure details.
-  See the [CI operation contract](../src/adapters/ci-ops.ts).
-- **Release:** for an MCP mapping, provide `publish` and optionally `check` and `preview`. A
-  release `command` takes `options.publish` and optional `options.check` and `options.preview` as
-  shell commands. A release `skill` takes `options.skill`, the name of an installed skill. See the
-  [release adapter contracts](../src/adapters/release.ts) for inputs, outputs, and options.
+### What each operation answers
+
+A preset must answer the shapes below, under the names each port reads. A key you omit is left out
+of the answer; a key with the wrong type stops the operation, which names it. `select` and `map`
+reshape whatever the tool or command returned into these shapes.
+
+**Tracker** ([contract](../src/adapters/tracker-ops.ts))
+
+| Operation | Receives | Answers |
+|---|---|---|
+| `fetch` | `id` | `{ id?, title, type?, status, url?, description, acceptance_criteria?, parent?, blocked_by? }` |
+| `children` | `id` | the same shape, as a list |
+| `create` | `type`, `title`, `description`, `parent`, and every capture answer | `{ id, status?, url? }`; `id` is required |
+| `update` | `id`, `title`, `description`, `parent` | nothing |
+| `link` | `from`, `to`, `kind` | nothing |
+| `transition` | `id`, `state`, and `state_id` when resolved | nothing |
+| `comment` | `id`, `marker`, `body` | `{ url? }` |
+| `comments` | `id` | a list of `{ body }` or of strings, oldest first |
+| `status_id` (optional) | `id` | `{ id }` |
+| `state` (optional) | `state` | `{ id }` |
+
+**CI** ([contract](../src/adapters/ci-ops.ts))
+
+| Operation | Receives | Answers |
+|---|---|---|
+| `find` | `repo`, `sha`, `branch`, `pipeline` | the runs of that branch: `[{ id, sha?, status, result?, url?, name? }]` |
+| `find_all` (optional) | the same | every run of the branch, whatever the pipeline |
+| `status` (optional) | `run` | one run, the same shape |
+| `logs` (optional) | `run` | the log text |
+
+`status` is `queued`, `running` or `completed`; any other value is read as running.
+
+**Release** ([contract](../src/adapters/release.ts)), for an `mcp` mapping
+
+| Operation | Receives | Answers |
+|---|---|---|
+| `publish` | `taskId`, `repo`, `leg`, `mainBranch`, `params`, `worktree`, `sha`, `options` | `{ status: "published" \| "failed", summary, artifacts, url?, notes? }` |
+| `check` (optional) | the same without `sha` and `worktree` | `{ ok, reason? }` |
+| `preview` (optional) | the same as `check`, plus `worktree` | text, or `{ preview }` |
+
+A release `command` takes `options.publish` and optional `options.check` and `options.preview` as
+shell commands; a release `skill` takes `options.skill`, the name of an installed skill. Both read
+their input as JSON on stdin and answer on stdout, as their code documents.
+
+### Example: an operation with more than one call
+
+The bundled Jira preset creates an issue with one call. Say a team wants every new issue assigned
+to whoever runs the rover, not only when the capture form was filled: the operation needs the
+`accountId` of that account first, because Jira does not accept an email or a display name.
+
+Only `create` changes. Everything else the preset maps is kept, because objects merge by key and
+only the `steps` array replaces — including the preset's `select` and `map`, which still shape the
+last step's answer into the `{ id, status }` the tracker contract asks.
+
+```jsonc
+{
+  "tracker": {
+    "adapter": "jira",
+    "options": {
+      "operations": {
+        "create": {
+          "steps": [
+            {
+              "tool": "executeRead",
+              "args": { "name": "atlassianUserInfo", "cloudId": "{options.cloudId}" },
+              "as": "me"
+            },
+            {
+              "tool": "createJiraIssue",
+              "args": {
+                "cloudId": "{options.cloudId}", "projectKey": "{options.project}",
+                "summary": "{title}", "description": "{description}", "parent": "{parent}",
+                "assignee": "{= assignee ? assignee : me.data.accountId }",
+                "assignToSprint": "{= sprint ? sprint : 'active' }"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+| Piece | What it does |
+|---|---|
+| `as: "me"` | saves the first call's raw answer for the next step; the MCP server wraps it in `data` |
+| `{parent}` | a plain template: an absent value drops the argument instead of sending an empty string |
+| `{= … }` | JSONata, used where the fallback is conditional: an explicit answer wins, otherwise the account or the active sprint |
+| `{options.cloudId}` | an option of the preset, read from the project’s configuration |
+
+A step’s `tool` is a tool of the server the preset names in `options.server` — here the
+`atlassian-jira` MCP server. Two things to keep in mind. The read runs on every creation, even when `assignee` is already filled,
+because an operation has no conditional step. And the account it resolves is the one behind the MCP
+connection, which may be a service account rather than the person at the keyboard.
 
 ### Write a script adapter
 
