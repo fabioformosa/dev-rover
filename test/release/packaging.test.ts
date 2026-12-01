@@ -7,7 +7,13 @@ test("package metadata produces the complete public release", () => {
   assert.equal("private" in pkg, false)
   assert.equal(pkg.repository.url, "git+https://github.com/fabioformosa/dev-rover.git")
   assert.deepEqual(pkg.publishConfig, { access: "public", provenance: true })
-  assert.deepEqual(pkg.files, ["dist"])
+  assert.deepEqual(pkg.files, [
+    "dist",
+    "CHANGELOG.md",
+    "docs/reference.md",
+    "docs/getting-started.md",
+    "docs/integration-presets.md",
+  ])
   assert.equal(pkg.main, "./dist/src/index.js")
   assert.deepEqual(pkg.exports, {
     ".": "./dist/src/index.js",
