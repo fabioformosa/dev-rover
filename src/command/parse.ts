@@ -35,7 +35,7 @@ export const USAGE = `Usage:
   /dev-rover status [<TASK-ID>]         show the status board
   /dev-rover stop <TASK-ID>             stop a run cleanly
   /dev-rover setup                      create or revise configuration interactively
-  /dev-rover setup chat                 use the wizard in chat if a form is not visible
+  /dev-rover setup chat                 repeat the current setup question in chat
   /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
   /dev-rover setup cancel               discard the open draft
   /dev-rover init [--repo <path>]       generate starter configuration without questions

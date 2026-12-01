@@ -76,15 +76,19 @@ const EXPLORE_INPUT = {
 } as const
 
 /**
- * The text a dev_rover_run call answered with, if this tool message carries its result.
+ * The text a tool call answered with, if this tool message carries its result.
  */
-function runResult(message: { content?: unknown }): string | undefined {
+function toolResult(message: { content?: unknown }, tool: string): string | undefined {
   const parts = Array.isArray(message.content) ? message.content as Array<{ type?: string; name?: string; result?: { type?: string; value?: unknown } }> : []
-  const part = parts.find((p) => p.type === "tool-result" && p.name === RUN_TOOL)
+  const part = parts.find((p) => p.type === "tool-result" && p.name === tool)
   if (!part?.result) return undefined
   const { value } = part.result
   if (Array.isArray(value)) return value.map((item: { text?: string }) => item.text ?? "").join("\n")
   return typeof value === "string" ? value : JSON.stringify(value)
+}
+
+function runResult(message: { content?: unknown }): string | undefined {
+  return toolResult(message, RUN_TOOL)
 }
 
 /** A stored message, as the context hook reads it: its role decides the branch, its metadata the turn. */

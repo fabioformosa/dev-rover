@@ -34,8 +34,7 @@ import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
 import { SetupChat } from "./setup-chat.ts"
-import { setupQuestions } from "./setup-questions.ts"
-import { FULL_SETUP_OPTION, setup } from "./setup.ts"
+import { setup, type SetupQuestion } from "./setup.ts"
 import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { PluginStore } from "./store.ts"
 import { OpenCodeTools } from "./tools.ts"
@@ -147,7 +146,7 @@ export class DevRover {
 
   /** `setup`, and the answer to a question of its chat wizard. */
   private async dispatchSetup(sessionID: string, command: Extract<Command, { kind: "setup" | "setup-answer" }>, notifier: Notifier, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
-    if (command.kind === "setup") return this.launchSetup(sessionID, command.mode, notifier, reply, trackSubstitution, delivery)
+    if (command.kind === "setup") return this.launchSetup(sessionID, command.mode ?? "chat", notifier, reply, trackSubstitution, delivery)
     const chat = this.setups.get(sessionID)?.chat
     if (!chat) return reply("No chat wizard is waiting for an answer. Open one with `/dev-rover setup chat`.")
     if (!chat.answer(command.answer)) return reply("That answer did not match an open question. Use a listed number (such as `#1`), or repeat the question with `/dev-rover setup chat`.")
@@ -278,8 +277,13 @@ export class DevRover {
     return { content: redactSubstitutions(report, substitutions), metadata: { devRover: { log: card.lines } } }
   }
 
+  /**
+   * `setup` and `setup chat`: the wizard asks its questions in chat, one at a time. A native form
+   * created by a plugin tool reaches Desktop without the `location` its client stores forms under,
+   * so Desktop never draws it; a chat question is a normal command reply and always appears.
+   */
   private async launchSetup(
-    sessionID: string, mode: "chat" | "cancel" | undefined, notifier: Notifier, reply: CommandReply,
+    sessionID: string, mode: "chat" | "cancel", notifier: Notifier, reply: CommandReply,
     trackSubstitution: (value: string) => void, delivery?: "steer" | "queue",
   ) {
     const current = this.setups.get(sessionID)
@@ -290,13 +294,8 @@ export class DevRover {
       return reply("**dev-rover setup cancelled.** Unsaved changes were discarded.")
     }
     if (current) {
-      if (mode !== "chat") return reply("Setup is already open. Answer the current question, use `/dev-rover setup chat` if no form is visible, or `/dev-rover setup cancel` to exit.")
-      if (current.chat) {
-        if (!await current.chat.repeat()) await reply("Setup is preparing the next question. Wait for it to appear in chat.")
-        return
-      }
-      // The pending form may be invisible. Stop it and start again in chat from the saved config.
-      current.controller.abort()
+      if (!await current.chat?.repeat()) await reply("Setup is preparing the next question. Wait for it to appear in chat.")
+      return
     }
     const controller = new AbortController()
     const values = new Set<string>()
@@ -308,56 +307,16 @@ export class DevRover {
     // not written there. Recording the question as `/dev-rover setup answer` instead left a command with
     // no value in the transcript, and a model rendering the reply could read that as the human's own
     // incomplete command and answer it, hiding the question.
-    const chat = mode === "chat" ? new SetupChat((report) => post("/dev-rover setup chat", report), controller.signal) : undefined
-    const active: ActiveSetup = { controller, ...(chat ? { chat } : {}) }
+    const chat = new SetupChat((report) => post("/dev-rover setup chat", report), controller.signal)
+    const active: ActiveSetup = { controller, chat }
     this.setups.set(sessionID, active)
     const run = (async () => {
       try {
-        if (!chat) {
-          // The form alone may not appear in a new Desktop session. Make it visible in chat first.
-          await reply(`**dev-rover setup started.** Choose **${FULL_SETUP_OPTION}** (the first option) to walk through every section. If the form doesn't appear, run \`/dev-rover setup chat\` in this session, then \`/dev-rover setup answer #1\` for the full setup. To exit, use \`/dev-rover setup cancel\`.`, false, controller.signal)
-          controller.signal.throwIfAborted()
-        }
-        const main = await this.ctx.session.get({ sessionID })
-        const dir = path.resolve(findProjectDir(main.location?.directory ?? this.ctx.location.directory, this.ctx.location.project.directory))
-        const models = await this.offeredModels(dir)
-        const userFile = defaultUserConfigPath()
-        const tools = new OpenCodeTools(this.ctx, sessionID)
-        const options = { userConfigPath: userFile, onSubstitution: trackSubstitution, tools, signal: controller.signal }
-        const session = main.model ? { providerID: String(main.model.providerID), id: String(main.model.id) } : undefined
-        const onSubstitution = (value: string) => {
-          trackSubstitution(value)
-          if (value) values.add(value)
-        }
-        const report = await setup({
-          dir, userFile, models, proposal: proposeDriveModes(models, session) ?? {}, onSubstitution,
-          signal: controller.signal,
-          ask: chat ? (questions) => chat.ask(questions) : setupQuestions(this.ctx, sessionID, main.agent ?? "build", controller.signal),
-          render: redactCredentialFields,
-          redact: (text) => redactSubstitutions(text, values),
-          validate: (draft) => {
-            const project = openProject(dir, { ...options, ...draft.options })
-            // Only the repositories that took part in the setup: the root and the ones with a repo.jsonc.
-            const repos = [DEFAULT_REPO, ...project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc"))).map((hit) => hit.name)]
-            for (const repo of repos) {
-              const config = project.repoConfig(repo)
-              for (const port of ["ci", "release"] as const) resolveAdapter(port, config[port], { projectDir: dir, packages: project.config.adapters })
-            }
-          },
-          diagnose: (draft) => this.diagnose(openProject(dir, { ...options, ...draft?.options }), sessionID),
-          testTracker: async (draft, id) => {
-            const project = openProject(dir, { ...options, ...draft.options })
-            const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: dir, packages: project.config.adapters })
-            if (resolved.base !== "local-md") {
-              const bundled = fileURLToPath(new URL(`../../presets/${resolved.name}/preset.jsonc`, import.meta.url))
-              if (resolved.source !== bundled || project.config.tracker.options.module !== undefined || project.config.tracker.options.operations !== undefined) {
-                throw new Error("The guided test does not run custom tracker implementations.")
-              }
-            }
-            const task = await project.tracker.fetch(id)
-            return `Read ${task.id} · ${task.title}\nStatus: ${task.status}\nAcceptance criteria found: ${task.acceptanceCriteria.length}. No work item was changed.`
-          },
-        })
+        const report = await this.setupWizard(
+          sessionID, (questions) => chat.ask(questions), controller.signal,
+          (value) => { trackSubstitution(value); if (value) values.add(value) },
+          (text) => redactSubstitutions(text, values),
+        )
         if (!controller.signal.aborted) await post("dev-rover setup · result", report)
       } catch (error) {
         if (!controller.signal.aborted) await post("dev-rover setup · result", `**dev-rover setup could not complete**\n\n${describeError(error)}`)
@@ -367,6 +326,52 @@ export class DevRover {
     })()
     this.running.add(run)
     void run.finally(() => this.running.delete(run))
+  }
+
+  /** The wizard itself: read the project, ask, write, then diagnose and report. */
+  private async setupWizard(
+    sessionID: string,
+    ask: (questions: SetupQuestion[]) => Promise<string[][] | undefined>,
+    signal: AbortSignal,
+    onSubstitution: (value: string) => void,
+    redact: (text: string) => string,
+  ): Promise<string> {
+    const main = await this.ctx.session.get({ sessionID })
+    const dir = path.resolve(findProjectDir(main.location?.directory ?? this.ctx.location.directory, this.ctx.location.project.directory))
+    const models = await this.offeredModels(dir)
+    const userFile = defaultUserConfigPath()
+    const tools = new OpenCodeTools(this.ctx, sessionID)
+    const options = { userConfigPath: userFile, onSubstitution, tools, signal }
+    const session = main.model ? { providerID: String(main.model.providerID), id: String(main.model.id) } : undefined
+    return setup({
+      dir, userFile, models, proposal: proposeDriveModes(models, session) ?? {}, onSubstitution,
+      signal,
+      ask,
+      render: redactCredentialFields,
+      redact,
+      validate: (draft) => {
+        const project = openProject(dir, { ...options, ...draft.options })
+        // Only the repositories that took part in the setup: the root and the ones with a repo.jsonc.
+        const repos = [DEFAULT_REPO, ...project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc"))).map((hit) => hit.name)]
+        for (const repo of repos) {
+          const config = project.repoConfig(repo)
+          for (const port of ["ci", "release"] as const) resolveAdapter(port, config[port], { projectDir: dir, packages: project.config.adapters })
+        }
+      },
+      diagnose: (draft) => this.diagnose(openProject(dir, { ...options, ...draft?.options }), sessionID),
+      testTracker: async (draft, id) => {
+        const project = openProject(dir, { ...options, ...draft.options })
+        const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: dir, packages: project.config.adapters })
+        if (resolved.base !== "local-md") {
+          const bundled = fileURLToPath(new URL(`../../presets/${resolved.name}/preset.jsonc`, import.meta.url))
+          if (resolved.source !== bundled || project.config.tracker.options.module !== undefined || project.config.tracker.options.operations !== undefined) {
+            throw new Error("The guided test does not run custom tracker implementations.")
+          }
+        }
+        const task = await project.tracker.fetch(id)
+        return `Read ${task.id} · ${task.title}\nStatus: ${task.status}\nAcceptance criteria found: ${task.acceptanceCriteria.length}. No work item was changed.`
+      },
+    })
   }
 
   private async diagnose(project: Project, sessionID: string): Promise<DoctorReport> {

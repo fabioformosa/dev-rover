@@ -90,9 +90,12 @@ Apri OpenCode nella root del progetto e scrivi:
 
 Non serve eseguire `init` prima. Se manca `.dev-rover/config.jsonc`, il wizard parte da work item
 Markdown in `tasks/`, CI disattivata, branch di destinazione e check rilevati nel repo.
-In chat compare **dev-rover setup started**, poi il modulo nella stessa sessione. Se Desktop non
-mostra il modulo, usa `/dev-rover setup chat` e rispondi con `/dev-rover setup answer #1` (o con
-il numero o il valore richiesto). Per annullare usa `/dev-rover setup cancel`.
+Il wizard fa le domande in chat, una alla volta: scegli un'opzione numerata o scrivi il valore con
+`/dev-rover setup answer #1` (o con il numero o il valore richiesto). Usa la chat perché un modulo
+nativo creato da una tool call di un plugin arriva a Desktop senza la `location` con cui Desktop
+memorizza i moduli, quindi non viene disegnato; una domanda in chat è una normale risposta del
+comando e compare sempre. Per ripetere la domanda corrente usa `/dev-rover setup chat`; per
+annullare `/dev-rover setup cancel`.
 La prima opzione, **Full setup: all options (Recommended)** (`#1` in chat), ti guida attraverso
 tutte le sezioni. Puoi anche sceglierne una sola o passare direttamente al riepilogo.
 In **Repository → Task branch name** puoi cambiare il formato del branch di sviluppo

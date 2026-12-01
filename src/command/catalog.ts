@@ -177,10 +177,10 @@ export const COMMANDS: readonly CommandHelp[] = [
       {
         index: 0,
         label: "[chat | cancel]",
-        description: "Use the wizard in chat when a form is not visible, or discard the open draft.",
+        description: "Repeat the current setup question in chat, or discard the open draft.",
         required: false,
         values: [
-          { value: "chat", description: "Ask the setup questions in chat." },
+          { value: "chat", description: "Repeat the current setup question in chat." },
           { value: "cancel", description: "Discard the open setup draft." },
         ],
       },
@@ -192,7 +192,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       },
     ],
     flags: [],
-    note: "Without arguments, setup opens the form.",
+    note: "Setup asks its questions in chat, one at a time.",
   },
   {
     name: "init",

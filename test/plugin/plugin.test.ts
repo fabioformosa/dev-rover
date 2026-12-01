@@ -272,10 +272,15 @@ async function chatReply(sessionID: string, invocation: string) {
 }
 
 async function assistantSays(sessionID: string, text: RegExp) {
-  return until(String(text), async () => (await history(sessionID))
-    .filter((message) => message.type === "assistant")
-    .map((message) => message.content?.map((part) => part.text ?? "").join("") ?? "")
-    .find((message) => text.test(message)), WAIT_TIMEOUT)
+  try {
+    return await until(String(text), async () => (await history(sessionID))
+      .filter((message) => message.type === "assistant")
+      .map((message) => message.content?.map((part) => part.text ?? "").join("") ?? "")
+      .find((message) => text.test(message)), WAIT_TIMEOUT)
+  } catch (error) {
+    const seen = await messages(sessionID)
+    throw new Error(`${(error as Error).message}\n\nlast messages:\n${seen.slice(-6).join("\n·\n").slice(-6000)}`)
+  }
 }
 
 /** Include only pending notices with a description: Desktop uses that field to display them. The log of a run is in its tool result. */
@@ -365,50 +370,53 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.equal(Object.hasOwn(wake, "tools"), false, "an empty tools array is rejected by strict providers")
   })
 
-  it("initializes through native setup forms, then runs doctor", async () => {
+  it("initializes through the setup wizard in chat, then runs doctor", async () => {
     const directory = mkdtempSync(path.join(root, "setup-"))
     writeFileSync(path.join(directory, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }))
     const sessionID = await mainSession(directory)
     const file = path.join(directory, ".dev-rover", "config.jsonc")
+    const command = (text: string) => host.session.command({ sessionID, name: "dev-rover", text })
     script = commandReport
 
-    await host.session.command({ sessionID, name: "dev-rover", text: "setup" })
-    await assistantSays(sessionID, /setup started.*Full setup: all options \(Recommended\).*setup chat/)
-    const seen = new Set<string>()
-    const answer = async (title: string, ...values: string[]) => {
-      const form = await until(title, async () => (await host.session.form.list({ sessionID })).find((f: { id: string }) => !seen.has(f.id)))
-      seen.add(form.id)
-      assert.equal(form.fields[0]?.title, title)
-      assert.equal(existsSync(file), false)
-      await host.session.form.reply({ sessionID, formID: form.id, answer: Object.fromEntries(values.map((value, i) => [`q${i}`, value])) })
-    }
-    await answer("dev-rover setup", "Task Tracker")
-    await answer("tracker adapter", 'Keep current: "local-md"')
-    await answer("Markdown directory", "work-items")
-    await answer("Test tracker (optional)", "Skip test")
-    await answer("Unsaved changes", "✓ Save and run doctor")
+    await command("setup")
+    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    // A plugin-created native form reaches Desktop without the location its client stores forms under,
+    // so the wizard asks in chat instead: a command reply is not dropped.
+    assert.deepEqual(await host.session.form.list({ sessionID }), [])
+    await command("setup answer #3")
+    await assistantSays(sessionID, /tracker adapter/)
+    await command("setup answer #1")
+    await assistantSays(sessionID, /Markdown directory/)
+    await command("setup answer work-items")
+    await assistantSays(sessionID, /Work item ID prefix/)
+    await command("setup answer #1")
+    await assistantSays(sessionID, /Initial status/)
+    await command("setup answer #1")
+    await assistantSays(sessionID, /Test tracker \(optional\)/)
+    await command("setup answer #1")
+    await assistantSays(sessionID, /Unsaved changes[\s\S]+#1 · ✓ Save and run doctor/)
+    await command("setup answer #1")
 
     await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
     assert.match(readFileSync(file, "utf8"), /"dir": "work-items"/)
     assert.doesNotMatch(readFileSync(file, "utf8"), /"checks"/)
     assert.match(readFileSync(path.join(directory, ".gitignore"), "utf8"), /\.dev-rover\/config\.local\.jsonc/)
     const requests = llm.requests.filter((request) => request.headers["x-session-id"] === sessionID)
-    assert.equal(requests.length, 2)
-    assert.ok(requests.every((request) => (request.body.tools?.length ?? 0) === 0))
+    assert.ok(requests.every((request) => (request.body.tools?.length ?? 0) === 0), "setup stays a command reply, with no tool call")
   })
 
-  it("cancels a native setup form without initializing the project", async () => {
+  it("cancels the setup wizard without initializing the project", async () => {
     const directory = mkdtempSync(path.join(root, "setup-cancel-"))
     const sessionID = await mainSession(directory)
     script = commandReport
     await host.session.command({ sessionID, name: "dev-rover", text: "setup" })
-    const form = await until("setup form", async () => (await host.session.form.list({ sessionID }))[0])
-    await host.session.form.cancel({ sessionID, formID: form.id })
-    await assistantSays(sessionID, /cancelled.*No files were changed/)
+    await assistantSays(sessionID, /Choose a section/)
+    await host.session.command({ sessionID, name: "dev-rover", text: "setup cancel" })
+    await assistantSays(sessionID, /cancelled.*Unsaved changes were discarded/)
     assert.equal(existsSync(path.join(directory, ".dev-rover")), false)
   })
 
-  it("can replace an invisible native form with a wizard that can be completed in chat", async () => {
+  it("starts the setup wizard in chat and repeats the current question", async () => {
     const directory = mkdtempSync(path.join(root, "setup-chat-"))
     const sessionID = await mainSession(directory, null)
     const file = path.join(directory, ".dev-rover", "config.jsonc")
@@ -416,8 +424,8 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = commandReport
 
     await command("setup")
-    await assistantSays(sessionID, /setup started/)
-    await until("setup form", async () => (await host.session.form.list({ sessionID }))[0], WAIT_TIMEOUT)
+    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    assert.deepEqual(await host.session.form.list({ sessionID }), [])
     await command("setup chat")
     await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])

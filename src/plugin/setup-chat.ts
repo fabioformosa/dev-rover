@@ -5,7 +5,7 @@ interface PendingQuestion {
   respond(answer: string | undefined): void
 }
 
-/** Chat fallback for clients that don't surface the wizard's native forms. One field at a time. */
+/** The setup wizard's questions, one field at a time in chat. */
 export class SetupChat {
   private pending: PendingQuestion | undefined
   private readonly post: (report: string) => Promise<void>
