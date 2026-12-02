@@ -2,7 +2,7 @@ import type { LegsPolicy } from "../config/index.ts"
 import { routeBoard } from "../engine/board.ts"
 import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type Commit, type RunState, type Task } from "../engine/types.ts"
-import { splitSections } from "../template/index.ts"
+import { plainText, splitSections, type DescriptionFormat } from "../template/index.ts"
 import { beaconLabel, elapsed } from "./notify.ts"
 import { actionsBlock, type ActionKind } from "./presentation.ts"
 
@@ -81,8 +81,8 @@ function turnSummary(state: RunState): string {
  * The block a live card opens with: the work item, what it is about, and the parameters the run goes
  * on with. It stays at the top while the log below scrolls.
  */
-export function runHeader(task: Pick<Task, "id" | "title" | "status" | "url" | "description">, parameters: string, drive?: string): string {
-  const summary = abstractOf(task.description)
+export function runHeader(task: Pick<Task, "id" | "title" | "status" | "url" | "description">, parameters: string, drive?: string, format?: DescriptionFormat): string {
+  const summary = abstractOf(task.description, format)
   const url = task.url ? ` · ${task.url}` : ""
   return [
     `${task.id} · ${task.title}`,
@@ -95,13 +95,19 @@ export function runHeader(task: Pick<Task, "id" | "title" | "status" | "url" | "
 }
 
 /** The work item's Summary section, else its first paragraph: three lines at most. */
-export function abstractOf(description: string): string {
-  const { preamble, sections } = splitSections(description)
+export function abstractOf(description: string, format: DescriptionFormat = "markdown"): string {
+  const { preamble, sections } = splitSections(description, format)
   const summary = sections.find((section) => section.title.trim().toLowerCase() === "summary")?.content
     ?? (preamble || sections[0]?.content || "").split(/\n\s*\n/)[0]
     ?? ""
-  const text = summary.replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim()
+  const text = displayText(summary, format)
   return text.length > MAX_ABSTRACT ? `${text.slice(0, MAX_ABSTRACT - 1).trimEnd()}…` : text
+}
+
+/** HTML is shown as its text; Markdown is shown as written, unless a tracker handed back HTML anyway. */
+function displayText(text: string, format: DescriptionFormat): string {
+  if (format === "html" || /<[a-z][^>]*>/i.test(text)) return plainText(text)
+  return text.replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim()
 }
 
 const MAX_ABSTRACT = 300

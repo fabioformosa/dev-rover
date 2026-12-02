@@ -7,9 +7,9 @@ first (`/dev-rover explore`).
 
 **Input** (from `/dev-rover plan <ID>`): the plan brief: the work item (title, type, status,
 description, what it lacks against its template), its parent with the other work items it holds,
-the work items that block it, the state it will be left in, the content language, and the
-repositories discovery found on disk (named by their `origin`, with their path). After a stopped
-run, the brief also says why the run stopped: the plan is then an **amendment**.
+the work items that block it, the state it will be left in, the content language and description
+format, and the repositories discovery found on disk (named by their `origin`, with their path).
+After a stopped run, the brief also says why the run stopped: the plan is then an **amendment**.
 
 **Output:** the work item updated, conforming to its template. A first plan leaves it in a state
 `run` accepts, with a `[dev-rover] Planned` comment; an amendment leaves the state alone and adds a
@@ -105,6 +105,11 @@ leave it as prose.
 
 Follow each section's guidance; the guidance itself is never copied. Write in the content language
 of the brief; talk with the human in theirs.
+
+Write each section's content in `descriptionFormat` from the brief: `markdown` (the default) as the
+template shows, or `html` for the Atlassian HTML the Jira editor renders (paragraphs as `<p>`,
+lists as `<ul><li>…</li></ul>`, a panel as `<div data-type="panel-info"><p>…</p></div>`). Never
+write a section heading: dev-rover emits `## ` or `<h2>` itself.
 
 - **Summary first**, for a reader with zero context on this work item and its neighbours.
 - **Self-sufficient.** The run reads this work item only: bring in the parent's decisions that

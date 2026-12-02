@@ -33,8 +33,12 @@ below are specific to each integration.
 - Map dev-rover states to your Jira statuses, or leave a state without an automatic
   transition. Transitions are matched by destination status, not by transition name. Choose which
   Jira issue types act as containers, such as Epic.
-- Descriptions and comments are read as Markdown. Jira content such as panels or mentions can
-  come back as HTML and may not match the [work item template](reference.md#work-item-templates).
+- Work item descriptions travel as `markdown` (the default) or, with
+  `description_format: "html"`, as the Atlassian HTML the Jira editor renders best: `plan` and
+  `explore` then write panels, task lists and the other documented shapes, and the four `*-html`
+  [work item templates](reference.md#work-item-templates) show them (Summary as an info panel in
+  the work-item one). Reading accepts both forms, so a Markdown description still parses. Comments
+  stay Markdown.
 - `capture` asks for the parent issue key, the assignee, and the sprint (by name or `active`) before
   the approval, and sends them as `parent`, `assignee`, and `assignToSprint` to `createJiraIssue`.
   Replace the list per project to ask fewer fields or to name that project’s sprints. A sprint that

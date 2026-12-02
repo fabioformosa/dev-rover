@@ -520,6 +520,14 @@ spec. The defaults are:
 | `explore` | Container | [`builtin:initiative`](../templates/initiative.md) |
 | `explore` | Individual draft | [`builtin:draft`](../templates/draft.md) |
 
+A Jira project that sets `tracker.options.description_format` to `"html"` can use the HTML
+counterparts, which keep the same section titles, order and directives but show the content as the
+Atlassian HTML the Jira editor renders: [`builtin:work-item-html`](../templates/work-item-html.md),
+[`builtin:bug-html`](../templates/bug-html.md), [`builtin:draft-html`](../templates/draft-html.md)
+and [`builtin:initiative-html`](../templates/initiative-html.md). The work-item one shows its
+Summary as an info panel and links Atlassian's panel reference for the other shapes. Select one by
+name in `plan.templates` or `explore.templates`, exactly like a Markdown template.
+
 In `plan.templates`, the required `"*"` key is the fallback for any type without its own entry.
 `/dev-rover doctor` displays that fallback as `any`. Type names are matched case-insensitively.
 Set a type-specific entry to `null` to remove it and use the fallback. To use a custom work item
@@ -594,6 +602,12 @@ To use Jira Cloud for work items, add this to your project’s `.dev-rover/confi
 - Required: `cloudId` (site UUID, hostname, or URL) and `project` (the key for issues created by `explore`).
 - Optional: `server` defaults to `atlassian-jira`; `issue_type` defaults to `Story` for new issues
   with no explicit type; `site` is the hostname used to build issue links.
+- `description_format` chooses how work item descriptions travel: `"markdown"` (the default) or
+  `"html"`, the Atlassian HTML the Jira editor renders best (panels, task lists). With `"html"`,
+  `plan` and `explore` write each section's content as HTML and the calls ask Jira for HTML;
+  select an HTML [work item template](#work-item-templates). Reading accepts both forms whatever
+  the option says, so switching it on does not lose an existing description. Comments stay
+  Markdown, so the dev-rover markers are untouched.
 - Map the rover's states to your Jira status names with `tracker.states`. Use the name Jira stores
   (the untranslated one, the same for every account): dev-rover resolves it to the status id, so
   the configuration keeps working when an account displays the status in another language, and

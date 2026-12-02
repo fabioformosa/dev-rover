@@ -6,8 +6,10 @@
 // A state is named as Jira stores it, not as an account translates it: the status id it resolves to
 // is what dev-rover compares and what the transition selects, so an Italian account showing "Bozza"
 // still matches `"draft": "Draft"`.
-// Descriptions and comments travel as markdown. A description holding what markdown cannot carry
-// (panels, media, mentions) comes back as HTML and does not match a template: plan rewrites it.
+// Work item descriptions are written in `description_format`: "markdown" (the default) or "html",
+// the Atlassian HTML the Jira editor renders best (panels, task lists). A description holding what
+// Markdown cannot carry (panels, media, mentions) comes back as HTML; dev-rover reads both forms, so
+// it still matches the template. Comments stay Markdown, so the dev-rover markers are untouched.
 // Comments are read newest first, the last 100: enough for the markers of a work item.
 {
   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/preset.schema.json",
@@ -23,6 +25,9 @@
     "project": null,
     // Type of a work item created without one.
     "issue_type": "Story",
+    // Format of work item descriptions: "markdown" (default) or "html", the Atlassian HTML the
+    // editor renders (e.g. `<div data-type="panel-info">`). Comments stay Markdown.
+    "description_format": "markdown",
     // Placement asked by `/dev-rover capture`, before the approval: each answer reaches `create`
     // under its own key. The project config can replace this list (arrays replace, they do not merge).
     "capture": {
@@ -35,7 +40,7 @@
     "operations": {
       "fetch": {
         "tool": "getJiraIssue",
-        "args": { "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}", "view": "evidence", "responseContentFormat": "markdown" },
+        "args": { "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}", "view": "evidence", "responseContentFormat": "{= options.description_format = 'html' ? 'html' : 'markdown' }" },
         "select": "$exists(data) ? data : $",
         "map": {
           "id": "key",
@@ -73,7 +78,8 @@
         "args": {
           "cloudId": "{options.cloudId}", "projectKey": "{options.project}", "summary": "{title}",
           "issueType": "{= type ? type : options.issue_type }", "description": "{description}", "parent": "{parent}",
-          "assignee": "{assignee}", "assignToSprint": "{sprint}"
+          "assignee": "{assignee}", "assignToSprint": "{sprint}",
+          "contentFormat": "{= options.description_format = 'html' ? 'html' : undefined }"
         },
         // The sprint outcome may sit inside `data` or beside it: keep it on the mapped value either way.
         "select": "$exists(data) ? $merge([data, $exists(sprintAssignment) ? { 'sprintAssignment': sprintAssignment } : {}]) : $",
@@ -103,7 +109,8 @@
         "tool": "editJiraIssue",
         "args": {
           "cloudId": "{options.cloudId}", "issueIdOrKey": "{id}",
-          "fields": "{= parent ? { 'summary': title, 'description': description, 'parent': { 'key': parent } } : { 'summary': title, 'description': description } }"
+          "fields": "{= parent ? { 'summary': title, 'description': description, 'parent': { 'key': parent } } : { 'summary': title, 'description': description } }",
+          "contentFormat": "{= options.description_format = 'html' ? 'html' : undefined }"
         }
       },
       "link": {

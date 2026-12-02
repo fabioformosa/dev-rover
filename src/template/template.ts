@@ -9,6 +9,7 @@
  * the section that holds the legs of a work item spanning several repositories.
  */
 
+import { listItems, plainText, type DescriptionFormat } from "./content.ts"
 import { parseRoute, type Leg } from "./route.ts"
 
 export interface TemplateSection {
@@ -41,7 +42,6 @@ export interface SectionContent {
 const DIRECTIVE = /^<!--\s*dev-rover:(.*?)-->$/
 const FLAGS = new Set(["optional", "acceptance-criteria", "route"])
 const FENCE = /^\s{0,3}(```|~~~)/
-const LIST_ITEM = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$/
 const PLACEHOLDER = /\bTBD\b/i
 const BLANK = /\s/
 
@@ -77,12 +77,12 @@ export function parseTemplate(text: string, name: string): Template {
   return { name, guidance: preamble, sections: parsed }
 }
 
-/** Splits markdown on level-2 headings, ignoring headings inside fenced code blocks. */
-export function splitSections(markdown: string): { preamble: string; sections: SectionContent[] } {
+/** Splits a description on level-2 headings, ignoring headings inside fenced code blocks. Both `## ` and `<h2>` are read whatever the format. */
+export function splitSections(text: string, format: DescriptionFormat = "markdown"): { preamble: string; sections: SectionContent[] } {
   const preamble: string[] = []
   const sections: Array<{ title: string; lines: string[] }> = []
   let fenced = false
-  for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+  for (const line of withMarkdownHeadings(text, format).split("\n")) {
     if (FENCE.test(line)) fenced = !fenced
     const title = fenced ? undefined : headingOf(line)
     if (title !== undefined) sections.push({ title, lines: [] })
@@ -92,6 +92,25 @@ export function splitSections(markdown: string): { preamble: string; sections: S
     preamble: preamble.join("\n").trim(),
     sections: sections.map(({ title, lines }) => ({ title, content: lines.join("\n").trim() })),
   }
+}
+
+const HTML_HEADING = /<h2(?:\s[^>]*)?>([\s\S]*?)<\/h2>/gi
+
+/**
+ * Turns the HTML headings of a description into the markdown heading lines the splitter reads.
+ * The heading itself is never part of a section, so the content comes out as written; a fenced
+ * block is left alone in Markdown, while HTML has no fences to respect.
+ */
+function withMarkdownHeadings(text: string, format: DescriptionFormat): string {
+  let fenced = false
+  return text.replace(/\r\n?/g, "\n").split("\n").map((line) => {
+    if (format !== "html" && FENCE.test(line)) {
+      fenced = !fenced
+      return line
+    }
+    if (fenced) return line
+    return line.replace(HTML_HEADING, (_, inner: string) => `\n\n## ${plainText(inner)}\n\n`)
+  }).join("\n")
 }
 
 /** The title of a level-2 heading (`## …`), without its trailing whitespace and `#`s. */
@@ -116,9 +135,10 @@ function trimEnd(text: string, end: number, matches: (character: string) => bool
 
 /**
  * Matches content to the template: what is missing, empty, unknown or still a placeholder.
- * Returns the problems and the content in template order.
+ * Returns the problems and the content in template order. The content is read in both formats;
+ * `format` is the one the caller writes, and selects the order the two list forms are tried.
  */
-export function conform(template: Template, input: SectionContent[]): { problems: string[]; sections: Array<{ section: TemplateSection; content: string }> } {
+export function conform(template: Template, input: SectionContent[], format: DescriptionFormat = "markdown"): { problems: string[]; sections: Array<{ section: TemplateSection; content: string }> } {
   const problems: string[] = []
   const byKey = sectionsByKey(template, input, problems)
   const sections: Array<{ section: TemplateSection; content: string }> = []
@@ -128,7 +148,7 @@ export function conform(template: Template, input: SectionContent[]): { problems
       if (section.required) problems.push(`section "${section.title}" is ${content === undefined ? "missing" : "empty"}`)
       continue
     }
-    problems.push(...sectionProblems(section, content))
+    problems.push(...sectionProblems(section, content, format))
     sections.push({ section, content })
   }
   return { problems, sections }
@@ -151,45 +171,53 @@ function sectionsByKey(template: Template, input: SectionContent[], problems: st
 }
 
 /** What is wrong with the content of one present section; empty when it conforms. */
-function sectionProblems(section: TemplateSection, content: string): string[] {
+function sectionProblems(section: TemplateSection, content: string, format: DescriptionFormat): string[] {
   const problems: string[] = []
   if (PLACEHOLDER.test(content)) problems.push(`section "${section.title}" still has a placeholder (TBD)`)
-  if (section.acceptanceCriteria && listItems(content).length === 0) {
+  if (section.acceptanceCriteria && listItems(content, format).length === 0) {
     problems.push(`section "${section.title}" must list the acceptance criteria, one per item`)
   }
-  if (section.route) problems.push(...parseRoute(content).problems.map((problem) => `section "${section.title}": ${problem}`))
+  if (section.route) problems.push(...parseRoute(content, format).problems.map((problem) => `section "${section.title}": ${problem}`))
+  problems.push(...panelProblems(section, content))
   return problems
 }
 
-/** The work item description: the sections in template order, as markdown. */
-export function renderWorkItem(sections: Array<{ section: TemplateSection; content: string }>): string {
-  return sections.map(({ section, content }) => `## ${section.title}\n\n${content}`).join("\n\n") + "\n"
+const PANEL = /<div\b[^>]*\bdata-type\s*=\s*["']panel-[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi
+const TASK_LIST = /<(?:ul|ol)\b[^>]*\bdata-type\s*=\s*["']task-list["']/i
+
+/** A panel holding a task list: Jira refuses it, so it is reported before anything is written. */
+function panelProblems(section: TemplateSection, content: string): string[] {
+  for (const panel of content.matchAll(PANEL)) {
+    if (TASK_LIST.test(panel[1]!)) {
+      return [`section "${section.title}" puts a task list in a panel; Jira refuses it, so move the task list outside the panel`]
+    }
+  }
+  return []
+}
+
+/** The work item description: the sections in template order, in the given format. */
+export function renderWorkItem(sections: Array<{ section: TemplateSection; content: string }>, format: DescriptionFormat = "markdown"): string {
+  const heading = (title: string) => format === "html" ? `<h2>${title}</h2>` : `## ${title}`
+  return sections.map(({ section, content }) => `${heading(section.title)}\n\n${content}`).join("\n\n") + "\n"
 }
 
 /** Acceptance criteria of a description written with the template: the items of its acceptance criteria section. */
-export function acceptanceCriteria(template: Template, description: string): string[] {
+export function acceptanceCriteria(template: Template, description: string, format: DescriptionFormat = "markdown"): string[] {
   const section = template.sections.find((s) => s.acceptanceCriteria)
   if (!section) return []
-  const found = splitSections(description).sections.find((s) => normalize(s.title) === normalize(section.title))
-  return found ? listItems(found.content) : []
+  const found = splitSections(description, format).sections.find((s) => normalize(s.title) === normalize(section.title))
+  return found ? listItems(found.content, format) : []
 }
 
 /**
  * The route of a description written with the template, or undefined when the work item has none:
  * it is then developed in one leg, on the repository the run resolves.
  */
-export function routeOf(template: Template, description: string): { legs: Leg[]; problems: string[] } | undefined {
+export function routeOf(template: Template, description: string, format: DescriptionFormat = "markdown"): { legs: Leg[]; problems: string[] } | undefined {
   const section = template.sections.find((s) => s.route)
   if (!section) return undefined
-  const found = splitSections(description).sections.find((s) => normalize(s.title) === normalize(section.title))
-  return found?.content ? parseRoute(found.content) : undefined
-}
-
-function listItems(content: string): string[] {
-  return content.split("\n").flatMap((line) => {
-    const match = LIST_ITEM.exec(line)
-    return match ? [match[1]!.trimEnd()] : []
-  })
+  const found = splitSections(description, format).sections.find((s) => normalize(s.title) === normalize(section.title))
+  return found?.content ? parseRoute(found.content, format) : undefined
 }
 
 function normalize(title: string): string {

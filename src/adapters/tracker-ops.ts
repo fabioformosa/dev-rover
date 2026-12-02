@@ -1,5 +1,5 @@
 import { MARKERS, type CreateInput, type CreatedItem, type Marker, type MarkerComment, type Task, type TrackerPort } from "../engine/types.ts"
-import { acceptanceCriteria, templateFor, type Templates } from "../template/index.ts"
+import { acceptanceCriteria, isDescriptionFormat, templateFor, type DescriptionFormat, type Templates } from "../template/index.ts"
 import { runOperation, type Invoker, type Operation } from "./operations.ts"
 
 /**
@@ -19,8 +19,10 @@ import { runOperation, type Invoker, type Operation } from "./operations.ts"
  * | status_id (optional) | id | `{ id }`: the tracker's id for the item's current status |
  * | state (optional) | state | `{ id }`: the tracker's own id for a configured state name |
  *
- * Descriptions are markdown both ways. When `fetch` gives no acceptance criteria, they are read from
- * the description, in the section the work item's template marks. The machine-readable data of a
+ * Descriptions travel in `tracker.options.description_format`: `"markdown"` (the default) or
+ * `"html"`, the format the preset's own args ask the tracker for. The reader accepts both forms
+ * whatever the option says. When `fetch` gives no acceptance criteria, they are read from the
+ * description, in the section the work item's template marks. The machine-readable data of a
  * marker travels inside the comment, in a `dev-rover-data` code block, so any tracker can keep it.
  *
  * `fetch`, `children` and `create` may report a `status_id` beside the status name, or leave it to a
@@ -31,6 +33,7 @@ import { runOperation, type Invoker, type Operation } from "./operations.ts"
  * destination by id instead of by its label.
  */
 export class OperationTracker implements TrackerPort {
+  readonly descriptionFormat: DescriptionFormat
   private readonly operations: Record<string, Operation>
   private readonly options: Record<string, unknown>
   private readonly invoker: Invoker
@@ -47,6 +50,11 @@ export class OperationTracker implements TrackerPort {
     for (const required of ["fetch", "transition", "comment", "comments"]) {
       if (!(required in operations)) throw new Error(`tracker adapter "${input.adapter}": options.operations.${required} is missing`)
     }
+    const format = input.options.description_format
+    if (format !== undefined && !isDescriptionFormat(format)) {
+      throw new Error(`tracker adapter "${input.adapter}": options.description_format must be "markdown" or "html", not ${JSON.stringify(format)}`)
+    }
+    this.descriptionFormat = format ?? "markdown"
     this.operations = operations as Record<string, Operation>
     this.options = input.options
     this.invoker = input.invoker
@@ -175,7 +183,7 @@ export class OperationTracker implements TrackerPort {
     if (!id) throw new Error(`tracker adapter "${this.adapter}": a work item without id`)
     const type = typeof item.type === "string" && item.type ? item.type : undefined
     const description = typeof item.description === "string" ? item.description : ""
-    const criteria = Array.isArray(item.acceptance_criteria) ? item.acceptance_criteria.map(String) : acceptanceCriteria(templateFor(this.templates, type), description)
+    const criteria = Array.isArray(item.acceptance_criteria) ? item.acceptance_criteria.map(String) : acceptanceCriteria(templateFor(this.templates, type), description, this.descriptionFormat)
     const blockedBy = Array.isArray(item.blocked_by) ? item.blocked_by.map(String) : []
     return {
       id,

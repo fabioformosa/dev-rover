@@ -1,0 +1,18 @@
+{
+  "data": {
+    "appliedContentFormat": "html",
+    "id": "647562",
+    "key": "MOSS-2801",
+    "fields": {
+      "summary": "[rename] messages-extractor: adopt the new name in sample-order-ui",
+      "description": "<h2>Summary</h2>\n<div data-type=\"panel-info\">\n<p>Rename the messages extractor across the sample order UI.</p>\n</div>\n<h2>Context</h2>\n<p>The old name is gone from the shared model.</p>\n<h2>Acceptance criteria</h2>\n<ul>\n<li>no owned-message reference is left</li>\n<li>the build is green</li>\n</ul>\n<h2>Route</h2>\n<ol>\n<li>1. billing-model [release]: adds the currency</li>\n<li>2. billing-service, web-portal: show the currency</li>\n</ol>\n<h2>Tasks</h2>\n<ul data-type=\"task-list\">\n<li data-type=\"task-item\" data-checked=\"false\">rename the module</li>\n</ul>\n",
+      "status": { "name": "Ready for Development", "id": "10094", "statusCategory": { "name": "To Do" } },
+      "issuetype": { "id": "10005", "name": "Task" },
+      "labels": ["agentic"],
+      "parent": { "id": "647397", "key": "MOSS-2789", "fields": { "summary": "Messages: naming, configuration and developer experience" } },
+      "issuelinks": [
+        { "id": "194827", "type": { "name": "Blocks", "inward": "is blocked by", "outward": "blocks" }, "inwardIssue": { "key": "MOSS-2790" } }
+      ]
+    }
+  }
+}

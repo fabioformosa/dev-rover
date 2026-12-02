@@ -1,6 +1,6 @@
 import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, ModelRef, RunSettings } from "../config/index.ts"
 import type { GreenLedger, Greens } from "./ledger.ts"
-import type { Leg } from "../template/index.ts"
+import type { DescriptionFormat, Leg } from "../template/index.ts"
 
 export type { Leg }
 
@@ -69,14 +69,19 @@ export interface CreatedItem {
 }
 
 export interface TrackerPort {
+  /**
+   * The format this tracker writes work item descriptions in. Absent means Markdown, so a coded
+   * adapter that does not set it keeps the behavior it had. The reader accepts both formats.
+   */
+  descriptionFormat?: DescriptionFormat
   fetch(id: string): Promise<Task>
   /** The work items whose parent is `id`. */
   children(id: string): Promise<Task[]>
-  /** Creates a work item in the tracker's initial state. `description` is markdown. */
+  /** Creates a work item in the tracker's initial state. `description` is in `descriptionFormat`. */
   create(input: CreateInput): Promise<CreatedItem>
   /** Optional, idempotent storage normalization to apply before previewing a description. */
   normalizeDescription?(description: string): string | Promise<string>
-  /** Replaces title and description, and the parent when given. `description` is markdown. */
+  /** Replaces title and description, and the parent when given. `description` is in `descriptionFormat`. */
   update(id: string, input: { title: string; description: string; parent?: string }): Promise<void>
   /** `from` must be done before `to` can be developed. */
   link(from: string, to: string, kind: "blocks"): Promise<void>

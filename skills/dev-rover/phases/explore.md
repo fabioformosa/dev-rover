@@ -7,7 +7,8 @@ own session.
 
 **Input** (from `/dev-rover explore`): the explore brief: the idea or the work item (with the work
 items it already holds, when it is a container), the container and draft templates, the type of a
-new container, the state the work items will be left in and the content language.
+new container, the state the work items will be left in, the content language and description
+format.
 
 **Output**, one of:
 - **discard**: the idea is dropped. For an idea nothing is written; for a work item the decision
@@ -113,6 +114,10 @@ not written surfaces as a gap.
 - Write the title and description of every new container and work item in the tracker language
   (`language` in the brief), regardless of the conversation language. Use the template's section
   names as written, and write the content of each section in the tracker language.
+- Write each section's content in `descriptionFormat` from the brief: `markdown` (the default) as
+  the template shows, or `html` for the Atlassian HTML the Jira editor renders (paragraphs as
+  `<p>`, lists as `<ul><li>…</li></ul>`). Never write a section heading: dev-rover emits `## ` or
+  `<h2>` itself.
 - No code changes, no branches, no worktrees, no refining work items to the end.
 - Never invent requirements: ask, or write the open question in the container.
 - Every work item is a vertical slice that fits one run.

@@ -1,6 +1,6 @@
 import type { DevRoverConfig } from "../config/index.ts"
 import { matchRepo, normalize, type MatchRule } from "../repos/index.ts"
-import { conform, parseRoute, renderWorkItem, splitSections, templateFor, type Leg, type SectionContent, type Template, type TemplateSection, type Templates } from "../template/index.ts"
+import { conform, parseRoute, renderWorkItem, splitSections, templateFor, type DescriptionFormat, type Leg, type SectionContent, type Template, type TemplateSection, type Templates } from "../template/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { bindSession, checkSession } from "./sessions.ts"
 import { DEFAULT_REPO, type GatePort, type Marker, type PlanEvent, type RepoRef, type StorePort, type Task, type TrackerPort } from "./types.ts"
@@ -44,6 +44,8 @@ export interface PlanBrief {
   targetState: string
   /** Language of the work item content. */
   language: string
+  /** Format each section's content is written in: the tracker's, so the plan tool writes it that way. */
+  descriptionFormat: DescriptionFormat
   /** Repositories a route can name: the ones found under the discovery roots. Empty in a single-repository project. */
   repos: string[]
 }
@@ -51,7 +53,7 @@ export interface PlanBrief {
 /** What the planner submits when the human is satisfied with the plan. */
 export interface PlanDraft {
   title: string
-  /** Section title -> markdown content, as in the template. */
+  /** Section title -> content, written in the tracker's description format. */
   sections: Record<string, string>
   /** Every repository the change modifies, without requiring a Route section. */
   repos: string[]
@@ -91,15 +93,17 @@ export async function startPlan(deps: PlanDeps, id: string): Promise<PlanBrief> 
   }
 
   const template = templateFor(deps.templates, task.type)
-  const { preamble, sections } = splitSections(task.description)
+  const format = tracker.descriptionFormat ?? "markdown"
+  const { preamble, sections } = splitSections(task.description, format)
   const amending = run === "stopped"
   const brief: PlanBrief = {
     task,
     template,
-    conformance: [...(preamble ? ["text before the first section"] : []), ...conform(template, sections).problems],
+    conformance: [...(preamble ? ["text before the first section"] : []), ...conform(template, sections, format).problems],
     blockedBy: await Promise.all((task.blockedBy ?? []).map((blocker) => summary(tracker, blocker))),
     targetState: stateName(config, config.plan.target_state),
     language: config.tracker.language,
+    descriptionFormat: format,
     repos: (deps.repos ?? []).map((repo) => repo.name),
   }
   if (task.parent) {
@@ -128,7 +132,8 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
   if ("problems" in parsed) return { status: "rejected", problems: parsed.problems }
   const { draft } = parsed
   const template = templateFor(deps.templates, task.type)
-  const conformed = conform(template, Object.entries(draft.sections).map(([title, content]): SectionContent => ({ title, content })))
+  const format = tracker.descriptionFormat ?? "markdown"
+  const conformed = conform(template, Object.entries(draft.sections).map(([title, content]): SectionContent => ({ title, content })), format)
   const requestedRepos = draft.repos
   const resolved = applyRenames(conformed.sections, resolveMentions(deps, [...(draft.mentions ?? []), ...requestedRepos]))
   const problems = [...conformed.problems, ...resolved.problems]
@@ -144,8 +149,8 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
   }
   if (problems.length > 0) return { status: "rejected", problems }
 
-  const description = renderWorkItem(resolved.sections)
-  const changed = changedSections(task.description, description)
+  const description = renderWorkItem(resolved.sections, format)
+  const changed = changedSections(task.description, description, format)
   const mapping = resolved.renames.map(([from, to]) => `${from} → ${to}`)
   const reposNote = `\n\nRepositories to modify: ${canonical.join(", ")}.`
   const summary = planSummary({
@@ -231,8 +236,8 @@ async function comment(deps: PlanDeps, id: string, marker: Marker, body: string,
 }
 
 /** Section titles whose content differs, including sections added or removed. */
-export function changedSections(before: string, after: string): string[] {
-  const map = (text: string) => new Map(splitSections(text).sections.map((s) => [s.title.trim().toLowerCase(), s] as const))
+export function changedSections(before: string, after: string, format: DescriptionFormat = "markdown"): string[] {
+  const map = (text: string) => new Map(splitSections(text, format).sections.map((s) => [s.title.trim().toLowerCase(), s] as const))
   const old = map(before)
   const now = map(after)
   const titles = new Map<string, string>()
@@ -360,7 +365,7 @@ function parseDraft(raw: unknown): { draft: PlanDraft } | { problems: string[] }
   const problems: string[] = []
   if (type !== undefined) problems.push("the plan does not change the type of a work item: leave \"type\" out")
   if (typeof title !== "string" || title.trim() === "") problems.push("title must be a non-empty string")
-  if (!isSections(sections)) problems.push("sections must be an object: section title -> markdown content")
+  if (!isSections(sections)) problems.push("sections must be an object: section title -> content written in the tracker's description format")
   if (!Array.isArray(repos) || repos.length === 0 || !repos.every((repo) => typeof repo === "string" && repo.trim() !== "")) {
     problems.push("repos must be a non-empty array of repository names: every repository the change modifies, even without a Route section (use \".\" for the project itself)")
   }

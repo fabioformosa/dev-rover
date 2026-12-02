@@ -96,6 +96,34 @@ describe("plan — refining a work item", () => {
     assert.ok(typed.status === "rejected" && /does not change the type/.test(typed.problems[0]!))
   })
 
+  it("writes the plan in HTML when the tracker writes HTML descriptions", async () => {
+    const tracker = new FakeTracker(
+      testTask({ status: "Draft", description: "Export invoices.", acceptanceCriteria: [] }),
+      [],
+      { planned: false, descriptionFormat: "html" },
+    )
+    const h = planHarness({ tracker })
+
+    const brief = await startPlan(h.deps, "ABC-1")
+    const outcome = await submitPlan(h.deps, {
+      title: "Export invoices as CSV",
+      repos: ["."],
+      sections: {
+        Summary: "<div data-type=\"panel-info\"><p>Accountants need the list outside the application.</p></div>",
+        Context: "<p>The invoice list is the source.</p>",
+        "Acceptance criteria": "<ul><li>The list has an Export CSV button</li><li>The file has one row per invoice</li></ul>",
+        Tasks: "<ul data-type=\"task-list\"><li data-type=\"task-item\" data-checked=\"false\">Add the endpoint</li></ul>",
+        Testability: "<p>Open the list and export it.</p>",
+      },
+    })
+
+    assert.equal(brief.descriptionFormat, "html")
+    assert.equal(outcome.status, "written")
+    assert.match(h.tracker.updates[0]!.description, /^<h2>Summary<\/h2>\n\n<div data-type="panel-info">/)
+    assert.match(h.tracker.updates[0]!.description, /<h2>Acceptance criteria<\/h2>\n\n<ul><li>The list has an Export CSV button<\/li>/)
+    assert.deepEqual(h.tracker.items.get("ABC-1")!.acceptanceCriteria, ["The list has an Export CSV button", "The file has one row per invoice"])
+  })
+
   it("writes nothing when the human does not approve, and lets the planner try again", async () => {
     const h = planHarness()
     h.gate.answers = [false]

@@ -6,6 +6,8 @@
  *   1. billing-model [release]: adds the currency to the shared invoice model
  *   2. billing-service, web-portal: show and export the currency
  */
+import { listItems, type DescriptionFormat } from "./content.ts"
+
 export interface Leg {
   /** Catalog keys of the repositories merged together in this leg. */
   repos: string[]
@@ -29,7 +31,6 @@ export function dependsOn(legs: Leg[], index: number): number[] {
   return index > 0 ? [index - 1] : []
 }
 
-const ITEM = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(\S.*)$/
 const AFTER = /\(\s*after(?=\s)([^)]*)\)/i
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/
 const TAGS = new Set(["release"])
@@ -97,14 +98,11 @@ function claimRepo(repo: string, n: number, owner: Map<string, number>, problems
   else owner.set(repo, n)
 }
 
-export function parseRoute(content: string): { legs: Leg[]; problems: string[] } {
+export function parseRoute(content: string, format: DescriptionFormat = "markdown"): { legs: Leg[]; problems: string[] } {
   const legs: Leg[] = []
   const problems: string[] = []
   const owner = new Map<string, number>()
-  const items = content.replace(/\r\n?/g, "\n").split("\n").flatMap((line) => {
-    const match = ITEM.exec(line)
-    return match ? [match[1]!.trimEnd()] : []
-  })
+  const items = listItems(content, format)
   if (items.length === 0) problems.push(`must list the legs in order, one per item: "${ROUTE_FORMAT}"`)
 
   items.forEach((raw, index) => {

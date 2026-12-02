@@ -9,7 +9,7 @@ import type {
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
 } from "../../src/engine/types.ts"
 import { HookRejected } from "../../src/engine/types.ts"
-import { acceptanceCriteria, loadTemplate, loadTemplates } from "../../src/template/index.ts"
+import { acceptanceCriteria, loadTemplate, loadTemplates, type DescriptionFormat } from "../../src/template/index.ts"
 
 const WORK_ITEM = loadTemplate("builtin:work-item", ".")
 
@@ -44,6 +44,8 @@ export function testTask(edit: Partial<Task> = {}): Task {
 
 /** An in-memory tracker holding several work items. Share one between harnesses to play another machine. */
 export class FakeTracker implements TrackerPort {
+  /** The format the fake writes and reads: unset keeps the Markdown behavior of a coded adapter. */
+  descriptionFormat?: DescriptionFormat
   items = new Map<string, Task>()
   /** Marker comments per work item, including those that were there before the test acted. */
   log = new Map<string, MarkerComment[]>()
@@ -59,8 +61,9 @@ export class FakeTracker implements TrackerPort {
   journal: Journal
   private next = 0
 
-  constructor(tasks: Task | Task[], journal: Journal, options: { planned?: boolean } = {}) {
+  constructor(tasks: Task | Task[], journal: Journal, options: { planned?: boolean; descriptionFormat?: DescriptionFormat } = {}) {
     this.journal = journal
+    if (options.descriptionFormat) this.descriptionFormat = options.descriptionFormat
     for (const task of [tasks].flat()) {
       this.items.set(task.id, structuredClone(task))
       if (options.planned ?? true) this.log.set(task.id, [{ marker: "Planned", body: "**[dev-rover] Planned**" }])
@@ -92,7 +95,7 @@ export class FakeTracker implements TrackerPort {
     task.title = input.title
     task.description = input.description
     // Like a real adapter: the criteria are read back from the description's section.
-    const criteria = acceptanceCriteria(WORK_ITEM, input.description)
+    const criteria = acceptanceCriteria(WORK_ITEM, input.description, this.descriptionFormat)
     if (criteria.length > 0) task.acceptanceCriteria = criteria
     if (input.parent) task.parent = input.parent
     this.journal.push(`update:${id}`)

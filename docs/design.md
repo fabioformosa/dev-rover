@@ -1083,10 +1083,14 @@ the Atlassian MCP server) and **`jenkins`** (multibranch CI, via the Jenkins MCP
 "ci": { "options": { "pipelines": ["Platform And Billing/admin-ui"] } }
 ```
 
-- **jira**: reads with `getJiraIssue` (Markdown), finds children with JQL `parent = <id>`, uses
-  the transition that leads to the target state (from `listJiraIssueTransitions`), adds `Blocks`
-  links with `createJiraIssueLink`, and reads the last 100 comments in Markdown. Descriptions with
-  panels, media, or mentions come back as HTML and do not match the template; plan rewrites them.
+- **jira**: reads with `getJiraIssue` (Markdown, or HTML when `description_format` is `html`),
+  finds children with JQL `parent = <id>`, uses the transition that leads to the target state
+  (from `listJiraIssueTransitions`), adds `Blocks` links with `createJiraIssueLink`, and reads the
+  last 100 comments in Markdown. `tracker.options.description_format` selects `markdown` (the
+  default) or `html`: with `html`, `plan` and `explore` write the Atlassian HTML the Jira editor
+  renders (panels, task lists) and the preset asks Jira for it in both directions; the reader
+  accepts both forms whatever the option says, so a description Jira hands back as HTML still
+  matches the template. Comments stay Markdown.
   Status labels are localized to the account's language, so the preset compares status ids and
   resolves every configured state name through `listJiraStatuses`; the committed `tracker.states`
   map works for every account. A status id missing from the issue payload comes from a JQL search
@@ -1173,8 +1177,9 @@ expression, applied to each element of a list). Expressions use **JSONata**.
 | release | `check`, `preview`, `publish` (taskId, repo, leg, mainBranch, params, worktree, sha) | `{ ok, reason? }`, text, the publication |
 
 - **Tracker**: `fetch`, `transition`, `comment`, and `comments` are required; the others support
-  explore and containers. Descriptions are Markdown in both directions. Without
-  `acceptance_criteria`, the criteria come from the marked section of the template. Checkpoint data
+  explore and containers. Descriptions are written in the tracker's `description_format` —
+  Markdown by default, the Atlassian HTML a Jira project opts into — and read in both forms.
+  Without `acceptance_criteria`, the criteria come from the marked section of the template. Checkpoint data
   travels **inside the comment** in a ` ```dev-rover-data ` block so any tracker can preserve it.
   Comments without a `**[dev-rover] …**` marker are ignored.
 - **CI**: dev-rover waits without a model. It calls `find` every `poll` seconds (default 30)
@@ -1225,6 +1230,10 @@ contract suite against the adapter, §14.)*
 | `builtin:bug` | plan, bug type | Summary · Context · Steps to reproduce · Expected vs actual · Acceptance criteria |
 | `builtin:initiative` | explore, container | Summary · Objective · Capability map (optional) · Decisions · Risks (optional) · Out of scope · Open questions (optional) |
 | `builtin:draft` | explore, draft work item | Summary · Scope · Acceptance criteria (optional, first pass) |
+
+Each has an HTML counterpart with the same sections and directives — `builtin:work-item-html`,
+`builtin:bug-html`, `builtin:initiative-html`, `builtin:draft-html` — for a Jira project that sets
+`description_format: "html"`; the work-item one shows Summary as an info panel (§5.8).
 
 **A team template** is a Markdown file with a path relative to `<project>/.dev-rover/`:
 
@@ -1386,8 +1395,10 @@ with different models, so no single system dictates the shape of the contract:
 | `comment(id, marker, body, data?)` | `{url}` — `data` is the machine-readable payload (run checkpoint, explore index) |
 | `markers(id)` | comments with dev-rover markers and their `data`, oldest first |
 
-- `description` is always Markdown, in the sections defined by the template (§5.9). The adapter
-  converts it to the tracker's format on write and back to Markdown on read.
+- `description` is written in the tracker's `description_format` — Markdown unless a preset opts
+  into HTML, as the Jira preset does — in the sections defined by the template (§5.9). Reading
+  accepts both forms, whatever the option says. The adapter asks the tracker for the format and
+  passes the content through unchanged; dev-rover emits the headings and never converts a body.
 - The adapter stores `data` alongside the comment, out of the reader's way: in Jira, for example,
   in a collapsible block (expand) at the end of the comment; in local-md, in a block in the file.
 - Hierarchy and dependencies vary by tracker: in Jira, `parent` is the parent field (Epic → Story)

@@ -592,7 +592,7 @@ export class DevRover {
           // A resumed run goes on with the settings it was launched with, unless this resume sets them again.
           if (event.type === "resumed" && event.config && task) {
             const sourceOf = (at: string) => changed.get(at) ?? "frozen at the launch"
-            notifier.header(runHeader(task, headerParameters(event.config, sourceOf), driveLine(event.config.drive_mode, sourceOf("drive_mode.default"))))
+            notifier.header(runHeader(task, headerParameters(event.config, sourceOf), driveLine(event.config.drive_mode, sourceOf("drive_mode.default")), project.tracker.descriptionFormat))
             void notifier.say(parametersNote(taskId, event.config, sourceOf))
           }
           observe(event)
@@ -602,10 +602,10 @@ export class DevRover {
           notifier.label(taskId, fetched.title)
           if (kind === "run") {
             const sourceOf = (at: string) => project.sources[at] ?? "default"
-            notifier.header(runHeader(fetched, headerParameters(project.config, sourceOf), driveModeLine(project)))
+            notifier.header(runHeader(fetched, headerParameters(project.config, sourceOf), driveModeLine(project), project.tracker.descriptionFormat))
             void notifier.say(parametersNote(taskId, project.config, sourceOf))
           } else {
-            notifier.header(runHeader(fetched, "Parameters: the ones frozen at the launch, once the checkpoint is read."))
+            notifier.header(runHeader(fetched, "Parameters: the ones frozen at the launch, once the checkpoint is read.", undefined, project.tracker.descriptionFormat))
           }
         }, () => {})
         await notifier.beacon(taskId, "running", "starting")
@@ -746,7 +746,7 @@ export class DevRover {
       }
     }
     notifier.label(id, plan.container.title)
-    notifier.header(runHeader(plan.container, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project)))
+    notifier.header(runHeader(plan.container, headerParameters(project.config, (at) => project.sources[at] ?? "default"), driveModeLine(project), project.tracker.descriptionFormat))
     void notifier.say(parametersNote(id, project.config, (at) => project.sources[at] ?? "default"))
     const startedAt = Date.now()
     const title = () => notifier.beacon(id, "running", runningLine(finished, total, [...children.keys()]))
@@ -853,7 +853,7 @@ export class DevRover {
     const problem = driveModeProblem(project.config.drive_mode)
     if (problem) throw new Refusal(`${taskId} not started: ${problem}`)
     const task = await project.tracker.fetch(taskId)
-    const route = routeOf(templateFor(project.templates, task.type), task.description)
+    const route = routeOf(templateFor(project.templates, task.type), task.description, project.tracker.descriptionFormat)
     // A hub without a route has no repositories yet: the run's recon discovers them before any
     // worktree. The preview has no hook lines for repositories it does not know.
     const repos = launchRepos(route, deps.hub)

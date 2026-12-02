@@ -7,6 +7,18 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Added
+
+- **Jira work item descriptions can be Atlassian HTML**: set
+  `tracker.options.description_format` to `"html"` on the Jira preset and plan and explore write
+  each section as the HTML the Jira editor renders best — info, note, warning, success and error
+  panels, task lists and the other documented shapes — instead of Markdown. `"markdown"`, the
+  default, and the behavior of every other tracker, keeps today's descriptions unchanged. The
+  reader accepts both forms, so a Markdown project no longer breaks when Jira hands a description
+  back as HTML. Four new templates — `builtin:work-item-html`, `builtin:bug-html`,
+  `builtin:draft-html` and `builtin:initiative-html` — show the shapes, with the work item's
+  Summary in an info panel. Comments stay Markdown, so the `[dev-rover]` markers are untouched.
+
 ### Changed
 
 - **The release question in `/dev-rover setup` says when a release happens**: it names the case — a

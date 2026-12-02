@@ -11,7 +11,7 @@ import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
   type: "object",
-  description: "Section title -> markdown content, in the sections of the template.",
+  description: "Section title -> content, in the sections of the template, written in the tracker's description format (Markdown or HTML, as the plan brief says).",
   additionalProperties: { type: "string" },
 } as const
 

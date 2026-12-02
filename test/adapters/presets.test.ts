@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import type { Clock, OperationCi } from "../../src/adapters/ci-ops.ts"
 import type { ToolCaller } from "../../src/adapters/invokers.ts"
 import { createCi, createTracker, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
 import { captureFields } from "../../src/config/capture-fields.ts"
-import { loadTemplates } from "../../src/template/index.ts"
+import { acceptanceCriteria, loadTemplate, loadTemplates, routeOf, splitSections } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
 import { tempDir } from "../support/temp.ts"
 
@@ -35,6 +35,9 @@ const JIRA_ISSUE = {
     },
   },
 }
+
+/** The same issue read with `responseContentFormat: "html"`: a panel, a task list and a numbered `<ol>` route. */
+const HTML_ISSUE = JSON.parse(readFileSync(new URL("../fixtures/jira-issue-html.json", import.meta.url), "utf8")) as unknown
 
 const TRANSITIONS = {
   data: {
@@ -130,6 +133,57 @@ describe("preset jira", () => {
     assert.deepEqual(task.blockedBy, ["MOSS-2790"])
     assert.deepEqual(task.acceptanceCriteria, ["no owned-message reference is left"])
     assert.equal(task.url, "https://acme.atlassian.net/browse/MOSS-2801")
+    assert.equal(jira(caller).descriptionFormat, "markdown")
+  })
+
+  it("reads and writes descriptions as HTML when description_format is html", async () => {
+    const { caller, calls } = recorder({
+      getJiraIssue: HTML_ISSUE,
+      createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Draft", id: "10018" } } } },
+      editJiraIssue: { data: {} },
+    })
+    const tracker = jira(caller, (c) => { c.tracker.options.description_format = "html" })
+
+    const task = await tracker.fetch("MOSS-2801")
+    await tracker.create({ title: "Export", description: "<h2>Summary</h2>\n\n<p>X.</p>" })
+    await tracker.update("MOSS-3000", { title: "Export", description: "<h2>Summary</h2>\n\n<p>Y.</p>" })
+
+    assert.equal(tracker.descriptionFormat, "html")
+    assert.equal(calls[0]!.args.responseContentFormat, "html")
+    assert.equal(calls.find((call) => call.tool === "createJiraIssue")!.args.contentFormat, "html")
+    assert.equal(calls.find((call) => call.tool === "editJiraIssue")!.args.contentFormat, "html")
+    assert.deepEqual(task.acceptanceCriteria, ["no owned-message reference is left", "the build is green"])
+  })
+
+  it("reads the recorded HTML payload back to sections, criteria and route", async () => {
+    const { caller } = recorder({ getJiraIssue: HTML_ISSUE })
+    const tracker = jira(caller, (c) => { c.tracker.options.description_format = "html" })
+    const template = loadTemplate("builtin:work-item-html", ".")
+
+    const task = await tracker.fetch("MOSS-2801")
+
+    assert.deepEqual(splitSections(task.description).sections.map((section) => section.title), ["Summary", "Context", "Acceptance criteria", "Route", "Tasks"])
+    assert.deepEqual(acceptanceCriteria(template, task.description), ["no owned-message reference is left", "the build is green"])
+    assert.deepEqual(routeOf(template, task.description)?.legs.map((leg) => [leg.repos, leg.release, leg.summary]), [
+      [["billing-model"], true, "adds the currency"],
+      [["billing-service", "web-portal"], false, "show the currency"],
+    ])
+  })
+
+  it("rejects a description_format it does not know when the adapter is created", () => {
+    assert.throws(
+      () => jira(recorder({}).caller, (c) => { c.tracker.options.description_format = "bogus" }),
+      /options\.description_format must be "markdown" or "html"/,
+    )
+  })
+
+  it("keeps the description format through capture defaults", () => {
+    const port = jira(recorder({}).caller, (c) => {
+      c.tracker.options.description_format = "html"
+      c.tracker.options.capture = { fields: [{ key: "sprint", prompt: "Sprint", default: "active" }] }
+    })
+
+    assert.equal(port.descriptionFormat, "html")
   })
 
   it("moves a work item through the transition that leads to the state", async () => {
@@ -237,7 +291,9 @@ describe("preset jira", () => {
     assert.deepEqual(creates[0]!.args, { cloudId: CLOUD, projectKey: "MOSS", summary: "Export", issueType: "Story", description: "## Summary\n\nX.", parent: "MOSS-2789" })
     assert.equal(creates[1]!.args.issueType, "Epic")
     assert.equal(creates[1]!.args.parent, undefined)
-    assert.deepEqual(calls.find((call) => call.tool === "editJiraIssue")!.args.fields, { summary: "Export CSV", description: "## Summary\n\nZ." })
+    assert.deepEqual(calls.find((call) => call.tool === "editJiraIssue")!.args, {
+      cloudId: CLOUD, issueIdOrKey: "MOSS-3000", fields: { summary: "Export CSV", description: "## Summary\n\nZ." },
+    })
     assert.deepEqual(calls.find((call) => call.tool === "executeWrite")!.args, { name: "createJiraIssueLink", cloudId: CLOUD, inputs: { linkType: "Blocks", inwardIssue: "MOSS-3000", outwardIssue: "MOSS-2801" } })
   })
 

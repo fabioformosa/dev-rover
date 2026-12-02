@@ -122,4 +122,10 @@ describe("run header", () => {
     const long = abstractOf(`## Summary\n\n${"word ".repeat(200)}`)
     assert.ok(long.length <= 300 && long.endsWith("…"))
   })
+
+  it("shows an HTML summary as its text", () => {
+    const description = "<h2>Summary</h2>\n<div data-type=\"panel-info\"><p>Accountants copy<br>the list by hand.</p></div>\n<h2>Context</h2>"
+
+    assert.equal(abstractOf(description, "html"), "Accountants copy the list by hand.")
+  })
 })

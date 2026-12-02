@@ -263,7 +263,7 @@ function blockerLabel(blocker: Task): string {
  * the repositories before any worktree exists.
  */
 function readRoute(deps: EngineDeps, task: Task): { legs: Leg[]; problem?: string } {
-  const written = deps.templates ? routeOf(templateFor(deps.templates, task.type), task.description) : undefined
+  const written = deps.templates ? routeOf(templateFor(deps.templates, task.type), task.description, deps.tracker.descriptionFormat) : undefined
   if (!written) {
     if (deps.hub) return { legs: [] }
     return { legs: [{ repos: [DEFAULT_REPO], release: false, summary: task.title }] }

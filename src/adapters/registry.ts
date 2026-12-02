@@ -171,6 +171,7 @@ function withCaptureDefaults(port: TrackerPort, resolved: ResolvedAdapter): Trac
   if (Object.keys(defaults).length === 0) return port
   const normalizeDescription = port.normalizeDescription?.bind(port)
   return {
+    ...(port.descriptionFormat ? { descriptionFormat: port.descriptionFormat } : {}),
     fetch: (id) => port.fetch(id),
     children: (id) => port.children(id),
     create: (input) => {

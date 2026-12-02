@@ -69,6 +69,26 @@ describe("explore — from an idea", () => {
     assert.match(h.tracker.comments[0]!.body, /\/dev-rover plan NEW-1` in a new session/)
   })
 
+  it("writes the container and its items in HTML when the tracker writes HTML descriptions", async () => {
+    const tracker = new FakeTracker([], [], { planned: false, descriptionFormat: "html" })
+    const h = exploreHarness({ tracker })
+    const brief = await startExplore(h.deps, { kind: "idea", idea: "Invoice exports" })
+
+    const outcome = await submitExplore(h.deps, {
+      outcome: "single",
+      items: [{
+        key: "csv",
+        type: "Story",
+        title: "Export as CSV",
+        sections: { Summary: "<p>Accountants export invoices as CSV.</p>", Scope: "<p>The invoice list page.</p>" },
+      }],
+    })
+
+    assert.equal(brief.descriptionFormat, "html")
+    assert.equal(outcome.status, "written")
+    assert.match(h.tracker.created[0]!.description, /^<h2>Summary<\/h2>\n\n<p>Accountants export invoices as CSV\.<\/p>/)
+  })
+
   it("drops an idea without writing anything", async () => {
     const h = exploreHarness()
     await startExplore(h.deps, { kind: "idea", idea: "PDF export" })

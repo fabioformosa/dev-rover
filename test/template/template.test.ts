@@ -4,7 +4,8 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { tempDir } from "../support/temp.ts"
 import {
-  acceptanceCriteria, conform, dependsOn, loadTemplate, loadTemplates, parseRoute, parseTemplate, renderWorkItem, routeOf, templateFor, TemplateError,
+  acceptanceCriteria, builtinTemplates, conform, dependsOn, loadTemplate, loadTemplates, parseRoute, parseTemplate, renderWorkItem, routeOf, splitSections,
+  templateFor, TemplateError,
 } from "../../src/template/index.ts"
 
 const defaults = { "*": "builtin:work-item", bug: "builtin:bug" }
@@ -191,5 +192,96 @@ describe("templates — route", () => {
 
   it("allows one route section per template", () => {
     assert.throws(() => parseTemplate("## A\n<!-- dev-rover: route -->\n## B\n<!-- dev-rover: route -->\n", "t"), /only one section can hold the route/)
+  })
+})
+
+describe("templates — description formats", () => {
+  const template = parseTemplate(
+    "## Summary\n## Acceptance criteria\n<!-- dev-rover: acceptance-criteria -->\n## Route\n<!-- dev-rover: route -->\n",
+    "t",
+  )
+
+  it("writes HTML headings in HTML mode and leaves the markdown output unchanged", () => {
+    const html = conform(template, [
+      { title: "Summary", content: "<div data-type=\"panel-info\"><p>Why.</p></div>" },
+      { title: "Acceptance criteria", content: "<ul><li>one</li><li>two</li></ul>" },
+    ]).sections
+    const markdown = conform(template, [
+      { title: "Summary", content: "Why." },
+      { title: "Acceptance criteria", content: "- one\n- two" },
+    ]).sections
+
+    assert.equal(
+      renderWorkItem(html, "html"),
+      "<h2>Summary</h2>\n\n<div data-type=\"panel-info\"><p>Why.</p></div>\n\n<h2>Acceptance criteria</h2>\n\n<ul><li>one</li><li>two</li></ul>\n",
+    )
+    assert.equal(renderWorkItem(markdown), "## Summary\n\nWhy.\n\n## Acceptance criteria\n\n- one\n- two\n")
+  })
+
+  it("reads an HTML description as its Markdown equivalent, including numbered <ol> legs", () => {
+    const description = [
+      "<h2>Summary</h2>",
+      "<div data-type=\"panel-info\"><p>Why.</p></div>",
+      "<h2>Acceptance criteria</h2>",
+      "<ul><li>one</li><li>two</li></ul>",
+      "<h2>Route</h2>",
+      "<ol><li>1. billing-model [release]: adds the currency</li><li>2. billing-service, web-portal: show the currency</li></ol>",
+    ].join("\n")
+
+    assert.deepEqual(splitSections(description).sections.map((section) => section.title), ["Summary", "Acceptance criteria", "Route"])
+    assert.deepEqual(acceptanceCriteria(template, description), ["one", "two"])
+    assert.deepEqual(routeOf(template, description)?.legs, [
+      { repos: ["billing-model"], release: true, summary: "adds the currency" },
+      { repos: ["billing-service", "web-portal"], release: false, summary: "show the currency" },
+    ])
+  })
+
+  it("reads a mixed description: markdown and HTML forms side by side", () => {
+    const description = "## Summary\n\nWhy.\n\n<h2>Acceptance criteria</h2>\n<ul><li>one</li></ul>\n\n## Route\n\n1. a: x\n"
+
+    assert.deepEqual(splitSections(description).sections.map((section) => section.title), ["Summary", "Acceptance criteria", "Route"])
+    assert.deepEqual(acceptanceCriteria(template, description), ["one"])
+    assert.deepEqual(routeOf(template, description)?.legs.map((leg) => leg.repos), [["a"]])
+  })
+
+  it("reports a task list inside a panel, which Jira refuses", () => {
+    const { problems } = conform(template, [
+      { title: "Summary", content: "<div data-type=\"panel-info\"><p>Why.</p><ul data-type=\"task-list\"><li data-type=\"task-item\">do it</li></ul></div>" },
+      { title: "Acceptance criteria", content: "<ul><li>one</li></ul>" },
+    ], "html")
+
+    assert.match(problems.join("\n"), /task list in a panel/)
+  })
+})
+
+describe("templates — HTML built-ins", () => {
+  const pairs: Array<[string, string]> = [
+    ["builtin:work-item", "builtin:work-item-html"],
+    ["builtin:bug", "builtin:bug-html"],
+    ["builtin:draft", "builtin:draft-html"],
+    ["builtin:initiative", "builtin:initiative-html"],
+  ]
+
+  for (const [markdown, html] of pairs) {
+    it(`${html} keeps the sections, order and directives of ${markdown}`, () => {
+      const shape = (name: string) => loadTemplate(name, ".").sections
+        .map((section) => [section.title, section.required, section.acceptanceCriteria, section.route])
+
+      assert.deepEqual(shape(html), shape(markdown))
+    })
+  }
+
+  it("shows the Summary as an info panel and links the Atlassian panel page", () => {
+    const template = loadTemplate("builtin:work-item-html", ".")
+    const summary = template.sections.find((section) => section.title === "Summary")!.guidance
+
+    assert.match(summary, /data-type="panel-info"/)
+    assert.match(summary, /https:\/\/developer\.atlassian\.com\/cloud\/jira\/platform\/apis\/document\/nodes\/panel/)
+  })
+
+  it("lists the four HTML templates among the built-ins", () => {
+    const names = builtinTemplates()
+
+    for (const name of pairs.map(([, html]) => html)) assert.ok(names.includes(name), `${name} is a built-in`)
   })
 })

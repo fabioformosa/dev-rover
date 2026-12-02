@@ -1,5 +1,5 @@
 import type { DevRoverConfig } from "../config/index.ts"
-import { conform, renderWorkItem, type SectionContent, type Template } from "../template/index.ts"
+import { conform, renderWorkItem, type DescriptionFormat, type SectionContent, type Template } from "../template/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { isSections, parseJson } from "./plan.ts"
 import { bindSession, checkSession } from "./sessions.ts"
@@ -35,6 +35,8 @@ export interface ExploreBrief {
   /** Tracker state the work items are left in. */
   targetState: string
   language: string
+  /** Format each section's content is written in: the tracker's, so the explore tool writes it that way. */
+  descriptionFormat: DescriptionFormat
 }
 
 export interface ItemDraft {
@@ -93,6 +95,7 @@ export async function startExplore(deps: ExploreDeps, source: ExploreSource): Pr
     ...(containerType ? { containerType } : {}),
     targetState: stateName(config, config.explore.target_state),
     language: config.tracker.language,
+    descriptionFormat: tracker.descriptionFormat ?? "markdown",
   }
 }
 
@@ -179,12 +182,12 @@ function checkSplit(deps: ExploreDeps, draft: ExploreDraft, source: Task | undef
   if (!sourceIsContainer && !isContainer(config, type)) {
     problems.push(`container type "${type}" is not one of: ${config.tracker.hierarchy.container_types.join(", ")}`)
   }
-  const conformed = conform(templates.container, toSections(draft.container.sections))
+  const conformed = conform(templates.container, toSections(draft.container.sections), descriptionFormat(deps))
   problems.push(...conformed.problems.map((p) => `container: ${p}`))
   prepared.container = {
     type,
     title: draft.container.title,
-    description: renderWorkItem(conformed.sections),
+    description: renderWorkItem(conformed.sections, descriptionFormat(deps)),
     ...(sourceIsContainer ? { existing: source!.id } : {}),
   }
 }
@@ -206,9 +209,9 @@ function checkItems(deps: ExploreDeps, draft: ExploreDraft, source: Task | undef
       problems.push(`"source" reuses the explored work item, and only when it is split into a new container`)
     }
     if (isContainer(config, item.type)) problems.push(`item "${item.key}": a ${item.type} holds work items and cannot be one`)
-    const conformed = conform(templates.item, toSections(item.sections))
+    const conformed = conform(templates.item, toSections(item.sections), descriptionFormat(deps))
     problems.push(...conformed.problems.map((p) => `item "${item.key}": ${p}`))
-    prepared.items.push({ key: item.key, ...(item.type ? { type: item.type } : {}), title: item.title, description: renderWorkItem(conformed.sections), blocks: item.blocks ?? [] })
+    prepared.items.push({ key: item.key, ...(item.type ? { type: item.type } : {}), title: item.title, description: renderWorkItem(conformed.sections, descriptionFormat(deps)), blocks: item.blocks ?? [] })
   }
   return keys
 }
@@ -416,6 +419,11 @@ function toSections(sections: Record<string, string>): SectionContent[] {
   return Object.entries(sections).map(([title, content]) => ({ title, content }))
 }
 
+/** The format the tracker writes descriptions in; a coded adapter that does not set it writes Markdown. */
+function descriptionFormat(deps: ExploreDeps): DescriptionFormat {
+  return deps.tracker.descriptionFormat ?? "markdown"
+}
+
 function parseDraft(raw: unknown): { draft: ExploreDraft } | { problems: string[] } {
   const value = parseJson(raw)
   if (typeof value === "string") return { problems: [value] }
@@ -429,7 +437,7 @@ function parseDraft(raw: unknown): { draft: ExploreDraft } | { problems: string[
     const found: string[] = []
     if (type !== undefined && (typeof type !== "string" || type.trim() === "")) found.push(`${what}: type must be a non-empty string`)
     if (typeof title !== "string" || title.trim() === "") found.push(`${what}: title must be a non-empty string`)
-    if (!isSections(sections)) found.push(`${what}: sections must be an object: section title -> markdown content`)
+    if (!isSections(sections)) found.push(`${what}: sections must be an object: section title -> content written in the tracker's description format`)
     return found
   }
   if (container !== undefined) problems.push(...work("container", container))
