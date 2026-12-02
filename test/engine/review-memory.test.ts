@@ -60,6 +60,27 @@ describe("review memory — an approval survives an alignment", () => {
     const alignment = h.events.find((event) => event.type === "rework" && /alignment/.test(event.name))!
     assert.equal(alignment.type === "rework" ? alignment.name : undefined, "dev #3 (alignment with main)")
     assert.equal(alignment.type === "rework" ? alignment.max : -1, undefined)
+    assert.deepEqual(h.worker.callsOf("dev").map((call) => call.name), ["dev #1", "dev #2", "dev #3"])
+    const devStep = h.events.filter((event) => event.type === "step" && event.step === "dev")[2]!
+    assert.equal(devStep.type === "step" ? devStep.turn : -1, 3, "the step line shows the running turn")
+    assert.equal(devStep.type === "step" ? devStep.max : -1, undefined, "an alignment has no budget")
+  })
+
+  it("shows a review turn after an alignment without the charged bound", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    h.worker.script("coordinator", findings(acceptedNote), findings(mustFix("Missing header row")), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2, "only the review-driven rework is charged")
+    assert.equal(state.turnNo, 3, "the running turn counts the alignment")
+    assert.equal(h.worker.callsOf("dev").length, 3)
+    const rework = h.events.find((event) => event.type === "rework" && event.name === "dev #3")!
+    assert.equal(rework.type === "rework" ? rework.turn : -1, 3)
+    assert.equal(rework.type === "rework" ? rework.max : -1, undefined, "the running turn is not bounded by the charged budget")
   })
 })
 
@@ -75,6 +96,7 @@ describe("review memory — a re-opened note", () => {
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 2, "the alignment is the only development turn after the implementation")
     assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && /stays a note/i.test(comment.body)))
+    assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
   })
 
   it("stays a MUST-FIX when the delta touches its file", async () => {
@@ -88,9 +110,66 @@ describe("review memory — a re-opened note", () => {
 
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 3, "the re-opened MUST-FIX sends the change back")
+    assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
   })
 
-  it("keeps the MUST-FIX and warns when the delta cannot be read", async () => {
+  it("keeps a new MUST-FIX on the same untouched file blocking", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    const fresh: Finding = { severity: "MUST-FIX", title: "Missing null check", location: "src/export.ts:12" }
+    h.worker.script("coordinator", findings(acceptedNote), findings(fresh), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "a different title is a new defect and sends the change back")
+    assert.ok(!h.tracker.comments.some((comment) => comment.marker === "Review report" && /stays a note/i.test(comment.body)))
+  })
+
+  it("keeps the MUST-FIX blocking when git quotes the touched path", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    const accepted: Finding = { severity: "NOTE-SMALL", title: "Rename variable", location: "src/café.ts:20" }
+    const again: Finding = { severity: "MUST-FIX", title: "Rename variable", location: "src/café.ts:12" }
+    h.worker.script("coordinator", findings(accepted), findings(again), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/café.ts"] }]
+    h.git.diffText = [
+      'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+      '--- "a/src/caf\\303\\251.ts"',
+      '+++ "b/src/caf\\303\\251.ts"',
+      "@@ -1 +1 @@",
+      "+const exported = true",
+    ].join("\n")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the quoted file was touched, so the MUST-FIX stands")
+  })
+
+  it("keeps the MUST-FIX blocking when an unquoted path holds the b/ separator", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    const accepted: Finding = { severity: "NOTE-SMALL", title: "Rename variable", location: "src/foo b/bar.ts:20" }
+    const again: Finding = { severity: "MUST-FIX", title: "Rename variable", location: "src/foo b/bar.ts:12" }
+    h.worker.script("coordinator", findings(accepted), findings(again), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/foo b/bar.ts"] }]
+    h.git.diffText = [
+      "diff --git a/src/foo b/bar.ts b/src/foo b/bar.ts",
+      "--- a/src/foo b/bar.ts\t",
+      "+++ b/src/foo b/bar.ts\t",
+      "@@ -1 +1 @@",
+      "+const exported = true",
+    ].join("\n")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the path is parsed without splitting on the separator inside it")
+  })
+
+  it("keeps the MUST-FIX and warns when the head is unknown", async () => {
     const h = harness()
     h.git.head = async () => {
       throw new Error("git head unreadable")
@@ -103,6 +182,21 @@ describe("review memory — a re-opened note", () => {
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 3, "without a delta the reviewer's MUST-FIX stands")
     assert.ok(h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)))
+  })
+
+  it("keeps the MUST-FIX and warns when the diff cannot be read", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    h.git.diffErrors["head-go"] = "git diff unreadable"
+    h.worker.script("coordinator", findings(acceptedNote), findings(reopened), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "without a delta the reviewer's MUST-FIX stands")
+    assert.ok(h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)))
+    assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
   })
 })
 
@@ -120,6 +214,42 @@ describe("review memory — stalled alignments", () => {
     assert.equal(h.worker.callsOf("dev").length, 3, "the implementation and the two alignments before the third conflict")
   })
 
+  it("stops when the head stands still although the files change", async () => {
+    const h = harness()
+    h.git.heads["."] = "head0"
+    h.git.mergeQueue = [
+      { kind: "conflict", files: ["src/a.ts"] },
+      { kind: "conflict", files: ["src/b.ts"] },
+      { kind: "conflict", files: ["src/c.ts"] },
+    ]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped", "an unchanged head is a stall even when another file conflicts")
+    assert.match(state.stopReason!, /src\/c\.ts/)
+    assert.equal(h.worker.callsOf("dev").length, 3)
+  })
+
+  it("stops when the same files conflict again although the head advances", async () => {
+    const h = harness()
+    h.git.heads["."] = "head0"
+    const conflict = { kind: "conflict" as const, files: ["src/a.ts"] }
+    h.git.mergeQueue = [conflict, conflict, conflict]
+    h.worker.script("dev", done(), () => {
+      h.git.heads["."] = "head1"
+      return done()
+    }, () => {
+      h.git.heads["."] = "head2"
+      return done()
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped", "the same files are a stall even when the head advanced")
+    assert.match(state.stopReason!, /src\/a\.ts/)
+    assert.equal(h.worker.callsOf("dev").length, 3)
+  })
+
   it("resets the count when an alignment advances the branch and the files change", async () => {
     const h = harness()
     h.git.heads["."] = "head0"
@@ -135,6 +265,24 @@ describe("review memory — stalled alignments", () => {
 
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 4, "the third conflict is progress, not a third stall")
+  })
+
+  it("needs three stalls again after an alignment that advances the branch", async () => {
+    const h = harness()
+    h.git.heads["."] = "head0"
+    const same = { kind: "conflict" as const, files: ["src/a.ts"] }
+    const other = { kind: "conflict" as const, files: ["src/b.ts"] }
+    h.git.mergeQueue = [same, same, other, other, other, other]
+    h.worker.script("dev", done(), done(), () => {
+      h.git.heads["."] = "head-advanced"
+      return done()
+    }, done(), done(), done())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(h.worker.callsOf("dev").length, 6, "two stalls, progress that reset the count, then three stalls")
+    assert.match(state.stopReason!, /src\/b\.ts/)
   })
 })
 

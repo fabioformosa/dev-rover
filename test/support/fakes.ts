@@ -146,6 +146,10 @@ export class FakeGit implements GitPort {
   restored: Workspace[] = []
   published = 0
   diffText = ""
+  /** Every diff read, with the base it was asked for: a review delta must start at the remembered head. */
+  diffQueries: Array<{ repo: string; from: string }> = []
+  /** Diffs that fail, keyed by their `fromSha`: the review delta cannot be read. */
+  diffErrors: Record<string, string> = {}
   merges: MergeResult[] = []
   pushes: string[] = []
   /** Every successful push with its repository, in order. */
@@ -194,7 +198,10 @@ export class FakeGit implements GitPort {
     return "task1"
   }
 
-  async diff(): Promise<string> {
+  async diff(workspace: Workspace, fromSha: string): Promise<string> {
+    this.diffQueries.push({ repo: workspace.repo, from: fromSha })
+    const error = this.diffErrors[fromSha]
+    if (error !== undefined) throw new Error(error)
     return this.diffText
   }
 

@@ -46,11 +46,100 @@ function finding(location: string, title: string, detail?: string): Finding {
 }
 
 /**
- * The paths a unified diff touches, from the file headers: what a review reads as its delta.
- * Deleted files count as touched.
+ * The paths a unified diff touches, from its file headers. Undefined when a header cannot be read
+ * with certainty: git quotes unusual paths, and an unquoted path may itself contain the " b/"
+ * separator, so a caller that demotes a finding must not guess. Deleted files count as touched.
  */
-export function changedPaths(diff: string): string[] {
-  return splitFiles(diff).map((file) => file.path)
+export function changedPaths(diff: string): string[] | undefined {
+  const paths: string[] = []
+  const lines = diff.split(/\r?\n/)
+  let index = 0
+  while (index < lines.length) {
+    const header = lines[index]!
+    if (!header.startsWith("diff --git ")) {
+      index++
+      continue
+    }
+    const start = index
+    index++
+    const from: string[] = []
+    const to: string[] = []
+    // The ---/+++ pair names each side without ambiguity. A hunk may contain lines that look like
+    // it, so the scan stops at the first @@.
+    while (index < lines.length && !lines[index]!.startsWith("diff --git ") && !lines[index]!.startsWith("@@")) {
+      const line = lines[index]!
+      if (line.startsWith("--- ")) from.push(line.slice(4))
+      else if (line.startsWith("+++ ")) to.push(line.slice(4))
+      index++
+    }
+    const parsed = parseFilePaths(lines[start]!.slice("diff --git ".length), from, to)
+    if (parsed === undefined) return undefined
+    paths.push(...parsed)
+  }
+  return [...new Set(paths)]
+}
+
+function parseFilePaths(header: string, from: string[], to: string[]): string[] | undefined {
+  const sides: Array<[string, string]> = [
+    ...from.map((payload): [string, string] => [payload, "a/"]),
+    ...to.map((payload): [string, string] => [payload, "b/"]),
+  ]
+  if (sides.length === 0) return parseHeader(header)
+  const parsed: string[] = []
+  for (const [payload, prefix] of sides) {
+    if (payload === "/dev/null") continue
+    const path = unquotePath(payload)
+    if (path === undefined || !path.startsWith(prefix)) return undefined
+    parsed.push(path.slice(prefix.length))
+  }
+  return parsed.length > 0 ? parsed : undefined
+}
+
+/**
+ * A mode-only change has no ---/+++ pair: only the header names the file. It is usable only when
+ * git quoted both sides, because an unquoted path may contain the " b/" separator.
+ */
+function parseHeader(header: string): string[] | undefined {
+  const quoted = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$/.exec(header)
+  if (!quoted) return undefined
+  const from = unquotePath(quoted[1]!)
+  const to = unquotePath(quoted[2]!)
+  if (from === undefined || to === undefined || !from.startsWith("a/") || !to.startsWith("b/")) return undefined
+  return [...new Set([from.slice(2), to.slice(2)])]
+}
+
+const ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 }
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
+
+/** A path as git prints it: unquoted, or C-quoted when it holds an unusual byte. */
+function unquotePath(payload: string): string | undefined {
+  // git appends a tab to a path containing spaces: the tab is not part of the name.
+  const text = payload.endsWith("\t") ? payload.slice(0, -1) : payload
+  if (!text.startsWith('"')) return text || undefined
+  const bytes: number[] = []
+  let index = 1
+  while (index < text.length) {
+    if (text[index] === '"') return index === text.length - 1 ? UTF8_DECODER.decode(Uint8Array.from(bytes)) : undefined
+    const step = decodeChar(text, index)
+    if (step === undefined) return undefined
+    bytes.push(...step.bytes)
+    index += step.length
+  }
+  return undefined
+}
+
+/** One C-quoted character of a git path: its bytes and how much of the text it consumes. */
+function decodeChar(text: string, index: number): { bytes: number[]; length: number } | undefined {
+  const char = text[index]!
+  if (char !== "\\") return { bytes: [...UTF8_ENCODER.encode(char)], length: 1 }
+  const escaped = text[index + 1]
+  if (escaped === undefined) return undefined
+  const simple = ESCAPES[escaped]
+  if (simple !== undefined) return { bytes: [simple], length: 2 }
+  const octal = /^[0-7]{1,3}/.exec(text.slice(index + 1))
+  if (!octal) return undefined
+  return { bytes: [Number.parseInt(octal[0], 8)], length: 1 + octal[0].length }
 }
 
 interface FileDiff {

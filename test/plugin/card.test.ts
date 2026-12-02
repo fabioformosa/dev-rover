@@ -52,6 +52,11 @@ describe("run card", () => {
     assert.match(runCard(state({ stopReason: "CI failed on main", mainRed: true }), "halt"), /^🟥 \*\*RED MAIN\*\*/)
   })
 
+  it("shows the running turn when it runs ahead of the charged budget", () => {
+    const card = runCard(state({ devTurn: 1, turnNo: 3, stopReason: "merge not approved by the human" }), "halt")
+    assert.match(card, /^\*\*Where\*\* — merge, dev turn 3\.$/m)
+  })
+
   it("pauses without asking anything when the human stopped the run", () => {
     const card = runCard(state({ stopReason: STOPPED_BY_HUMAN }), "halt")
     assert.match(card, /^⏸️ \*\*PAUSED\*\* · ABC-1/)

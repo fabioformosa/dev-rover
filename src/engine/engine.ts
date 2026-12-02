@@ -580,9 +580,13 @@ class Run {
   }
 
   private async step() {
-    const turn = this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn
-    const max = this.s.phase === "post-merge" ? this.config.run.ci.max_fix_turns : this.config.run.max_dev_turns
-    this.emit({ type: "step", step: this.s.step, turn, phase: this.s.phase, leg: this.at + 1, max })
+    const postMerge = this.s.phase === "post-merge"
+    // The human sees the running turn; the bound only fits when charged turns and running turns agree.
+    const turn = postMerge ? this.s.fixTurns : this.s.turnNo
+    let max: number | undefined
+    if (postMerge) max = this.config.run.ci.max_fix_turns
+    else if (this.s.turnNo === this.s.devTurn) max = this.config.run.max_dev_turns
+    this.emit({ type: "step", step: this.s.step, turn, phase: this.s.phase, leg: this.at + 1, ...(max !== undefined ? { max } : {}) })
     try {
       await this[this.s.step]()
     } catch (error) {
@@ -659,7 +663,7 @@ class Run {
     delete run.reviews
     delete run.lastReview
     for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
-    this.emit({ type: "rework", name: `dev #${run.turnNo}`, turn: run.turnNo, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
+    this.emit({ type: "rework", name: `dev #${run.turnNo}`, turn: run.turnNo, why: "the plan changed while the run was stopped" })
   }
 
   showBoard() {
@@ -991,7 +995,12 @@ class Run {
         return { findings, demoted: [] }
       }
       try {
-        for (const path of changedPaths(await this.deps.git.diff(this.workspace(repo), from))) touched.add(path)
+        const delta = changedPaths(await this.deps.git.diff(this.workspace(repo), from))
+        if (delta === undefined) {
+          this.emit({ type: "warning", message: `could not read the changed files in the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted` })
+          return { findings, demoted: [] }
+        }
+        for (const path of delta) touched.add(path)
       } catch (error) {
         this.emit({ type: "warning", message: `could not read the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted (${error instanceof Error ? error.message : String(error)})` })
         return { findings, demoted: [] }
@@ -1215,8 +1224,11 @@ class Run {
     const previous = this.repo(repo).alignment
     const sameHead = head !== undefined && previous?.head !== undefined && head === previous.head
     const sameFiles = previous !== undefined && sameFileSet(previous.files, files)
-    let stalled = 1
-    if (previous && (sameHead || sameFiles)) stalled = previous.stalled + 1
+    // The first conflict is the first attempt; progress starts a new streak at zero, so the next
+    // conflict must stall three times again before the run gives up.
+    let stalled = 0
+    if (previous === undefined) stalled = 1
+    else if (sameHead || sameFiles) stalled = previous.stalled + 1
     const alignment = { stalled, ...(head ? { head } : {}), files }
     this.repo(repo).alignment = alignment
     return alignment
@@ -1663,11 +1675,11 @@ class Run {
     return `ci-fixer fix ${this.s.fixTurns}`
   }
 
-  /** The bound the event shows, when one bounds this kind of turn: an alignment has none. */
+  /** The bound the event shows, when one bounds this kind of turn: a running turn ahead of the charged one has none. */
   private reworkBudget(cause: ReworkCause, preMerge: boolean): number | undefined {
     if (!preMerge) return this.config.run.ci.max_fix_turns
     if (cause === "alignment") return undefined
-    return this.config.run.max_dev_turns
+    return this.s.turnNo === this.s.devTurn ? this.config.run.max_dev_turns : undefined
   }
 
   private async ask(action: "merge" | "push", summaryAction: string = action): Promise<boolean> {
