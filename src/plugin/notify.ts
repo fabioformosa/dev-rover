@@ -499,6 +499,12 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
 
 type WorkEvent = Extract<RunEvent, { type: "worker" | "routed" | "checks-run" | "checks" | "check-fix" | "review" | "rework" | "gate" }>
 
+/** A rework line: with its bound when the turn has one, without it for an alignment with main. */
+function reworkLine(event: Extract<RunEvent, { type: "rework" }>): string {
+  if (event.max === undefined) return `  ↻ ${event.name}: ${event.why}`
+  return `  ↻ ${event.name} of ${event.max}: ${event.why}`
+}
+
 function describeWorkEvent(event: WorkEvent): string | undefined {
   const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
   switch (event.type) {
@@ -522,7 +528,7 @@ function describeWorkEvent(event: WorkEvent): string | undefined {
       return `  ◆ review: ${describeTally(event)} → ${action}`
     }
     case "rework":
-      return `  ↻ ${event.name} of ${event.max}: ${event.why}`
+      return reworkLine(event)
     case "gate":
       return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
   }

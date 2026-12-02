@@ -317,14 +317,15 @@ describe("loop — merge and push", () => {
     assert.deepEqual(h.git.pushes, ["mc1"])
   })
 
-  it("turns merge conflicts into a development turn", async () => {
+  it("turns merge conflicts into an alignment turn that is not charged", async () => {
     const h = harness()
     h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
-    assert.equal(state.devTurn, 2)
+    assert.equal(state.devTurn, 1)
+    assert.equal(state.turnNo, 2)
     assert.match(h.worker.callsOf("dev")[1]!.brief.changeRequest[0]!.title, /conflict/)
   })
 

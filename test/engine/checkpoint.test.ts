@@ -13,6 +13,20 @@ describe("checkpoint: what a stop leaves behind", () => {
   })
 })
 
+describe("checkpoint: the running turn", () => {
+  it("restores the turn the human sees from the charged one in a checkpoint written before they split", () => {
+    const old = {
+      taskId: "ABC-1", task: testTask(), status: "active", step: "dev", seq: 3, devTurn: 2,
+      legs: [{ status: "active", repos: {}, run: { step: "dev", phase: "pre-merge", devTurn: 2, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [] } }],
+    } as unknown as RunState
+
+    const back = fromCheckpoint(toCheckpoint(old, testConfig()), testTask())
+
+    assert.equal(back.turnNo, 2)
+    assert.equal(back.legs[0]!.run!.turnNo, 2)
+  })
+})
+
 describe("checkpoint: the review to verify", () => {
   it("carries the previous findings and the commit they saw through a resume", () => {
     const lastReview = { heads: { ".": "sha1", app: "sha2" }, findings: [mustFix("Missing header row")] }

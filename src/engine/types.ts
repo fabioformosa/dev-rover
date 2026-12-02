@@ -449,6 +449,18 @@ export interface RepoProgress {
   publication?: Publication
   /** The commits this run landed on the target branch, oldest first: the closing card lists them. */
   landed?: Commit[]
+  /** The last merge conflict of this repository: progress bounds the alignments that follow it. */
+  alignment?: AlignmentProgress
+}
+
+/** How the run tells a stalled alignment from one that made progress. */
+export interface AlignmentProgress {
+  /** Consecutive conflicts that did not advance the branch or saw the same files conflict again. */
+  stalled: number
+  /** The task branch head when the last conflict was seen, when git could tell. */
+  head?: string
+  /** The files that conflicted last time. */
+  files: string[]
 }
 
 export interface LegProgress {
@@ -462,7 +474,10 @@ export interface LegProgress {
 export interface LegRun {
   step: Step
   phase: Phase
+  /** Development turns charged before the merge (1 = implementation, +1 per review-driven rework). */
   devTurn: number
+  /** Every development turn the human sees, alignments included. */
+  turnNo: number
   fixTurns: number
   mergeAttempts: number
   /** Check-fixer attempts on a push the pre-push hook refused. */
@@ -512,6 +527,8 @@ export interface RunState {
   phase: Phase
   /** Development turns used before the merge of the current leg (1 = first implementation). */
   devTurn: number
+  /** The running development turn the human sees: an alignment advances it without charging `devTurn`. */
+  turnNo: number
   /** Fix turns used after a red CI on main, in the current leg. */
   fixTurns: number
   mergeAttempts: number
@@ -597,8 +614,8 @@ export type RunEvent =
   | { type: "check-fix"; repo: string; attempt: number; max: number; failing: string[] }
   /** The verdict of the review, once the coordinator has answered; `actionable`: what goes back to development. */
   | ({ type: "review"; actionable: number } & ReviewTally)
-  /** Development goes again: the turn, its bound, and why. */
-  | { type: "rework"; name: string; turn: number; max: number; why: string }
+  /** Development goes again: the turn, its bound when it has one, and why. */
+  | { type: "rework"; name: string; turn: number; max?: number; why: string }
   | { type: "gate"; action: GateAction; approved: boolean }
   | { type: "workspace"; repo: string; path: string; branch: string; target: string; action: "created" | "restored" }
   | { type: "cleanup"; repo: string; removed: string[] }

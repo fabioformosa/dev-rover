@@ -61,6 +61,7 @@ describe("card lines", () => {
     assert.equal(line({ type: "worker", role: "reviewer.code", name: "reviewer.code #1", model: "inherit", status: "DONE", review: { verdict: "NO-GO", mustFix: 2, notes: 1 } }), "  reviewer.code #1 → NO-GO · 2 MUST-FIX · 1 note")
     assert.equal(line({ type: "review", verdict: "NO-GO", mustFix: 2, notes: 0, actionable: 2 }), "  ◆ review: NO-GO · 2 MUST-FIX · 0 notes → 2 to address")
     assert.equal(line({ type: "rework", name: "dev #2", turn: 2, max: 3, why: "2 MUST-FIX from the review" }), "  ↻ dev #2 of 3: 2 MUST-FIX from the review")
+    assert.equal(line({ type: "rework", name: "dev #3 (alignment with main)", turn: 3, why: "merge conflict with main" }), "  ↻ dev #3 (alignment with main): merge conflict with main")
   })
 
   it("traces the checks: what runs, what fails with its log, what a fixer fixes", () => {

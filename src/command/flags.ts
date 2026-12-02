@@ -77,7 +77,7 @@ export const RUN_FLAGS: Record<string, RunFlagDefinition> = {
   "--max-dev-turns": {
     path: "run.max_dev_turns",
     kind: "integer",
-    description: "Caps development turns, including the first, before review can no longer send the change back.",
+    description: "Caps charged development turns, including the first: review-driven rework and red branch CI count. An alignment with main is a development turn too, but does not charge this budget.",
     format: "Integer 1–10.",
   },
   "--turn-idle-timeout": {

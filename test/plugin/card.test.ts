@@ -7,7 +7,7 @@ import { abstractOf, runCard, runHeader } from "../../src/plugin/card.ts"
 function state(extra: Partial<RunState>): RunState {
   return {
     taskId: "ABC-1", task: { id: "ABC-1", title: "Say hello to the world", status: "in_progress", description: "", acceptanceCriteria: [] },
-    status: "stopped", step: "merge", phase: "pre-merge", devTurn: 2, fixTurns: 0, mergeAttempts: 0, seq: 3,
+    status: "stopped", step: "merge", phase: "pre-merge", devTurn: 2, turnNo: 2, fixTurns: 0, mergeAttempts: 0, seq: 3,
     route: [{ repos: ["."], release: false, summary: "hello" }], leg: 0, legs: [{ status: "active", repos: {} }],
     releaseParams: {}, changeRequest: [], integrity: [],
     ...extra,
@@ -52,6 +52,11 @@ describe("run card", () => {
 
   it("names a red main first", () => {
     assert.match(runCard(state({ stopReason: "CI failed on main", mainRed: true }), "halt"), /^🟥 \*\*RED MAIN\*\*/)
+  })
+
+  it("shows the running turn when it runs ahead of the charged budget", () => {
+    const card = runCard(state({ devTurn: 1, turnNo: 3, stopReason: "merge not approved by the human" }), "halt")
+    assert.match(card, /^\*\*Where\*\* — merge, dev turn 3\.$/m)
   })
 
   it("pauses without asking anything when the human stopped the run", () => {

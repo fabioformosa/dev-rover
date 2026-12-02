@@ -132,6 +132,8 @@ first if the scope needs shaping.
  1 SETUP         worktree + branch from up-to-date origin/<main>; tracker → in_progress
    ▼
  2 DEV (turn n)  dev session: TDD, incremental implementation, only the tests that cover the change
+   │             an alignment with main is a turn too: it advances n but is not charged to
+   │             max_dev_turns, and repeated conflicts that make no progress stop the run
    ▼
  3 CHECKS        every check of the repository, full (§7); skipped if already green on this content
    │             red → check-fixer (up to run.max_check_fixes) → still red → STOP
@@ -141,14 +143,15 @@ first if the scope needs shaping.
    │             read-only: no build or test, only read-only git; the brief's `verified` block is
    │             the evidence of every declared check already green on this content (§7)
    │             each verdict recorded on the work item ("Reviews") as soon as the reviewer answers,
-   │             so a resume reuses the reports already given for that content
-   ├── review gate blocks  &&  n < max_dev_turns ──▶ 2 DEV (n+1)
-   ├── review gate blocks  &&  n = max_dev_turns ──▶ STOP (blocked)
+   │             the previous review, a GO included, is the anchor: verify its findings, read the delta
+   ├── review gate blocks  &&  dev turn < max_dev_turns ──▶ 2 DEV (charged)
+   ├── review gate blocks  &&  dev turn = max_dev_turns ──▶ STOP (blocked)
    ▼ GO
  5 [GATE before-merge]
    ▼
  6 MERGE         fetch; fast-forward or merge commit onto <main> (local) | merge the PR
    │             a merge commit changes the content: the checks run again on it
+   │             a conflict ──▶ 2 DEV (alignment: not charged, bounded by progress)
    ▼
  7 [GATE before-push]   (local-merge mode only)
    ▼
@@ -1794,7 +1797,7 @@ All under `run` in the configuration (formerly `policy`, §5.11); the flags keep
 | | `all` | MUST-FIX and actionable NOTE findings trigger rework |
 | | `none` | advisory review: nothing blocks except the integrity guard |
 | `reviewers` | subset of `code`, `security`, `test` | `[]` = no independent reviewer, just the coordinator |
-| `max_dev_turns` | int (3) | turn 1 = development; 2..N = review-driven rework |
+| `max_dev_turns` | int (3) | charged development turns: turn 1 = development, +1 per review-driven rework (red branch CI included). An alignment with main advances the turn the human sees without charging this budget |
 | `max_check_fixes` | int (3) | check-fixer attempts on red local checks before STOP |
 | `local_checks` | `on` (default) · `off` | `off` skips the local checks before the push and after the merge (§7) |
 | `ci.max_fix_turns` | int (3) | separate budget for red CI (circuit breaker) |
@@ -1831,15 +1834,23 @@ the original machine holds the unpublished task branch and is required for resum
   the `Reviews` marker. A resume reuses the reports of that same content: only the reviewers that
   have not answered yet are asked, then the coordinator. A development turn, a check-fixer fix or a
   plan amendment changes the content, and so starts a new review.
-- **A review is incremental and carries its memory.** When a review sends the change back, the run
-  state keeps `lastReview`: the findings, notes included, and the head each repository had when the
-  reviewers saw it. The next reviewer receives both (`previousReview`, `repos[].reviewFrom`),
-  verifies the old findings, and reads only the diff since those heads; the whole branch remains
-  context, not a second first review. It is written before the review markers, so every checkpoint
-  carries it, and a resumed run (tracker or local) verifies the same findings.
+- **A review is incremental and carries its memory.** A review round — a GO as much as a NO-GO —
+  keeps `lastReview` in the run state: the findings, notes included, and the head each repository
+  had when the reviewers saw it. When a NO-GO opens a development turn, the next reviewer receives
+  both (`previousReview`, `repos[].reviewFrom`), verifies the old findings, and reads only the diff
+  since those heads; the whole branch remains context, not a second first review. A GO keeps the
+  memory too: a later merge conflict or red CI re-anchors it instead of forgetting it, so the next
+  review reads the delta from the approved head (after the merge, from `pushedSha`) and does not
+  re-open notes already accepted. It is written before the review markers, so every checkpoint
+  carries it, and a resumed run (tracker or local) verifies the same findings. Only a leg boundary
+  or a plan amendment clears it.
 - **A reviewer's MUST-FIX is never lowered.** The coordinator may merge or add findings and may drop
   one the code contradicts, but when it keeps a finding in the same file with a lower severity the
   engine keeps the reviewer's MUST-FIX and sends it to the development turn.
+- **An accepted note stays accepted.** When a MUST-FIX matches a note of the remembered review
+  (same file, same normalized title) and no repository's delta since that review's heads touches the
+  file, the engine demotes it back to the note's severity and says so in the report. A delta git
+  cannot read demotes nothing: the reviewer's MUST-FIX stands, and the run warns.
 - **Before checkpoints, publish task branches when enabled** so another machine can recreate the
   worktrees. Dev-rover stops publishing a branch once it prepares its PR. Merge is idempotent:
   if main already contains the branch,
@@ -1897,7 +1908,7 @@ dev-rover/
 | 1 | Branch CI before merge | required by default when CI is enabled; the repository must run CI on pushes matching its task branch pattern (§2.6) | `run.ci.run_on: ["branch","main"]`; explicitly use `["main"]` for post-merge monitoring only |
 | 2 | Direct merge vs. PR | `local-merge`; a protected repository selects `pull-request` and a PR-capable forge preset (§2.6) | `vcs.merge.mode` (repositories can only tighten the rule), `forge.adapter` |
 | 3 | Red main | `fix-forward`, with review of the fix's delta and the same human gate | `run.ci.on_red_main: fix-forward\|revert\|stop` |
-| 4 | Main moves between review and merge | fetch and create a merge commit; check the result; conflicts trigger an extra development turn and re-review of the delta | — |
+| 4 | Main moves between review and merge | fetch and create a merge commit; check the result; a conflict triggers an alignment turn (not charged to `max_dev_turns`) and a re-review of the delta | — |
 | 5 | Definition of Ready | plan completed (`Planned` comment), not a container, state in `entry_states`, acceptance criteria present, and no open blockers; otherwise STOP with instructions on what to do | `tracker.entry_states`, `require_acceptance_criteria`, `plan.*`, `tracker.hierarchy` |
 | 6 | Resume, idempotency, locking | always on; tracker checkpoint, local cache (§12) | — |
 | 7 | Preflight | `/dev-rover doctor` runs automatically at startup (quick version) | — |
@@ -2004,7 +2015,8 @@ transitions, and tracker comments:
 | integrity guard | worker adds `@Disabled` → MUST-FIX even with `review_gate=none` |
 | red checks | check-fixer cannot fix them → STOP with evidence, no review |
 | main moved | merge commit instead of fast-forward; checks rerun on the result |
-| conflict | one extra development turn + re-review of the delta |
+| conflict | one alignment turn (not charged) + re-review of the delta from the approved head |
+| stalled alignment | three conflicts with an unchanged head or the same files → STOP naming the repository and files |
 | red CI, then green | ci-fixer → review the delta → push → green |
 | red CI 3 times | STOP with “main is red” as the first line |
 | CI stuck in the queue | timeout simulated with the fake clock → STOP, not a fix |

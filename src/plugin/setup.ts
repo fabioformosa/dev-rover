@@ -646,7 +646,7 @@ class Wizard {
       { key: "run.legs", title: "Multi-leg approval", help: "A complex plan can have several stages (legs), for example releasing a library before updating a service that uses it. Decide whether to approve each stage separately.", choices: [
         ["halt", "Pause for human approval at each leg."], ["nonstop", "Require human approval only at the first leg."],
       ] },
-      { key: "run.max_dev_turns", title: "Max development turns", help: "A turn is one attempt to implement or fix the change. If checks or review keep finding problems, dev-rover stops at this limit for you to investigate.", example: "3", parse: (text) => {
+      { key: "run.max_dev_turns", title: "Max development turns", help: "A turn is one attempt to implement or fix the change. Review-driven rework counts against this limit; an alignment with main does not. If review keeps finding problems, dev-rover stops at this limit for you to investigate.", example: "3", parse: (text) => {
         if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) throw new Error("Enter a whole number for max development turns.")
         return Number(text)
       } },

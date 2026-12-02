@@ -53,7 +53,17 @@ export function frozenConfig(config: DevRoverConfig, checkpoint: Checkpoint, ove
 export function fromCheckpoint(checkpoint: Checkpoint, task: Task): RunState {
   // eslint-disable-next-line sonarjs/no-unused-vars -- Checkpoint metadata is not part of the restored run state.
   const { v: _v, policy: _policy, drive_mode: _drive, ...progress } = structuredClone(checkpoint)
-  return { ...progress, taskId: task.id, task }
+  const state = { ...progress, taskId: task.id, task }
+  restoreTurnNo(state)
+  return state
+}
+
+/** A checkpoint written before the counters split restores the running turn from the charged one. */
+export function restoreTurnNo(state: RunState): void {
+  state.turnNo ??= state.devTurn ?? 1
+  for (const leg of state.legs ?? []) {
+    if (leg.run) leg.run.turnNo ??= leg.run.devTurn ?? 1
+  }
 }
 
 function isCheckpoint(data: unknown): data is Checkpoint {

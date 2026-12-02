@@ -137,7 +137,7 @@ function commitsBlock(state: RunState): string {
 
 function where(state: RunState): string {
   const leg = state.route.length > 1 ? `leg ${state.leg + 1} of ${state.route.length}, ` : ""
-  const turn = state.fixTurns ? `fix ${state.fixTurns}` : `dev turn ${state.devTurn}`
+  const turn = state.fixTurns ? `fix ${state.fixTurns}` : `dev turn ${state.turnNo}`
   return `${leg}${state.step}, ${turn}${state.phase === "post-merge" ? ", after the merge" : ""}`
 }
 

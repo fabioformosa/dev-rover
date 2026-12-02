@@ -76,7 +76,7 @@ Current: "halt" (default).
 ### Max development turns
 
 ```text
-A turn is one attempt to implement or fix the change. If checks or review keep finding problems, dev-rover stops at this limit for you to investigate. Example: 3.
+A turn is one attempt to implement or fix the change. Review-driven rework counts against this limit; an alignment with main does not. If review keeps finding problems, dev-rover stops at this limit for you to investigate. Example: 3.
 Current: 3 (default).
 ```
 
