@@ -380,7 +380,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = commandReport
 
     await command("setup")
-    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    await assistantSays(sessionID, /Choose a section[\s\S]+1\. ▸ \*\*Full setup: all options \(Recommended\)\*\*[\s\S]+2\. ▸ \*\*Review and save\*\*/)
     // A plugin-created native form reaches Desktop without the location its client stores forms under,
     // so the wizard asks in chat instead: a command reply is not dropped.
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
@@ -395,7 +395,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await command("setup answer #1")
     await assistantSays(sessionID, /Test tracker \(optional\)/)
     await command("setup answer #1")
-    await assistantSays(sessionID, /Unsaved changes[\s\S]+#1 · ✓ Save and run doctor/)
+    await assistantSays(sessionID, /Unsaved changes[\s\S]+1\. ▸ \*\*✓ Save and run doctor\*\*/)
     await command("setup answer #1")
 
     await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
@@ -425,14 +425,14 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = commandReport
 
     await command("setup")
-    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    await assistantSays(sessionID, /Choose a section[\s\S]+1\. ▸ \*\*Full setup: all options \(Recommended\)\*\*[\s\S]+2\. ▸ \*\*Review and save\*\*/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
     await command("setup chat")
-    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    await assistantSays(sessionID, /Choose a section[\s\S]+1\. ▸ \*\*Full setup: all options \(Recommended\)\*\*[\s\S]+2\. ▸ \*\*Review and save\*\*/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
 
     await command("setup answer #2")
-    await assistantSays(sessionID, /Unsaved changes[\s\S]+#1 · ✓ Save and run doctor/)
+    await assistantSays(sessionID, /Unsaved changes[\s\S]+1\. ▸ \*\*✓ Save and run doctor\*\*/)
     // A question is recorded as the command that shows it. A bare `/dev-rover setup answer` would read to
     // the model rendering the reply as an incomplete command, and it would answer that instead of the question.
     const recorded = (await history(sessionID)).filter((message) => message.type === "user").map((message) => message.text ?? "")
@@ -450,7 +450,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = () => ({ text: "" })
     await host.session.command({ sessionID, name: "dev-rover", text: "init" })
     const notices = await pendingNotices(sessionID)
-    assert.ok(notices.some((notice) => notice.type === "synthetic" && /\/dev-rover init[\s\S]+wrote .*config\.jsonc/.test(notice.payload.description ?? "")))
+    const init = notices.find((notice) => notice.type === "synthetic" && /\/dev-rover init[\s\S]+wrote .*config\.jsonc/.test(notice.payload.description ?? ""))
+    assert.ok(init)
+    assert.match(init.payload.description ?? "", /^\*\*What do I do now\?\*\*$/m)
+    assert.match(init.payload.description ?? "", /^1\. 🩺 \*\*Run doctor\*\* — `\/dev-rover doctor`/m)
   })
 
   it("shows init and its summary as chat messages, with one tool-free model call", async () => {
@@ -527,6 +530,8 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
 
     const didNotStart = await assistantSays(sessionID, /did not start: .*has not been planned/)
     assert.match(didNotStart, /no "\[dev-rover\] Planned" comment/)
+    assert.match(didNotStart, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(didNotStart, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` once the reason above is sorted out$`, "m"))
     assert.deepEqual((await pendingNotices(sessionID)).filter((notice) => /did not start/.test(notice.payload.description ?? "")), [])
     assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · did not start · Never planned`)
   })
@@ -848,7 +853,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await launch(sessionID, "resume DR-404")
 
     // A pending inbox notice is folded away in Desktop: the reason has to reach the transcript.
-    assert.match(await assistantSays(sessionID, /■ DR-404 did not start: no work item DR-404/), /DID NOT START/)
+    const reply = await assistantSays(sessionID, /■ DR-404 did not start: no work item DR-404/)
+    assert.match(reply, /DID NOT START/)
+    assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(reply, /^1\. ▶️ \*\*Run it again\*\* — `\/dev-rover resume DR-404` once the reason above is sorted out$/m)
   })
 
   it("uses the session model to prepare and show the exact localized draft before approval", async () => {
@@ -1035,6 +1043,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     // AC 5: the reply carries the id, the link when the tracker gives one, and the next step.
     assert.match(reply, new RegExp(`Created \\*\\*${id}\\*\\* \\(file:///`))
     assert.match(reply, /It is not planned\./)
+    assert.doesNotMatch(reply, /What do I do now\?/, "the bare capture's tool result keeps its shape")
     assert.ok(reply.includes(`/dev-rover plan ${id}`), reply)
     assert.ok(reply.includes(`/dev-rover explore ${id}`), reply)
 
@@ -1187,6 +1196,10 @@ it("creates a typed capture without placement, and says so, because a command ha
     assert.ok(id, reply)
     assert.match(reply, /Created \*\*FT-\d+\*\*/)
     assert.match(reply, /placement not asked \(assignee\)/)
+    assert.match(reply, /It is not planned\./)
+    assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(reply, new RegExp(`^1\\. 📝 \\*\\*Plan the work item\\*\\* — \`/dev-rover plan ${id}\``, "m"))
+    assert.match(reply, new RegExp(`^2\\. 🧭 \\*\\*Explore the idea\\*\\* — \`/dev-rover explore ${id}\` if it needs shaping\\.$`, "m"))
     assert.deepEqual(questionCalls, [], "a form asked from the command executor has no call to be drawn on")
     assert.equal(issues.get(id!)!.assignee, undefined)
     assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
@@ -1568,6 +1581,8 @@ it("asks the declared capture fields on the bare capture's own tool call", async
       return all.some((t) => t.includes(`2 of 2 work items done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes(`2 of 2 work items done`)), texts.join("\n"))
+    const done = texts.find((t) => t.includes("2 of 2 work items done"))!
+    assert.doesNotMatch(done, /What do I do now\?/, "a finished container offers nothing to do")
     const preview = texts.find((t) => t.includes("up to 2 at a time"))
     assert.ok(preview, texts.join("\n"))
     assert.ok(preview.includes(`**${epic.id}** · Greetings`), preview)

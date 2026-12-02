@@ -78,7 +78,7 @@ it("can initialize with defaults and proposes user models without needing init",
   assert.ok(fx.read().includes(`"$schema": "${CONFIG_SCHEMA}"`))
   assert.ok(readFileSync(fx.userFile, "utf8").includes(`"$schema": "${CONFIG_SCHEMA}"`))
   assert.match(report, /Doctor/)
-  assert.match(report, /What to fix[\s\S]+Install the recommended skills/)
+  assert.match(report, /What do I do now\?[\s\S]+Install the recommended skills/)
   assert.doesNotMatch(report, /Saved, with problems/)
 })
 

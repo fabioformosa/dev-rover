@@ -29,6 +29,7 @@ import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
 import { runCard, runHeader } from "./card.ts"
+import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
 import { RunLog } from "./run-log.ts"
@@ -275,7 +276,7 @@ export class DevRover {
         }, options, source, turn: call.signal })
     } catch (error) {
       await card.beacon(task, "waiting", "did not start")
-      report = `🟥 **DID NOT START** · ${task}\n\n${describeError(error)}`
+      report = didNotStart(task, describeError(error), invocation)
     } finally {
       card.dispose()
       status.clear()
@@ -487,7 +488,7 @@ export class DevRover {
         { title },
       )
       if (result.status === "not-approved") return "The human did not approve what would be written. Ask what to change, revise the summary, and submit it again."
-      return captureWritten(result)
+      return captureToolResult(result)
     } catch (error) {
       return describeError(error)
     }
@@ -606,7 +607,7 @@ export class DevRover {
         const state = await start(deps, project)
         if (state.status === "stopped" && !stopped) {
           await notifier.beacon(taskId, "waiting", "did not start")
-          return didNotStart(taskId, state.stopReason ?? "")
+          return didNotStart(taskId, state.stopReason ?? "", invocation)
         }
         return runCard(state, project.config.run.legs, { elapsed: Date.now() - startedAt })
       } catch (error) {
@@ -614,21 +615,24 @@ export class DevRover {
         if (crashed) {
           await notifier.beacon(taskId, "waiting", "broken off")
           return [`🟥 **BROKEN OFF** · ${taskId}`, "", `**What happened** — ${describeError(error)}`, "",
-            `**To go on** — the run stopped at its last checkpoint; \`/dev-rover resume ${taskId}\` goes on from there.`].join("\n")
+            actionsBlock([{ kind: "resume", label: "Resume the run", detail: `\`/dev-rover resume ${taskId}\` goes on from the last checkpoint.` }])].join("\n")
         }
         if (error instanceof Stopped || error instanceof NotConfirmed) {
           const stopped = error instanceof Stopped
           await notifier.beacon(taskId, "paused")
+          const runWhenReady = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
+          const runAgain = actionsBlock([{ kind: "run", label: "Run it again", detail: `\`${invocation}\` again, after you confirm the launch` }])
           return stopped
-            ? `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed. Run \`${invocation}\` when you are ready.`
-            : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+            ? `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`
+            : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed.\n\n${runAgain}`
         }
         if (controller.signal.aborted) {
           await notifier.beacon(taskId, "paused")
-          return `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed. Run \`${invocation}\` when you are ready.`
+          const runWhenReady = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
+          return `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`
         }
         await notifier.beacon(taskId, "waiting", "did not start")
-        return didNotStart(taskId, describeError(error))
+        return didNotStart(taskId, describeError(error), invocation)
       } finally {
         turn.removeEventListener("abort", stopTurn)
         this.active.delete(key)
@@ -965,8 +969,9 @@ export interface RunCall extends ToolSource {
   progress: (update: Record<string, unknown>) => Promise<void>
 }
 
-function didNotStart(id: string, reason: string): string {
-  return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again."].join("\n")
+function didNotStart(id: string, reason: string, invocation: string): string {
+  const again = { kind: "run" as const, label: "Run it again", detail: `\`${invocation}\` once the reason above is sorted out` }
+  return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again.", "", actionsBlock([again])].join("\n")
 }
 
 /** The card's running line: how much is done, and which work items are in flight. */
@@ -988,7 +993,6 @@ function containerLines(id: string, plan: ContainerPlan, outcome: ContainerOutco
   const lines = [`**${id}**: ${outcome.done.length + plan.done.length} of ${total} work items done.`]
   if (outcome.stopped.length > 0) lines.push("", "Stopped:", ...outcome.stopped.map((s) => `- ${s.id}: ${s.reason}`))
   if (outcome.left.length > 0) lines.push("", "Not started:", ...outcome.left.map((l) => `- ${l.id}: ${l.reason}`))
-  if (outcome.stopped.length > 0 || outcome.left.length > 0) lines.push("", `When the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.`)
   lines.push("", `**Time** — ${elapsed(Date.now() - startedAt)} in this session.`)
   return lines
 }
@@ -1000,13 +1004,15 @@ async function containerReport(id: string, plan: ContainerPlan, outcome: Contain
   const byHuman = aborted || (outcome.stopped.length > 0 && outcome.stopped.every((s) => s.reason === STOPPED_BY_HUMAN))
   if (byHuman) {
     await notifier.beacon(id, "paused")
-    return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines].join("\n")
+    const resume = actionsBlock([{ kind: "resume", label: "Resume the container", detail: `\`/dev-rover resume ${id}\` goes on with what is left.` }])
+    return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines, "", resume].join("\n")
   }
   if (outcome.stopped.length > 0 || outcome.left.length > 0) {
     const waiting = outcome.stopped.length > 0 ? `${outcome.stopped.length} stopped` : "partly done"
     const headline = outcome.stopped.length > 0 ? "STOPPED" : "PARTLY DONE"
     await notifier.beacon(id, "waiting", waiting)
-    return [`🟥 **${headline}** · ${id} · ${label}`, "", ...lines].join("\n")
+    const resume = actionsBlock([{ kind: "resume", label: "Resume the container", detail: `once the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.` }])
+    return [`🟥 **${headline}** · ${id} · ${label}`, "", ...lines, "", resume].join("\n")
   }
   await notifier.beacon(id, "done")
   return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
@@ -1023,15 +1029,17 @@ async function containerFailure(error: unknown, id: string, invocation: string, 
     return stoppedLaunch(id, invocation)
   }
   await notifier.beacon(id, "waiting", "did not start")
-  return didNotStart(id, describeError(error))
+  return didNotStart(id, describeError(error), invocation)
 }
 
 function stoppedLaunch(id: string, invocation: string): string {
-  return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed. Run \`${invocation}\` when you are ready.`
+  const block = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
+  return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed.\n\n${block}`
 }
 
 function unconfirmedLaunch(id: string, invocation: string): string {
-  return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed. Run \`${invocation}\` again to start it.`
+  const block = actionsBlock([{ kind: "run", label: "Run it again", detail: `\`${invocation}\` again, after you confirm the launch` }])
+  return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed.\n\n${block}`
 }
 
 /** The skipped work items as a block added to a refusal; empty when none were left out. */
@@ -1081,7 +1089,8 @@ function waitingOn(notifier: Notifier) {
 
 function initReport(notes: string[]): string {
   const lines = notes.map((note) => `- ${note}`).join("\n")
-  return `**dev-rover init**\n\n${lines}\n\nThen \`/dev-rover doctor\`.`
+  const actions = actionsBlock([{ kind: "doctor", label: "Run doctor", detail: "`/dev-rover doctor` next, to check the configuration." }])
+  return `**dev-rover init**\n\n${lines}\n\n${actions}`
 }
 
 /** The title and description the agent submits for a bare capture: both required, both non-empty. */
@@ -1093,14 +1102,34 @@ function captureInput(input: unknown): { title: string; description: string } {
   return { title, description }
 }
 
-/** What the human reads after a capture, typed or from a bare capture: the item, and what it is not. */
+/** What the human reads after a typed capture: the item, what it is not, and the plan/explore block. */
 function captureWritten(result: { id: string; url?: string; warnings?: string[] }): string {
-  const url = result.url ? ` (${result.url})` : ""
-  const created = `Created **${result.id}**${url}.`
+  const { created, listed } = captureSummary(result)
+  const next = actionsBlock([
+    { kind: "plan", label: "Plan the work item", detail: `\`/dev-rover plan ${result.id}\` refines it before a run.` },
+    { kind: "explore", label: "Explore the idea", detail: `\`/dev-rover explore ${result.id}\` if it needs shaping.` },
+  ])
+  return [created, ...(listed ? [listed] : []), "It is not planned.", next].join("\n\n")
+}
+
+/**
+ * What the model reads after a bare capture. Not a message dev-rover renders itself: the model
+ * writes its own closing prose, so this string keeps the shape it always had.
+ */
+function captureToolResult(result: { id: string; url?: string; warnings?: string[] }): string {
+  const { created, listed } = captureSummary(result)
   const next = `It is not planned. Next: \`/dev-rover plan ${result.id}\` or \`/dev-rover explore ${result.id}\` if it needs shaping.`
-  const listed = result.warnings?.map((warning) => `⚠ ${warning}`).join("\n") ?? ""
   const warnings = listed ? `\n\n${listed}\n\n` : " "
   return `${created}${warnings}${next}`
+}
+
+/** The created line and its warnings, shared by the typed reply and the bare capture's result. */
+function captureSummary(result: { id: string; url?: string; warnings?: string[] }): { created: string; listed: string } {
+  const url = result.url ? ` (${result.url})` : ""
+  return {
+    created: `Created **${result.id}**${url}.`,
+    listed: result.warnings?.map((warning) => `⚠ ${warning}`).join("\n") ?? "",
+  }
 }
 
 function describeState(state: RunState, live: boolean): string {

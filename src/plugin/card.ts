@@ -4,6 +4,7 @@ import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type Commit, type RunState, type Task } from "../engine/types.ts"
 import { splitSections } from "../template/index.ts"
 import { beaconLabel, elapsed } from "./notify.ts"
+import { actionsBlock, type ActionKind } from "./presentation.ts"
 
 /** What the run's card knows beyond the run state. */
 export interface CardFacts {
@@ -50,8 +51,8 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
       landed,
       board,
       time,
-      `**To go on** — \`/dev-rover resume ${id}\`.`,
       details,
+      actionsBlock([{ kind: "resume", label: "Resume the run", detail: `\`/dev-rover resume ${id}\`.` }]),
     )
   }
 
@@ -64,8 +65,8 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
     prs.length ? `**Pull requests** — ${prs.join(", ")}` : "",
     board,
     time,
-    `**What to do** — ${period(next.action)}`,
     details,
+    actionsBlock([{ kind: next.icon, label: next.label, detail: next.action }]),
   )
 }
 
@@ -141,17 +142,17 @@ function where(state: RunState): string {
 }
 
 /** What kind of wait this is, and the one action that unblocks it. */
-function nextStep(state: RunState, reason: string): { kind: string; action: string } {
+function nextStep(state: RunState, reason: string): { kind: string; label: string; icon: ActionKind; action: string } {
   const resume = `\`/dev-rover resume ${state.taskId}\``
   // The worker that stopped knows what it needs: its words beat any guess of ours.
   const own = state.stopAction?.trim()
-  if (own) return { kind: "ACTION", action: `${withoutTrailingDot(own)}. Then ${resume}.` }
-  if (state.mainRed) return { kind: "RED MAIN", action: `main is red after the merge: fix it first (this run's change or a fix on top), then ${resume}.` }
-  if (/manual pull request merge/.test(reason)) return { kind: "ACTION", action: `merge the pull request on the forge, then ${resume}.` }
-  if (/not approved by the human/.test(reason)) return { kind: "DECISION", action: `${resume} to be asked again; to change the work item first, \`/dev-rover plan ${state.taskId}\` in a new session.` }
-  if (/\/dev-rover plan /.test(reason) || /plan changed/.test(reason)) return { kind: "ANALYSIS GAP", action: `refine the work item with \`/dev-rover plan ${state.taskId}\` in a new session, then ${resume} here.` }
-  if (/ is blocked: /.test(reason)) return { kind: "ACTION", action: `provide what the worker named above (or change the work item with \`/dev-rover plan ${state.taskId}\` in a new session), then ${resume}.` }
-  return { kind: "ACTION", action: `clear the cause named above, then ${resume}.` }
+  if (own) return { kind: "ACTION", label: "Unblock the run", icon: "run", action: `${withoutTrailingDot(own)}. Then ${resume}.` }
+  if (state.mainRed) return { kind: "RED MAIN", label: "Fix main", icon: "status", action: `main is red after the merge: fix it first (this run's change or a fix on top), then ${resume}.` }
+  if (/manual pull request merge/.test(reason)) return { kind: "ACTION", label: "Merge the pull request", icon: "merge", action: `merge the pull request on the forge, then ${resume}.` }
+  if (/not approved by the human/.test(reason)) return { kind: "DECISION", label: "Decide the next step", icon: "resume", action: `${resume} to be asked again; to change the work item first, \`/dev-rover plan ${state.taskId}\` in a new session.` }
+  if (/\/dev-rover plan /.test(reason) || /plan changed/.test(reason)) return { kind: "ANALYSIS GAP", label: "Refine the work item", icon: "plan", action: `refine the work item with \`/dev-rover plan ${state.taskId}\` in a new session, then ${resume} here.` }
+  if (/ is blocked: /.test(reason)) return { kind: "ACTION", label: "Provide what the worker named", icon: "run", action: `provide what the worker named above (or change the work item with \`/dev-rover plan ${state.taskId}\` in a new session), then ${resume}.` }
+  return { kind: "ACTION", label: "Clear the cause", icon: "run", action: `clear the cause named above, then ${resume}.` }
 }
 
 function withoutTrailingDot(text: string): string {

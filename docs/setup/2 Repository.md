@@ -15,7 +15,13 @@ Dev-rover creates this branch to develop a task; it is not the branch that recei
 Current: "dev-rover/{id}-{slug}" (default).
 ```
 
-- `Keep current: "dev-rover/{id}-{slug}"` — Current value: "dev-rover/{id}-{slug}".
+1. ▸ **Keep current: "dev-rover/{id}-{slug}"** — Current value: "dev-rover/{id}-{slug}".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example feature/{id}-{slug} → feature/APP-42-fix-login)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Worktree directory
 
@@ -24,7 +30,13 @@ Dev-rover makes a separate Git checkout for each task so it doesn't touch your w
 Current: "../worktrees" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "../worktrees"` — Current value: "../worktrees".
+1. ▸ **Keep current: "../worktrees"** — Current value: "../worktrees".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example ../worktrees)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Merge strategy
 
@@ -33,9 +45,15 @@ Choose how Git records each finished task on the target branch.
 Current: "ff-or-merge" (default).
 ```
 
-- `Keep current: "ff-or-merge"` — Keep the task commits as they are, adding a merge commit if the target branch has diverged.
-- `squash` — Combine all commits for the task into one.
-- `rebase` — Replay the individual task commits on top of the latest target branch.
+1. ▸ **Keep current: "ff-or-merge"** — Keep the task commits as they are, adding a merge commit if the target branch has diverged.
+2. ▸ **squash** — Combine all commits for the task into one.
+3. ▸ **rebase** — Replay the individual task commits on top of the latest target branch.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Merge workflow
 
@@ -44,8 +62,14 @@ Choose how finished changes reach the target branch.
 Current: "local-merge" (default).
 ```
 
-- `Keep current: "local-merge"` — Merge locally into the target branch, then push it directly to origin.
-- `pull-request` — Open a pull request, have a person merge it, then resume the run.
+1. ▸ **Keep current: "local-merge"** — Merge locally into the target branch, then push it directly to origin.
+2. ▸ **pull-request** — Open a pull request, have a person merge it, then resume the run.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Publish task branch
 
@@ -54,9 +78,15 @@ Branch CI and pull requests need a published task branch. A local-only branch ca
 Current: true (default).
 ```
 
-- `Keep current: true` — Publish the task branch; required for branch CI or pull requests.
-- `Publish to origin` — Publish the task branch; required for branch CI or pull requests.
-- `Keep local` — Do not push the task branch. Use direct merge and main-only CI, or disable CI.
+1. ▸ **Keep current: true** — Publish the task branch; required for branch CI or pull requests.
+2. ▸ **Publish to origin** — Publish the task branch; required for branch CI or pull requests.
+3. ▸ **Keep local** — Do not push the task branch. Use direct merge and main-only CI, or disable CI.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Pull request forge
 
@@ -65,5 +95,11 @@ Select GitHub for GitHub.com repositories using pull-request mode. Authenticate 
 Current: "none" (default).
 ```
 
-- `Keep current: "none"` — Do not open pull requests.
-- `github` — Open and track pull requests using GitHub CLI.
+1. ▸ **Keep current: "none"** — Do not open pull requests.
+2. 🔀 **github** — Open and track pull requests using GitHub CLI.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving

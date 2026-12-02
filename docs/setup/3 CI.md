@@ -15,9 +15,15 @@ Continuous integration (CI) runs checks on a remote service after you push. If e
 Current: "none" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "none"` — Do not wait for an external CI build; local checks still run.
-- `github-actions` — Wait for a GitHub Actions workflow matching the pushed commit.
-- `jenkins` — Wait for the Jenkins multibranch job matching the pushed commit.
+1. ▸ **Keep current: "none"** — Do not wait for an external CI build; local checks still run.
+2. ▶️ **github-actions** — Wait for a GitHub Actions workflow matching the pushed commit.
+3. ▶️ **jenkins** — Wait for the Jenkins multibranch job matching the pushed commit.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: Jira, CI GitHub Actions, release da comando
 
@@ -30,9 +36,15 @@ Continuous integration (CI) runs checks on a remote service after you push. If e
 Current: "github-actions" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "github-actions"` — Wait for a GitHub Actions workflow matching the pushed commit.
-- `none` — Do not wait for an external CI build; local checks still run.
-- `jenkins` — Wait for the Jenkins multibranch job matching the pushed commit.
+1. ▸ **Keep current: "github-actions"** — Wait for a GitHub Actions workflow matching the pushed commit.
+2. ✖️ **none** — Do not wait for an external CI build; local checks still run.
+3. ▶️ **jenkins** — Wait for the Jenkins multibranch job matching the pushed commit.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Workflows to wait for
 
@@ -41,7 +53,13 @@ Current: "github-actions" (.dev-rover/config.jsonc).
 Current: ["ci.yml"] (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: ["ci.yml"]` — Current value: ["ci.yml"].
+1. ▸ **Keep current: ["ci.yml"]** — Current value: ["ci.yml"].
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example triggered, or ci.yml, codeql.yml)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub MCP server
 
@@ -50,7 +68,13 @@ The name of the connection OpenCode uses to query GitHub. Enable the actions too
 Current: "github" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "github"` — Current value: "github".
+1. ▸ **Keep current: "github"** — Current value: "github".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example github)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI targets
 
@@ -59,10 +83,16 @@ By default, dev-rover requires green CI on the pushed task branch before merge a
 Current: ["branch","main"] (default).
 ```
 
-- `Keep current: ["branch","main"]` — Monitor the task branch before merge and the target branch after merge.
-- `Task branch and target` — Monitor the task branch before merge and the target branch after merge.
-- `Target only` — Monitor only after merge; local checks still run before merge.
-- `Task branch only` — Monitor only before merge.
+1. ▸ **Keep current: ["branch","main"]** — Monitor the task branch before merge and the target branch after merge.
+2. ▸ **Task branch and target** — Monitor the task branch before merge and the target branch after merge.
+3. ▸ **Target only** — Monitor only after merge; local checks still run before merge.
+4. ▸ **Task branch only** — Monitor only before merge.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI queue timeout
 
@@ -71,7 +101,13 @@ After pushing, dev-rover looks for a remote build for the commit it just pushed.
 Current: "10m" (default).
 ```
 
-- `Keep current: "10m"` — Current value: "10m".
+1. ▸ **Keep current: "10m"** — Current value: "10m".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 10m (ten minutes))
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI run timeout
 
@@ -80,7 +116,13 @@ Once dev-rover finds the build, this is how long it waits for a result before st
 Current: "60m" (default).
 ```
 
-- `Keep current: "60m"` — Current value: "60m".
+1. ▸ **Keep current: "60m"** — Current value: "60m".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 60m (one hour))
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### If CI fails on main
 
@@ -89,9 +131,15 @@ Choose what happens after a failed build on the target branch.
 Current: "fix-forward" (default).
 ```
 
-- `Keep current: "fix-forward"` — Try to fix the build with a follow-up commit.
-- `revert` — Revert the change.
-- `stop` — Stop and leave the diagnosis to a human.
+1. ▸ **Keep current: "fix-forward"** — Try to fix the build with a follow-up commit.
+2. ▸ **revert** — Revert the change.
+3. ▸ **stop** — Stop and leave the diagnosis to a human.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: GitHub Issues, CI Jenkins, release da skill
 
@@ -104,9 +152,15 @@ Continuous integration (CI) runs checks on a remote service after you push. If e
 Current: "jenkins" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "jenkins"` — Wait for the Jenkins multibranch job matching the pushed commit.
-- `none` — Do not wait for an external CI build; local checks still run.
-- `github-actions` — Wait for a GitHub Actions workflow matching the pushed commit.
+1. ▸ **Keep current: "jenkins"** — Wait for the Jenkins multibranch job matching the pushed commit.
+2. ✖️ **none** — Do not wait for an external CI build; local checks still run.
+3. ▶️ **github-actions** — Wait for a GitHub Actions workflow matching the pushed commit.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jenkins jobs
 
@@ -115,7 +169,13 @@ The multibranch jobs of each repository, comma-separated, without the branch: de
 Current: ["Platform/{repo}"] (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: ["Platform/{repo}"]` — Current value: ["Platform/{repo}"].
+1. ▸ **Keep current: ["Platform/{repo}"]** — Current value: ["Platform/{repo}"].
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Platform/{repo}, Sonar/{repo})
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Search jobs off the rule
 
@@ -124,9 +184,15 @@ When a job of the rule does not exist for a repository, dev-rover can look for t
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
-- `Search` — Look for the job when the rule does not match.
-- `Do not search` — Ask for the job when the rule does not match.
+1. ▸ **Keep current: not set** — Current value: not set.
+2. ▸ **Search** — Look for the job when the rule does not match.
+3. ▸ **Do not search** — Ask for the job when the rule does not match.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jenkins MCP server
 
@@ -135,7 +201,13 @@ The name of the connection that gives OpenCode access to Jenkins. Configure auth
 Current: "jenkins" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "jenkins"` — Current value: "jenkins".
+1. ▸ **Keep current: "jenkins"** — Current value: "jenkins".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example jenkins)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI targets
 
@@ -144,10 +216,16 @@ By default, dev-rover requires green CI on the pushed task branch before merge a
 Current: ["branch","main"] (default).
 ```
 
-- `Keep current: ["branch","main"]` — Monitor the task branch before merge and the target branch after merge.
-- `Task branch and target` — Monitor the task branch before merge and the target branch after merge.
-- `Target only` — Monitor only after merge; local checks still run before merge.
-- `Task branch only` — Monitor only before merge.
+1. ▸ **Keep current: ["branch","main"]** — Monitor the task branch before merge and the target branch after merge.
+2. ▸ **Task branch and target** — Monitor the task branch before merge and the target branch after merge.
+3. ▸ **Target only** — Monitor only after merge; local checks still run before merge.
+4. ▸ **Task branch only** — Monitor only before merge.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI queue timeout
 
@@ -156,7 +234,13 @@ After pushing, dev-rover looks for a remote build for the commit it just pushed.
 Current: "10m" (default).
 ```
 
-- `Keep current: "10m"` — Current value: "10m".
+1. ▸ **Keep current: "10m"** — Current value: "10m".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 10m (ten minutes))
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI run timeout
 
@@ -165,7 +249,13 @@ Once dev-rover finds the build, this is how long it waits for a result before st
 Current: "60m" (default).
 ```
 
-- `Keep current: "60m"` — Current value: "60m".
+1. ▸ **Keep current: "60m"** — Current value: "60m".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 60m (one hour))
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### If CI fails on main
 
@@ -174,6 +264,12 @@ Choose what happens after a failed build on the target branch.
 Current: "fix-forward" (default).
 ```
 
-- `Keep current: "fix-forward"` — Try to fix the build with a follow-up commit.
-- `revert` — Revert the change.
-- `stop` — Stop and leave the diagnosis to a human.
+1. ▸ **Keep current: "fix-forward"** — Try to fix the build with a follow-up commit.
+2. ▸ **revert** — Revert the change.
+3. ▸ **stop** — Stop and leave the diagnosis to a human.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving

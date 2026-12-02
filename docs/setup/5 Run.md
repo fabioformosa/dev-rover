@@ -15,9 +15,15 @@ Even if build checks and automated review pass, dev-rover can wait for you befor
 Current: "before-merge" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "before-merge"` — Approve before changing the target branch.
-- `before-push` — Approve after merging locally, before pushing.
-- `never` — No human merge or push gate, if team limits allow.
+1. ▸ **Keep current: "before-merge"** — Approve before changing the target branch.
+2. ▸ **before-push** — Approve after merging locally, before pushing.
+3. ▸ **never** — No human merge or push gate, if team limits allow.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Automated review gate
 
@@ -26,9 +32,15 @@ AI reviewers look at the change independently from the AI that wrote it. Choose 
 Current: "must-fix" (default).
 ```
 
-- `Keep current: "must-fix"` — Block on findings reviewers mark as must-fix.
-- `all` — Block on any finding.
-- `none` — Do not block on reviewer findings.
+1. ▸ **Keep current: "must-fix"** — Block on findings reviewers mark as must-fix.
+2. ▸ **all** — Block on any finding.
+3. ✖️ **none** — Do not block on reviewer findings.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Independent reviewers
 
@@ -37,7 +49,13 @@ Choose which separate AI reviewers inspect the change: code quality, security, a
 Current: ["code","security","test"] (default).
 ```
 
-- `Keep current: ["code","security","test"]` — Current value: ["code","security","test"].
+1. ▸ **Keep current: ["code","security","test"]** — Current value: ["code","security","test"].
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example code, test)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Multi-leg approval
 
@@ -46,8 +64,14 @@ A complex plan can have several stages (legs), for example releasing a library b
 Current: "halt" (default).
 ```
 
-- `Keep current: "halt"` — Pause for human approval at each leg.
-- `nonstop` — Require human approval only at the first leg.
+1. ▸ **Keep current: "halt"** — Pause for human approval at each leg.
+2. ▸ **nonstop** — Require human approval only at the first leg.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Max development turns
 
@@ -56,7 +80,13 @@ A turn is one attempt to implement or fix the change. If checks or review keep f
 Current: 3 (default).
 ```
 
-- `Keep current: 3` — Current value: 3.
+1. ▸ **Keep current: 3** — Current value: 3.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 3)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Stalled turn timeout
 
@@ -65,7 +95,13 @@ A worker turn that produces nothing for this long is stopped: a model that stopp
 Current: "15m" (default).
 ```
 
-- `Keep current: "15m"` — Current value: "15m".
+1. ▸ **Keep current: "15m"** — Current value: "15m".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 15m (fifteen minutes))
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Longest turn
 
@@ -74,4 +110,10 @@ The hard limit on one worker turn, even while it works, so that an agent busy do
 Current: "6h" (default).
 ```
 
-- `Keep current: "6h"` — Current value: "6h".
+1. ▸ **Keep current: "6h"** — Current value: "6h".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 6h (six hours))
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving

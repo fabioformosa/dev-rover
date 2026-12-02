@@ -19,6 +19,8 @@ export interface SetupQuestion {
   header: string
   question: string
   options: Array<{ label: string; description: string }>
+  /** The field's example, when it has one, so the closing block can quote it. */
+  example?: string
 }
 
 interface SetupInput {
@@ -118,8 +120,8 @@ function fieldHelp(field: Field, source: string | undefined): string {
   return `${field.help}${example}`
 }
 
-function question(header: string, text: string, choices: readonly Choice[]): SetupQuestion {
-  return { header, question: text, options: choices.map(([label, description]) => ({ label, description })) }
+function question(header: string, text: string, choices: readonly Choice[], example?: string): SetupQuestion {
+  return { header, question: text, options: choices.map(([label, description]) => ({ label, description })), ...(example ? { example } : {}) }
 }
 
 /** The description of the option that already holds a value, so "Keep current" explains what it keeps. */
@@ -476,7 +478,7 @@ class Wizard {
     const choices = this.fieldChoices(field, current, source, keep, unset)
     const origin = view.sources[field.key]
     const help = fieldHelp(field, source)
-    return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
+    return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices, field.example) }
   }
 
   /** The options of a field: the current value, the suggested one, and the choices not already held. */

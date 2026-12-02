@@ -15,10 +15,16 @@ When explore breaks a large idea into tasks, a parent item records the big pictu
 Current: builtin:initiative
 ```
 
-- `Keep current: builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
-- `builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
-- `builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
-- `builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
+1. ▸ **Keep current: builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+2. ▸ **builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
+3. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+4. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Explore draft template
 
@@ -27,10 +33,16 @@ Explore writes short drafts before anyone plans the implementation. Choose their
 Current: builtin:draft
 ```
 
-- `Keep current: builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
-- `builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
-- `builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
-- `builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
+1. ▸ **Keep current: builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+2. ▸ **builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
+3. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+4. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Default plan template
 
@@ -39,10 +51,16 @@ Plan turns a draft into a specification: what to change and how to tell it is do
 Current: builtin:work-item
 ```
 
-- `Keep current: builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
-- `builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
-- `builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
-- `builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
+1. ▸ **Keep current: builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+2. ▸ **builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
+3. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+4. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Bug plan template
 
@@ -51,7 +69,13 @@ A bug plan can ask for extra information, such as how to reproduce the problem. 
 Current: builtin:bug
 ```
 
-- `Keep current: builtin:bug` — The standard spec plus how to reproduce the problem, expected and actual.
-- `builtin:draft` — A short sketch written by explore, before anyone plans the implementation.
-- `builtin:initiative` — The parent item that holds the others: the outcome of an exploration, never developed itself.
-- `builtin:work-item` — The standard spec: summary, context, acceptance criteria, tasks, testability.
+1. ▸ **Keep current: builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
+2. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+3. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+4. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving

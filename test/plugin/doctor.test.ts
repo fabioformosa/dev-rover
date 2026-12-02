@@ -15,6 +15,26 @@ function project(policy: Record<string, unknown>, extra: Record<string, unknown>
   return openProject(fx.project, { userConfigPath: path.join(fx.root, "no-user-config.jsonc") })
 }
 
+describe("doctor: closing block", () => {
+  it("puts one row per actionable finding with its severity icon", () => {
+    const report = renderDoctorReport({
+      lines: ["✗ config        bad", "⚠ skills        missing"],
+      findings: [
+        { severity: "error", area: "config", action: "Fix the configuration." },
+        { severity: "warning", area: "skills", action: "Install the recommended skills." },
+      ],
+    })
+    assert.match(report, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(report, /^1\. ❌ \*\*Config\*\* — Fix the configuration\.$/m)
+    assert.match(report, /^2\. ⚠️ \*\*Skills\*\* — Install the recommended skills\.$/m)
+  })
+
+  it("has no block when nothing needs fixing", () => {
+    const report = renderDoctorReport({ lines: ["✓ config        configuration valid"], findings: [] })
+    assert.doesNotMatch(report, /What do I do now\?/)
+  })
+})
+
 describe("doctor: adapters", () => {
   const operations = { fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" } }
 
@@ -25,7 +45,7 @@ describe("doctor: adapters", () => {
     const none = await doctor({ project: p, models: [], skills: [], tools: async () => [] })
     assert.ok(none.lines.some((line) => /^✗ tracker +mcp · MCP server "issues" offers no tools/.test(line)))
     const markdown = renderDoctorReport(none)
-    const summary = markdown.split("**What to fix**")[1]!
+    const summary = markdown.split("**What do I do now?**")[1]!
     assert.ok(markdown.startsWith("```text"))
     assert.match(summary, /server `issues` is unavailable[\s\S]+`\/mcps`/)
     assert.match(summary, /has no local checks\.\*\* No build file states them[\s\S]+repo\.jsonc/)
@@ -77,7 +97,7 @@ describe("doctor: adapters", () => {
       project: p, models: [], skills: [], tools: async (server) => server === "github-ci" ? ["issue_read"] : [],
     })
     assert.match(report.lines.find((line) => line.startsWith("✗ ci "))!, /lacks: actions_list, actions_get, get_job_logs/)
-    const summary = renderDoctorReport(report).split("**What to fix**")[1]!
+    const summary = renderDoctorReport(report).split("**What do I do now?**")[1]!
     assert.match(summary, /`mcp\.servers\.github-ci\.headers`/)
     assert.match(summary, /`"X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions"`/)
     assert.match(summary, /`opencode\.json\(c\)`.*project root.*`\.opencode\/`.*`~\/\.config\/opencode\/`/)

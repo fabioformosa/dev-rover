@@ -15,9 +15,15 @@ A tracker is where dev-rover reads the work to do, records progress and marks co
 Current: "local-md" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "local-md"` — Store work items as Markdown files; no external service required.
-- `jira` — Use Jira Cloud issues through the Atlassian MCP server.
-- `github-issues` — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
+1. ▸ **Keep current: "local-md"** — Store work items as Markdown files; no external service required.
+2. ➕ **jira** — Use Jira Cloud issues through the Atlassian MCP server.
+3. ➕ **github-issues** — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Markdown directory
 
@@ -26,7 +32,13 @@ Dev-rover reads and writes one Markdown file per task here. A relative path star
 Current: "tasks" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "tasks"` — Current value: "tasks".
+1. ▸ **Keep current: "tasks"** — Current value: "tasks".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example docs/work-items)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Work item ID prefix
 
@@ -35,7 +47,13 @@ The prefix makes IDs recognizable in commands and Git branches; APP creates IDs 
 Current: "DR" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "DR"` — Current value: "DR".
+1. ▸ **Keep current: "DR"** — Current value: "DR".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example APP)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Initial status
 
@@ -44,7 +62,13 @@ Status a newly created Markdown task gets. Keep the default unless your project 
 Current: "new" (default).
 ```
 
-- `Keep current: "new"` — Current value: "new".
+1. ▸ **Keep current: "new"** — Current value: "new".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example new)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Test tracker (optional)
 
@@ -52,7 +76,13 @@ Current: "new" (default).
 Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: DR-1.
 ```
 
-- `Skip test` — Do not fetch a work item now.
+1. ▸ **Skip test** — Do not fetch a work item now.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: Jira, CI GitHub Actions, release da comando
 
@@ -65,9 +95,15 @@ A tracker is where dev-rover reads the work to do, records progress and marks co
 Current: "jira" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "jira"` — Use Jira Cloud issues through the Atlassian MCP server.
-- `local-md` — Store work items as Markdown files; no external service required.
-- `github-issues` — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
+1. ▸ **Keep current: "jira"** — Use Jira Cloud issues through the Atlassian MCP server.
+2. 📝 **local-md** — Store work items as Markdown files; no external service required.
+3. ➕ **github-issues** — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira site
 
@@ -76,7 +112,13 @@ The Jira Cloud site where dev-rover looks up issues. Use its hostname, URL, or c
 Current: "acme.atlassian.net" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "acme.atlassian.net"` — Current value: "acme.atlassian.net".
+1. ▸ **Keep current: "acme.atlassian.net"** — Current value: "acme.atlassian.net".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example acme.atlassian.net)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira project key
 
@@ -85,7 +127,13 @@ The Jira project where explore files new issues. Use the part before the dash in
 Current: "APP" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "APP"` — Current value: "APP".
+1. ▸ **Keep current: "APP"** — Current value: "APP".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example APP)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Atlassian MCP server
 
@@ -94,7 +142,13 @@ MCP is the connection OpenCode uses to talk to Jira. Enter the connection's name
 Current: "atlassian-jira" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "atlassian-jira"` — Current value: "atlassian-jira".
+1. ▸ **Keep current: "atlassian-jira"** — Current value: "atlassian-jira".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example atlassian-jira)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### New Jira issue type
 
@@ -103,7 +157,13 @@ Jira needs a type for each new issue. Dev-rover uses this one if no type is prov
 Current: "Story" (default).
 ```
 
-- `Keep current: "Story"` — Current value: "Story".
+1. ▸ **Keep current: "Story"** — Current value: "Story".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Story)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira container types
 
@@ -112,7 +172,13 @@ These issue types group smaller tasks instead of being implemented directly. Ent
 Current: ["epic"] (default).
 ```
 
-- `Keep current: ["epic"]` — Current value: ["epic"].
+1. ▸ **Keep current: ["epic"]** — Current value: ["epic"].
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Epic, Initiative)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira status: draft
 
@@ -121,7 +187,13 @@ Jira status for issues that are drafted but not planned. Enter the exact name, o
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example To Do)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira status: ready
 
@@ -130,7 +202,13 @@ Jira status for issues that are ready to be implemented. Enter the exact name, o
 Current: "Selected for development" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "Selected for development"` — Current value: "Selected for development".
+1. ▸ **Keep current: "Selected for development"** — Current value: "Selected for development".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Ready for Development)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira status: in progress
 
@@ -139,7 +217,13 @@ Jira status for issues that are being implemented by a run. Enter the exact name
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example In Progress)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira status: in review
 
@@ -148,7 +232,13 @@ Jira status for issues that are under review. Enter the exact name, or “none�
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example In Review)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira status: done
 
@@ -157,7 +247,13 @@ Jira status for issues that are delivered. Enter the exact name, or “none” t
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Done)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jira status: blocked
 
@@ -166,7 +262,13 @@ Jira status for issues that are blocked and needing attention. Enter the exact n
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Blocked)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Test tracker (optional)
 
@@ -174,7 +276,13 @@ Current: not set (default).
 Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: APP-42.
 ```
 
-- `Skip test` — Do not fetch a work item now.
+1. ▸ **Skip test** — Do not fetch a work item now.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: GitHub Issues, CI Jenkins, release da skill
 
@@ -187,9 +295,15 @@ A tracker is where dev-rover reads the work to do, records progress and marks co
 Current: "github-issues" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "github-issues"` — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
-- `local-md` — Store work items as Markdown files; no external service required.
-- `jira` — Use Jira Cloud issues through the Atlassian MCP server.
+1. ▸ **Keep current: "github-issues"** — Use GitHub Issues through the GitHub MCP server with issue_dependencies enabled.
+2. 📝 **local-md** — Store work items as Markdown files; no external service required.
+3. ➕ **jira** — Use Jira Cloud issues through the Atlassian MCP server.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub owner
 
@@ -198,7 +312,13 @@ GitHub Issues live in a repository. For github.com/acme/web-app, the owner is th
 Current: "acme" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "acme"` — Current value: "acme".
+1. ▸ **Keep current: "acme"** — Current value: "acme".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example acme)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub repository
 
@@ -207,7 +327,13 @@ The repository whose issues dev-rover reads and creates. Use the name without th
 Current: "web-app" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "web-app"` — Current value: "web-app".
+1. ▸ **Keep current: "web-app"** — Current value: "web-app".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example web-app)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub MCP server
 
@@ -216,7 +342,13 @@ The connection OpenCode uses to reach GitHub Issues. It must expose the `issues`
 Current: "github" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "github"` — Current value: "github".
+1. ▸ **Keep current: "github"** — Current value: "github".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example github)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub label: draft
 
@@ -225,7 +357,13 @@ Existing GitHub label for issues that are drafted but not planned. The done stat
 Current: "status:draft" (default).
 ```
 
-- `Keep current: "status:draft"` — Current value: "status:draft".
+1. ▸ **Keep current: "status:draft"** — Current value: "status:draft".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example status:draft)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub label: ready
 
@@ -234,7 +372,13 @@ Existing GitHub label for issues that are ready to be implemented. The done stat
 Current: "status:ready" (default).
 ```
 
-- `Keep current: "status:ready"` — Current value: "status:ready".
+1. ▸ **Keep current: "status:ready"** — Current value: "status:ready".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example status:ready)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub label: in progress
 
@@ -243,7 +387,13 @@ Existing GitHub label for issues that are being implemented by a run. The done s
 Current: "status:in-progress" (default).
 ```
 
-- `Keep current: "status:in-progress"` — Current value: "status:in-progress".
+1. ▸ **Keep current: "status:in-progress"** — Current value: "status:in-progress".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example status:in-progress)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub label: in review
 
@@ -252,7 +402,13 @@ Existing GitHub label for issues that are under review. The done state closes th
 Current: "status:in-review" (default).
 ```
 
-- `Keep current: "status:in-review"` — Current value: "status:in-review".
+1. ▸ **Keep current: "status:in-review"** — Current value: "status:in-review".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example status:in-review)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub label: blocked
 
@@ -261,7 +417,13 @@ Existing GitHub label for issues that are blocked and needing attention. The don
 Current: "status:blocked" (default).
 ```
 
-- `Keep current: "status:blocked"` — Current value: "status:blocked".
+1. ▸ **Keep current: "status:blocked"** — Current value: "status:blocked".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example status:blocked)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Test tracker (optional)
 
@@ -269,4 +431,10 @@ Current: "status:blocked" (default).
 Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: 42.
 ```
 
-- `Skip test` — Do not fetch a work item now.
+1. ▸ **Skip test** — Do not fetch a work item now.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving

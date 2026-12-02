@@ -348,8 +348,9 @@ configured separately.
 ### `doctor`
 
 Use `doctor` after setup or a configuration change to check settings, integrations, and
-prerequisites before starting a run. After the detailed report, **What to fix** lists the
-priority problems and the actions to take. `setup` includes the same report and summary after saving.
+prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
+numbered row per problem, with the severity icon (⚠️ warning, ❌ error) and the action to take.
+`setup` includes the same report and rows after saving.
 
 | Arguments | Flags |
 |---|---|
