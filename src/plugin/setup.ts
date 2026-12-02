@@ -567,7 +567,7 @@ class Wizard {
     // Never load a custom script or run an arbitrary command as part of the guided tracker test.
     if (!["local-md", "jira", "github-issues"].includes(name)) return
     const example = trackerExample(name)
-    const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
+    const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]], example)])
     if (!id?.trim() || id === "Skip test") return
     const result = await this.trackerTestResult(id.trim())
     if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "leave every file unchanged"]]) === CANCEL) throw new Cancelled()

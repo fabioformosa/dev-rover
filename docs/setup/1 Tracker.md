@@ -81,7 +81,7 @@ Read one existing task before your first run to test the connection. Dev-rover s
 **What do I do now?**
 
 1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example DR-1)
 3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: Jira, CI GitHub Actions, release da comando
@@ -281,7 +281,7 @@ Read one existing task before your first run to test the connection. Dev-rover s
 **What do I do now?**
 
 1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example APP-42)
 3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: GitHub Issues, CI Jenkins, release da skill
@@ -436,5 +436,5 @@ Read one existing task before your first run to test the connection. Dev-rover s
 **What do I do now?**
 
 1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 42)
 3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
