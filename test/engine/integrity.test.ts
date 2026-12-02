@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { integrityFindings } from "../../src/engine/integrity.ts"
+import { changedPaths, integrityFindings } from "../../src/engine/integrity.ts"
 
 const fileDiff = (file: string, lines: string[]) =>
   [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1,3 +1,3 @@", ...lines].join("\n")
@@ -66,5 +66,73 @@ describe("integrityFindings", () => {
     const diff = fileDiff("test/sum.test.ts", ["-  expect(sum(1, 2)).toBe(3)", "+  expect(sum(1, 2)).toEqual(3)"])
 
     assert.deepEqual(integrityFindings(diff), [])
+  })
+})
+
+describe("changedPaths", () => {
+  it("reads a normal diff from its ---/+++ pair", () => {
+    const diff = [
+      "diff --git a/src/export.ts b/src/export.ts",
+      "index 1234567..89abcde 100644",
+      "--- a/src/export.ts",
+      "+++ b/src/export.ts",
+      "@@ -1 +1 @@",
+      "+const exported = true",
+    ].join("\n")
+
+    assert.deepEqual(changedPaths(diff), ["src/export.ts"])
+  })
+
+  it("reads every file of a multi-file diff and counts a deleted file as touched", () => {
+    const diff = [
+      fileDiff("src/a.ts", ["+const a = 1"]),
+      "diff --git a/test/old.test.ts b/test/old.test.ts",
+      "deleted file mode 100644",
+      "--- a/test/old.test.ts",
+      "+++ /dev/null",
+    ].join("\n")
+
+    assert.deepEqual(changedPaths(diff), ["src/a.ts", "test/old.test.ts"])
+  })
+
+  it("reads the ---/+++ pair when an unquoted path holds the b/ separator", () => {
+    const diff = [
+      "diff --git a/src/foo b/bar.ts b/src/foo b/bar.ts",
+      "--- a/src/foo b/bar.ts\t",
+      "+++ b/src/foo b/bar.ts\t",
+      "@@ -1 +1 @@",
+      "+const x = 1",
+    ].join("\n")
+
+    assert.deepEqual(changedPaths(diff), ["src/foo b/bar.ts"])
+  })
+
+  it("recovers the path of a quoted mode-only change from the header", () => {
+    const diff = [
+      'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+      "old mode 100644",
+      "new mode 100755",
+    ].join("\n")
+
+    assert.deepEqual(changedPaths(diff), ["src/café.ts"])
+  })
+
+  it("refuses an unquoted mode-only change instead of guessing its path", () => {
+    const diff = ["diff --git a/src/export.ts b/src/export.ts", "old mode 100644", "new mode 100755"].join("\n")
+
+    assert.equal(changedPaths(diff), undefined)
+  })
+
+  it("refuses an unquoted binary entry instead of guessing its path", () => {
+    const diff = [
+      "diff --git a/assets/logo.png b/assets/logo.png",
+      "Binary files a/assets/logo.png and b/assets/logo.png differ",
+    ].join("\n")
+
+    assert.equal(changedPaths(diff), undefined)
+  })
+
+  it("reads an empty diff as touching nothing", () => {
+    assert.deepEqual(changedPaths(""), [])
   })
 })

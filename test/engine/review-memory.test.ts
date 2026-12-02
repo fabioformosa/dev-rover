@@ -104,13 +104,44 @@ describe("review memory — a re-opened note", () => {
     h.git.heads["."] = "head-go"
     h.worker.script("coordinator", findings(acceptedNote), findings(reopened), go())
     h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
-    h.git.diffText = "diff --git a/src/export.ts b/src/export.ts\n@@ -1 +1 @@\n+const exported = true"
+    h.git.diffText = [
+      "diff --git a/src/export.ts b/src/export.ts",
+      "index 1234567..89abcde 100644",
+      "--- a/src/export.ts",
+      "+++ b/src/export.ts",
+      "@@ -1 +1 @@",
+      "+const exported = true",
+    ].join("\n")
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 3, "the re-opened MUST-FIX sends the change back")
     assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
+    assert.ok(!h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)), "the delta was read")
+  })
+
+  it("keeps the note's severity when the delta touches another file", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    h.worker.script("coordinator", findings(acceptedNote), findings(reopened))
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+    h.git.diffText = [
+      "diff --git a/README.md b/README.md",
+      "index 1234567..89abcde 100644",
+      "--- a/README.md",
+      "+++ b/README.md",
+      "@@ -1 +1 @@",
+      "+A new line in the readme",
+    ].join("\n")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 2, "the untouched file is a note again, so the review does not send the change back")
+    assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && /stays a note/i.test(comment.body)))
+    assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
+    assert.ok(!h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)), "the delta was read")
   })
 
   it("keeps a new MUST-FIX on the same untouched file blocking", async () => {
@@ -146,6 +177,40 @@ describe("review memory — a re-opened note", () => {
 
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 3, "the quoted file was touched, so the MUST-FIX stands")
+  })
+
+  it("keeps the MUST-FIX blocking when a quoted mode-only change touches its file", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    const accepted: Finding = { severity: "NOTE-SMALL", title: "Rename variable", location: "src/café.ts:20" }
+    const again: Finding = { severity: "MUST-FIX", title: "Rename variable", location: "src/café.ts:12" }
+    h.worker.script("coordinator", findings(accepted), findings(again), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/café.ts"] }]
+    h.git.diffText = [
+      'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+      "old mode 100644",
+      "new mode 100755",
+    ].join("\n")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the quoted mode-only file was touched, so the MUST-FIX stands")
+    assert.ok(!h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)), "the quoted header names the file")
+  })
+
+  it("keeps the MUST-FIX and warns when an unquoted mode-only change cannot be read", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    h.worker.script("coordinator", findings(acceptedNote), findings(reopened), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+    h.git.diffText = ["diff --git a/src/export.ts b/src/export.ts", "old mode 100644", "new mode 100755"].join("\n")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "without a readable delta the reviewer's MUST-FIX stands")
+    assert.ok(h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)))
   })
 
   it("keeps the MUST-FIX blocking when an unquoted path holds the b/ separator", async () => {
