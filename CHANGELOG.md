@@ -1,9 +1,34 @@
 # Changelog
 
-All notable changes to dev-rover are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
-[Semantic Versioning](https://semver.org/). Each released version has one section, written when the
-release is made and shipped with the package.
+All notable changes to dev-rover are documented here, for someone deciding whether to upgrade. The
+format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
+release replaces the marker with its version and date.
+
+## [NEXT-VERSION]
+
+### Changed
+
+- **Every message dev-rover writes now ends with the same action block**: setup questions, init and
+  capture reports, doctor findings, run cards and container/launch endings share one "What do I do
+  now?" layout, with numbered actions, an icon for the action family and the exact command. Before,
+  each surface printed its own call to action, so the same next step looked different depending on
+  where the run stopped.
+
+### Fixed
+
+- **A bare `/dev-rover capture` asks the declared placement fields instead of hanging**: projects
+  that declare `capture.fields` get one native question listing those fields before anything is
+  created, with defaults applied and required values, allowed values and patterns checked before the
+  approval gate. A required answer left out stops the capture and names the field to ask again;
+  typed captures and projects without declared fields are unchanged.
+- **Runs keep their approved review when `main` moves**: a GO is no longer forgotten when a conflict
+  or a red target CI reopens work, so the next review verifies the old findings and reads only the
+  delta from the approved head instead of the whole branch; notes already accepted stay accepted
+  when the delta does not touch their files. An alignment with `main` also stops charging
+  `run.max_dev_turns` — only development, rework and red branch CI do — so an approved run no longer
+  stops with its budget exhausted. Repeated conflicts that make no progress stop the run, naming the
+  repository and the files.
 
 ## [0.9.0] - 2026-12-02
 
@@ -11,84 +36,78 @@ Covers everything since 0.1.2; versions 0.2.0 through 0.8.0 were never released.
 
 ### Added
 
-- `/dev-rover bot`: chat about dev-rover in a session of its own, without starting any work item,
-  plan, exploration or run. Its first reply announces the installed version and the changelog
-  sections this installation has not seen, and later answers come from the documents shipped with
-  the package through the `dev_rover_docs` tool. It needs no network and no project configuration.
-- Capture field defaults: a `capture.fields` entry can declare a `default`, applied when the form is
-  not shown or its answer is left empty, and to every creation that names no value for that key,
+- **`/dev-rover bot`**: chat about dev-rover in a session of its own, without starting any work item,
+  plan, exploration or run. Its first reply names the installed version and every changelog section
+  this installation has not seen; later answers come from the documents shipped with the package
+  through the `dev_rover_docs` tool. It needs no network and no project configuration.
+- **Capture field defaults**: a `capture.fields` entry can declare a `default`, applied when no form
+  is shown or the answer is left empty, and to every creation that names no value for that key,
   including `explore` and the containers it writes. An explicit value always wins.
-- GitHub Issues milestone placement: the adapter accepts a `milestone` capture key and resolves its
-  title to the number `issue_write` needs through `options.milestones`; `assignee` is accepted too.
-- Documented operation contracts: what each tracker, CI and release operation receives and answers,
-  with a worked example of a two-step create.
-- Setup asks its questions in chat, one at a time, with `/dev-rover setup chat` to repeat the current
-  question and `/dev-rover setup answer <value>` to answer it; `#1`, `#2`, and so on select a listed
-  option. Setup prepares the starter configuration when `.dev-rover/config.jsonc` is missing, so
-  `init` is no longer a prerequisite.
-- `npm run release:version` for the release commit.
-- SonarQube/SonarCloud analysis in CI, including the quality-gate wait and coverage upload, with the
-  quality, security, reliability, maintainability and coverage badges in the README.
+- **GitHub Issues milestone placement**: the adapter accepts a `milestone` capture key and resolves
+  its title to the number the issue needs through `options.milestones` (for example
+  `{ "Release 1.0": 4 }`); `assignee` is accepted too. Declare both under `capture.fields` to place
+  new issues without typing them every time.
+- **Setup in chat**: setup asks its questions one at a time in chat; `/dev-rover setup chat` repeats
+  the current question and `/dev-rover setup answer <value>` answers it, while `#1`, `#2`, … select
+  a listed option. Setup also prepares the starter configuration when `.dev-rover/config.jsonc` is
+  missing, so `init` is no longer a prerequisite.
 
 ### Changed
 
-- The npm package now ships `CHANGELOG.md`, `docs/reference.md`, `docs/getting-started.md` and
-  `docs/integration-presets.md`, so the bot can read them from the installed copy.
-- Reviewers and the coordinator receive the green check evidence (`Brief.verified`): every declared
-  check, its command, fingerprint, head, timestamp, tail and log path. The review shell accepts only
-  read-only git (`diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `blame`, `ls-files`);
-  builds, tests, chained commands and writing arguments are denied. Check replay is limited to the
-  dev, check-fixer and ci-fixer roles.
-- Jira statuses are matched by id: the adapter resolves each configured state name to its id and
-  selects transitions by destination id, so the configuration keeps working when an account displays
-  statuses in another language. A localized name still works for that account.
-- Schema `$id`s now point at the schemas' raw GitHub URLs instead of the dead `dev-rover.ai` URLs,
-  including the presets, this repository's configuration and the GUI bundle.
-- The committed Desktop GUI bundle moved from `dist/` to `gui/` (exported as `./gui-experimental`):
-  `dist/` is generated, wiped by `npm run build` and no longer tracked.
-- `/dev-rover doctor` names each adapter's origin and preset, reports missing MCP tools with the
-  configuration that provides them, and ends with a "What to fix" list.
+- **`/dev-rover doctor` explains what it finds**: it names the origin and preset of each adapter,
+  reports an MCP tool the server does not offer together with the configuration that provides it,
+  and closes with a "What to fix" list.
+- **Reviews now see the verified checks**: reviewers and the coordinator receive every declared check
+  already green on the content they review — its command, fingerprint, head, timestamp, tail and log
+  path — so they verify the change instead of running builds and tests themselves.
 
 ### Fixed
 
-- A typed `/dev-rover capture <description>` no longer waits for a placement form no client can draw:
-  it creates the item with the declared defaults applied and reports `placement not asked (…)` for
-  the optional fields, refusing before writing when a required field has no default.
-- Malformed operation results are handled safely instead of being read as valid data.
-- Jira work items whose status is displayed in a localized language no longer make `plan` refuse the
-  item.
-- SonarQube and SonarJS findings, and CI hardening around the generated bundle.
+- **A typed `/dev-rover capture <description>` no longer waits for a placement form no client can
+  draw**: it creates the item with the declared defaults applied and reports `placement not asked
+  (…)` for optional fields, refusing before writing when a required field has no default. Projects
+  that declare `capture.fields` were the ones affected.
+- **Editor schema links work again**: configuration schemas now point at their raw GitHub URLs
+  instead of the dead `dev-rover.ai` addresses, so `$schema` resolves and autocompletion works. The
+  bundled presets use them too.
+- **A malformed operation result is rejected**: a tracker, CI or release operation that answers with
+  something other than the declared shape is no longer read as valid data. Before, a broken custom
+  adapter could look like success.
+- **A localized Jira status no longer makes `plan` refuse the item**: the adapter resolves each
+  configured state name to its id and selects transitions by id, so an account that displays
+  statuses in another language keeps working; a localized name still works on that account.
 
 ### Security
 
-- The review shell policy is quote-aware: it decodes the command before matching git words and
-  rejects variable expansions, command substitutions, backslashes outside single quotes, quote
-  splicing, shell escapes and chained commands, so a declared check cannot be smuggled past the
-  read-only rule.
+- **The review shell cannot run anything but read-only git**: it accepts only `diff`, `log`, `show`,
+  `status`, `rev-parse`, `merge-base`, `blame` and `ls-files`; builds, tests, chained commands and
+  writing arguments are denied. The policy is quote-aware: it decodes the command before matching
+  and rejects variable expansions, command substitutions, backslashes outside single quotes, quote
+  splicing and shell escapes, so a declared check cannot smuggle a write past the read-only rule.
 
 ## [0.1.2] - 2026-11-29
 
-First release.
+First release: one path from an idea to a green `main`.
 
 ### Added
 
-- `/dev-rover capture [<description>]`: record one unplanned work item, prepared in the tracker
-  language and approved before it is created.
-- `/dev-rover explore`: shape an idea, or an oversized work item, into draft work items.
-- `/dev-rover plan <ID>`: refine one work item until a run can develop it, and save the approved
-  specification and acceptance criteria in the work item.
-- `/dev-rover run <ID>` and `/dev-rover resume <ID>`: develop a planned work item through setup,
-  local checks, independent review, merge and CI, in an isolated Git worktree on a task branch.
-- Local checks derived from the repository, run once per content and answered from the green result
-  when the files did not change.
-- Independent reviewers for code, security and tests, with a configurable review gate.
-- Human approval gates before merging into `main`, before pushing, or none, as the project allows.
-- Drive modes and a model router that picks a model per assignment within the configured ceiling.
-- Parallel work items in a container, parallel legs of a multi-repository route, and parallel
-  repositories within a leg.
-- Integrations for Jira Cloud, GitHub Issues, Jenkins and GitHub Actions, plus the built-in
+- **Capture, explore, plan, run**: `/dev-rover capture [<description>]` records one unplanned work
+  item, prepared in the tracker language and approved before it is created; `/dev-rover explore`
+  shapes an idea, or an oversized work item, into draft work items; `/dev-rover plan <ID>` refines
+  one work item until a run can develop it and saves the specification and acceptance criteria in
+  it; `/dev-rover run <ID>` and `/dev-rover resume <ID>` develop it through setup, local checks,
+  independent review, merge and CI, in an isolated Git worktree on a task branch.
+- **Checks and reviews before anything lands**: local checks derived from the repository, run once
+  per content and answered from the green result when the files do not change; independent reviewers
+  for code, security and tests; a configurable review gate; and human approval before merging into
+  `main`, before pushing, or none, as the project allows.
+- **Model control**: drive modes and a model router that picks a model per assignment within the
+  configured ceiling.
+- **Parallel work**: work items in a container, legs of a multi-repository route, and repositories
+  within a leg run together, bounded by the configured parallelism.
+- **Integrations**: Jira Cloud, GitHub Issues, Jenkins and GitHub Actions, plus the built-in
   `local-md` tracker and projects without CI.
-- `/dev-rover setup`, `/dev-rover init`, `/dev-rover doctor`, `/dev-rover config`,
-  `/dev-rover status`, `/dev-rover stop` and `/dev-rover help`.
-- Work item templates, repository checks and the project, user and local configuration layers.
-- The OpenCode Desktop help pill for `/dev-rover` commands and their parameters.
+- **Configuration and operations**: `/dev-rover setup`, `init`, `doctor`, `config`, `status`, `stop`
+  and `help`; work item templates, repository checks, and the project, user and local configuration
+  layers.
+- **OpenCode Desktop help**: a help pill for `/dev-rover` commands and their parameters.

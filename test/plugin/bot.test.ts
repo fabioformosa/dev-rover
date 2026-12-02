@@ -45,8 +45,8 @@ describe("changelog", () => {
     assert.match(sections[2]?.body ?? "", /a hotfix/)
   })
 
-  it("reads a word before the first version, such as Unreleased, as no released version", () => {
-    const sections = parseChangelog(`# Changelog\n\n## [Unreleased]\n\n- still in progress\n\n## [0.1.2] - 2026-11-29\n\n- first\n`)
+  it("reads a word before the first version, such as Unreleased or NEXT-VERSION, as no released version", () => {
+    const sections = parseChangelog(`# Changelog\n\n## [NEXT-VERSION]\n\n- still in progress\n\n## [Unreleased]\n\n- also in progress\n\n## [0.1.2] - 2026-11-29\n\n- first\n`)
 
     assert.deepEqual(sections.map((section) => section.version), ["0.1.2"])
   })

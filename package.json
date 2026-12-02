@@ -39,7 +39,7 @@
     "docs/integration-presets.md"
   ],
   "scripts": {
-    "release:version": "npm version -m \"Release %s\"",
+    "release:version": "node scripts/release-version.ts",
     "build": "node scripts/build.ts",
     "build:gui": "vite build --config vite.config.ts",
     "build:release": "npm run build && npm run build:gui",

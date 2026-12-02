@@ -61,49 +61,58 @@ settings and revoke unused publish tokens. See
 
 ## Changelog
 
-`CHANGELOG.md` at the package root describes what each release changed, in Keep a Changelog style:
-one section per released version, `## [<version>] - <date>`, with Added, Changed, Fixed and similar
-lists. Write the section in the release commit before tagging, and never invent a release that was
-not published. The file ships with the package (it is listed in `files`), so `/dev-rover bot` reads
-it from the installed copy: a first bot announces the installed version's section, and a bot whose
-last-seen version is older announces every section in between. A version with no section, such as a
-`-dev` build, is reported as unavailable. `README.md` ships automatically, so the bot can read it
-too.
+`CHANGELOG.md` at the package root describes what each release changed, in Keep a Changelog style.
+It is not written at release time: unreleased changes accumulate under one fixed heading,
+`## [NEXT-VERSION]`, while the work is developed. The `changelog` project skill
+(`.opencode/skills/changelog/SKILL.md`) is the writing guide. Its reader is a human deciding whether
+to upgrade, so an entry says whether the change affects them, what changed and what to do: new
+features with their usage, fixes with the symptom and who was affected, breaking changes with the
+migration. Only what an installed user can observe belongs in the file: internal refactors, tests,
+CI, release tooling and contributor docs get no entry, however large they are for the team.
+
+On release day, `npm run release:version <x.y.z>` does the mechanical part: it replaces
+`## [NEXT-VERSION]` with `## [<x.y.z>] - <date>`, bumps `package.json` and `package-lock.json`, and
+commits the three files as `Release <x.y.z>`. It refuses a dirty tree, a version that is not a
+stable `x.y.z`, a missing or duplicated marker, an empty section, an existing section for that
+version and an existing tag; `npm run release:version -- <x.y.z> --dry-run` prints what it would do
+without changing anything.
+
+Never edit a released section, never guess a version, and never rename the marker. The file ships
+with the package (it is listed in `files`), so `/dev-rover bot` reads it from the installed copy: a
+first bot announces the installed version's section, and a bot whose last-seen version is older
+announces every section in between. A version with no section, such as a `-dev` build, is reported
+as unavailable. `README.md` ships automatically, so the bot can read it too.
 
 ## Subsequent release flow
 
-1. On main, add the release's section to `CHANGELOG.md` and make a release commit changing the
-   version in both package files:
+1. On main, cut the release commit. The section is already written; the command replaces the marker,
+   bumps the version in both package files and commits them:
 
    ```sh
-   npm version 0.2.0 --no-git-tag-version
-   git add CHANGELOG.md package.json package-lock.json
-   git commit -m "Release 0.2.0"
+   npm run release:version 0.10.0
    git push origin main
    ```
 
 2. Tag that commit and publish a GitHub Release:
 
    ```sh
-   git tag -a v0.2.0 -m "Release 0.2.0"
-   git push origin v0.2.0
-   gh release create v0.2.0 --verify-tag --generate-notes
+   git tag -a v0.10.0 -m "Release 0.10.0"
+   git push origin v0.10.0
+   gh release create v0.10.0 --verify-tag --generate-notes
    ```
 
 3. Make a second commit on main for the next target:
 
    ```sh
-   npm version 0.3.0-dev.0 --no-git-tag-version
+   npm version 0.11.0-dev.0 --no-git-tag-version
    git add package.json package-lock.json
-   git commit -m "Start 0.3.0 development"
+   git commit -m "Start 0.11.0 development"
    git push origin main
    ```
 
-Subsequent releases use the same three commands (`npm version <v>
---no-git-tag-version`, `git tag -a`, and `gh release create --verify-tag
---generate-notes`) with the appropriate versions. For a hotfix, start from
-the relevant tag, land the release commit on main before tagging, and use a
-patch version.
+Subsequent releases use the same three commands (`npm run release:version <v>`, `git tag -a`, and
+`gh release create --verify-tag --generate-notes`) with the appropriate versions. For a hotfix,
+start from the relevant tag, land the release commit on main before tagging, and use a patch version.
 
 Publishing the GitHub Release starts the `npm-release` workflow. It checks out
 the tag with full history, verifies a stable matching version, fetches main

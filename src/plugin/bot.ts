@@ -69,8 +69,10 @@ export function parseChangelog(text: string): ChangelogSection[] {
     const heading = sectionHeading(line)
     if (heading) {
       flush()
-      // An Unreleased section is not a shipped version: it announces nothing and is not read back.
-      if (heading.version.toLowerCase() === "unreleased") continue
+      // An Unreleased section, or dev-rover's NEXT-VERSION marker, is not a shipped version: it
+      // announces nothing and is not read back.
+      const unreleased = heading.version.toLowerCase()
+      if (unreleased === "unreleased" || unreleased === "next-version") continue
       current = { ...heading, lines: [] }
       continue
     }

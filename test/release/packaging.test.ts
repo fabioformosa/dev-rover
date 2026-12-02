@@ -24,6 +24,7 @@ test("package metadata produces the complete public release", () => {
   })
   assert.equal(pkg.scripts.prepack, "npm run build:release")
   assert.equal(pkg.scripts["build:release"], "npm run build && npm run build:gui")
+  assert.equal(pkg.scripts["release:version"], "node scripts/release-version.ts")
   const build = readFileSync(new URL("../../scripts/build.ts", import.meta.url), "utf8")
   assert.match(build, /"src\/index\.js"/)
 })
