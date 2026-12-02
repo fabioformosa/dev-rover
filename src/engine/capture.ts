@@ -19,17 +19,24 @@ export interface CaptureDeps {
   adapter: string
   /** The native question form; absent when the caller has no tool call to draw it on. */
   ask?: (questions: CaptureQuestion[]) => Promise<string[][] | undefined>
+  /**
+   * The answers the agent already asked in a native question before the call, by declared key.
+   * When present the capture never asks: it validates them and names a required one it lacks.
+   */
+  placement?: Record<string, string>
   /** Generate localized draft fields; required for a typed capture, never used by a bare one. */
   prepare?(input: { request: string; language: string }): Promise<unknown>
 }
 
 /**
  * Capture prepares a concise title and a faithful description in the configured tracker language,
- * with a visible unplanned-draft notice. When the tracker declares placement fields and the caller
- * can show a form, it asks them once, before the approval, and hands each answer to `create` under
- * its own key: the preset decides where it lands. Without a form (a command has no tool call to draw
- * one on) the optional fields are left out and reported, and a required one stops the capture.
- * The human approves the exact text that is written.
+ * with a visible unplanned-draft notice. When the tracker declares placement fields, it places them
+ * before the approval: the bare capture's agent asks them in a native question and hands the answers
+ * in `placement`, while a caller that still shows a form of its own asks through `ask`. Either way
+ * each answer reaches `create` under its own key: the preset decides where it lands. Without a form
+ * and without `placement` (a command has no tool call to draw one on) the optional fields are left
+ * out and reported, and a required one stops the capture. The human approves the exact text that is
+ * written.
  */
 export async function capture(
   deps: CaptureDeps,
@@ -44,7 +51,10 @@ export async function capture(
   const target = mapping ?? logical
   const { title, description } = await draftOf(deps, request, options.title)
   const fields = captureFields(deps.trackerOptions, deps.adapter)
-  const asked = fields.length > 0 ? await askFields(deps, fields) : { values: {}, skipped: [] }
+  let asked: { values: Record<string, string>; skipped: string[] } | undefined
+  if (deps.placement !== undefined) asked = placementOf(deps, fields, deps.placement)
+  else if (fields.length > 0) asked = await askFields(deps, fields)
+  else asked = { values: {}, skipped: [] }
   if (!asked) return { status: "not-approved" }
   const summary = captureSummary(title, description, asked.values)
   const approved = await deps.gate.approve({ action: "capture", summary })
@@ -138,7 +148,7 @@ async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<{ v
   if (!deps.ask) {
     const required = fields.filter((field) => field.required && !field.default).map((field) => field.key)
     if (required.length > 0) {
-      throw new Error(`capture needs ${required.join(", ")}, declared required by tracker adapter "${deps.adapter}", but this context shows no form to ask it: run \`/dev-rover capture\` without a description, which asks it in a tool call, or declare the field optional`)
+      throw new Error(`capture needs ${required.join(", ")}, declared required by tracker adapter "${deps.adapter}", but this context shows no form to ask it: run \`/dev-rover capture\` without a description, which asks it in a native question before the tool, or declare the field optional`)
     }
     return { values: defaultsOf(fields), skipped: fields.filter((field) => !field.default).map((field) => field.key) }
   }
@@ -158,6 +168,36 @@ async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<{ v
     if (answer) values[field.key] = answer
   }
   return { values, skipped: [] }
+}
+
+/**
+ * The answers the agent asked with the native question tool before the call: only declared keys,
+ * a `default` for an empty answer, and `required`, `values` and `pattern` enforced. An optional
+ * field left out is `skipped` (the item is still written and named in the reply); an unknown,
+ * missing required or invalid answer is an error that names the field and tells the agent to ask
+ * again, so the capture never opens a form and never waits on one.
+ */
+function placementOf(deps: CaptureDeps, fields: CaptureField[], placement: Record<string, string>): { values: Record<string, string>; skipped: string[] } {
+  const declared = fields.map((field) => field.key)
+  const known = new Set(declared)
+  for (const key of Object.keys(placement)) {
+    if (!known.has(key)) {
+      throw new Error(`placement names "${key}", which tracker adapter "${deps.adapter}" does not declare (declared: ${declared.join(", ") || "none"}). Remove it and call dev_rover_capture again.`)
+    }
+  }
+  const values: Record<string, string> = {}
+  const skipped: string[] = []
+  for (const field of fields) {
+    // Only an own answer counts: a declared key such as "constructor" must not read an inherited one.
+    const answer = normalize(Object.hasOwn(placement, field.key) ? placement[field.key] : undefined) || field.default || ""
+    const problem = problemOf(field, answer)
+    if (problem) {
+      throw new Error(`placement for "${field.key}" is not usable: ${problem} Ask it with the question tool, then call dev_rover_capture again in the same turn with the answers under "placement".`)
+    }
+    if (answer) values[field.key] = answer
+    else skipped.push(field.key)
+  }
+  return { values, skipped }
 }
 
 /** The answers the declarations supply themselves, for a context that cannot show the form. */

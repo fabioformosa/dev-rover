@@ -92,13 +92,20 @@ summarises the wish the conversation raised, writes the title, description and d
 `tracker.language`, and submits them through `dev_rover_capture`; the same gate approves the exact
 text. A bare capture binds no phase.
 
-The placement form of a tracker contract (`capture.fields`) is drawn with the tool call it belongs
-to, so only a capture that runs in one asks it: the bare one, through `dev_rover_capture`. The typed
-form runs in the command, which has no call of its own: it writes the item with every declared
+The placement fields of a tracker contract (`capture.fields`) are asked by the bare capture's agent,
+with its own native `question` call before `dev_rover_capture`; the answers travel in the tool input
+under `placement` and the engine validates them before the approval. The tool never opens a form
+itself, because a form executed from inside it has no tool part of its own and is never drawn. The
+typed form runs in the command, which has no call to ask on: it writes the item with every declared
 `default` applied, without the other optional placement fields, and says which ones in the reply; it
 stops before writing when a field is `required` and declares no default. A declared `default` is
 applied to every creation, not only to capture: `explore` and its containers get it too, and an
-explicit value wins.
+explicit value wins. A dismissed or unanswered optional field is named in the reply; a missing or
+invalid required one writes nothing and returns a message the agent can act on by asking again.
+
+The native-form module `src/plugin/capture-questions.ts` stays in the code, with its tests, for the
+OpenCode fix (#51142 `ctx.session.form`, #59759 location): when an installed OpenCode can create and
+render a form opened by a programmatic call, `captureTool` is rewired to it.
 
 The same rule shapes `/dev-rover setup`: its native forms need a tool call to be drawn on, but a
 form created by a plugin tool reaches Desktop without the `location` its client stores forms under,

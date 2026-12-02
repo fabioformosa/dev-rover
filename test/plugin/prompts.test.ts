@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { extractReport, isWorkerReport } from "../../src/plugin/prompts.ts"
+import { capturePrompt, extractReport, isWorkerReport } from "../../src/plugin/prompts.ts"
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the
@@ -21,5 +21,24 @@ describe("worker reports", () => {
 
   it("extracts a report the parser can validate", () => {
     assert.deepEqual(extractReport('prose\n{"status":"DONE","summary":"ok"}\n'), { status: "DONE", summary: "ok" })
+  })
+})
+
+describe("capture prompt", () => {
+  it("lists the declared placement fields, in declaration order, only when there are any", () => {
+    const plain = capturePrompt("it")
+    assert.doesNotMatch(plain, /Declared placement fields/)
+    assert.doesNotMatch(plain, /one native `question` call/)
+
+    const fields = [
+      { key: "assignee", prompt: "Assignee (GitHub login)", required: false },
+      { key: "milestone", prompt: "Milestone", required: false, values: ["Release 1.0.0"], default: "Release 1.0.0" },
+    ]
+    const withPlacement = capturePrompt("it", fields)
+    assert.match(withPlacement, /one native `question` call/)
+    const declared = /Declared placement fields: (\[.*\])/.exec(withPlacement)
+    assert.ok(declared, withPlacement)
+    assert.deepEqual(JSON.parse(declared[1]!), fields)
+    assert.match(withPlacement, /"placement":\{"assignee":"<answer>","milestone":"<answer>"\}/)
   })
 })
