@@ -71,11 +71,11 @@ migration. Only what an installed user can observe belongs in the file: internal
 CI, release tooling and contributor docs get no entry, however large they are for the team.
 
 On release day, `npm run release:version <x.y.z>` does the mechanical part: it replaces
-`## [NEXT-VERSION]` with `## [<x.y.z>] - <date>`, bumps `package.json` and `package-lock.json`, and
-commits the three files as `Release <x.y.z>`. It refuses a dirty tree, a version that is not a
-stable `x.y.z`, a missing or duplicated marker, an empty section, an existing section for that
-version and an existing tag; `npm run release:version -- <x.y.z> --dry-run` prints what it would do
-without changing anything.
+`## [NEXT-VERSION]` with `## [<x.y.z>] - <date>`, bumps `package.json` and `package-lock.json`,
+commits the three files as `Release <x.y.z>` and creates the local annotated tag `v<x.y.z>`. It
+refuses a dirty tree, a version that is not a stable `x.y.z`, a missing or duplicated marker, an
+empty section, an existing section for that version and an existing tag;
+`npm run release:version -- <x.y.z> --dry-run` prints what it would do without changing anything.
 
 Never edit a released section, never guess a version, and never rename the marker. The file ships
 with the package (it is listed in `files`), so `/dev-rover bot` reads it from the installed copy: a
@@ -85,19 +85,18 @@ as unavailable. `README.md` ships automatically, so the bot can read it too.
 
 ## Subsequent release flow
 
-1. On main, cut the release commit. The section is already written; the command replaces the marker,
-   bumps the version in both package files and commits them:
+1. On main, cut the release commit and its local tag. The section is already written; the command
+   replaces the marker, bumps the version in both package files, commits them and creates the
+   annotated tag `v0.10.0`:
 
    ```sh
    npm run release:version 0.10.0
-   git push origin main
    ```
 
-2. Tag that commit and publish a GitHub Release:
+2. Push main and the tag, then publish a GitHub Release:
 
    ```sh
-   git tag -a v0.10.0 -m "Release 0.10.0"
-   git push origin v0.10.0
+   git push origin main v0.10.0
    gh release create v0.10.0 --verify-tag --generate-notes
    ```
 
@@ -110,9 +109,10 @@ as unavailable. `README.md` ships automatically, so the bot can read it too.
    git push origin main
    ```
 
-Subsequent releases use the same three commands (`npm run release:version <v>`, `git tag -a`, and
-`gh release create --verify-tag --generate-notes`) with the appropriate versions. For a hotfix,
-start from the relevant tag, land the release commit on main before tagging, and use a patch version.
+Subsequent releases use the same three commands (`npm run release:version <v>`,
+`git push origin main v<v>`, and `gh release create --verify-tag --generate-notes`) with the
+appropriate versions. For a hotfix, start from the relevant tag, land the release commit on main
+before tagging, and use a patch version.
 
 Publishing the GitHub Release starts the `npm-release` workflow. It checks out
 the tag with full history, verifies a stable matching version, fetches main

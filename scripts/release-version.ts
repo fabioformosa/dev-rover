@@ -2,9 +2,10 @@
  * Cuts the release commit from the accumulated changelog.
  *
  * Unreleased work lives under `## [NEXT-VERSION]` in CHANGELOG.md. This command replaces that
- * heading with `## [<version>] - <date>`, bumps package.json and the lockfile, and commits the
- * three files as `Release <version>`. It does not tag: the tag and the GitHub Release are created
- * after the commit is on main, and publishing is triggered by the GitHub Release (docs/release.md).
+ * heading with `## [<version>] - <date>`, bumps package.json and the lockfile, commits the three
+ * files as `Release <version>`, and creates the local annotated tag `v<version>`. It pushes
+ * nothing: main and the tag are pushed by hand, and publishing is triggered by the GitHub Release
+ * (docs/release.md).
  */
 import { spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -53,13 +54,21 @@ export function cutSection(text: string, version: string, date: string): string 
 }
 
 function runProcess(name: string, args: string[]) {
-  return spawnSync(name, args, {
-    cwd: ROOT,
-    encoding: "utf8",
-    // On Windows npm is a .cmd shim, which Node only spawns through a shell. Git needs no shell,
-    // and a shell would split the commit message into separate arguments.
-    shell: process.platform === "win32" && name === "npm",
-  })
+  if (process.platform === "win32" && name === "npm") return runNpm(args)
+  return spawnSync(name, args, { cwd: ROOT, encoding: "utf8" })
+}
+
+/**
+ * npm on Windows is a `.cmd` shim, which only the shell starts. Under `npm run`, `npm_execpath`
+ * names the CLI script and Node can run it directly; a direct `node scripts/release-version.ts`
+ * falls back to the shell, with the validated version as the only interpolated argument.
+ */
+function runNpm(args: string[]) {
+  const cli = process.env.npm_execpath
+  if (cli) return spawnSync(process.execPath, [cli, ...args], { cwd: ROOT, encoding: "utf8" })
+  const shell = process.env.ComSpec
+  if (!shell) throw new Error(`cannot find the npm command: run this through "npm run release:version"`)
+  return spawnSync(shell, ["/d", "/s", "/c", `npm ${args.join(" ")}`], { cwd: ROOT, encoding: "utf8" })
 }
 
 function command(name: string, args: string[]): string {
@@ -80,8 +89,14 @@ function releaseCommit(version: string, changelog: string): void {
   writeFileSync(CHANGELOG, changelog)
   command("git", ["add", "CHANGELOG.md", "package.json", "package-lock.json"])
   command("git", ["commit", "-m", `Release ${version}`])
-  console.log(`release-version: committed Release ${version}`)
-  console.log(`release-version: next, push main, tag v${version} and publish the GitHub Release (docs/release.md)`)
+  try {
+    command("git", ["tag", "-a", `v${version}`, "-m", `Release ${version}`])
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new Error(`the release commit exists, but the local tag v${version} was not created: ${reason}`)
+  }
+  console.log(`release-version: committed Release ${version} and tagged v${version}`)
+  console.log("release-version: next, push main and the tag, then publish the GitHub Release (docs/release.md)")
 }
 
 /** `git rev-parse --quiet` prints nothing on success, so ask git for the exit status instead. */
@@ -106,7 +121,7 @@ function main(argv: string[]): void {
   const changelog = cutSection(readFileSync(CHANGELOG, "utf8"), version, date)
   if (dryRun) {
     console.log(`release-version: would replace "## [${MARKER}]" with "## [${version}] - ${date}"`)
-    console.log(`release-version: would bump package.json and package-lock.json to ${version} and commit "Release ${version}"`)
+    console.log(`release-version: would bump package.json and package-lock.json to ${version}, commit "Release ${version}" and tag v${version}`)
     return
   }
   releaseCommit(version, changelog)
