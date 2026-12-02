@@ -115,7 +115,7 @@ Approve the specification, then let dev-rover take care of implementation, testi
 
 By default, nothing is merged into your main branch without your approval.
 
-Run `/dev-rover capture` with no description when the wish surfaces inside a plan or an explore conversation: dev-rover summarises what that session has raised, you approve the title and description, and it records one work item. It binds the session to no phase.
+Run `/dev-rover capture` with no description when the wish surfaces inside a plan or an explore conversation: dev-rover summarises what that session has raised, you approve the title and description, and it records one work item. It binds the session to no phase. When the tracker declares placement fields, the agent asks them in one native question before recording and the answers are listed in the approval summary.
 
 **That's it. You've just run your first agentic development workflow.**
 
@@ -156,7 +156,7 @@ The issue tracker connects these phases, providing a persistent record of requir
 
 The workflow consists of four phases:
 
-- [**`capture [<description>]`**](docs/reference.md#capture) (optional) - Quickly capture an idea, bug or feature request as a work item, without interrupting your current work to refine it. The session model writes a concise title and a faithful description in the tracker language, with a visible unplanned-draft notice, and the exact text is shown for approval before the work item is created. Without a description, it summarises the wish the current conversation has raised.
+- [**`capture [<description>]`**](docs/reference.md#capture) (optional) - Quickly capture an idea, bug or feature request as a work item, without interrupting your current work to refine it. The session model writes a concise title and a faithful description in the tracker language, with a visible unplanned-draft notice, and the exact text is shown for approval before the work item is created. Without a description, it summarises the wish the current conversation has raised and asks the tracker's declared placement fields in one native question.
 
 - [**`explore`**](docs/reference.md#explore) (optional) — Explore ideas, clarify requirements and break down complex initiatives into manageable work items.
 

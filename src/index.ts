@@ -42,6 +42,11 @@ const CAPTURE_INPUT = {
   properties: {
     title: { type: "string", minLength: 1, description: "Title of the work item, at most 120 characters." },
     description: { type: "string", minLength: 1, description: "What to record, summarised from the conversation: the wishes expressed and not yet recorded." },
+    placement: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Placement answers the agent asked in one native question before this call: an object mapping each declared capture key to its string answer.",
+    },
   },
   required: ["title", "description"],
   additionalProperties: false,

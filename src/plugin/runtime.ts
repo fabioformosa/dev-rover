@@ -8,6 +8,7 @@ import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
+import { captureFields } from "../config/capture-fields.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
@@ -22,7 +23,6 @@ import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type Ru
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
-import { captureQuestions } from "./capture-questions.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
@@ -429,9 +429,11 @@ export class DevRover {
   private async startCapture(sessionID: string, delivery?: "steer" | "queue") {
     // Fail with the usual command reply when the project cannot be used, before an agent turn starts.
     const project = await this.project(sessionID)
+    const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
+    const fields = captureFields(resolved.options, resolved.name)
     await this.ctx.session.prompt({
       sessionID,
-      text: capturePrompt(project.config.tracker.language),
+      text: capturePrompt(project.config.tracker.language, fields),
       ...(delivery ? { delivery } : {}),
     })
   }
@@ -468,20 +470,20 @@ export class DevRover {
   /** The dev_rover_capture tool of a bare capture: validation, the human gate, the write. */
   async captureTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
     try {
-      const { title, description } = captureInput(input)
+      const { title, description, placement } = captureInput(input)
       // A worker session runs unattended: its gate could never be answered, and repository content can ask for one.
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_capture cannot run in a dev-rover worker session: nobody is there to approve a work item. Report BLOCKED with what should be recorded; the human runs `/dev-rover capture` in their own session."
       }
       const project = await this.project(call.sessionID)
       const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-      const main = await this.ctx.session.get({ sessionID: call.sessionID })
-      // This tool call is the place the form can be drawn on, so the bare capture can ask its fields.
-      const ask = await captureQuestions(this.ctx, call.sessionID, main.agent ?? "build", call)
+      // The capture never opens a form here: a nested question call has no tool part of its own, so
+      // its form would never be drawn and the call would wait forever. The agent asks the declared
+      // fields with its own question call and submits them in `placement` (see capture-questions.ts).
       const result = await capture(
         {
           config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }),
-          trackerOptions: resolved.options, adapter: resolved.name, ...(ask ? { ask } : {}),
+          trackerOptions: resolved.options, adapter: resolved.name, ...(placement ? { placement } : {}),
         },
         description,
         { title },
@@ -1084,13 +1086,28 @@ function initReport(notes: string[]): string {
   return `**dev-rover init**\n\n${lines}\n\nThen \`/dev-rover doctor\`.`
 }
 
-/** The title and description the agent submits for a bare capture: both required, both non-empty. */
-function captureInput(input: unknown): { title: string; description: string } {
-  const value = input as { title?: unknown; description?: unknown } | null
+/** The title and description the agent submits for a bare capture, and the placement it asked as strings. */
+export function captureInput(input: unknown): { title: string; description: string; placement?: Record<string, string> } {
+  const value = input as { title?: unknown; description?: unknown; placement?: unknown } | null
   const title = typeof value?.title === "string" ? value.title.trim() : ""
   const description = typeof value?.description === "string" ? value.description.trim() : ""
   if (!title || !description) throw new Error("dev_rover_capture needs a title and a description: summarise the conversation and submit both.")
-  return { title, description }
+  const placement = placementInput(value?.placement)
+  return { title, description, ...(placement ? { placement } : {}) }
+}
+
+/** The placement of a bare capture: an object of declared keys to string answers, or absent. */
+function placementInput(value: unknown): Record<string, string> | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("dev_rover_capture needs placement to be an object mapping declared keys to string answers.")
+  }
+  const placement: Record<string, string> = {}
+  for (const [key, answer] of Object.entries(value)) {
+    if (typeof answer !== "string") throw new Error(`dev_rover_capture needs placement.${key} to be a string; ask the field again and submit its answer as text.`)
+    placement[key] = answer
+  }
+  return placement
 }
 
 /** What the human reads after a capture, typed or from a bare capture: the item, and what it is not. */

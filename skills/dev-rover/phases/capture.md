@@ -26,7 +26,25 @@ bare capture records one item; splitting is `/dev-rover explore`.
 
 Ask exactly one question — *what should I record?* — then follow the same path with the answer.
 
-## 3. Propose, approve, write
+## 3. Ask the placement fields
+
+When the prompt lists declared placement fields, ask them before the tool call: one native
+`question` call, one question per field, in the declaration order the prompt gives, using each
+field's `prompt` as the question text. When a field declares `values`, offer exactly those options.
+
+Send the answers under `placement`, an object mapping each declared key to a string:
+
+```json
+{ "title": "…", "description": "…", "placement": { "assignee": "…" } }
+```
+
+A dismissed form or an optional field left unanswered is not a failure: send the answers you have.
+The tool applies a declared `default` and names the omitted optional keys in its reply. A required
+field that is missing, outside its `values`, or failing its `pattern` writes nothing: the tool names
+the field and the problem, so ask that field again with the question tool and call the tool again
+in the same turn.
+
+## 4. Propose, approve, write
 
 Write the title, the description and the draft notice in `tracker.language` (the tracker language
 stated in the prompt), regardless of the language of the conversation. Give a title of at most 120
@@ -38,11 +56,12 @@ your message, then call the tool:
 { "title": "…", "description": "…" }
 ```
 
-The tool opens the single approval gate with the exact text. Do not open a second "is this right?"
+When placement fields are declared, add their answers as shown above. The tool opens the single
+approval gate with the exact text and the answered fields. Do not open a second "is this right?"
 dialogue: if the gate is rejected, ask what to change, revise, and submit again. Nothing is written
 until the human approves.
 
-## 4. Wrap up
+## 5. Wrap up
 
 Relay what the tool returns: the item id, its link when available, that it is not planned, and the
 next step — `/dev-rover plan <ID>`, or `/dev-rover explore <ID>` when the wish needs shaping.
