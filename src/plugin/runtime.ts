@@ -480,10 +480,13 @@ export class DevRover {
       // The capture never opens a form here: a nested question call has no tool part of its own, so
       // its form would never be drawn and the call would wait forever. The agent asks the declared
       // fields with its own question call and submits them in `placement` (see capture-questions.ts).
+      // A missing placement is validated as an empty one: the agent skipped the question, so a
+      // required field gets the ask-again message (not the typed command's refusal), and a project
+      // with no declared fields yields the same empty placement as before.
       const result = await capture(
         {
           config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }),
-          trackerOptions: resolved.options, adapter: resolved.name, ...(placement ? { placement } : {}),
+          trackerOptions: resolved.options, adapter: resolved.name, placement: placement ?? {},
         },
         description,
         { title },
