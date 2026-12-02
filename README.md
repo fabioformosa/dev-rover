@@ -4,9 +4,11 @@
 
 # Dev Rover
 
-**An Open-Source Agentic Workflow for AI-driven development**
+**From AI-assisted coding to agentic software engineering.**
 
-Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani’s agent skills](https://github.com/addyosmani/agent-skills) for the full workflow.
+An open-source development workflow for coding agents.
+
+**Delegate development. Stay in control.**
 
 [![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
 [![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
@@ -14,17 +16,19 @@ Compatibility: [OpenCode V2](https://opencode.ai/docs/). Requires [Addy Osmani�
 [![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=fabioformosa_dev-rover&metric=coverage)](https://sonarcloud.io/summary/new_code?id=fabioformosa_dev-rover)
 
-[Why dev-rover](#why-dev-rover) · [Quick start](#quick-start) · [Workflow](#workflow) · [Benefits](#what-you-get-with-dev-rover) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
+[Why dev-rover](#why-dev-rover) · [Quick start](#quick-start) · [Workflow](#workflow) · [Integrations](#integrations) · [Customize](#adapt-it-to-your-needs) · [Reference](docs/reference.md) · [Roadmap](#roadmap) · [Support](#support-the-project)
 
 </div>
 
 ## Why an agentic workflow?
-**Stop babysitting your coding agent. Start delegating development.**  
 
-A coding agent can write your code. But software development is more than writing code: it's about refining ideas, defining requirements, testing, reviewing and merging and delivering changes.
-If you're still orchestrating all these activities yourself, you're missing out on a significant part of what AI coding can offer. 
+**Stop babysitting your coding agent. Start delegating development.**
 
-Furthermore, when you prompt with a coding agent you may end up in a chat that keeps you on call, forever! Questions arrive mid-implementation, decisions get buried in the thread, and you have to keep prompting for fixes, tests, and review.
+Your coding agent can implement a feature. But how often do you find yourself staying in a conversation with your AI coding agent to answer questions, request tests, review changes, fix regressions and deal with build failures?
+
+The agent writes the code, but you are still orchestrating the work.
+
+Software development is more than coding. It involves refining ideas, defining requirements, testing, reviewing and delivering changes. What if you could delegate much of that process, rather than just the implementation?
 
 **dev-rover is an agentic development workflow that takes your coding agent from an approved idea to a tested, independently reviewed change, while you stay in control.**
 
@@ -33,45 +37,76 @@ Furthermore, when you prompt with a coding agent you may end up in a chat that k
 </div>
 
 <div>
-  <img src="docs/agentic-workflow2.svg" width="480" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result."/>
+  <img src="docs/agentic-workflow2.svg" width="480" alt="Human and agent interactions during development."/>
 </div>
 
 <div>
-  <img src="docs/agentic-workflow3.svg" width="480" alt="Continuous chat alternates between human and agent. With dev-rover, the human agrees on the spec, the agent handles implementation, checks and review, and the human accepts the result."/>
+  <img src="docs/agentic-workflow3.svg" width="480" alt="Agentic development with human control."/>
 </div>
 
 ## Why dev-rover?
 
 **Skills teach your agent how to work. dev-rover orchestrates the work itself.**
 
-It brings skills together into a structured, repeatable development process.
-- **Optimize AI costs.** Through a model/effort router, it automatically routes tasks to models with the appropriate capabilities and reasoning effort.
-- **Get more done in parallel.** Execute independent work items in isolated Git worktrees and run multiple reviewers concurrently.
-- **Adapt it to your environment.** Integrate your existing issue tracker (Jira, Github issues, local MD files), CI system (Jenkins, Github Actions), engineering practices and team policies.
-- **Keep control.** Approve specifications and, by default, changes before they reach your main branch.
+| Less babysitting | Faster delivery | Engineering quality | Token optimization |
+| :--- | :--- | :--- | :--- |
+| Reclaim your time and attention. | Run independent tasks in parallel. | Make best practices part of the workflow. | Use the right model and reasoning effort for each job. |
 
-## See the difference for yourself
+Imagine asking your coding agent to implement a feature. It writes the code, but you still find yourself prompting it:
 
-You don't need to change the way your team works to give dev-rover a try.
+> Now write the tests. Run them. Fix the failures. Review the changes. Address the review findings. Check the CI build.
 
-Pick an existing Git repository and a small development task. Let dev-rover handle it and evaluate the result.  
-No long and boring documentation, it guides you through a setup wizard.
+Skills can improve each of these steps, but they do not necessarily take over the coordination between them.
 
-**[Try dev-rover → Quick Start](#quick-start)**
+With dev-rover, approve the specification and let the workflow coordinate development, checks, independent review and rework. While it runs, you can work on something else or delegate another task. You retain the final say on what gets merged.
+
+<!-- TODO: Add a short real-world demo here, showing an actual work item from specification approval through implementation, review and final approval. -->
+<!-- TODO: Add a link to a documented real-world run with measured human attention, elapsed time, model usage and review findings. -->
+
+## What do you want from your coding agent?
+
+Different developers have different constraints. Use the same workflow without adopting the same tools, policies or level of automation.
+
+### Deliver more without spending your day chatting with AI
+
+**For independent developers, freelancers and small teams.** Agree on a specification, delegate implementation and review, and get back to other work. Keep work items in local Markdown if you don't need an external tracker. Run independent tasks in parallel without blocking your own checkout.
+
+### Move faster without giving up human review
+
+**For developers and teams that care about quality.** Let agents implement, test and challenge changes independently, while retaining the final decision. Require approval before merge or use a pull request workflow with manual merging. Automation does not have to mean automatic acceptance.
+
+### Make AI development fit your engineering standards
+
+**For tech leads, platform engineers and enterprise teams.** Integrate Jira, Jenkins or GitHub, share configuration, define quality gates and enforce team limits on approval and execution settings. Coordinate changes across repositories and extend the workflow to fit internal tools and release processes.
+
+<!-- TODO: Insert the scenario illustration here once added to docs/. -->
+
+## Match the workflow to the task
+
+A small bug fix does not need the same orchestration as a cross-repository feature.
+
+- **Small, well-defined changes:** start from an existing work item or capture a short description, approve a focused plan and run it. Skip optional exploration. Use the default `eco` drive mode or select the reviewers appropriate to the task, within team limits.
+- **Complex initiatives:** explore alternatives, break the work into dependent or independent items, coordinate multiple repositories and run independent work concurrently. Allow more capable models when needed.
+
+dev-rover introduces **model routing** to select different models and reasoning efforts depending on the job: development, review, coordination or repair. The [drive mode](docs/reference.md#run) sets the maximum capability the router can use: `eco`, `cruise` or `expedition`. Use `manual` to retain the session model instead. Configure reviewer roles, review gates and maximum rework attempts. Workers receive focused briefs, and successful local checks are reused when the files have not changed.
+
+The aim is to spend AI resources where they add value, not to apply maximum reasoning and review to every task. Planning and review still have a cost; actual token usage depends on the task, models and configuration.
+
+<!-- TODO: Insert the task complexity illustration here once added to docs/. -->
+
+The workflow is not tied to an application language. Configure checks for your stack, whether you work on a web app, a Java backend, Python services or infrastructure as code. npm, Maven, Gradle and explicit Makefile test targets can be detected; other checks can be configured.
+
+**Current compatibility:** [OpenCode v2](https://opencode.ai/docs/) and [Addy Osmani's agent skills](https://github.com/addyosmani/agent-skills) for the full workflow. Other agents and skill collections are on the [roadmap](#roadmap).
+
+**[Try dev-rover → Quick start](#quick-start)**
 
 ## Quick start
 
-Try dev-rover on a project, it’s simple to set up. See for yourself whether it delivers tangible benefits.
+You need OpenCode v2 with a working model, Git and a repository with an accessible `origin` and target branch. For your first experiment, use a remote you control. No external issue tracker or CI integration is required.
 
-Prerequisites: Node.js 24+, OpenCode v2
+**1. Install the plugin**
 
-### 1. Install the plugin
-
-OpenCode loads dev-rover from npm as a plugin. Add it to the
-`opencode.jsonc` (or `opencode.json`) at the root of the project you want to use it on; create the
-file if it isn't there yet. To enable dev-rover on every project instead, put the same entry in the
-global config at `~/.config/opencode/opencode.jsonc`. OpenCode Desktop loads the GUI part from
-plugins in the global config:
+Add dev-rover to your project's `opencode.jsonc` (or `opencode.json`):
 
 ```jsonc
 {
@@ -80,13 +115,15 @@ plugins in the global config:
 }
 ```
 
-From your project directory, install the required agent skills:
+OpenCode loads the plugin from npm. To enable it across projects, use `~/.config/opencode/opencode.jsonc`. OpenCode Desktop loads the GUI part from the global plugin configuration.
+
+Install the required agent skills from your project directory:
 
 ```sh
 npx skills add addyosmani/agent-skills
 ```
 
-### 2. Let the setup wizard guide you
+**2. Set up dev-rover**
 
 Open OpenCode in your project and run:
 
@@ -94,30 +131,41 @@ Open OpenCode in your project and run:
 /dev-rover setup
 ```
 
-The interactive wizard guides you through the configuration, detects your project settings and checks that everything is ready.
+Follow the wizard. For a first experiment, keep the default approval policy, use the local Markdown tracker and disable external CI integration.
 
-**Just want to try it?** Accept the defaults. You can customize everything later.
+**3. Plan and run a task**
 
-### 3. Run your first work item
-
-Pick a small improvement and try the workflow:
+Use an existing work item or capture a new one, for example:
 
 ```text
-/dev-rover capture let's add a new menu item to the app in a way that...
-/dev-rover explore new this idea is really disruptive, we may do that in a way that... what about implications?
+/dev-rover capture Add CSV export to the users table
+```
+
+Approve the work item and use its ID. In a fresh session, run:
+
+```text
 /dev-rover plan <TASK ID>
+```
+
+Approve the specification, then start another fresh session:
+
+```text
 /dev-rover run <TASK ID>
 ```
 
-Use the work item ID returned by `capture` and start a fresh session for `plan` and `run`.
+dev-rover coordinates implementation, testing and independent review in a separate Git worktree. By default, you approve the result before it is merged.
 
-Approve the specification, then let dev-rover take care of implementation, testing and review.
+See the [full list of commands](docs/reference.md#commands) for exploration, progress tracking, configuration and more.
 
-By default, nothing is merged into your main branch without your approval.
+**Don't want to learn another tool? Just ask the rover.**
 
-Run `/dev-rover capture` with no description when the wish surfaces inside a plan or an explore conversation: dev-rover summarises what that session has raised, you approve the title and description, and it records one work item. It binds the session to no phase.
+Open a fresh session and run:
 
-**That's it. You've just run your first agentic development workflow.**
+```text
+/dev-rover bot
+```
+
+Ask in natural language how to get started, configure your workflow or use a command. The bot uses the documentation shipped with your installed version and can explain what changed after an update.
 
 ## Workflow
 
@@ -125,170 +173,128 @@ Run `/dev-rover capture` with no description when the wish surfaces inside a pla
 
 **Built around the software development lifecycle. Designed for adaptability.**
 
-dev-rover brings established software engineering practices into an agentic workflow, from planning and specification to implementation, testing, review, approval and delivery.
-
-Rather than operating in an isolated coding session, it integrates with the tools and processes your team already uses:
-
-- **Issue tracking systems** to plan work, store specifications and track progress throughout the development lifecycle.
-- **Git worktrees** to isolate development activities and enable parallel execution.
-- **CI systems** to monitor pipelines and respond to failures.
-- **Independent review agents** to challenge the implementation before delivery.
-- **Human approval gates** to retain control over critical decisions.
-
-### Integrations
-
-dev-rover comes with built-in integrations for widely used development tools:
-
-- **Issue tracking:** Jira Cloud and GitHub Issues.
-- **Continuous Integration:** Jenkins and GitHub Actions.
-
-**Prefer a fully local workflow?** No external integrations are required. Use `local-md`, the built-in issue tracker that stores work items as Markdown files in your project's `tasks/` directory, and disable CI integration.
-
-**Need to integrate other tools?** dev-rover is designed with a pluggable architecture. More integrations are on the [roadmap](#roadmap), but you can already build your own using the [extension mechanism](docs/reference.md#writing-an-extension), without modifying the core workflow.
+The workflow connects idea exploration, specification, implementation, testing, review, approval and delivery. The issue tracker preserves requirements, decisions, acceptance criteria and progress across agent sessions.
 
 ### From idea to delivery
 
 <img src="docs/workflow-work-item.png" width="900" alt="Workflow Work Item diagram"/>
 
-dev-rover goes beyond code implementation. Its workflow also covers idea exploration, work breakdown, planning and specification refinement.
+| Phase | Purpose |
+| --- | --- |
+| [`capture`](docs/reference.md#capture) (optional) | Record an idea, bug or feature request as a work item without interrupting your current work to refine it. |
+| [`explore`](docs/reference.md#explore) (optional) | Explore ideas, clarify requirements and break down complex initiatives into manageable work items. |
+| [`plan`](docs/reference.md#plan) | Define what to build and how to verify it. Approve the specification and acceptance criteria before implementation. |
+| [`run`](docs/reference.md#run) | Turn the approved specification into a tested, independently reviewed change, coordinating quality checks and delivery. |
 
-The issue tracker connects these phases, providing a persistent record of requirements, decisions, acceptance criteria and progress across agent sessions.
+Start wherever you need to. If a work item already exists in your tracker, you can start from planning. Each `explore`, `plan` and `run` phase runs in a fresh session, with the work item preserving context across phases.
 
-The workflow consists of four phases:
+When a new idea emerges during a planning or exploration conversation, run `/dev-rover capture` without a description to capture it without leaving that conversation. You approve the proposed title and description before the work item is created.
 
-- [**`capture [<description>]`**](docs/reference.md#capture) (optional) - Quickly capture an idea, bug or feature request as a work item, without interrupting your current work to refine it. The session model writes a concise title and a faithful description in the tracker language, with a visible unplanned-draft notice, and the exact text is shown for approval before the work item is created. Without a description, it summarises the wish the current conversation has raised.
+### What happens during a run?
 
-- [**`explore`**](docs/reference.md#explore) (optional) — Explore ideas, clarify requirements and break down complex initiatives into manageable work items.
+- **Isolated execution:** dev-rover works on a dedicated task branch in a Git worktree.
+- **Implementation and verification:** development is coordinated around the approved specification, with configured build, test and lint checks.
+- **Independent review:** reviewers challenge the implementation across five axes: correctness, readability, architecture, security and performance.
+- **Delivery:** the workflow coordinates delivery according to your configured approval policy, repository settings and CI integration.
 
-- [**`plan`**](docs/reference.md#plan) — Define what to build and how to verify it. The approved specification and acceptance criteria are stored in the work item.
+Independent work items can run concurrently. Multi-repository stages can also run in parallel when independent, or in order when one depends on another.
 
-- [**`run`**](docs/reference.md#run) — The development phase. It turns the approved specification into a tested, independently reviewed change, coordinating development, quality checks and delivery.
+### Engineering best practices, built into the workflow
 
-Start wherever you need to. Each of the `explore`, `plan` and `run` phases runs in a fresh session, with the work item preserving context across phases.
+The workflow encourages specification before implementation, explicit acceptance criteria, test-first development, small verifiable increments and independent review. Instead of remembering to request each practice in every conversation with your AI coding agent, make it part of the repeatable development process. Configure build, test and lint gates to match your repository.
 
-During `run`, dev-rover works in an isolated Git worktree on a dedicated task branch, allowing you to continue working in your own checkout or run multiple independent work items in parallel.
+### Staying in control
 
-Track execution progress with [`/dev-rover status`](docs/reference.md#commands).
+By default, dev-rover pauses for human approval before merging into the main branch. You can configure a different approval point if your team allows it, including approval before pushing to `origin/main`.
 
-### Ask about dev-rover and what changed
+Repository settings can require a pull request. In the supported GitHub PR mode, dev-rover opens or reuses a PR, waits for you to merge it manually, and continues with `/dev-rover resume <ID>`. It does not push directly to the target branch in this mode. See [branch CI and pull requests](docs/reference.md#branch-ci-and-pull-requests). Team policies can prevent personal configuration and run flags from bypassing mandatory approval. Existing Git permissions and branch protection remain relevant; Git worktrees isolate working copies, not agent permissions.
 
-Run `/dev-rover bot` in a fresh session to talk about the workflow instead of starting work. It
-greets you with the installed version and the changelog entries this installation has not seen, then
-answers your questions from the README and the documents shipped with the package. It reads only the
-installed copy, so it works offline and before a project is configured, and it starts no work item,
-plan, exploration or run. `explore`, `plan`, `run` and `resume` are refused in a bot session; `bot`
-is refused in a session that already hosts a phase.
+AI review is an additional quality check, not a guarantee of correctness or a replacement for required human review.
 
-The what's-new delta comes from `CHANGELOG.md`, which ships with the package and gets one section per
-released version. The first bot announces only the installed version's section; a bot whose last-seen
-version is older announces every section in between, newest first, then records the installed
-version; an equal last-seen version answers in one line that nothing changed; a newer last-seen
-version (a downgrade) announces nothing and resets to the installed version. A `-dev` build without
-a changelog section, or a package without a changelog, still greets and says what is new is
-unavailable. See [`/dev-rover bot`](docs/reference.md#bot).
+See the [run reference](docs/reference.md#run) and [workflow configuration](docs/reference.md#workflow-configuration) for execution and delivery options.
 
-### Adaptability as a first principle
+### When something goes wrong
 
-Every project has its own development practices, quality gates, tools and policies.
+The engine advances the workflow and enforces approval points; agent sessions perform assigned development, review and repair work. Failed checks and review findings can trigger bounded rework. Stop a run with `/dev-rover stop <ID>` and continue from its last checkpoint with [`/dev-rover resume <ID>`](docs/reference.md#resume). See [run flags](docs/reference.md#run) for retry limits and CI failure policies.
 
-dev-rover is designed around this assumption. It provides a ready-to-use development workflow with sensible defaults, while allowing you to configure its behavior throughout the lifecycle.
+<!-- TODO: Add a tested permissions and recovery guide with concrete failure examples. -->
 
-You can customize quality checks, model routing, parallelism, approval gates, work item templates and integrations.
+## Integrations
 
-Through its extension mechanisms, you can also connect unsupported tracking systems, CI tools and custom release processes.
+Use the tools you already have, or keep work tracking local.
 
-**Adapt the workflow to your project, not your project to the workflow.**
+| Capability | Built-in options |
+| --- | --- |
+| Issue tracking | Local Markdown (`local-md`), GitHub Issues, Jira Cloud |
+| Continuous integration | GitHub Actions, Jenkins, or disabled |
+| Coding agent | OpenCode v2 |
+| Engineering skills | Addy Osmani's agent skills |
 
-## What you get with dev-rover
+The local tracker stores work items as Markdown files in your project's `tasks/` directory. No external tracker or CI integration is necessary for this mode. Model access still depends on your OpenCode configuration.
 
-- **You spend less attention on the chat.** Settle scope and open questions up front, then switch to other work. You don’t have to keep the whole thread in your head or steer every turn, and you still get the final call by default.
-- **You spend fewer tokens on routine work.** The model router judges each assignment and picks the lightest model and reasoning effort it considers adequate. It uses cheaper models for routine work and can choose a frontier model when the task warrants it, within the ceiling you set. Workers get a short brief rather than the whole chat.
-- **You work with sound engineering practices.** Define what success looks like before coding, write tests first, and implement in small, verifiable increments.
-- **You get a more thoroughly reviewed change.** Independent, adversarial review challenges the implementation on five axes: correctness, readability, architecture, security, and performance.
-- **You get results sooner when work can run in parallel.** Reviewers run concurrently, and independent work items and multi-repo stages can do the same.
-- **You make the workflow fit your project.** [Adapt checks and policies, or add an integration](#adapt-it-to-your-needs) without changing the workflow itself.
+With the [included integration presets](docs/integration-presets.md), you can map states to your Jira workflow or GitHub labels and select the Jenkins job or GitHub Actions workflow to monitor.
+
+Need another integration? Connect unsupported trackers, CI systems and release processes through the [extension mechanism](docs/reference.md#writing-an-extension), using MCP tools, CLI commands or TypeScript/JavaScript adapters where applicable.
 
 ## Adapt it to your needs
 
-Already use an in-house issue tracker (for example, an internal ticket portal with its own API)?
-You can [connect it](docs/reference.md#writing-an-extension) without changing the workflow.
+**Adapt the workflow to your project, not your project to the workflow.**
 
-Want the final say on a change? Choose when the rover asks for
-[human approval](docs/reference.md#run): before merging into `main`, after the local merge but
-before pushing to `origin/main`, or not at all if your team allows it.
+Every project has its own engineering practices, tools, quality gates and policies. dev-rover provides a ready-to-use workflow with sensible defaults, while allowing you to customize its behavior throughout the lifecycle.
 
-- **Command parameters.** Change a single run without editing a file: choose a drive mode, work on
-  several independent issues at once, or change when the rover pauses for your approval. In OpenCode
-  Desktop, a contextual help pill appears beside the composer while a `/dev-rover` command is in the
-  draft; it shows each argument and flag, compares a draft value with the effective configured value,
-  and can insert a value without sending the command. See the
-  [commands and their parameters](docs/reference.md#commands) and
-  [contextual help in OpenCode Desktop](docs/reference.md#contextual-help-in-opencode-desktop).
-- **Workflow configuration.** Choose which build, test, and lint commands run and which failures
-  block a merge. Give bugs and features different
-  [work item templates](docs/reference.md#work-item-templates). Run independent stages in parallel
-  while keeping dependent stages in order, so a library can be published before its consumers are
-  updated. See the [workflow configuration reference](docs/reference.md#workflow-configuration).
-- **Interoperability.** Connect an issue tracker such as Jira or GitHub Issues and a CI system such
-  as Jenkins or GitHub Actions. With the [included presets](docs/integration-presets.md),
-  you can map states to your Jira workflow or GitHub labels, and choose the Jenkins job or GitHub
-  Actions workflow to monitor. You can also keep work items in local Markdown and run without CI.
-- **Extensibility.** Connect an unsupported issue tracker or CI system by mapping the rover’s
-  operations to MCP tools or CLI commands. When a mapping isn’t enough, write a TypeScript or
-  JavaScript adapter for the issue tracker, CI, or release. You can also plug in your team’s release
-  command or skill. See [Writing an extension](docs/reference.md#writing-an-extension).
+| Customize | Examples |
+| --- | --- |
+| Quality checks | Build, test and lint commands; failures that block merging |
+| Model routing | Model choices and reasoning-effort limits |
+| Parallelism | Concurrent work items and independent multi-repository stages |
+| Approval | Before merge, before push, or no approval where team policy allows |
+| Work items | Different templates for bugs and features |
+| Integrations | Issue trackers, CI systems and release commands or skills |
 
-### Where do I make changes?
+For example, run up to three eligible work items in parallel:
 
-Here, a **project** is a grouping of one or more repositories that share settings.
+```text
+/dev-rover run EPIC-7 --parallel-work-items=3
+```
 
-- **One run:** `/dev-rover run EPIC-7 --parallel-work-items=3` lets up to three eligible work items
-  run at once. See the [command flag reference](docs/reference.md#command-flags).
-- **Shared project settings:** [`/dev-rover setup`](docs/reference.md#setup) creates or updates
-  `.dev-rover/config.jsonc`. Commit it to share the settings that apply across the whole project:
-  its issue tracker, work item templates, approval policy, and limits.
-- **Repository settings:** checks and the main branch are read from each repository (its build
-  files and `origin`), so most repositories need no file. `<repo>/.dev-rover/repo.jsonc` holds only
-  the exceptions—for example, test commands the build files don't state, or a required pull
-  request. For a repository your team doesn't own, the project can keep them in
-  `.dev-rover/repos/<repo>.jsonc`.
-- **Your preferences:** use `~/.config/dev-rover/config.jsonc` for defaults across projects, such as
-  your model choices, and `.dev-rover/config.local.jsonc` as your personal local project config.
+### Configuration for individuals and teams
 
-### How do team settings and personal settings interact?
+A project can group one or more repositories that share settings.
 
-Suppose the team defaults to approval before merging into `main`. If it also allows approval
-before pushing to `origin/main`, you can choose that in your personal local project config or use
-`--human-review-point=before-push` for one run. If the team requires approval, neither a file nor
-a flag can skip it.
+- **Project settings:** `.dev-rover/config.jsonc`: shared workflow, integrations, templates and team policies. Managed through `/dev-rover setup`.
+- **Repository settings:** `<repo>/.dev-rover/repo.jsonc`: repository-specific exceptions, such as test commands or a required pull request. For repositories your team does not own, use `.dev-rover/repos/<repo>.jsonc` in the project.
+- **Personal settings:** `~/.config/dev-rover/config.jsonc` and `.dev-rover/config.local.jsonc`: your cross-project and local preferences.
+- **Run flags:** override permitted settings for an individual execution.
 
-When the same setting appears in more than one place, a later layer takes precedence:
+Most repositories need no repository-specific configuration: dev-rover reads checks and main-branch information from build files and `origin`. Team limits apply to the effective configuration, regardless of personal settings or run flags.
 
-1. Built-in defaults
-2. Your user config (across projects)
-3. The team’s shared project config
-4. Your personal local project config (one project)
-5. Repository config (only for repository-specific settings, such as test commands)
-6. [Run flags](docs/reference.md#run) (one run)
+Configuration precedence, from lowest to highest: built-in defaults, user configuration, shared project configuration, personal project configuration, repository-specific configuration (for repository settings), and run flags. Team limits still apply to the final value.
 
-Team limits apply to the final value. Use [`/dev-rover config <key>`](docs/reference.md#commands) to
-see that value and where it came from, or [`/dev-rover doctor`](docs/reference.md#doctor) to check
-your setup. See the [configuration schema](schema/config.schema.json) for all project settings.
+See the [configuration reference](docs/reference.md#workflow-configuration), [configuration schema](schema/config.schema.json) and [command flags](docs/reference.md#run) for details.
+
+## Questions and troubleshooting
+
+- `/dev-rover bot`: ask questions about the installed version, workflow and recent changes, without starting a work item. It uses the documentation shipped with the package.
+- `/dev-rover doctor`: check your setup.
+- `/dev-rover config <key>`: inspect an effective configuration value and where it came from.
+- `/dev-rover status`: track execution progress.
+
+OpenCode Desktop also provides [contextual command help](docs/reference.md#contextual-help-in-opencode-desktop) beside the composer.
+
+For the full [command reference](docs/reference.md#commands), [command flags](docs/reference.md#command-flags), [work item templates](docs/reference.md#work-item-templates), configuration options and extension documentation, see the [reference](docs/reference.md).
 
 ## Roadmap
 
-- **Support for more skill collections**, including Superpowers and Matt Pocock’s skills.
-- **Support for more coding agents**, including Claude Code, Pi, and Codex.
-- **More integrations:** Linear for issue tracking and CircleCI for CI.
-- **LLM wiki integration.**
-
-<a name="support-the-project"></a>
+- Support for more skill collections, including Superpowers and Matt Pocock's skills.
+- Support for more coding agents, including Claude Code, Pi and Codex.
+- More integrations: Linear for issue tracking and CircleCI for CI.
+- LLM wiki integration.
 
 ## Support the project ❤️
 
 - If dev-rover is useful to you, [star it on GitHub](https://github.com/fabioformosa/dev-rover). ⭐
-- Have feedback or an idea?
-  [Share it in GitHub Discussions](https://github.com/fabioformosa/dev-rover/discussions).
-- If you try it,
-  [tell us where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
+- Have feedback or an idea? [Share it in GitHub Discussions](https://github.com/fabioformosa/dev-rover/discussions).
+- If you try it, [tell us where you got stuck](https://github.com/fabioformosa/dev-rover/issues).
 - Want to help build it? See [how to contribute](CONTRIBUTING.md).
+
+dev-rover is open-source software licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
