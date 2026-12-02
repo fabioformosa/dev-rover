@@ -228,6 +228,19 @@ async function planned(title: string, description = WORK_ITEM) {
   return id
 }
 
+/** A container whose work items are all ready to run, in the order given. */
+async function containerOf(title: string, children: string[]) {
+  const epic = await tracker.create({ type: "epic", title, description: "## Summary\n\nGreetings." })
+  const ids: string[] = []
+  for (const childTitle of children) {
+    const { id } = await tracker.create({ title: childTitle, description: WORK_ITEM.replace("Say hello.", `${childTitle}.`), parent: epic.id })
+    await tracker.transition(id, "ready")
+    await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    ids.push(id)
+  }
+  return { epic: epic.id, ids }
+}
+
 function requestsOf(sessionID: string) {
   return llm.requests.filter((request) => request.headers["x-session-id"] === sessionID)
 }
@@ -293,6 +306,14 @@ async function messages(sessionID: string): Promise<string[]> {
     return Array.isArray(log) ? log : []
   }))
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
+}
+
+/** The run card once it reaches the transcript or the run's tool result. */
+async function reportSays(sessionID: string, text: RegExp): Promise<string> {
+  return until(String(text), async () => (await history(sessionID)).flatMap((message) => (message.content ?? []).flatMap((part) => {
+    const content = (part as { state?: { content?: Array<{ text?: string }> } }).state?.content
+    return Array.isArray(content) ? content.map((item) => item.text ?? "") : []
+  })).find((output) => text.test(output)), WAIT_TIMEOUT)
 }
 
 async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
@@ -815,7 +836,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.match(preview, /--release\.token=\[redacted\]/)
     assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
     assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
-    assert.match(await assistantSays(sessionID, /NOT STARTED/), /launch was not confirmed/)
+    const refused = await assistantSays(sessionID, /NOT STARTED/)
+    assert.match(refused, /launch was not confirmed/)
+    assert.match(refused, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(refused, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` again, after you confirm the launch$`, "m"))
     assert.equal((await localTracker.fetch(id)).status, "ready")
   })
 
@@ -1588,6 +1612,98 @@ it("asks the declared capture fields on the bare capture's own tool call", async
     assert.ok(preview.includes(`**${epic.id}** · Greetings`), preview)
     assert.match(preview, /--parallel-work-items=2\s+flag --parallel-work-items/)
     assert.match(preview, /--max-dev-turns=3\s+default/)
+  })
+
+  it("offers the run again when a container launch is refused at the approval", async () => {
+    const { epic } = await containerOf("Unconfirmed greetings", ["Say hi"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = commandReport
+
+    await launch(sessionID, `run ${epic}`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    assert.deepEqual(approval.resources, [epic])
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" })
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*NOT STARTED\\*\\* · ${epic}`))
+    assert.match(card, /launch was not confirmed/)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${epic}\` again, after you confirm the launch$`, "m"))
+  })
+
+  it("offers the run when a container is stopped at the approval", async () => {
+    const { epic } = await containerOf("Stopped launch greetings", ["Say hi"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = commandReport
+
+    await launch(sessionID, `run ${epic}`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    assert.match(card, /You stopped the launch: nothing changed\./)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${epic}\`$`, "m"))
+    launched.delete(sessionID)
+  })
+
+  it("offers the run when a single work item is stopped at the launch approval", async () => {
+    const id = await planned("Stop before the launch")
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = commandReport
+
+    await launch(sessionID, `run ${id}`)
+    const approval = await until("the run launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${id}` })
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${id}`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${id}\`$`, "m"))
+    launched.delete(sessionID)
+  })
+
+  it("pauses a container on request, lists what is left and offers the resume at the end", async () => {
+    const { epic, ids } = await containerOf("Pausable greetings", ["Say hi", "Say bye"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = (request) => commandReport(request) ?? { text: REPORT }
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
+    const merge = await until("the first work item's merge gate", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.merge"), WAIT_TIMEOUT)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
+    await host.permission.reply({ sessionID, requestID: merge.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    assert.match(card, new RegExp(`- ${ids[0]}: stopped with /dev-rover stop`))
+    assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    launched.delete(sessionID)
+  })
+
+  it("stops a container when a work item blocks, lists what is left and offers the resume", async () => {
+    const { epic, ids } = await containerOf("Blocked greetings", ["Say hi", "Say bye"])
+    const sessionID = await mainSession()
+    script = (request) => commandReport(request) ?? {
+      text: JSON.stringify({ status: "BLOCKED", summary: "The greeting needs an owner.", blocker: "the greeting needs an owner" }),
+    }
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+
+    const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic}`))
+    assert.match(card, new RegExp(`- ${ids[0]}: dev is blocked: the greeting needs an owner`))
+    assert.match(card, new RegExp(`- ${ids[1]}: not started after a stop`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — once the stops are sorted out, \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    launched.delete(sessionID)
   })
 
   it("runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration", async () => {
