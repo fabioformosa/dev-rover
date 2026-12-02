@@ -29,9 +29,10 @@ describe("doctor: closing block", () => {
     assert.match(report, /^2\. ⚠️ \*\*Skills\*\* — Install the recommended skills\.$/m)
   })
 
-  it("has no block when nothing needs fixing", () => {
+  it("keeps the clean verdict and both commands, with no block", () => {
     const report = renderDoctorReport({ lines: ["✓ config        configuration valid"], findings: [] })
     assert.doesNotMatch(report, /What do I do now\?/)
+    assert.match(report, /^\*\*No problems found by doctor\.\*\* Start with `\/dev-rover explore new <idea>`, or use `\/dev-rover plan <ID>` for an existing task\.$/m)
   })
 })
 

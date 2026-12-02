@@ -111,7 +111,10 @@ export function renderDoctorReport(report: DoctorReport): string {
       label: areaLabel(finding.area),
       detail: finding.action,
     })))
-  return [`\`\`\`text\n${report.lines.join("\n")}\n\`\`\``, actionsBlock(actions)].filter(Boolean).join("\n\n")
+  const verdict = actions.length
+    ? actionsBlock(actions)
+    : "**No problems found by doctor.** Start with `/dev-rover explore new <idea>`, or use `/dev-rover plan <ID>` for an existing task."
+  return [`\`\`\`text\n${report.lines.join("\n")}\n\`\`\``, verdict].join("\n\n")
 }
 
 /** A finding area as the short label of its row: `ci` and `mcp` keep their capitals. */
