@@ -1325,8 +1325,10 @@ it("refuses a placement that is not an object of string answers, before the gate
   const sessionID = await mainSession(project, "Capture", false)
   try {
     await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
-    const part = await until("the refused placement", async () => (await toolParts(sessionID, "dev_rover_capture"))[0])
-    assert.equal(part.state?.status, "error")
+    const part = await until("the refused placement", async () => {
+      const [part] = await toolParts(sessionID, "dev_rover_capture")
+      return part?.state?.status === "error" ? part : undefined
+    })
     assert.match(String(part.state?.error?.message), /placement/)
     assert.deepEqual(await host.permission.list({ sessionID }), [])
     assert.equal(capturedIssues, before)
