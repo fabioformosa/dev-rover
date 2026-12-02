@@ -132,6 +132,16 @@ describe("changedPaths", () => {
     assert.equal(changedPaths(diff), undefined)
   })
 
+  it("refuses the whole diff when one entry cannot be read, so a readable entry never hides it", () => {
+    const diff = [
+      fileDiff("src/export.ts", ["+const exported = true"]),
+      "diff --git a/assets/logo.png b/assets/logo.png",
+      "Binary files a/assets/logo.png and b/assets/logo.png differ",
+    ].join("\n")
+
+    assert.equal(changedPaths(diff), undefined)
+  })
+
   it("reads an empty diff as touching nothing", () => {
     assert.deepEqual(changedPaths(""), [])
   })
