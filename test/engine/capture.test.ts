@@ -373,6 +373,96 @@ it("creates nothing when the human dismisses a required field's second question"
   assert.equal(h.tracker.created.length, 0)
 })
 
+it("writes the placement the agent asked, under each declared key, and lists it in the summary", async () => {
+  const h = exploreHarness()
+
+  const result = await capture({
+    ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h),
+    placement: { sprint: "Sprint 2", parent: "ABC-9" },
+  }, "Export invoices as CSV")
+
+  assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
+  assert.deepEqual(h.tracker.created[0], {
+    id: "NEW-1", title: "Export invoices as CSV", description: "> Draft: not yet planned.\n\nExport invoices as CSV", sprint: "Sprint 2", parent: "ABC-9",
+  })
+  assert.match(h.gate.summaries[0]!, /sprint: Sprint 2/)
+  assert.match(h.gate.summaries[0]!, /parent: ABC-9/)
+})
+
+it("applies a declared default to an empty or missing placement answer", async () => {
+  const h = exploreHarness()
+
+  const result = await capture({
+    ...fieldDeps({ capture: { fields: [MILESTONE, SPRINT] } }, h),
+    placement: { milestone: "  " },
+  }, "Export")
+
+  assert.deepEqual(result, {
+    status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1",
+    warnings: ["placement not asked (sprint): this context shows no form; set it in the tracker if it matters"],
+  })
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+  assert.equal("sprint" in h.tracker.created[0]!, false)
+  assert.match(h.gate.summaries[0]!, /milestone: Release 1\.0\.0/)
+})
+
+it("refuses a placement key the tracker does not declare, before the gate", async () => {
+  const h = exploreHarness()
+
+  await assert.rejects(
+    capture({ ...fieldDeps({ capture: { fields: [SPRINT] } }, h), placement: { assignee: "octocat" } }, "Export"),
+    /assignee.*does not declare/,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("refuses a missing required placement field and asks the agent to ask it again", async () => {
+  const h = exploreHarness()
+  const assignee = { key: "assignee", prompt: "Assignee", required: true }
+
+  await assert.rejects(
+    capture({ ...fieldDeps({ capture: { fields: [assignee] } }, h), placement: {} }, "Export"),
+    /assignee.*required.*question tool.*same turn/i,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("refuses a placement value outside its declared values, naming the field", async () => {
+  const h = exploreHarness()
+
+  await assert.rejects(
+    capture({ ...fieldDeps({ capture: { fields: [SPRINT] } }, h), placement: { sprint: "Sprint 9" } }, "Export"),
+    /sprint.*not one of: Sprint 1, Sprint 2.*question tool/i,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("refuses a placement value that fails its declared pattern, naming the field", async () => {
+  const h = exploreHarness()
+
+  await assert.rejects(
+    capture({ ...fieldDeps({ capture: { fields: [PARENT] } }, h), placement: { parent: "nope" } }, "Export"),
+    /parent.*does not match.*question tool/i,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("does not read an inherited property for a declared key the placement leaves out", async () => {
+  const h = exploreHarness()
+  const ctor = { key: "constructor", prompt: "Constructor", required: true }
+
+  await assert.rejects(
+    capture({ ...fieldDeps({ capture: { fields: [ctor] } }, h), placement: {} }, "Export"),
+    /constructor.*required.*question tool/i,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
 it("returns the warnings of a creation that already happened, without retrying", async () => {
   const h = exploreHarness()
   h.tracker.createWarnings.push(["sprint not assigned"])

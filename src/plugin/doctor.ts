@@ -12,6 +12,7 @@ import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
 import { hubRepoFile } from "../config/load.ts"
+import { actionsBlock, type Action } from "./presentation.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
 import { routerModel } from "./router.ts"
@@ -104,15 +105,23 @@ export function projectFailure(
 }
 
 export function renderDoctorReport(report: DoctorReport): string {
-  const next = [...new Set((["error", "warning"] as const).flatMap((severity) =>
-    report.findings.filter((finding) => finding.severity === severity).map((finding) => finding.action)))]
-  const limit = 5
-  const fixes = next.slice(0, limit).map((action) => `- ${action}`).join("\n")
-  const more = next.length > limit ? "\n\nSee the report above for the remaining findings." : ""
-  const advice = next.length
-    ? `**What to fix**\n\n${fixes}${more}`
+  const actions: Action[] = (["error", "warning"] as const).flatMap((severity) =>
+    report.findings.filter((finding) => finding.severity === severity).map((finding) => ({
+      kind: severity === "error" ? "error" as const : "warning" as const,
+      label: areaLabel(finding.area),
+      detail: finding.action,
+    })))
+  const verdict = actions.length
+    ? actionsBlock(actions)
     : "**No problems found by doctor.** Start with `/dev-rover explore new <idea>`, or use `/dev-rover plan <ID>` for an existing task."
-  return [`\`\`\`text\n${report.lines.join("\n")}\n\`\`\``, advice].join("\n\n")
+  return [`\`\`\`text\n${report.lines.join("\n")}\n\`\`\``, verdict].join("\n\n")
+}
+
+/** A finding area as the short label of its row: `ci` and `mcp` keep their capitals. */
+function areaLabel(area: string): string {
+  if (area === "ci") return "CI"
+  if (area === "mcp") return "MCP"
+  return `${area.charAt(0).toUpperCase()}${area.slice(1)}`
 }
 
 /** Whether a script tracker is the GitHub Issues adapter, whose tools come through an MCP server. */

@@ -5,13 +5,26 @@ import type { ToolSource } from "./gate.ts"
 type Context = Pick<Plugin.Context, "tool">
 
 /**
- * The native form `capture` asks through, built from OpenCode's `question` tool. Undefined when
- * OpenCode offers no such tool, or when there is no tool call to show the form on.
+ * Warm path: not called by production right now.
  *
- * The card is recorded with the tool call it belongs to (see `setupQuestions`): asked from the
- * command executor, which has no call of its own, no client would have a place to draw it and the
- * capture would wait for an answer nobody can see. Only a capture that runs inside a tool call
- * (the bare one, through `dev_rover_capture`) names one, and only there is the form asked.
+ * This module executes OpenCode's `question` tool from inside `dev_rover_capture`, passing the outer
+ * call's `messageID` and id. OpenCode keys tool parts by the call id and draws a form through
+ * `metadata.tool`, but a nested call has no part of its own: its form is never delivered and
+ * `Form.ask` waits forever. `captureTool` therefore no longer calls it: the agent asks the declared
+ * fields with its own `question` call before the tool, and the tool validates the answers in
+ * `placement`.
+ *
+ * Upstream to monitor, not changed here:
+ * - #57450 plugin API: let plugins create forms — https://github.com/anomalyco/opencode/issues/57450
+ *   (a duplicate of #51108 — https://github.com/anomalyco/opencode/issues/51108)
+ * - PR #51142 adds `ctx.session.form` (create/list/get/reply/cancel) —
+ *   https://github.com/anomalyco/opencode/pull/51142
+ * - #59759 question-tool forms arrive without `location` and never render —
+ *   https://github.com/anomalyco/opencode/issues/59759
+ *
+ * Rewire `captureTool` to call this module again once the installed OpenCode can create and render
+ * a form opened by a programmatic call: the `ctx.session.form` API of #51142, or the location fix of
+ * #59759. Until then the engine's `placement` path is the production one.
  */
 export async function captureQuestions(
   ctx: Context,

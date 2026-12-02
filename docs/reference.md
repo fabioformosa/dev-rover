@@ -121,23 +121,38 @@ already in progress keeps its playbook.
 
 A tracker preset can declare **placement fields** under `tracker.options.capture.fields`: the
 fields that decide where the item belongs, such as its parent, sprint, or assignee. When fields are
-declared, `capture` shows one native form with one question per field, in declaration order, before
-the approval. The approval summary lists title, description, and every answered field, and refusing
-it creates nothing. Dismissing the form creates nothing either: the reply says capture was not
-approved, which is not an error. An answer that is empty for a `required` field, is not one of a
-field's `values`, or does not match its `pattern` is asked again, that field only, with the reason
-in the question. The answers reach the tracker's `create` under their own keys; an optional field
-left empty is sent as its `default` when it declares one, and not sent at all otherwise. The preset
-decides where each answer lands. A `default` is not only for the form: every creation that names no
-value for the key — `explore` and the containers it writes included — receives it, and a value given
-explicitly always wins.
+declared, a bare `/dev-rover capture` tells the agent to ask them before the tool call: it makes one
+native `question` call with one question per field, in declaration order, and sends the answers in
+the tool input under `placement`, an object mapping each declared key to a string. OpenCode records
+that question as an ordinary question part, so the human answers it in the usual form. The approval
+summary lists title, description, and every answered field, and refusing it creates nothing. The
+answers reach the tracker's `create` under their own keys; the preset decides where each answer
+lands.
 
-The form is drawn with the tool call it belongs to, so it is asked only where a capture runs in one:
-the bare `/dev-rover capture` through `dev_rover_capture`. A typed `/dev-rover capture <description>`
-runs in the command itself, which has no call of its own: it creates the item with every declared
-`default` applied, without the other optional placement fields, and names those in the reply
-(`placement not asked (…)`). It refuses before creating anything when a declared field is `required`
-and declares no default, pointing to the bare form.
+`dev_rover_capture` never opens a form and never waits on one. It validates `placement` against the
+declarations before the approval: only declared keys, with string answers. A declared `default`
+fills an empty answer, and an optional field left out is not sent and is named in the reply as
+`placement not asked (…)`. A dismissed form counts as missing. A required field that is missing, a
+value outside the field's `values`, or a value that fails its `pattern` writes nothing and opens no
+approval gate: the tool returns a message naming the field and the problem, and the agent asks that
+field again with the question tool and calls the tool again in the same turn. A `default` is not only
+for capture: every creation that names no value for the key — `explore` and the containers it writes
+included — receives it, and a value given explicitly always wins.
+
+A typed `/dev-rover capture <description>` runs in the command itself, which has no tool call to ask
+the fields on: it creates the item with every declared `default` applied, without the other optional
+placement fields, and names those in the reply (`placement not asked (…)`). It refuses before
+creating anything when a declared field is `required` and declares no default, pointing to the bare
+form. It never asks a question.
+
+The native-form code is still kept warm in `src/plugin/capture-questions.ts`: it executes the
+`question` tool from inside `dev_rover_capture`, which OpenCode cannot draw because a nested call has
+no tool part of its own (issues
+[#57450](https://github.com/anomalyco/opencode/issues/57450) /
+[#51108](https://github.com/anomalyco/opencode/issues/51108),
+[#59759](https://github.com/anomalyco/opencode/issues/59759); the `ctx.session.form` API comes with
+[#51142](https://github.com/anomalyco/opencode/pull/51142)). Production does not call it; the module
+is rewired when the installed OpenCode can create and render a form opened by a programmatic call.
 
 A field declaration has only these properties:
 
@@ -146,7 +161,7 @@ A field declaration has only these properties:
 | `key` | A lowercase identifier (`^[a-z][a-z0-9_]*$`), unique in the list: the name the answer reaches `create` under. `title`, `description`, `type`, and `options` are reserved. |
 | `prompt` | The question shown in the form; required and non-empty. |
 | `required` | A boolean; when `true`, an empty answer is asked again. Optional fields may be left empty. |
-| `default` | A string sent when the form cannot be shown, or when its answer is left empty. It must be one of `values` and match `pattern`. |
+| `default` | A string applied when the field's answer is left empty, or when no question was asked (the typed command). It must be one of `values` and match `pattern`. |
 | `values` | A non-empty list of strings: the only accepted answers. Without it the field is free text. |
 | `pattern` | A regular expression the answer must match, such as an issue-key format. |
 
@@ -348,8 +363,9 @@ configured separately.
 ### `doctor`
 
 Use `doctor` after setup or a configuration change to check settings, integrations, and
-prerequisites before starting a run. After the detailed report, **What to fix** lists the
-priority problems and the actions to take. `setup` includes the same report and summary after saving.
+prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
+numbered row per problem, with the severity icon (⚠️ warning, ❌ error) and the action to take.
+`setup` includes the same report and rows after saving.
 
 | Arguments | Flags |
 |---|---|

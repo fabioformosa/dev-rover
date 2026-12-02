@@ -133,8 +133,9 @@ Gli override locali e per repository restano intatti. Per uno scheletro senza do
 ✓ router        off: drive mode "manual" gives every role the model of the session
 ```
 
-Se manca qualcosa, sotto al report `doctor` mostra **What to fix**: una lista breve dei problemi
-prioritari e di come risolverli (es. *"MCP `atlassian` non disponibile: apri `/mcps` e fai login"*).
+Se manca qualcosa, sotto al report `doctor` il messaggio chiude con **What do I do now?**: una riga
+numerata per ogni problema da risolvere, con l'icona della gravità (⚠️ warning, ❌ errore) e come
+risolverlo (es. *"MCP `atlassian` non disponibile: apri `/mcps` e fai login"*).
 Elenca le skill di Addy Osmani che le fasi e i ruoli del run useranno e, se ne manca
 qualcuna, il comando per installarle (`npx skills add addyosmani/agent-skills`). Gli agent di Osmani
 (`code-reviewer`, …) non servono: dev-rover dà ai reviewer le stesse skill.

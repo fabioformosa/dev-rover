@@ -11,6 +11,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { FULL_SETUP_OPTION, setup, type SetupQuestion } from "../src/plugin/setup.ts"
+import { setupActions, setupOptionRows } from "../src/plugin/setup-chat.ts"
+import { actionsBlock } from "../src/plugin/presentation.ts"
 import type { DoctorReport } from "../src/plugin/doctor.ts"
 
 const OUT = path.join("docs", "setup")
@@ -166,8 +168,9 @@ function fence(text: string): string {
 
 function renderQuestion(captured: Captured, clean: (text: string) => string): string {
   const { header, question, options } = captured.question
-  const choices = options.map(({ label, description }) => `- \`${clean(label)}\` — ${clean(description)}`).join("\n")
-  return `### ${header}\n\n${fence(clean(question))}\n\n${choices}`
+  const choices = options.length ? clean(setupOptionRows(options)) : ""
+  const block = clean(actionsBlock(setupActions(captured.question)))
+  return `### ${header}\n\n${fence(clean(question))}\n\n${[choices, block].filter(Boolean).join("\n\n")}`
 }
 
 async function renderRun(run: Run): Promise<Map<string, string[]>> {

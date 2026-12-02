@@ -30,9 +30,15 @@ Create <user-config>
 Local and repository overrides are not edited.
 ```
 
-- `✓ Save and run doctor` — writes the files, then checks them
-- `← Edit another section` — keep the draft, back to the sections
-- `✕ Discard draft` — exit, nothing is written
+1. ▸ **✓ Save and run doctor** — writes the files, then checks them
+2. ▸ **← Edit another section** — keep the draft, back to the sections
+3. ▸ **✕ Discard draft** — exit, nothing is written
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Report finale
 
@@ -55,7 +61,7 @@ Saved:
 ⚠ skills        test-driven-development not installed
 ```
 
-**What to fix**
+**What do I do now?**
 
-- Install the recommended skills.
+1. ⚠️ **Skills** — Install the recommended skills.
 ````

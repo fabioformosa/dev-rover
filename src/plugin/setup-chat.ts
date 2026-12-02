@@ -1,3 +1,4 @@
+import { actionsBlock, optionIcon, type Action } from "./presentation.ts"
 import type { SetupQuestion } from "./setup.ts"
 
 interface PendingQuestion {
@@ -59,19 +60,36 @@ export class SetupChat {
   }
 }
 
-function formatQuestion({ header, question, options }: SetupQuestion): string {
-  const text = question.replaceAll("Use “Type your own answer”", "Enter your own value")
-  const commands = [
-    "Reply in this session with",
-    options.length
-      ? "`/dev-rover setup answer #1` - use the number of your choice (#1, #2, etc), or type a value for free-text questions"
-      : "`/dev-rover setup answer <value>` - type the value for a free-text question",
-    "`/dev-rover setup cancel` - exit without saving",
-  ].join("\n")
+/** The numbered option rows of a setup question, one per line. */
+export function setupOptionRows(options: SetupQuestion["options"]): string {
+  return options.map(({ label, description }, index) => `${index + 1}. ${optionIcon(label)} **${label}** — ${description}`).join("\n")
+}
+
+/** The actions a setup question ends with: a number, a free value, and cancel. */
+export function setupActions({ options, example }: Pick<SetupQuestion, "options" | "example">): Action[] {
+  const exampleText = example ? ` (for example ${example})` : ""
+  const value: Action = {
+    kind: "value",
+    label: "Type a value",
+    detail: `\`/dev-rover setup answer <value>\` for a free-text question${exampleText}`,
+  }
+  const cancel: Action = { kind: "cancel", label: "Cancel", detail: "`/dev-rover setup cancel` exits without saving" }
+  if (options.length === 0) return [value, cancel]
+  return [
+    { kind: "answer", label: "Answer with a number", detail: "`/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)" },
+    value,
+    cancel,
+  ]
+}
+
+/** One setup question in chat: the header, the body, the numbered options and the closing block. */
+export function formatQuestion(question: SetupQuestion): string {
+  const { header, options } = question
+  const text = question.question.replaceAll("Use “Type your own answer”", "Enter your own value")
   return [
     `**dev-rover setup · ${header === "dev-rover setup" ? "Choose a section" : header}**`,
     text,
-    ...(options.length ? [options.map(({ label, description }, index) => `- **#${index + 1} · ${label}** — ${description}`).join("\n")] : []),
-    commands,
+    ...(options.length ? [setupOptionRows(options)] : []),
+    actionsBlock(setupActions(question)),
   ].join("\n\n")
 }

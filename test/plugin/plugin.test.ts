@@ -112,7 +112,7 @@ const fakeQuestion = Plugin.define({
       if (!real) return
       editor.remove(real.id)
       editor.add({
-        name: "question", description: "The native question form, scripted by a test.", input: ANY, options: { codemode: false },
+        name: "question", description: "The native question form, scripted by a test.", input: ANY, output: ANY, options: { codemode: false },
         async execute(input, call) {
           questionCalls.push({ messageID: String(call.messageID), id: String(call.id) })
           if (!captureForms) return real.execute(input as never, call as never)
@@ -228,6 +228,19 @@ async function planned(title: string, description = WORK_ITEM) {
   return id
 }
 
+/** A container whose work items are all ready to run, in the order given. */
+async function containerOf(title: string, children: string[]) {
+  const epic = await tracker.create({ type: "epic", title, description: "## Summary\n\nGreetings." })
+  const ids: string[] = []
+  for (const childTitle of children) {
+    const { id } = await tracker.create({ title: childTitle, description: WORK_ITEM.replace("Say hello.", `${childTitle}.`), parent: epic.id })
+    await tracker.transition(id, "ready")
+    await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    ids.push(id)
+  }
+  return { epic: epic.id, ids }
+}
+
 function requestsOf(sessionID: string) {
   return llm.requests.filter((request) => request.headers["x-session-id"] === sessionID)
 }
@@ -293,6 +306,26 @@ async function messages(sessionID: string): Promise<string[]> {
     return Array.isArray(log) ? log : []
   }))
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
+}
+
+/** The run card once it reaches the transcript or the run's tool result. */
+async function reportSays(sessionID: string, text: RegExp): Promise<string> {
+  return until(String(text), async () => (await history(sessionID)).flatMap((message) => (message.content ?? []).flatMap((part) => {
+    const content = (part as { state?: { content?: Array<{ text?: string }> } }).state?.content
+    return Array.isArray(content) ? content.map((item) => item.text ?? "") : []
+  })).find((output) => text.test(output)), WAIT_TIMEOUT)
+}
+
+type ContextToolPart = {
+  type?: string
+  name?: string
+  state?: { status?: string; content?: Array<{ type?: string; text?: string }>; error?: { message?: string } }
+}
+
+/** The parts a session recorded for one tool, as the context API returns them. */
+async function toolParts(sessionID: string, name: string): Promise<ContextToolPart[]> {
+  const context = await host.session.context({ sessionID }) as unknown as ReadonlyArray<{ content?: ContextToolPart[] }>
+  return context.flatMap((message) => message.content ?? []).filter((part) => part.type === "tool" && part.name === name)
 }
 
 async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
@@ -380,7 +413,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = commandReport
 
     await command("setup")
-    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    await assistantSays(sessionID, /Choose a section[\s\S]+1\. ▸ \*\*Full setup: all options \(Recommended\)\*\*[\s\S]+2\. ▸ \*\*Review and save\*\*/)
     // A plugin-created native form reaches Desktop without the location its client stores forms under,
     // so the wizard asks in chat instead: a command reply is not dropped.
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
@@ -395,7 +428,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await command("setup answer #1")
     await assistantSays(sessionID, /Test tracker \(optional\)/)
     await command("setup answer #1")
-    await assistantSays(sessionID, /Unsaved changes[\s\S]+#1 · ✓ Save and run doctor/)
+    await assistantSays(sessionID, /Unsaved changes[\s\S]+1\. ▸ \*\*✓ Save and run doctor\*\*/)
     await command("setup answer #1")
 
     await assistantSays(sessionID, /Saved:[\s\S]+Doctor/)
@@ -425,14 +458,14 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = commandReport
 
     await command("setup")
-    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    await assistantSays(sessionID, /Choose a section[\s\S]+1\. ▸ \*\*Full setup: all options \(Recommended\)\*\*[\s\S]+2\. ▸ \*\*Review and save\*\*/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
     await command("setup chat")
-    await assistantSays(sessionID, /Choose a section[\s\S]+#1 · Full setup: all options \(Recommended\)[\s\S]+#2 · Review and save/)
+    await assistantSays(sessionID, /Choose a section[\s\S]+1\. ▸ \*\*Full setup: all options \(Recommended\)\*\*[\s\S]+2\. ▸ \*\*Review and save\*\*/)
     assert.deepEqual(await host.session.form.list({ sessionID }), [])
 
     await command("setup answer #2")
-    await assistantSays(sessionID, /Unsaved changes[\s\S]+#1 · ✓ Save and run doctor/)
+    await assistantSays(sessionID, /Unsaved changes[\s\S]+1\. ▸ \*\*✓ Save and run doctor\*\*/)
     // A question is recorded as the command that shows it. A bare `/dev-rover setup answer` would read to
     // the model rendering the reply as an incomplete command, and it would answer that instead of the question.
     const recorded = (await history(sessionID)).filter((message) => message.type === "user").map((message) => message.text ?? "")
@@ -450,7 +483,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     script = () => ({ text: "" })
     await host.session.command({ sessionID, name: "dev-rover", text: "init" })
     const notices = await pendingNotices(sessionID)
-    assert.ok(notices.some((notice) => notice.type === "synthetic" && /\/dev-rover init[\s\S]+wrote .*config\.jsonc/.test(notice.payload.description ?? "")))
+    const init = notices.find((notice) => notice.type === "synthetic" && /\/dev-rover init[\s\S]+wrote .*config\.jsonc/.test(notice.payload.description ?? ""))
+    assert.ok(init)
+    assert.match(init.payload.description ?? "", /^\*\*What do I do now\?\*\*$/m)
+    assert.match(init.payload.description ?? "", /^1\. 🩺 \*\*Run doctor\*\* — `\/dev-rover doctor`/m)
   })
 
   it("shows init and its summary as chat messages, with one tool-free model call", async () => {
@@ -527,6 +563,8 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
 
     const didNotStart = await assistantSays(sessionID, /did not start: .*has not been planned/)
     assert.match(didNotStart, /no "\[dev-rover\] Planned" comment/)
+    assert.match(didNotStart, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(didNotStart, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` once the reason above is sorted out$`, "m"))
     assert.deepEqual((await pendingNotices(sessionID)).filter((notice) => /did not start/.test(notice.payload.description ?? "")), [])
     assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · did not start · Never planned`)
   })
@@ -810,7 +848,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.match(preview, /--release\.token=\[redacted\]/)
     assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
     assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
-    assert.match(await assistantSays(sessionID, /NOT STARTED/), /launch was not confirmed/)
+    const refused = await assistantSays(sessionID, /NOT STARTED/)
+    assert.match(refused, /launch was not confirmed/)
+    assert.match(refused, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(refused, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` again, after you confirm the launch$`, "m"))
     assert.equal((await localTracker.fetch(id)).status, "ready")
   })
 
@@ -848,7 +889,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await launch(sessionID, "resume DR-404")
 
     // A pending inbox notice is folded away in Desktop: the reason has to reach the transcript.
-    assert.match(await assistantSays(sessionID, /■ DR-404 did not start: no work item DR-404/), /DID NOT START/)
+    const reply = await assistantSays(sessionID, /■ DR-404 did not start: no work item DR-404/)
+    assert.match(reply, /DID NOT START/)
+    assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(reply, /^1\. ▶️ \*\*Run it again\*\* — `\/dev-rover resume DR-404` once the reason above is sorted out$/m)
   })
 
   it("uses the session model to prepare and show the exact localized draft before approval", async () => {
@@ -1035,6 +1079,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     // AC 5: the reply carries the id, the link when the tracker gives one, and the next step.
     assert.match(reply, new RegExp(`Created \\*\\*${id}\\*\\* \\(file:///`))
     assert.match(reply, /It is not planned\./)
+    assert.doesNotMatch(reply, /What do I do now\?/, "the bare capture's tool result keeps its shape")
     assert.ok(reply.includes(`/dev-rover plan ${id}`), reply)
     assert.ok(reply.includes(`/dev-rover explore ${id}`), reply)
 
@@ -1050,6 +1095,9 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.match(prompt, /^\/dev-rover capture:/)
     assert.match(prompt, /# dev-rover — Capture/)
     assert.match(prompt, /dev_rover_capture/)
+    // AC 7: a project with no declared fields asks nothing: the prompt carries no placement section.
+    assert.doesNotMatch(prompt, /Declared placement fields/)
+    assert.doesNotMatch(prompt, /This tracker declares placement fields/)
     assert.deepEqual(await host.session.instructions.entry.list({ sessionID }), [], "a bare capture binds no phase")
 
     // The session is still free: a plan started afterwards runs normally.
@@ -1144,8 +1192,8 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.deepEqual(await host.permission.list({ sessionID: child.id }), [], "no gate was opened: nobody could answer it")
   })
 
-/** A project whose tracker declares one placement field, backed by the fake tracker's tools. */
-function captureIssuesProject() {
+/** A project whose tracker declares capture fields, backed by the fake tracker's tools. */
+function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "Assignee (login)" }]) {
   const other = gitFixture("capture-app")
   fixtureRoots.push(other.root)
   mkdirSync(path.join(other.project, ".dev-rover", "adapters", "capture-issues"), { recursive: true })
@@ -1154,7 +1202,7 @@ function captureIssuesProject() {
     extends: "mcp",
     options: {
       server: "fake-tracker",
-      capture: { fields: [{ key: "assignee", prompt: "Assignee (login)" }] },
+      capture: { fields },
       operations: {
         fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
         create: {
@@ -1187,6 +1235,10 @@ it("creates a typed capture without placement, and says so, because a command ha
     assert.ok(id, reply)
     assert.match(reply, /Created \*\*FT-\d+\*\*/)
     assert.match(reply, /placement not asked \(assignee\)/)
+    assert.match(reply, /It is not planned\./)
+    assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(reply, new RegExp(`^1\\. 📝 \\*\\*Plan the work item\\*\\* — \`/dev-rover plan ${id}\``, "m"))
+    assert.match(reply, new RegExp(`^2\\. 🧭 \\*\\*Explore the idea\\*\\* — \`/dev-rover explore ${id}\` if it needs shaping\\.$`, "m"))
     assert.deepEqual(questionCalls, [], "a form asked from the command executor has no call to be drawn on")
     assert.equal(issues.get(id!)!.assignee, undefined)
     assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
@@ -1196,37 +1248,231 @@ it("creates a typed capture without placement, and says so, because a command ha
   }
 })
 
-it("asks the declared capture fields on the bare capture's own tool call", async () => {
-  const project = captureIssuesProject()
+it("asks the declared capture fields in one native question before the tool, and writes the answers", async () => {
+  const project = captureIssuesProject([
+    { key: "assignee", prompt: "Assignee (login)" },
+    { key: "milestone", prompt: "Milestone", values: ["Go Live", "Release 1.0.0"], default: "Release 1.0.0" },
+  ])
   const description = "While planning the export we noticed the invoices lack an owner."
   script = (request) => {
     const last = request.body.messages?.at(-1)
     const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
     const prompt = typeof user?.content === "string" ? user.content : ""
-    if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
+    if (last?.role === "tool" && typeof last.content === "string") {
+      if (last.content.includes("\"answers\"")) {
+        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: { assignee: "octocat", milestone: "Go Live" } } } }
+      }
+      return { text: last.content }
+    }
     if (prompt.startsWith("/dev-rover capture:")) {
-      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description } } }
+      return { tool: { name: "question", input: { questions: [
+        { header: "assignee", question: "Assignee (login)", options: [] },
+        { header: "milestone", question: "Milestone", options: [{ label: "Go Live", description: "" }, { label: "Release 1.0.0", description: "" }] },
+      ] } } }
     }
     return { text: "OK" }
   }
-  const sessionID = await mainSession(project)
+  const sessionID = await mainSession(project, "Capture", false)
   questionCalls = []
-  captureForms = [[["octocat"]]]
+  captureForms = [[["octocat"], ["Go Live"]]]
   try {
     await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const gate = await until("the capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
+    const summary = String(gate.metadata?.summary)
+    assert.match(summary, /Title:\n\n```\nAssign an owner to the invoices\n```/)
+    assert.match(summary, /assignee: octocat/, "the gate lists the answered field")
+    assert.match(summary, /milestone: Go Live/, "the gate lists every answered field")
+    await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
+
     const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
+    await host.session.wait({ sessionID })
+    // AC 1 and 7: the bare capture prompt carries the declarations, in declaration order, and the
+    // shape of the `placement` input the agent must submit.
+    const prompt = (await history(sessionID)).find((message) => message.type === "user" && message.text?.startsWith("/dev-rover capture:"))?.text ?? ""
+    const declared = /Declared placement fields: (\[.*\])/.exec(prompt)
+    assert.ok(declared, prompt)
+    assert.deepEqual((JSON.parse(declared[1]!) as Array<{ key: string }>).map((field) => field.key), ["assignee", "milestone"])
+    assert.ok(prompt.includes('{"placement":{"assignee":"<answer>","milestone":"<answer>"}}'), prompt)
     const id = /FT-\d+/.exec(reply)![0]!
-    assert.equal(issues.get(id!)!.assignee, "octocat")
-    assert.equal(questionCalls.length, 1, "the form is asked once")
-    assert.doesNotMatch(questionCalls[0]!.messageID, /^msg_dev-rover-capture/, "the form names the real tool call, not an invented message")
-    assert.doesNotMatch(questionCalls[0]!.id, /^call_dev-rover-capture/, "the form names the real tool call, not an invented call")
+    assert.equal(issues.get(id)!.assignee, "octocat")
+    assert.equal(issues.get(id)!.title, "Assign an owner to the invoices")
+    assert.equal(issues.get(id)!.description, description)
+    assert.equal(questionCalls.length, 1, "the agent asked the fields once")
+    assert.equal((await toolParts(sessionID, "question")).length, 1, "the question is the agent's own tool part")
+    const capture = await toolParts(sessionID, "dev_rover_capture")
+    assert.equal(capture.length, 1)
+    assert.equal(capture[0]!.state?.status, "completed", "the capture tool call finished")
+    assert.notEqual((await host.session.active())[sessionID]?.type, "running", "the session is not busy on the tool")
     assert.match(reply, /⚠ sprint not assigned/)
   } finally {
     captureForms = undefined
   }
 })
 
-  it("starts /dev-rover explore as a conversation in chat", async () => {
+it("refuses a placement that is not an object of string answers, before the gate", async () => {
+  const project = captureIssuesProject()
+  const before = capturedIssues
+  script = (request) => {
+    const last = request.body.messages?.at(-1)
+    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+    const prompt = typeof user?.content === "string" ? user.content : ""
+    if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
+    if (prompt.startsWith("/dev-rover capture:")) {
+      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner", description: "The invoices lack an owner.", placement: "octocat" } } }
+    }
+    return { text: "OK" }
+  }
+  const sessionID = await mainSession(project, "Capture", false)
+  try {
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const part = await until("the refused placement", async () => (await toolParts(sessionID, "dev_rover_capture"))[0])
+    assert.equal(part.state?.status, "error")
+    assert.match(String(part.state?.error?.message), /placement/)
+    assert.deepEqual(await host.permission.list({ sessionID }), [])
+    assert.equal(capturedIssues, before)
+  } finally {
+    captureForms = undefined
+  }
+})
+
+it("writes the item and names an optional placement the human left unanswered", async () => {
+  const project = captureIssuesProject()
+  const description = "While planning the export we noticed the invoices lack an owner."
+  script = (request) => {
+    const last = request.body.messages?.at(-1)
+    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+    const prompt = typeof user?.content === "string" ? user.content : ""
+    if (last?.role === "tool" && typeof last.content === "string") {
+      if (last.content.includes("\"answers\"")) {
+        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: {} } } }
+      }
+      return { text: last.content }
+    }
+    if (prompt.startsWith("/dev-rover capture:")) {
+      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
+    }
+    return { text: "OK" }
+  }
+  const sessionID = await mainSession(project)
+  questionCalls = []
+  captureForms = [[]]
+  try {
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
+    const id = /FT-\d+/.exec(reply)![0]!
+    assert.equal(issues.get(id)!.assignee, undefined)
+    assert.match(reply, /placement not asked \(assignee\)/)
+  } finally {
+    captureForms = undefined
+  }
+})
+
+it("writes nothing and opens no gate for a missing required placement, then writes it on a retry", async () => {
+  const project = captureIssuesProject([{ key: "assignee", prompt: "Assignee (login)", required: true }])
+  const description = "While planning the export we noticed the invoices lack an owner."
+  let attempts = 0
+  script = (request) => {
+    const last = request.body.messages?.at(-1)
+    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+    const prompt = typeof user?.content === "string" ? user.content : ""
+    if (last?.role === "tool" && typeof last.content === "string") {
+      if (last.content.includes("\"answers\"")) {
+        attempts++
+        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: attempts === 1 ? {} : { assignee: "octocat" } } } }
+      }
+      if (last.content.includes("Created")) return { text: last.content }
+      // The refused placement asks the agent to ask again, in the same turn.
+      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
+    }
+    if (prompt.startsWith("/dev-rover capture:")) {
+      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
+    }
+    return { text: "OK" }
+  }
+  const sessionID = await mainSession(project, "Capture", false)
+  questionCalls = []
+  captureForms = [[], [["octocat"]]]
+  try {
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    // The refused attempt reaches the tool result with no approval answered: an approval gate
+    // opened before validation would have blocked it here.
+    const refused = await until("the refused placement", async () => (await toolParts(sessionID, "dev_rover_capture"))
+      .find((part) => /placement for "assignee"/.test(part.state?.content?.map((content) => content.text ?? "").join("") ?? "")))
+    const message = refused.state!.content!.map((content) => content.text ?? "").join("")
+    assert.match(message, /required/i)
+    assert.match(message, /question tool/)
+    // A refused part that is completed already proves no gate opened: a gate before validation
+    // would hold the call in `running` until the human answered, which nothing did here.
+
+    const gate = await until("the valid capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
+    assert.match(String(gate.metadata?.summary), /assignee: octocat/)
+    await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
+
+    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
+    const id = /FT-\d+/.exec(reply)![0]!
+    assert.equal(issues.get(id)!.assignee, "octocat")
+    assert.equal(attempts, 2)
+    assert.equal(questionCalls.length, 2, "the agent asked again only after the refusal")
+  } finally {
+    captureForms = undefined
+  }
+})
+
+it("asks a bare capture to ask a missing required placement again instead of sending it to the typed command", async () => {
+  const project = captureIssuesProject([{ key: "assignee", prompt: "Assignee (login)", required: true }])
+  const description = "While planning the export we noticed the invoices lack an owner."
+  const before = capturedIssues
+  let placed = 0
+  script = (request) => {
+    const last = request.body.messages?.at(-1)
+    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+    const prompt = typeof user?.content === "string" ? user.content : ""
+    if (last?.role === "tool" && typeof last.content === "string") {
+      if (last.content.includes("\"answers\"")) {
+        placed++
+        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: { assignee: "octocat" } } } }
+      }
+      if (last.content.includes("Created")) return { text: last.content }
+      // The refusal names the field and the question tool: ask it, then call again.
+      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
+    }
+    if (prompt.startsWith("/dev-rover capture:")) {
+      // The agent submits both fields it already has, without asking: no `placement` at all.
+      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description } } }
+    }
+    return { text: "OK" }
+  }
+  const sessionID = await mainSession(project, "Capture", false)
+  questionCalls = []
+  captureForms = [[["octocat"]]]
+  try {
+    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+    const refused = await until("the refused bare capture", async () => (await toolParts(sessionID, "dev_rover_capture"))
+      .find((part) => /placement for "assignee"/.test(part.state?.content?.map((content) => content.text ?? "").join("") ?? "")))
+    const message = refused.state!.content!.map((content) => content.text ?? "").join("")
+    assert.match(message, /assignee/)
+    assert.match(message, /required/i)
+    assert.match(message, /question tool/)
+    assert.doesNotMatch(message, /without a description/, "a bare capture is never sent back to the typed command")
+    assert.equal(capturedIssues, before, "the refused attempt wrote nothing")
+    assert.equal(refused.state?.status, "completed", "the refusal returned at once: no gate, no wait")
+
+    const gate = await until("the valid capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
+    assert.match(String(gate.metadata?.summary), /assignee: octocat/, "the only gate is the valid retry")
+    await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
+
+    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
+    const id = /FT-\d+/.exec(reply)![0]!
+    assert.equal(issues.get(id)!.assignee, "octocat")
+    assert.equal(capturedIssues, before + 1)
+    assert.equal(placed, 1)
+    assert.equal(questionCalls.length, 1, "the agent asked the field once, after the refusal")
+  } finally {
+    captureForms = undefined
+  }
+})
+
+it("starts /dev-rover explore as a conversation in chat", async () => {
     const sessionID = await mainSession()
     const question = "Who should receive the greeting?"
     script = () => ({ text: question })
@@ -1568,11 +1814,105 @@ it("asks the declared capture fields on the bare capture's own tool call", async
       return all.some((t) => t.includes(`2 of 2 work items done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes(`2 of 2 work items done`)), texts.join("\n"))
+    const done = texts.find((t) => t.includes("2 of 2 work items done"))!
+    assert.doesNotMatch(done, /What do I do now\?/, "a finished container offers nothing to do")
     const preview = texts.find((t) => t.includes("up to 2 at a time"))
     assert.ok(preview, texts.join("\n"))
     assert.ok(preview.includes(`**${epic.id}** · Greetings`), preview)
     assert.match(preview, /--parallel-work-items=2\s+flag --parallel-work-items/)
     assert.match(preview, /--max-dev-turns=3\s+default/)
+  })
+
+  it("offers the run again when a container launch is refused at the approval", async () => {
+    const { epic } = await containerOf("Unconfirmed greetings", ["Say hi"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = commandReport
+
+    await launch(sessionID, `run ${epic}`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    assert.deepEqual(approval.resources, [epic])
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" })
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*NOT STARTED\\*\\* · ${epic}`))
+    assert.match(card, /launch was not confirmed/)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${epic}\` again, after you confirm the launch$`, "m"))
+  })
+
+  it("offers the run when a container is stopped at the approval", async () => {
+    const { epic } = await containerOf("Stopped launch greetings", ["Say hi"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = commandReport
+
+    await launch(sessionID, `run ${epic}`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    assert.match(card, /You stopped the launch: nothing changed\./)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${epic}\`$`, "m"))
+    launched.delete(sessionID)
+  })
+
+  it("offers the run when a single work item is stopped at the launch approval", async () => {
+    const id = await planned("Stop before the launch")
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = commandReport
+
+    await launch(sessionID, `run ${id}`)
+    const approval = await until("the run launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${id}` })
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${id}`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${id}\`$`, "m"))
+    launched.delete(sessionID)
+  })
+
+  it("pauses a container on request, lists what is left and offers the resume at the end", async () => {
+    const { epic, ids } = await containerOf("Pausable greetings", ["Say hi", "Say bye"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    script = (request) => commandReport(request) ?? { text: REPORT }
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
+    const merge = await until("the first work item's merge gate", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.merge"), WAIT_TIMEOUT)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
+    await host.permission.reply({ sessionID, requestID: merge.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    assert.match(card, new RegExp(`- ${ids[0]}: stopped with /dev-rover stop`))
+    assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    launched.delete(sessionID)
+  })
+
+  it("stops a container when a work item blocks, lists what is left and offers the resume", async () => {
+    const { epic, ids } = await containerOf("Blocked greetings", ["Say hi", "Say bye"])
+    const sessionID = await mainSession()
+    script = (request) => commandReport(request) ?? {
+      text: JSON.stringify({ status: "BLOCKED", summary: "The greeting needs an owner.", blocker: "the greeting needs an owner" }),
+    }
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+
+    const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic}`))
+    assert.match(card, new RegExp(`- ${ids[0]}: dev is blocked: the greeting needs an owner`))
+    assert.match(card, new RegExp(`- ${ids[1]}: not started after a stop`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — once the stops are sorted out, \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    launched.delete(sessionID)
   })
 
   it("runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration", async () => {

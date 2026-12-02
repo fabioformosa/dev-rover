@@ -19,6 +19,8 @@ export interface SetupQuestion {
   header: string
   question: string
   options: Array<{ label: string; description: string }>
+  /** The field's example, when it has one, so the closing block can quote it. */
+  example?: string
 }
 
 interface SetupInput {
@@ -118,8 +120,8 @@ function fieldHelp(field: Field, source: string | undefined): string {
   return `${field.help}${example}`
 }
 
-function question(header: string, text: string, choices: readonly Choice[]): SetupQuestion {
-  return { header, question: text, options: choices.map(([label, description]) => ({ label, description })) }
+function question(header: string, text: string, choices: readonly Choice[], example?: string): SetupQuestion {
+  return { header, question: text, options: choices.map(([label, description]) => ({ label, description })), ...(example ? { example } : {}) }
 }
 
 /** The description of the option that already holds a value, so "Keep current" explains what it keeps. */
@@ -476,7 +478,7 @@ class Wizard {
     const choices = this.fieldChoices(field, current, source, keep, unset)
     const origin = view.sources[field.key]
     const help = fieldHelp(field, source)
-    return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices) }
+    return { field, current, unset, source, keep: keep[0], prompt: question(field.title, `${help}\nCurrent: ${display} (${origin ?? source ?? "default"}).`, choices, field.example) }
   }
 
   /** The options of a field: the current value, the suggested one, and the choices not already held. */
@@ -565,7 +567,7 @@ class Wizard {
     // Never load a custom script or run an arbitrary command as part of the guided tracker test.
     if (!["local-md", "jira", "github-issues"].includes(name)) return
     const example = trackerExample(name)
-    const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]])])
+    const [[id] = []] = await this.ask([question("Test tracker (optional)", `Read one existing task before your first run to test the connection. Dev-rover shows its status and how many acceptance criteria (the checks that say when the task is done) it finds. Enter its ID or skip; nothing is written. Example: ${example}.`, [["Skip test", "Do not fetch a work item now."]], example)])
     if (!id?.trim() || id === "Skip test") return
     const result = await this.trackerTestResult(id.trim())
     if (await this.choose("Tracker test result", result, [["Continue", "Keep this draft."], [CANCEL, "leave every file unchanged"]]) === CANCEL) throw new Cancelled()

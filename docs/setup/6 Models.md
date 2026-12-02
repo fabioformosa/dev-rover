@@ -15,10 +15,16 @@ Dev-rover can use different AI models for coding and review. A drive mode sets t
 Current: "eco" (default).
 ```
 
-- `Keep current: "eco"` — Allow only the eco model: the cheapest tier.
-- `manual` — Use the current session model and skip routing.
-- `cruise` — Allow the eco and cruise models.
-- `expedition` — Allow every mapped model.
+1. ▸ **Keep current: "eco"** — Allow only the eco model: the cheapest tier.
+2. ▸ **manual** — Use the current session model and skip routing.
+3. ▸ **cruise** — Allow the eco and cruise models.
+4. ▸ **expedition** — Allow every mapped model.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### eco model
 
@@ -27,7 +33,13 @@ The AI model used when dev-rover assigns work to the eco tier. Use the model ID 
 Current: "fake/fast" (<user-config>).
 ```
 
-- `Keep current: "fake/fast"` — Current value: "fake/fast".
+1. ▸ **Keep current: "fake/fast"** — Current value: "fake/fast".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### cruise model
 
@@ -36,7 +48,13 @@ The AI model used when dev-rover assigns work to the cruise tier. Use the model 
 Current: "fake/fast" (<user-config>).
 ```
 
-- `Keep current: "fake/fast"` — Current value: "fake/fast".
+1. ▸ **Keep current: "fake/fast"** — Current value: "fake/fast".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### expedition model
 
@@ -45,7 +63,13 @@ The AI model used when dev-rover assigns work to the expedition tier. Use the mo
 Current: "fake/fast" (<user-config>).
 ```
 
-- `Keep current: "fake/fast"` — Current value: "fake/fast".
+1. ▸ **Keep current: "fake/fast"** — Current value: "fake/fast".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Router model
 
@@ -54,4 +78,10 @@ If the run can use several tiers, this model decides which one to use for each c
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example inherit or fake/fast)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving

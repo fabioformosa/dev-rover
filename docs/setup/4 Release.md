@@ -15,9 +15,15 @@ A release publishes something other projects or users can consume, such as a pac
 Current: "none" (default).
 ```
 
-- `Keep current: "none"` — Do not publish through dev-rover.
-- `command` — Use your existing shell command to publish.
-- `skill` — Use an installed OpenCode skill to publish.
+1. ▸ **Keep current: "none"** — Do not publish through dev-rover.
+2. ▶️ **command** — Use your existing shell command to publish.
+3. 📝 **skill** — Use an installed OpenCode skill to publish.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: Jira, CI GitHub Actions, release da comando
 
@@ -30,9 +36,15 @@ A release publishes something other projects or users can consume, such as a pac
 Current: "command" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "command"` — Use your existing shell command to publish.
-- `none` — Do not publish through dev-rover.
-- `skill` — Use an installed OpenCode skill to publish.
+1. ▸ **Keep current: "command"** — Use your existing shell command to publish.
+2. ✖️ **none** — Do not publish through dev-rover.
+3. 📝 **skill** — Use an installed OpenCode skill to publish.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Publish command
 
@@ -41,7 +53,13 @@ The command dev-rover runs to publish an approved release. Use a script that rep
 Current: "npm run release:publish" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "npm run release:publish"` — Current value: "npm run release:publish".
+1. ▸ **Keep current: "npm run release:publish"** — Current value: "npm run release:publish".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:publish)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Release check command
 
@@ -50,7 +68,13 @@ An optional preflight command that verifies the release can proceed. Exit code 0
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:check)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Release preview command
 
@@ -59,7 +83,13 @@ An optional command that prints what would be published so you can review it bef
 Current: not set (default).
 ```
 
-- `Keep current: not set` — Current value: not set.
+1. ▸ **Keep current: not set** — Current value: not set.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:preview)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: GitHub Issues, CI Jenkins, release da skill
 
@@ -72,9 +102,15 @@ A release publishes something other projects or users can consume, such as a pac
 Current: "skill" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "skill"` — Use an installed OpenCode skill to publish.
-- `none` — Do not publish through dev-rover.
-- `command` — Use your existing shell command to publish.
+1. ▸ **Keep current: "skill"** — Use an installed OpenCode skill to publish.
+2. ✖️ **none** — Do not publish through dev-rover.
+3. ▶️ **command** — Use your existing shell command to publish.
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Release skill
 
@@ -83,4 +119,10 @@ The name of an OpenCode skill: a set of instructions that teaches dev-rover your
 Current: "publish-library" (.dev-rover/config.jsonc).
 ```
 
-- `Keep current: "publish-library"` — Current value: "publish-library".
+1. ▸ **Keep current: "publish-library"** — Current value: "publish-library".
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example publish-library)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
