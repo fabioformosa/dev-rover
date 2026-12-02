@@ -1132,7 +1132,7 @@ function describeState(state: RunState, live: boolean): string {
 /** The position of an unfinished run: its step, leg, development turn and fix turns. */
 function runningWhere(state: RunState, leg: string): string {
   const fixes = state.fixTurns ? ` · fix ${state.fixTurns}` : ""
-  return `${state.status} at ${state.step}${leg} · turn ${state.devTurn}${fixes}`
+  return `${state.status} at ${state.step}${leg} · turn ${state.turnNo}${fixes}`
 }
 
 /** The pre-push hooks of the run's repositories that repeat one of their checks: reported, never bypassed. */

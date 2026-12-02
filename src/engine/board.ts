@@ -52,7 +52,7 @@ function legStatus(state: RunState, index: number): string {
   const where = DOING[run.step]
   if (state.status === "stopped") return `**stopped** at ${where}${state.mainRed ? " (main is red)" : ""}`
   if (run.step === "dev" || run.step === "checks" || run.step === "review") {
-    const turn = run.phase === "post-merge" ? `fix turn ${run.fixTurns}` : `turn ${run.devTurn}`
+    const turn = run.phase === "post-merge" ? `fix turn ${run.fixTurns}` : `turn ${run.turnNo}`
     return `${where}, ${turn}`
   }
   return where

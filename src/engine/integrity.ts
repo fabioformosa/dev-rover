@@ -45,6 +45,14 @@ function finding(location: string, title: string, detail?: string): Finding {
   return { severity: "MUST-FIX", title, location, source: "integrity-guard", ...(detail ? { detail } : {}) }
 }
 
+/**
+ * The paths a unified diff touches, from the file headers: what a review reads as its delta.
+ * Deleted files count as touched.
+ */
+export function changedPaths(diff: string): string[] {
+  return splitFiles(diff).map((file) => file.path)
+}
+
 interface FileDiff {
   path: string
   deleted: boolean

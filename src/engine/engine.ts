@@ -3,8 +3,8 @@ import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
-import { fromCheckpoint, frozenConfig, latestCheckpoint, runStatus, toCheckpoint } from "./checkpoint.ts"
-import { integrityFindings } from "./integrity.ts"
+import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatus, toCheckpoint } from "./checkpoint.ts"
+import { changedPaths, integrityFindings } from "./integrity.ts"
 import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
@@ -66,12 +66,17 @@ function lockMessage(taskId: string, status: RunState["status"], where: "local" 
 
 /** Merge attempts when main keeps moving between merge and push. */
 const MAX_MERGE_ATTEMPTS = 3
+/** Consecutive conflicts that make no progress before the alignment stops the run. */
+const MAX_STALLED_ALIGNMENTS = 3
 /** The stop reason of a run the human stopped: everything stays in place, nothing waits for an answer. */
 export const STOPPED_BY_HUMAN = "stopped with /dev-rover stop"
 /** The plugin unloaded (its own sources changed, a restart, an update): the run stops where it is. */
 export const PLUGIN_RELOADED = "the dev-rover plugin reloaded"
 /** The turn that started the run was interrupted (Esc, a cancelled tool call): the run stops where it is. */
 export const TURN_INTERRUPTED = "the turn was interrupted"
+
+/** Why development goes again: only an alignment is exempt from the charged development turns. */
+type ReworkCause = "review" | "branch-ci" | "alignment"
 
 /**
  * The reason recorded when the run's signal aborted. Whoever aborts carries the reason (a `/dev-rover
@@ -95,7 +100,7 @@ export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchI
   const route = readRoute(deps, task)
   const state: RunState = {
     taskId, task, status: "active", step: "setup", phase: "pre-merge",
-    devTurn: 1, fixTurns: 0, mergeAttempts: 0, seq: 0,
+    devTurn: 1, turnNo: 1, fixTurns: 0, mergeAttempts: 0, seq: 0,
     route: route.legs, leg: 0,
     legs: route.legs.length > 0 ? route.legs.map((_, index) => newLeg(index === 0 ? "active" : "pending")) : [newLeg("active")],
     releaseParams: releaseParams(deps, route.legs),
@@ -176,6 +181,7 @@ function requireDriveMode(config: DevRoverConfig, taskId: string): void {
 function resumedState(deps: EngineDeps, config: DevRoverConfig, task: Task, local: RunState | undefined, latest: ReturnType<typeof latestCheckpoint>): RunState {
   if (sameCheckpoint(local, latest)) {
     const state = { ...local!, task }
+    restoreTurnNo(state)
     deps.observe?.({ type: "resumed", from: "local", step: state.step, config: { run: config.run, drive_mode: config.drive_mode } })
     return state
   }
@@ -429,7 +435,7 @@ function newLeg(status: LegProgress["status"]): LegProgress {
 }
 
 function freshLegRun(): LegRun {
-  return { step: "setup", phase: "pre-merge", devTurn: 1, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [] }
+  return { step: "setup", phase: "pre-merge", devTurn: 1, turnNo: 1, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [] }
 }
 
 /** The leg's own loop, created on first use: with legs one at a time the run state holds it. */
@@ -653,7 +659,7 @@ class Run {
     delete run.reviews
     delete run.lastReview
     for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
-    this.emit({ type: "rework", name: `dev #${run.devTurn}`, turn: run.devTurn, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
+    this.emit({ type: "rework", name: `dev #${run.turnNo}`, turn: run.turnNo, max: this.config.run.max_dev_turns, why: "the plan changed while the run was stopped" })
   }
 
   showBoard() {
@@ -952,23 +958,59 @@ class Run {
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`, false, blocked.action)
 
     const merged = keepReviewerMustFix(verdict.findings, reviews)
-    const actionable = [...selectActionable(merged, this.config.run.review_gate), ...this.s.integrity]
-    const report = reviewReport(verdict, merged, this.s.integrity, actionable)
-    const tally = tallyOf([...merged, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
+    const kept = await this.demoteReopenedNotes(merged)
+    const actionable = [...selectActionable(kept.findings, this.config.run.review_gate), ...this.s.integrity]
+    const report = reviewReport(verdict, kept.findings, this.s.integrity, actionable, kept.demoted)
+    const tally = tallyOf([...kept.findings, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
     this.emit({ type: "review", ...tally, actionable: actionable.length })
+    // Every round leaves the review that opened the next turn, a GO included: a later merge conflict
+    // or red CI reads the delta from these heads instead of re-judging the whole branch.
+    this.s.lastReview = { heads: headsOf(round), findings: [...kept.findings, ...this.s.integrity] }
+    await this.deps.store.save(this.state)
     if (actionable.length === 0) {
-      // Nothing is pending: a later rework (a merge conflict, a red CI) has no review to verify.
-      delete this.s.lastReview
       this.s.step = "merge"
       await this.comment("Review report", report, `review ${describeTally(tally)}`)
       return
     }
-    // The review that opens the next turn: the findings to verify (notes included, so they are not
-    // re-litigated) and the heads it saw, so the next review reads only the delta. Set before the
-    // report and change-request comments, so their checkpoints (tracker and local) carry it.
-    this.s.lastReview = { heads: headsOf(round), findings: [...merged, ...this.s.integrity] }
-    await this.deps.store.save(this.state)
     await this.requestRework(actionable, "the review still requires changes", () => this.comment("Review report", report, `review ${describeTally(tally)}`))
+  }
+
+  /**
+   * A MUST-FIX the reviewer re-opened on an accepted note, on a file no repository's delta since the
+   * remembered review touched: the note's severity stands. A file the delta touched keeps the
+   * reviewer's MUST-FIX, and a delta git cannot read demotes nothing: the reviewer's word stands.
+   */
+  private async demoteReopenedNotes(findings: Finding[]): Promise<{ findings: Finding[]; demoted: Finding[] }> {
+    const previous = this.s.lastReview
+    if (!previous) return { findings, demoted: [] }
+    const touched = new Set<string>()
+    for (const repo of this.developmentRepos()) {
+      const from = previous.heads[repo]
+      if (!from) {
+        this.emit({ type: "warning", message: `no review delta for ${repo}: the review's head is unknown, so the reviewer's MUST-FIX stands and a re-opened note is not demoted` })
+        return { findings, demoted: [] }
+      }
+      try {
+        for (const path of changedPaths(await this.deps.git.diff(this.workspace(repo), from))) touched.add(path)
+      } catch (error) {
+        this.emit({ type: "warning", message: `could not read the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted (${error instanceof Error ? error.message : String(error)})` })
+        return { findings, demoted: [] }
+      }
+    }
+    const demoted: Finding[] = []
+    const output = findings.map((finding) => {
+      if (finding.severity !== "MUST-FIX") return finding
+      const path = findingPath(finding.location)
+      if (!path || touched.has(path)) return finding
+      const note = previous.findings.find((known) => known.severity !== "MUST-FIX"
+        && sameFile(known.location, finding.location)
+        && normalizedTitle(known.title) === normalizedTitle(finding.title))
+      if (!note) return finding
+      const back = { ...finding, severity: note.severity }
+      demoted.push(back)
+      return back
+    })
+    return { findings: output, demoted }
   }
 
   /**
@@ -1011,12 +1053,12 @@ class Run {
   }
 
   /** The head of a repository of the turn, when git can tell: the base of the next review's delta. */
-  private async headOf(repo: string): Promise<string | undefined> {
+  private async headOf(repo: string, effect = "the next review falls back to the whole branch"): Promise<string | undefined> {
     try {
       return await this.deps.git.head(this.workspace(repo))
     } catch (error) {
       // The review still runs: without a head the next one falls back to the whole branch.
-      this.emit({ type: "warning", message: `could not read the head of ${repo} for the next review: ${error instanceof Error ? error.message : String(error)}` })
+      this.emit({ type: "warning", message: `could not read the head of ${repo}: ${effect} (${error instanceof Error ? error.message : String(error)})` })
       return undefined
     }
   }
@@ -1101,7 +1143,7 @@ class Run {
         severity: "MUST-FIX", title: `CI failed on ${branch}${this.where(repo)}`, source: "ci",
         ...(result.logTail ? { detail: result.logTail } : {}),
         location: `${repo}: ${result.url ?? sha}`,
-      }], `branch CI is still red on ${branch}${this.where(repo)}`)
+      }], `branch CI is still red on ${branch}${this.where(repo)}`, undefined, "branch-ci")
       return false
     }
     const link = result.url ? ` (${result.url})` : ""
@@ -1132,13 +1174,19 @@ class Run {
     const result = await this.deps.git.merge(this.workspace(repo), main, head)
     this.emit({ type: "merge", repo, result })
     if (result.kind === "conflict") {
+      const alignment = await this.noteConflict(repo, result.files)
+      if (alignment.stalled >= MAX_STALLED_ALIGNMENTS) {
+        const named = repo === DEFAULT_REPO ? "the project" : repo
+        await this.stop(`alignment with ${main} keeps stalling in ${named}: ${alignment.stalled} consecutive attempts did not advance the branch, and these files keep conflicting: ${alignment.files.join(", ")}`)
+        return false
+      }
       const conflict: Finding = {
         severity: "MUST-FIX",
         title: `merge conflict with ${main}${this.where(repo)}`,
         detail: `Bring the branch up to date with ${main} and resolve the conflicts in: ${result.files.join(", ")}`,
         source: "merge",
       }
-      await this.requestRework([conflict], "merge conflicts remain")
+      await this.requestRework([conflict], "merge conflicts remain", undefined, "alignment")
       return false
     }
     if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
@@ -1153,7 +1201,25 @@ class Run {
     this.repo(repo).mergedSha = result.sha
     if (result.base) this.repo(repo).mergedOn = result.base
     else delete this.repo(repo).mergedOn
+    delete this.repo(repo).alignment
     return true
+  }
+
+  /**
+   * Records a merge conflict: it is stalled when the branch head has not advanced since the last
+   * conflict, or the same files conflict again. Progress starts the count over. The record stays
+   * until the merge or a push succeeds, or the leg ends.
+   */
+  private async noteConflict(repo: string, files: string[]): Promise<NonNullable<RepoProgress["alignment"]>> {
+    const head = await this.headOf(repo, "the alignment cannot tell whether the branch advanced")
+    const previous = this.repo(repo).alignment
+    const sameHead = head !== undefined && previous?.head !== undefined && head === previous.head
+    const sameFiles = previous !== undefined && sameFileSet(previous.files, files)
+    let stalled = 1
+    if (previous && (sameHead || sameFiles)) stalled = previous.stalled + 1
+    const alignment = { stalled, ...(head ? { head } : {}), files }
+    this.repo(repo).alignment = alignment
+    return alignment
   }
 
   private async pullRequest() {
@@ -1183,6 +1249,7 @@ class Run {
       progress.workspace = await this.deps.git.restoreWorkspace(this.workspace(repo), this.mainBranch(repo), result.mergeSha)
       progress.mergedSha = result.mergeSha
       progress.pushedSha = result.mergeSha
+      delete progress.alignment
       await this.land(repo, result.mergeSha)
       await this.comment("Merged", `Pull request merged manually${this.where(repo)}: ${pr.url} (${result.mergeSha})`, `pull request merged${this.where(repo)}`)
     }
@@ -1217,6 +1284,7 @@ class Run {
     this.emit({ type: "push", repo, branch: main, sha, ok: result.ok })
     if (result.ok) {
       progress.pushedSha = sha
+      delete progress.alignment
       await this.land(repo, sha, progress.mergedOn)
       return true
     }
@@ -1294,6 +1362,7 @@ class Run {
 
   private async startRedMainFix(repo: string, main: string, result: { logTail?: string; url?: string }, where: string): Promise<void> {
     this.s.fixTurns++
+    this.reanchorReview()
     this.s.phase = "post-merge"
     this.s.changeRequest = [{
       severity: "MUST-FIX",
@@ -1306,6 +1375,19 @@ class Run {
     this.emit({ type: "rework", name: `ci-fixer fix ${this.s.fixTurns}`, turn: this.s.fixTurns, max: this.config.run.ci.max_fix_turns, why: `CI is red on ${main}${this.where(repo)}${where}` })
     await this.transition("in_progress")
     this.s.step = "dev"
+  }
+
+  /**
+   * After the merge, the review of a CI fix reads only the fix: every repository's head becomes the
+   * commit that reached main, and the accepted findings stay to be verified against that delta.
+   */
+  private reanchorReview(): void {
+    if (!this.s.lastReview) return
+    const heads = { ...this.s.lastReview.heads }
+    for (const [repo, progress] of Object.entries(this.progress.repos)) {
+      if (progress.pushedSha) heads[repo] = progress.pushedSha
+    }
+    this.s.lastReview = { ...this.s.lastReview, heads }
   }
 
   /**
@@ -1343,6 +1425,7 @@ class Run {
   private async arrive() {
     const finished = this.at
     this.progress.status = "done"
+    for (const progress of Object.values(this.progress.repos)) delete progress.alignment
     await this.cleanupLeg()
     this.emit({ type: "leg", leg: finished + 1, status: "done" })
     if (this.fixedLeg !== undefined) {
@@ -1353,6 +1436,7 @@ class Run {
     this.progress.status = "active"
     this.s.phase = "pre-merge"
     this.s.devTurn = 1
+    this.s.turnNo = 1
     this.s.fixTurns = 0
     this.s.mergeAttempts = 0
     this.s.changeRequest = []
@@ -1520,21 +1604,13 @@ class Run {
     this.s.step = "checks"
   }
 
-  /** `before` records what led to the rework (e.g. the review report), once the outcome is known. */
-  private async requestRework(findings: Finding[], reason: string, before?: () => Promise<void>) {
-    if (this.s.phase === "pre-merge") {
-      if (this.s.devTurn >= this.config.run.max_dev_turns) {
-        await before?.()
-        return this.stop(`${reason} after ${this.s.devTurn} development turns`)
-      }
-      this.s.devTurn++
-    } else {
-      if (this.s.fixTurns >= this.config.run.ci.max_fix_turns) {
-        await before?.()
-        return this.stop(`main is red: ${reason} after ${this.s.fixTurns} fix turn(s)`, true)
-      }
-      this.s.fixTurns++
-    }
+  /**
+   * `before` records what led to the rework (e.g. the review report), once the outcome is known.
+   * `cause` decides the counter: an alignment with main advances only the running turn; a review or
+   * a red branch CI is a defect of the change and uses the charged budget.
+   */
+  private async requestRework(findings: Finding[], reason: string, before?: () => Promise<void>, cause: ReworkCause = "review") {
+    if (!(await this.chargeRework(cause, reason, before))) return
     // A merge done locally but not pushed is redone after the rework.
     for (const repo of this.activeRepos()) {
       const progress = this.repo(repo)
@@ -1542,16 +1618,56 @@ class Run {
     }
     this.s.changeRequest = findings
     this.s.step = "dev"
-    const name = this.s.phase === "pre-merge" ? `dev #${this.s.devTurn}` : `ci-fixer fix ${this.s.fixTurns}`
+    const preMerge = this.s.phase === "pre-merge"
+    const name = this.reworkName(cause, preMerge)
     const why = reworkWhy(findings)
+    const max = this.reworkBudget(cause, preMerge)
     this.emit({
       type: "rework", name, why,
-      turn: this.s.phase === "pre-merge" ? this.s.devTurn : this.s.fixTurns,
-      max: this.s.phase === "pre-merge" ? this.config.run.max_dev_turns : this.config.run.ci.max_fix_turns,
+      turn: preMerge ? this.s.turnNo : this.s.fixTurns,
+      ...(max !== undefined ? { max } : {}),
     })
     await before?.()
     await this.comment("Change request", findings.map((f, i) => `${i + 1}. ${describeFinding(f)}`).join("\n"), `${why}, for ${name}`)
     await this.transition("in_progress")
+  }
+
+  /** Takes the turn of a rework; false when the budget stopped the run (the stop is already recorded). */
+  private async chargeRework(cause: ReworkCause, reason: string, before?: () => Promise<void>): Promise<boolean> {
+    if (cause === "alignment") {
+      this.s.turnNo++
+      return true
+    }
+    if (this.s.phase !== "pre-merge") {
+      if (this.s.fixTurns >= this.config.run.ci.max_fix_turns) {
+        await before?.()
+        await this.stop(`main is red: ${reason} after ${this.s.fixTurns} fix turn(s)`, true)
+        return false
+      }
+      this.s.fixTurns++
+      return true
+    }
+    if (this.s.devTurn >= this.config.run.max_dev_turns) {
+      await before?.()
+      await this.stop(`${reason} after ${this.s.devTurn} development turns`)
+      return false
+    }
+    this.s.devTurn++
+    this.s.turnNo++
+    return true
+  }
+
+  private reworkName(cause: ReworkCause, preMerge: boolean): string {
+    if (cause === "alignment") return `dev #${this.s.turnNo} (alignment with main)`
+    if (preMerge) return `dev #${this.s.turnNo}`
+    return `ci-fixer fix ${this.s.fixTurns}`
+  }
+
+  /** The bound the event shows, when one bounds this kind of turn: an alignment has none. */
+  private reworkBudget(cause: ReworkCause, preMerge: boolean): number | undefined {
+    if (!preMerge) return this.config.run.ci.max_fix_turns
+    if (cause === "alignment") return undefined
+    return this.config.run.max_dev_turns
   }
 
   private async ask(action: "merge" | "push", summaryAction: string = action): Promise<boolean> {
@@ -1629,7 +1745,7 @@ class Run {
     const brief: Brief = {
       role,
       task: { id, title, description, acceptanceCriteria },
-      turn: this.s.phase === "post-merge" ? this.s.fixTurns : this.s.devTurn,
+      turn: this.s.phase === "post-merge" ? this.s.fixTurns : this.s.turnNo,
       phase: this.s.phase,
       changeRequest: this.s.changeRequest,
       ...(previous ? { previousReview: previous } : {}),
@@ -1878,11 +1994,25 @@ function locationPath(location: string | undefined): string | undefined {
   return path || undefined
 }
 
+/** The file a finding points at, without its line. */
+function findingPath(location: string | undefined): string | undefined {
+  return locationPath(location)?.replace(/:\d+(?::\d+)?$/, "").trim()
+}
+
 /** Two findings point at the same file. */
 function sameFile(a: string | undefined, b: string | undefined): boolean {
-  const file = (location: string | undefined): string | undefined => locationPath(location)?.replace(/:\d+(?::\d+)?$/, "").trim()
-  const left = file(a)
-  return left !== undefined && left === file(b)
+  const left = findingPath(a)
+  return left !== undefined && left === findingPath(b)
+}
+
+/** A title compared as a reviewer rewrites it: case, quotes and whitespace do not change the note. */
+function normalizedTitle(title: string): string {
+  return title.toLowerCase().replace(/[`"'“”‘’]/g, "").replace(/\s+/g, " ").trim()
+}
+
+/** Two conflict file sets name the same files, in any order. */
+function sameFileSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((file) => b.includes(file))
 }
 
 /** Two findings point at the same line, or at the same file when neither names one. */
@@ -1962,11 +2092,14 @@ function describeCleanup(what: string, workspace: Workspace): string {
   return what
 }
 
-function reviewReport(verdict: ReviewReport, findings: Finding[], integrity: Finding[], actionable: Finding[]): string {
+function reviewReport(verdict: ReviewReport, findings: Finding[], integrity: Finding[], actionable: Finding[], demoted: Finding[] = []): string {
   const all = [...findings, ...integrity]
   const lines = [`Verdict: ${actionable.length === 0 ? "GO" : "changes requested"}`, "", verdict.summary]
   if (findings.length > verdict.findings.length) {
     lines.push("", "A reviewer's MUST-FIX stands: the coordinator may merge or drop a finding, not lower it.")
+  }
+  if (demoted.length > 0) {
+    lines.push("", "A re-opened note stays a note: its file did not change since the review that accepted it.", ...demoted.map((f) => `- ${describeFinding(f)}`))
   }
   if (all.length > 0) lines.push("", ...all.map((f) => `- ${describeFinding(f)}`))
   return lines.join("\n")

@@ -7,7 +7,7 @@ import { abstractOf, runCard, runHeader } from "../../src/plugin/card.ts"
 function state(extra: Partial<RunState>): RunState {
   return {
     taskId: "ABC-1", task: { id: "ABC-1", title: "Say hello to the world", status: "in_progress", description: "", acceptanceCriteria: [] },
-    status: "stopped", step: "merge", phase: "pre-merge", devTurn: 2, fixTurns: 0, mergeAttempts: 0, seq: 3,
+    status: "stopped", step: "merge", phase: "pre-merge", devTurn: 2, turnNo: 2, fixTurns: 0, mergeAttempts: 0, seq: 3,
     route: [{ repos: ["."], release: false, summary: "hello" }], leg: 0, legs: [{ status: "active", repos: {} }],
     releaseParams: {}, changeRequest: [], integrity: [],
     ...extra,

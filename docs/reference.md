@@ -270,7 +270,7 @@ The project’s `limits` still apply. `resume` accepts the same flags, except `-
 | `--legs` | `halt` (default), `nonstop` | On multi-stage routes, `halt` asks at every stage (before merge if the review point is `never`). `nonstop` asks only at the first stage, and that approval covers the route; with `never`, it does not ask. |
 | `--review-gate` | `must-fix` (default), `all`, `none` | Makes only must-fix findings, all findings, or no reviewer findings trigger rework. Does not turn off independent checks or human approval. |
 | `--reviewers` | Comma-separated `code`, `security`, `test` (default: all three), or `none` | Selects which reviewer roles run. |
-| `--max-dev-turns` | Integer `1`–`10` (default: `3`) | Caps development turns, including the initial turn, before review can no longer send the change back for rework. |
+| `--max-dev-turns` | Integer `1`–`10` (default: `3`) | Caps charged development turns, including the initial turn: review-driven rework and red branch CI charge it. An alignment with main is a development turn too but does not charge this budget. |
 | `--max-check-fixes` | Integer `0`–`10` (default: `3`) | Caps check-fixer attempts on failing local checks before the run stops. |
 | `--local-checks` | `on` (default), `off` | `off` skips the local checks before the push and after a merge commit; CI, if enabled, is then the only verification. Projects can forbid it with `limits`. |
 | `--max-fix-turns` | Integer `0`–`10` (default: `3`) | Caps fix-forward attempts after CI fails on the target branch. |
@@ -458,7 +458,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
 | `plan.entry_states`, `plan.target_state` | Set accepted planning states and the state after planning; the target must be accepted by `tracker.entry_states`. |
 | `run.human_review_point`, `run.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |
-| `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the development turn limit. |
+| `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the charged development turn limit (an alignment with main does not charge it). |
 | `run.max_check_fixes`, `run.local_checks` | Limit check-fixer attempts on failing local checks (default `3`), or turn the local checks off (`off`). |
 | `run.parallel.work_items`, `run.parallel.legs`, `run.parallel.repos` | Limit concurrent work items, independent stages, and repository development sessions (each `1`–`10`). |
 | `run.ci.run_on` | With CI enabled, defaults to `["branch", "main"]`: verify the pushed task branch before merge, and the target branch after merge. Set `["main"]` to monitor only after integration. `main` refers to `vcs.main_branch`. |
