@@ -11,7 +11,7 @@ _Nessun file .dev-rover: dev-rover propone tracker Markdown, CI spenta, release 
 ### release adapter
 
 ```text
-A release publishes something other projects or users can consume, such as a package. Most tasks just merge code. This setting only applies to stages marked for release in a work item's plan.
+A release publishes something other projects or users can consume, such as a package. Dev-rover publishes only when a work item's plan marks a stage [release]: the task changes several repositories, and a later stage builds against the version just published. A task that changes only one repository just merges its code.
 Current: "none" (default).
 ```
 
@@ -32,7 +32,7 @@ _Il progetto dichiara già tracker Jira, CI GitHub Actions e una release pubblic
 ### release adapter
 
 ```text
-A release publishes something other projects or users can consume, such as a package. Most tasks just merge code. This setting only applies to stages marked for release in a work item's plan.
+A release publishes something other projects or users can consume, such as a package. Dev-rover publishes only when a work item's plan marks a stage [release]: the task changes several repositories, and a later stage builds against the version just published. A task that changes only one repository just merges its code.
 Current: "command" (.dev-rover/config.jsonc).
 ```
 
@@ -98,7 +98,7 @@ _Il progetto dichiara già tracker GitHub Issues, CI Jenkins e una release affid
 ### release adapter
 
 ```text
-A release publishes something other projects or users can consume, such as a package. Most tasks just merge code. This setting only applies to stages marked for release in a work item's plan.
+A release publishes something other projects or users can consume, such as a package. Dev-rover publishes only when a work item's plan marks a stage [release]: the task changes several repositories, and a later stage builds against the version just published. A task that changes only one repository just merges its code.
 Current: "skill" (.dev-rover/config.jsonc).
 ```
 

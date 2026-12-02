@@ -520,7 +520,7 @@ class Wizard {
     const help = {
       tracker: "A tracker is where dev-rover reads the work to do, records progress and marks completed tasks. Choose what your team already uses; Markdown works without a service.",
       ci: "Continuous integration (CI) runs checks on a remote service after you push. If enabled, dev-rover waits for the build for its exact commit. This is separate from the commands run locally before merging.",
-      release: "A release publishes something other projects or users can consume, such as a package. Most tasks just merge code. This setting only applies to stages marked for release in a work item's plan.",
+      release: "A release publishes something other projects or users can consume, such as a package. Dev-rover publishes only when a work item's plan marks a stage [release]: the task changes several repositories, and a later stage builds against the version just published. A task that changes only one repository just merges its code.",
       forge: "The forge opens and tracks pull requests. Dev-rover does not merge them.",
     }[port]
     await this.fields(view, [{ key, title: `${port} adapter`, help, choices }])

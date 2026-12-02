@@ -551,7 +551,9 @@ in OpenCode; `options.server` is the name you gave it there. Keep credentials ou
 dev-rover config files and run `/dev-rover doctor` after making changes.
 
 Set `ci.adapter` to `"none"` to skip CI monitoring. The default `release.adapter` is `"none"`;
-use `command` or `skill` to connect an existing release process.
+use `command` or `skill` to connect an existing release process. Only a stage the plan marks
+`[release]` is published: one where a later stage of the same work item builds against the version
+just released.
 
 ### Local Markdown (`local-md`)
 

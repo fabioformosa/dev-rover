@@ -5,6 +5,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Changed
+
+- **The release question in `/dev-rover setup` says when a release happens**: it names the case — a
+  task that changes several repositories, where a later stage builds against the version just
+  published — instead of only saying that stages must be marked `[release]`. A task confined to one
+  repository still just merges its code, and how releases run is unchanged.
+
 ## [0.9.1] - 2026-12-02
 
 ### Changed
