@@ -11,14 +11,18 @@ _Nessun file .dev-rover: dev-rover propone tracker Markdown, CI spenta, release 
 ### Explore container template
 
 ```text
-When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover. Choose one of the templates listed, or type another value.
+When explore breaks a large idea into tasks, a parent item records the big picture. Choose the template for that parent: a built-in name or a path relative to .dev-rover. Choose one of the templates listed, or type another value.
 Current: builtin:initiative
 ```
 
 1. ▸ **Keep current: builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
 2. ▸ **builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
-3. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
-4. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+3. ▸ **builtin:bug-html** — The bug spec written in Atlassian HTML, with its Summary as an info panel.
+4. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+5. ▸ **builtin:draft-html** — A short sketch written by explore in Atlassian HTML, before anyone plans the implementation.
+6. ▸ **builtin:initiative-html** — The parent item that holds the others, written in Atlassian HTML: the outcome of an exploration, never developed itself.
+7. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+8. ▸ **builtin:work-item-html** — The standard spec written in Atlassian HTML, with its Summary as an info panel.
 
 **What do I do now?**
 
@@ -35,8 +39,12 @@ Current: builtin:draft
 
 1. ▸ **Keep current: builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
 2. ▸ **builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
-3. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
-4. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+3. ▸ **builtin:bug-html** — The bug spec written in Atlassian HTML, with its Summary as an info panel.
+4. ▸ **builtin:draft-html** — A short sketch written by explore in Atlassian HTML, before anyone plans the implementation.
+5. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+6. ▸ **builtin:initiative-html** — The parent item that holds the others, written in Atlassian HTML: the outcome of an exploration, never developed itself.
+7. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+8. ▸ **builtin:work-item-html** — The standard spec written in Atlassian HTML, with its Summary as an info panel.
 
 **What do I do now?**
 
@@ -53,8 +61,12 @@ Current: builtin:work-item
 
 1. ▸ **Keep current: builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
 2. ▸ **builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
-3. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
-4. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+3. ▸ **builtin:bug-html** — The bug spec written in Atlassian HTML, with its Summary as an info panel.
+4. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+5. ▸ **builtin:draft-html** — A short sketch written by explore in Atlassian HTML, before anyone plans the implementation.
+6. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+7. ▸ **builtin:initiative-html** — The parent item that holds the others, written in Atlassian HTML: the outcome of an exploration, never developed itself.
+8. ▸ **builtin:work-item-html** — The standard spec written in Atlassian HTML, with its Summary as an info panel.
 
 **What do I do now?**
 
@@ -70,9 +82,13 @@ Current: builtin:bug
 ```
 
 1. ▸ **Keep current: builtin:bug** — The standard spec plus how to reproduce the problem, expected and actual.
-2. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
-3. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
-4. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+2. ▸ **builtin:bug-html** — The bug spec written in Atlassian HTML, with its Summary as an info panel.
+3. ▸ **builtin:draft** — A short sketch written by explore, before anyone plans the implementation.
+4. ▸ **builtin:draft-html** — A short sketch written by explore in Atlassian HTML, before anyone plans the implementation.
+5. ▸ **builtin:initiative** — The parent item that holds the others: the outcome of an exploration, never developed itself.
+6. ▸ **builtin:initiative-html** — The parent item that holds the others, written in Atlassian HTML: the outcome of an exploration, never developed itself.
+7. ▸ **builtin:work-item** — The standard spec: summary, context, acceptance criteria, tasks, testability.
+8. ▸ **builtin:work-item-html** — The standard spec written in Atlassian HTML, with its Summary as an info panel.
 
 **What do I do now?**
 

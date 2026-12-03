@@ -61,7 +61,7 @@ interface TemplateField {
 }
 
 const TEMPLATE_FIELDS: readonly TemplateField[] = [
-  { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the Markdown template for that parent: a built-in name or a path relative to .dev-rover." },
+  { key: "explore.templates.container", title: "Explore container template", help: "When explore breaks a large idea into tasks, a parent item records the big picture. Choose the template for that parent: a built-in name or a path relative to .dev-rover." },
   { key: "explore.templates.item", title: "Explore draft template", help: "Explore writes short drafts before anyone plans the implementation. Choose their required sections with a built-in template or a path relative to .dev-rover." },
   { key: "plan.templates.*", title: "Default plan template", help: "Plan turns a draft into a specification: what to change and how to tell it is done. Choose the template for task types without their own template." },
   { key: "plan.templates.bug", title: "Bug plan template", help: "A bug plan can ask for extra information, such as how to reproduce the problem. Choose the template used for work items of type Bug." },
@@ -886,6 +886,10 @@ const TEMPLATE_HELP: Record<string, string> = {
   "builtin:draft": "A short sketch written by explore, before anyone plans the implementation.",
   "builtin:work-item": "The standard spec: summary, context, acceptance criteria, tasks, testability.",
   "builtin:bug": "The standard spec plus how to reproduce the problem, expected and actual.",
+  "builtin:work-item-html": "The standard spec written in Atlassian HTML, with its Summary as an info panel.",
+  "builtin:bug-html": "The bug spec written in Atlassian HTML, with its Summary as an info panel.",
+  "builtin:draft-html": "A short sketch written by explore in Atlassian HTML, before anyone plans the implementation.",
+  "builtin:initiative-html": "The parent item that holds the others, written in Atlassian HTML: the outcome of an exploration, never developed itself.",
 }
 
 /** The template values a project can name: the built-ins and its own Markdown files under .dev-rover/. */
