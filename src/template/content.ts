@@ -15,6 +15,7 @@ const MARKDOWN_MARKER = /^(?:[-*+]|\d+[.)])/
 const TASK_CHECKBOX = /^\[[ xX]\][ \t]+/
 const HTML_ITEM_OPEN = /<li\b[^>]*>/gi
 const HTML_ITEM_CLOSE = "</li>"
+const HTML_NESTED_LIST = /<(?:ul|ol)\b/i
 const LEADING_NUMBER = /^\d+[.)]\s+/
 
 /**
@@ -61,12 +62,23 @@ function htmlItems(content: string): Item[] {
   const items: Item[] = []
   for (const match of content.matchAll(HTML_ITEM_OPEN)) {
     const start = match.index + match[0].length
-    const end = content.indexOf(HTML_ITEM_CLOSE, start)
-    if (end === -1) break
+    const end = itemEnd(content, start)
+    if (end === -1) continue
     const text = plainText(content.slice(start, end)).replace(LEADING_NUMBER, "").trim()
     if (text) items.push({ at: match.index, kind: "html", text })
   }
   return items
+}
+
+/**
+ * Where an item's own text ends: before its closing tag, or before a nested list, whichever comes
+ * first, so a parent item does not absorb the text of its children.
+ */
+function itemEnd(content: string, start: number): number {
+  const close = content.indexOf(HTML_ITEM_CLOSE, start)
+  const body = close === -1 ? content.slice(start) : content.slice(start, close)
+  const nested = body.search(HTML_NESTED_LIST)
+  return nested === -1 ? close : start + nested
 }
 
 /** The text of an HTML fragment, without its tags or entities, on one line. */

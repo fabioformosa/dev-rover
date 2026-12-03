@@ -124,6 +124,42 @@ describe("plan — refining a work item", () => {
     assert.deepEqual(h.tracker.items.get("ABC-1")!.acceptanceCriteria, ["The list has an Export CSV button", "The file has one row per invoice"])
   })
 
+  it("reads a work item still written in Markdown in an HTML project", async () => {
+    const description = [
+      "## Summary",
+      "",
+      "Accountants need the list outside the application.",
+      "",
+      "## Context",
+      "",
+      "The invoice list is the source.",
+      "",
+      "## Acceptance criteria",
+      "",
+      "- The list has an Export CSV button",
+      "- The file has one row per invoice",
+      "",
+      "## Tasks",
+      "",
+      "- [ ] Add the endpoint",
+      "",
+      "## Testability",
+      "",
+      "Open the list and export it.",
+    ].join("\n")
+    const tracker = new FakeTracker(
+      testTask({ status: "Draft", description, acceptanceCriteria: [] }),
+      [],
+      { planned: false, descriptionFormat: "html" },
+    )
+    const h = planHarness({ tracker })
+
+    const brief = await startPlan(h.deps, "ABC-1")
+
+    assert.equal(brief.descriptionFormat, "html")
+    assert.deepEqual(brief.conformance, [])
+  })
+
   it("writes nothing when the human does not approve, and lets the planner try again", async () => {
     const h = planHarness()
     h.gate.answers = [false]

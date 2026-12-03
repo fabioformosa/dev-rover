@@ -236,6 +236,38 @@ describe("templates — description formats", () => {
     ])
   })
 
+  it("reads nested items one by one, as the Markdown form does", () => {
+    const markdown = "## Summary\n\nWhy.\n\n## Acceptance criteria\n\n- parent\n  - child\n- last\n"
+    const html = "## Summary\n\nWhy.\n\n## Acceptance criteria\n\n<ul><li>parent<ul><li>child</li></ul></li><li>last</li></ul>\n"
+
+    assert.deepEqual(acceptanceCriteria(template, markdown), ["parent", "child", "last"])
+    assert.deepEqual(acceptanceCriteria(template, html), ["parent", "child", "last"])
+  })
+
+  it("reads a Markdown description when the project writes HTML", () => {
+    const description = [
+      "## Summary",
+      "",
+      "Why.",
+      "",
+      "## Acceptance criteria",
+      "",
+      "- one",
+      "- two",
+      "",
+      "## Route",
+      "",
+      "1. billing-model [release]: adds the currency",
+      "2. billing-service, web-portal: show the currency",
+    ].join("\n")
+    const { preamble, sections } = splitSections(description, "html")
+
+    assert.equal(preamble, "")
+    assert.deepEqual(sections.map((section) => section.title), ["Summary", "Acceptance criteria", "Route"])
+    assert.deepEqual(acceptanceCriteria(template, description, "html"), ["one", "two"])
+    assert.deepEqual(routeOf(template, description, "html")?.legs.map((leg) => leg.repos), [["billing-model"], ["billing-service", "web-portal"]])
+  })
+
   it("reads a mixed description: markdown and HTML forms side by side", () => {
     const description = "## Summary\n\nWhy.\n\n<h2>Acceptance criteria</h2>\n<ul><li>one</li></ul>\n\n## Route\n\n1. a: x\n"
 
