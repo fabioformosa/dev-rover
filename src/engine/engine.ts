@@ -1233,7 +1233,7 @@ class Run {
       this.emit({ type: "checks", repo, results })
       const failing = blockingFailures(results)
       if (failing.length > 0) {
-        await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map((r) => r.id).join(", ")}`)
+        await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map(describeCheck).join("; ")}`)
         return false
       }
     }

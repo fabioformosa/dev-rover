@@ -40,6 +40,26 @@ describe("checks — per-check ceiling", () => {
     assert.ok(fast.durationMs !== undefined)
   })
 
+  it("applies the engine's resolved ceiling over a check's own timeout", async () => {
+    const dir = tempDir("dev-rover-checks-resolved-")
+    const logDir = path.join(dir, "logs")
+    mkdirSync(logDir)
+    const checks = new ShellChecks({ logDir })
+    const workspace = { repo: ".", path: dir, branch: "dev-rover/43-resolved", baseSha: "base" }
+
+    const results = await checks.run(
+      workspace,
+      [{ id: "slow", run: 'node -e "setTimeout(()=>{}, 5000)"', timeout: "5s" }],
+      { slow: 1_000 },
+    )
+
+    const slow = results.find((result) => result.id === "slow")!
+    assert.equal(slow.ok, false)
+    assert.equal(slow.timedOut, true)
+    assert.equal(slow.timeoutMs, 1_000)
+    assert.ok(slow.durationMs !== undefined && slow.durationMs >= 900 && slow.durationMs < 5_000, `duration ${slow.durationMs}`)
+  })
+
   it("resolves the flag over the check's own timeout over the run default", async () => {
     const withBoth = harness({
       config: testConfig((config) => {
@@ -113,6 +133,52 @@ describe("checks — per-check ceiling", () => {
     const stopped = h.tracker.comments.filter((comment) => comment.marker === "Stopped").at(-1)!
     assert.match(stopped.body, /test timed out after 45m/)
   })
+
+  it("gives a timed-out check the check-fixer attempts before stopping", async () => {
+    const h = harness({ config: testConfig((config) => { config.run.max_check_fixes = 2 }) })
+    h.checks.timedOut = ["test"]
+    h.checks.timeoutMs = 45 * MINUTE
+    h.checks.durationMs = 45 * MINUTE
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    const fixes = h.events.filter((event) => event.type === "check-fix")
+    assert.equal(fixes.length, 2)
+    assert.deepEqual(fixes[0]!.failing, ["test"])
+    const fixer = h.worker.callsOf("check-fixer")
+    assert.equal(fixer.length, 2)
+    assert.equal(fixer[0]!.brief.failingChecks![0]!.id, "test")
+    assert.equal(fixer[0]!.brief.failingChecks![0]!.timedOut, true)
+    assert.match(state.stopReason!, /test timed out after 45m/)
+  })
+
+  it("reports a check killed at its ceiling on the post-merge pass as a timeout, not an ordinary failure", async () => {
+    const h = harness()
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+    const run = h.checks.run.bind(h.checks)
+    let pass = 0
+    h.checks.run = async (workspace, checks, timeouts) => {
+      const results = await run(workspace, checks, timeouts)
+      if (pass++ === 0) return results
+      return results.map((result) => ({
+        ...result,
+        ok: false,
+        timedOut: true as const,
+        timeoutMs: 45 * MINUTE,
+        durationMs: 45 * MINUTE,
+        tail: `${result.id} timed out after 45m and was killed`,
+      }))
+    }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /test timed out after 45m/)
+    assert.doesNotMatch(state.stopReason!, /test \(.*failed/)
+    const stopped = h.tracker.comments.filter((comment) => comment.marker === "Stopped").at(-1)!
+    assert.match(stopped.body, /test timed out after 45m/)
+  })
 })
 
 describe("checks — the launch flag across resume", () => {
@@ -144,6 +210,29 @@ describe("checks — the launch flag across resume", () => {
 
     assert.equal(state.status, "done")
     assert.equal(state.check_timeout_flag, "20m")
+  })
+
+  it("refuses resume --check-timeout above the current team limit, naming the limit and the value", async () => {
+    const a = await stoppedWithFlag()
+    const b = harness({
+      tracker: a.tracker,
+      config: testConfig((config) => {
+        config.run.check_timeout = "4h"
+        config.limits = { "run.check_timeout": { max: "2h" } }
+      }),
+      sessionId: "ses_b",
+    })
+
+    await assert.rejects(
+      resumeRun(b.deps, "ABC-1", [{ path: "run.check_timeout", value: "4h", source: "flag --check-timeout" }]),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError, `expected ConfigError, got ${String(error)}`)
+        assert.match(error.message, /"4h"/)
+        assert.match(error.message, /"2h"/)
+        assert.match(error.message, /at most/)
+        return true
+      },
+    )
   })
 
   it("refuses a frozen flag above the current team limit, naming the limit and the value", async () => {

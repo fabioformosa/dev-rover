@@ -117,6 +117,17 @@ describe("check timeouts — configuration", () => {
     expectConfigError(() => load(ws), "run.check_timeout", '"20m"', '"10m"', "at most")
   })
 
+  it("refuses a flag above the team cap, naming the value and the limit", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, limits: { "run.check_timeout": { max: "2h" } } })
+    ws.repo({ checks: [{ id: "test", run: "npm test" }] })
+
+    expectConfigError(
+      () => load(ws, [{ path: "run.check_timeout", value: "4h", source: "flag --check-timeout" }]),
+      "run.check_timeout", '"4h"', '"2h"', "at most",
+    )
+  })
+
   it("refuses a check ceiling above the team cap, naming the check, the value and the limit", () => {
     const ws = workspace()
     ws.project({ ...minimalProject, limits: { "run.check_timeout": { max: "2h" } } })
