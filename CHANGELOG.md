@@ -25,9 +25,10 @@ release replaces the marker with its version and date.
   minutes one line says the activity is still going, and it is not repeated until a new line and ten
   more silent minutes. During `run` and `resume` the card's stage lines — development turn, checks,
   review, merge, push, CI wait and result, release, tracker transition, a gate, a stop and done —
-  now also appear in the session, so the chat no longer goes silent after the review coordinator.
-  The live elapsed block, worker notices and approvals stay on the card, and nothing is posted after
-  the reply. No new command, flag or setting.
+  are also written to the session; the host admits them when the run's tool call closes, and the
+  session title names the stage while it works, including after the review coordinator. The live
+  elapsed block, worker notices and approvals stay on the card. No line carries a credential or a
+  resolved substitution, and nothing is posted after the reply. No new command, flag or setting.
 
 ### Changed
 

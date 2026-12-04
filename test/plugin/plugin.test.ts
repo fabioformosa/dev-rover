@@ -308,6 +308,20 @@ async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
+/** The session's own synthetic lines: the acknowledgements and the run's stages, in the order they arrived. */
+async function noticeLines(sessionID: string): Promise<string[]> {
+  return (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "").filter(Boolean)
+}
+
+/** The session's synthetic lines are exactly these, and every one precedes its last assistant reply. */
+async function assertNotices(sessionID: string, expected: string[]): Promise<void> {
+  const transcript = await history(sessionID)
+  const lines = transcript.flatMap((message, index) => message.type === "synthetic" && message.text?.trim() ? [{ text: message.text, index }] : [])
+  assert.deepEqual(lines.map((line) => line.text), expected)
+  const reply = transcript.findLastIndex((message) => message.type === "assistant")
+  assert.ok(reply !== -1 && lines.every((line) => line.index < reply), "every acknowledgement line precedes the reply")
+}
+
 /** The run card once it reaches the transcript or the run's tool result. */
 async function reportSays(sessionID: string, text: RegExp): Promise<string> {
   return until(String(text), async () => (await history(sessionID)).flatMap((message) => (message.content ?? []).flatMap((part) => {
@@ -499,6 +513,11 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
 
     await host.session.command({ sessionID, name: "dev-rover", text: "init" })
     assert.equal(await chatReply(sessionID, "/dev-rover init"), summary)
+    await assertNotices(sessionID, [
+      "▸ /dev-rover init · preparing the starter configuration",
+      "  · writing the starter configuration",
+      "  · proposing the drive modes",
+    ])
     assert.deepEqual(await pendingNotices(sessionID), [])
     assert.equal((await host.session.get({ sessionID })).title, "dev-rover init · complete")
     const requests = llm.requests.slice(before)
@@ -542,6 +561,18 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.equal(requests[0]!.body.tools?.length ?? 0, 0)
     })
   }
+
+  it("posts exactly the first acknowledgement line for help and config", async () => {
+    for (const [text, activity] of [["help", "showing help"], ["config run.legs", "reading the configuration"]] as const) {
+      const sessionID = await mainSession()
+      script = commandReport
+
+      await host.session.command({ sessionID, name: "dev-rover", text })
+      await chatReply(sessionID, `/dev-rover ${text}`)
+
+      await assertNotices(sessionID, [`▸ /dev-rover ${text} · ${activity}`])
+    }
+  })
 
   it("names the work item in the session title when the session has none", async () => {
     const sessionID = await mainSession(fx.project, null)
@@ -609,6 +640,10 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
 
     const report = await chatReply(sessionID, "/dev-rover doctor")
     assert.match(report, /^\*\*dev-rover doctor\*\*/)
+    await assertNotices(sessionID, [
+      "▸ /dev-rover doctor · starting the check",
+      "  · checking the project",
+    ])
     assert.match(report, /[✓⚠] skills +/)
     assert.doesNotMatch(report, /missing: [^\n]*test-driven-development/, "a skill of the project")
   })
@@ -651,10 +686,14 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.notEqual(worktree, fx.project)
       assert.match(git(worktree, "branch", "--show-current"), /^dev-rover\//)
       assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
+      // The host promotes a synthetic notice at a step boundary, and the open run call is one step:
+      // during the call the session title is the only immediate surface. The stage lines queue and
+      // reach the transcript when the call closes.
       assert.equal((await host.session.get({ sessionID })).title, `⚙️ ${id} · development #1 · Say hello`)
       holdDev.resolve()
 
       const merge = await gate("merge")
+      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
       assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
       assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
       assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
@@ -675,6 +714,13 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes("approval needed: run")))
+    // The host promotes the queued stage lines at the next step boundary, after the call closes.
+    const stages = await until("the run's stage lines in the session", async () => {
+      const lines = await noticeLines(sessionID)
+      const wanted = [`▸ ${id} · development`, "◆ review:", `▸ ${id} · merge`, "↑ push to main", `✓ ${id} is done`]
+      return wanted.every((text) => lines.some((line) => line.includes(text))) ? lines : undefined
+    })
+    assert.ok(stages.length > 0)
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
@@ -1231,6 +1277,11 @@ it("creates a typed capture without placement, and says so, because a command ha
   try {
     await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
     const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+    await assertNotices(sessionID, [
+      "▸ /dev-rover capture Export invoices as CSV · recording the work item",
+      "  · resolving the project",
+      "  · validating and writing",
+    ])
     const id = /FT-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
     assert.match(reply, /Created \*\*FT-\d+\*\*/)
@@ -1485,6 +1536,12 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     const user = (await history(sessionID)).find((message) => message.type === "user")
     assert.match(user?.text ?? "", /^\/dev-rover explore:/)
     assert.equal(await chatReply(sessionID, user!.text!), question)
+    await assertNotices(sessionID, [
+      "▸ /dev-rover explore new A greeting · starting the exploration",
+      "  · resolving the project",
+      "  · shaping the idea",
+      "  · starting the explore turn",
+    ])
     const system = requestsOf(sessionID)[0]!.body.messages?.filter((message) => message.role === "system").map((message) => message.content).join("\n") ?? ""
     const playbook = system.slice(system.indexOf("# dev-rover — Explore"))
     assert.match(playbook, /"language": "it"/)
@@ -1669,6 +1726,10 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     await host.session.command({ sessionID, name: "dev-rover", text: "bot" })
     await host.session.wait({ sessionID })
 
+    await assertNotices(sessionID, [
+      "▸ /dev-rover bot · reading the installed package",
+      "  · starting the greeting turn",
+    ])
     const first = await entryText()
     assert.match(first, /dev_rover_docs/)
     assert.match(first, /CHANGELOG\.md/)
@@ -1780,6 +1841,12 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     const user = (await history(sessionID)).find((message) => message.type === "user")
     assert.match(user?.text ?? "", /^\/dev-rover plan /)
     assert.equal(await chatReply(sessionID, user!.text!), "Planned.")
+    await assertNotices(sessionID, [
+      `▸ /dev-rover plan ${id} · starting the plan`,
+      "  · resolving the project",
+      "  · reading the work item",
+      "  · starting the plan turn",
+    ])
     const task = await tracker.fetch(id)
     assert.equal(task.status, "ready")
     assert.deepEqual(task.acceptanceCriteria, ["the program says goodbye"])

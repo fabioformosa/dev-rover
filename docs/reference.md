@@ -36,14 +36,13 @@ line appears and ten more silent minutes pass. The reply or the error ends the l
 acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials or
 substituted values.
 
-During `run` and `resume` the card's stage lines also appear in the session — the development turn,
-checks, review, merge, push, CI wait and result, release, tracker transition, a gate, a stop and done
-— so the chat follows the work after the review coordinator too. The live elapsed block, the worker
-notices and the approvals stay on the card. Messages written during a run are answered after it. The
-session title shows the run's state from the session list: ⚙️ working, 🟥 waiting for you (an
-approval, a manual pull request, a stop to sort out), ⏸️ stopped by you, ✅ done, followed by what it
-does or waits for and the work item title; the run's beacon takes the title back as soon as it sets
-its own state.
+During `run` and `resume` the card's stage lines — the development turn, checks, review, merge,
+push, CI wait and result, release, tracker transition, a gate, a stop and done — are also written to
+the session; the host admits them when the run's tool call closes. The session title is the
+immediate signal while the run works: from the session list it shows ⚙️ working, 🟥 waiting for you
+(an approval, a manual pull request, a stop to sort out), ⏸️ stopped by you or ✅ done, followed by
+the stage it does or waits for and the work item title. The live elapsed block, the worker notices
+and the approvals stay on the card. Messages written during a run are answered after it.
 
 `config` masks common credential fields and values resolved from environment variables or files
 before sending the report to the model.
