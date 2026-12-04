@@ -24,9 +24,8 @@ const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## A
 const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]: publish a fixture artifact\n\n## Tasks")
 /**
  * How long a test waits for one thing to happen. `npm test` runs the test files in parallel, so a step
- * that takes seconds alone can take tens; and the run log reaches the session only when the
- * dev_rover_run call ends, so a wait on it lasts the whole run. A git worktree plus a child session
- * can take minutes on a loaded host: wait for it instead of failing.
+ * that takes seconds alone can take tens. A git worktree plus a child session can take minutes on a
+ * loaded host: wait for it instead of failing.
  */
 const WAIT_TIMEOUT = 180_000
 
@@ -308,7 +307,7 @@ async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
-/** The session's own synthetic lines: the acknowledgements and the run's stages, in the order they arrived. */
+/** The session's own synthetic lines: the acknowledgements, in the order they arrived. */
 async function noticeLines(sessionID: string): Promise<string[]> {
   return (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "").filter(Boolean)
 }
@@ -686,13 +685,12 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.notEqual(worktree, fx.project)
       assert.match(git(worktree, "branch", "--show-current"), /^dev-rover\//)
       assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
-      // The host promotes a synthetic notice at a step boundary, and the open run call is one step:
-      // during the call the session title is the only immediate surface. The stage lines queue and
-      // reach the transcript when the call closes. This asserts the timing instead of assuming it.
+      // A run posts no chat line of its own: while the open call works, the session title is the
+      // in-run surface, and the card carries the stage lines. This asserts both.
       assert.equal((await host.session.get({ sessionID })).title, `⚙️ ${id} · development #1 · Say hello`)
       assert.deepEqual(
         (await noticeLines(sessionID)).filter((line) => line.includes(`▸ ${id} ·`)), [],
-        "the host holds the run's stage lines while its tool call is open",
+        "a run posts no stage line to the session",
       )
       holdDev.resolve()
 
@@ -717,13 +715,13 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes("approval needed: run")))
-    // The host promotes the queued stage lines at the next step boundary, after the call closes.
-    const stages = await until("the run's stage lines in the session", async () => {
-      const lines = await noticeLines(sessionID)
-      const wanted = [`▸ ${id} · development`, "◆ review:", `▸ ${id} · merge`, "↑ push to main", `✓ ${id} is done`]
-      return wanted.every((text) => lines.some((line) => line.includes(text))) ? lines : undefined
-    })
-    assert.ok(stages.length > 0)
+    // A run posts no chat line at any point: neither live nor as a block when the call closes. The
+    // stage lines stayed on the card, and the run log keeps the durable copy.
+    const notices = await noticeLines(sessionID)
+    const stageLine = (line: string) =>
+      (/^[▸◆■✓] /.test(line) && !line.startsWith("▸ /dev-rover")) ||
+      /^  [⎇⌫↑⚠]|^  release |^  tracker: /.test(line)
+    assert.deepEqual(notices.filter(stageLine), [], "a run posts no stage line to the session")
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")

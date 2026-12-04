@@ -36,13 +36,14 @@ line appears and ten more silent minutes pass. The reply or the error ends the l
 acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials or
 substituted values.
 
-During `run` and `resume` the card's stage lines — the development turn, checks, review, merge,
-push, CI wait and result, release, tracker transition, a gate, a stop and done — are also written to
-the session; the host admits them when the run's tool call closes. The session title is the
-immediate signal while the run works: from the session list it shows ⚙️ working, 🟥 waiting for you
-(an approval, a manual pull request, a stop to sort out), ⏸️ stopped by you or ✅ done, followed by
-the stage it does or waits for and the work item title. The live elapsed block, the worker notices
-and the approvals stay on the card. Messages written during a run are answered after it.
+During `run` and `resume` dev-rover posts no chat line of its own, neither while the run works nor as
+a block at the end: the card keeps the stage lines — the development turn, checks, review, merge,
+push, CI wait and result, release, tracker transition, a gate, a stop and done — with the live
+elapsed block, the worker notices and the approvals, and the run log keeps the durable copy. The
+session title is the immediate signal while the run works: from the session list it shows ⚙️ working,
+🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped by you or ✅
+done, followed by the stage it does or waits for and the work item title, including after the review
+coordinator. Messages written during a run are answered after it.
 
 `config` masks common credential fields and values resolved from environment variables or files
 before sending the report to the model.
@@ -237,10 +238,11 @@ again when a resume reads its checkpoint, the session inbox receives the same li
 message: each active parameter with where it comes from (a flag, a configuration file, the default,
 or the launch the run goes on with).
 
-The command acknowledges the request and returns while the run continues. Watch progress, answer
-approval requests, and see the outcome in that chat. Use OpenCode's native child-session navigation
-to open each development, review, coordination, routing, or release-skill turn, including turns for
-work items in a container. OpenCode can make an extra call to the chat's model when a child finishes.
+The command acknowledges the request and returns while the run continues. Watch progress on the tool
+card and in the session title, answer approval requests, and see the outcome in that chat. Use
+OpenCode's native child-session navigation to open each development, review, coordination, routing,
+or release-skill turn, including turns for work items in a container. OpenCode can make an extra call
+to the chat's model when a child finishes.
 That automatic turn has no tools: only the engine advances the run, and required approvals still
 come from you.
 

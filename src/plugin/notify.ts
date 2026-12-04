@@ -150,8 +150,8 @@ export class Notifier {
   }
 
   /**
-   * A stage line of a run: it reaches the session as one line. A live card also keeps it in its log;
-   * worker notices and the elapsed block stay card-only.
+   * A stage line of a run. The base notifier — which has no card — posts it to the session as one
+   * line; a live card keeps it in its log instead and the session gets no run line at all.
    */
   stage(text: string): void {
     void this.say(oneLine(text))
@@ -224,8 +224,6 @@ export class ToolNotifier extends Notifier {
   private readonly now: () => number
   private readonly quiet: number
   private readonly observe?: (taskId: string, event: RunEvent) => void
-  /** The run's resolved substitutions: a session line never carries one. */
-  private readonly redact: (text: string) => string
 
   constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>, options: CardOptions = {}) {
     super(ctx, sessionID)
@@ -234,7 +232,6 @@ export class ToolNotifier extends Notifier {
     this.log = options.log
     this.now = options.now ?? Date.now
     this.quiet = options.quiet ?? QUIET_LINE
-    this.redact = options.redact ?? ((text) => text)
     this.lastLine = this.now()
     if (options.tick !== 0) {
       this.heartbeat = setInterval(() => this.beat(), options.tick ?? TICK)
@@ -250,10 +247,8 @@ export class ToolNotifier extends Notifier {
     return this.render(text.split("\n")[0]!)
   }
 
-  /** The session keeps the stage lines too; the card shows them in its log as before. */
+  /** A stage line of a run stays on the card and in its log: a run posts no chat line of its own. */
   override stage(text: string): void {
-    // The card and its log may keep the raw text: only the session line is redacted.
-    void super.say(oneLine(this.redact(text)))
     void this.say(text)
   }
 
@@ -316,13 +311,12 @@ export class ToolNotifier extends Notifier {
     }
   }
 
-  /** Every tick: the elapsed times move on; after a long silence, a line says the run still works. */
+  /** Every tick: the elapsed times move on; after a long silence, the card says the run still works. */
   beat(): void {
     const latest = [...this.doing.values()].at(-1)
     if (latest && this.now() - this.lastLine >= this.quiet) {
       const still = `${latest.what}: still going (${elapsed(this.now() - latest.since)})`
-      // The card keeps its elapsed block; the session gets the same news in one line of its own.
-      void super.say(this.redact(still))
+      // A run posts no chat line: the card keeps the news, its log keeps the durable copy.
       void this.say(`  … ${still}`)
       return
     }
@@ -375,8 +369,6 @@ export interface CardOptions {
   quiet?: number
   /** The durable copy of the card's lines: see RunLog. */
   log?: RunLogPort
-  /** Takes the run's resolved substitutions out of a session line; the card keeps the raw text. */
-  redact?: (text: string) => string
 }
 
 export interface AckOptions {

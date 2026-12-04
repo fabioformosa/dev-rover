@@ -23,12 +23,12 @@ release replaces the marker with its version and date.
   session title carries the same activity so it reads immediately in every client. `bot`, `plan`,
   `explore`, `capture`, `init` and `doctor` add a line before each background step; after ten silent
   minutes one line says the activity is still going, and it is not repeated until a new line and ten
-  more silent minutes. During `run` and `resume` the card's stage lines — development turn, checks,
-  review, merge, push, CI wait and result, release, tracker transition, a gate, a stop and done —
-  are also written to the session; the host admits them when the run's tool call closes, and the
-  session title names the stage while it works, including after the review coordinator. The live
-  elapsed block, worker notices and approvals stay on the card. No line carries a credential or a
-  resolved substitution, and nothing is posted after the reply. No new command, flag or setting.
+  more silent minutes. During `run` and `resume` dev-rover posts no chat line of its own: the card
+  keeps the stage lines — development turn, checks, review, merge, push, CI wait and result, release,
+  tracker transition, a gate, a stop and done — and the session title names the stage while it works,
+  including after the review coordinator. The live elapsed block, worker notices and approvals stay
+  on the card. No line carries a credential or a resolved substitution, and nothing is posted after
+  the reply. No new command, flag or setting.
 
 ### Changed
 
