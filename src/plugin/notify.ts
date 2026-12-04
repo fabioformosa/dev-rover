@@ -400,13 +400,13 @@ export class Acknowledgement {
     }
   }
 
-  /** A line before the step starts; the title follows the activity. */
-  step(activity: string): void {
-    if (this.finished) return
+  /** A line before the step starts; the title follows the activity. Await it before starting the step whose turn must see only its own prompt. */
+  step(activity: string): Promise<void> {
+    if (this.finished) return Promise.resolve()
     this.activity = activity
     this.since = this.now()
     this.lastLine = this.since
-    this.post(`  · ${activity}`)
+    return this.announce(`  · ${activity}`)
   }
 
   /** After a long silence, one line says the command still works; ten more minutes pass before another. */
@@ -428,10 +428,15 @@ export class Acknowledgement {
   }
 
   private post(text: string): void {
-    void this.notifier.say(text)
+    void this.announce(text)
+  }
+
+  private announce(text: string): Promise<void> {
+    const posted = this.notifier.say(text)
     const title = `${this.invocation} · ${this.activity}`
     this.notifier.claimTitle(title)
     void this.notifier.title(title)
+    return posted
   }
 }
 
