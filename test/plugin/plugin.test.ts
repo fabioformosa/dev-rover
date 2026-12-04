@@ -26,9 +26,10 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
  * How long a test waits for one thing to happen. `npm test` runs the test files in parallel, so a step
  * that takes seconds alone can take tens; and the run log reaches the session only when the
  * dev_rover_run call ends, so a wait on it lasts the whole run. A git worktree plus a child session
- * can take minutes on a loaded host: wait for it instead of failing.
+ * takes 30-100 s here by itself, and on a host loaded by an IDE the same step has taken six times as
+ * long: wait for it instead of failing.
  */
-const WAIT_TIMEOUT = 180_000
+const WAIT_TIMEOUT = 600_000
 
 let script: Parameters<typeof startFakeLlm>[0] = (_request) => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
