@@ -688,12 +688,15 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
       // The host promotes a synthetic notice at a step boundary, and the open run call is one step:
       // during the call the session title is the only immediate surface. The stage lines queue and
-      // reach the transcript when the call closes.
+      // reach the transcript when the call closes. This asserts the timing instead of assuming it.
       assert.equal((await host.session.get({ sessionID })).title, `⚙️ ${id} · development #1 · Say hello`)
+      assert.deepEqual(
+        (await noticeLines(sessionID)).filter((line) => line.includes(`▸ ${id} ·`)), [],
+        "the host holds the run's stage lines while its tool call is open",
+      )
       holdDev.resolve()
 
       const merge = await gate("merge")
-      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
       assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
       assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
       assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
