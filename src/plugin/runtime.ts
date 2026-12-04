@@ -280,6 +280,9 @@ export class DevRover {
     const observe = runProgress(status)
     const card = new ToolNotifier(this.ctx, call.sessionID, call.progress, {
       log, observe: (id, event) => { if (id === task) observe(event) },
+      // The stage lines reach the session as they are: a check command or a URL that resolved a
+      // configured value must not put it in the transcript. The card and its log keep the raw text.
+      redact: (text) => redactSubstitutions(text, substitutions),
     })
     if (command.kind === "resume") card.seed(log.tail(RESUME_TAIL_LINES))
     const invocation = `/dev-rover ${command.kind} ${task}`

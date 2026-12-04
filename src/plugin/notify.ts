@@ -224,6 +224,8 @@ export class ToolNotifier extends Notifier {
   private readonly now: () => number
   private readonly quiet: number
   private readonly observe?: (taskId: string, event: RunEvent) => void
+  /** The run's resolved substitutions: a session line never carries one. */
+  private readonly redact: (text: string) => string
 
   constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>, options: CardOptions = {}) {
     super(ctx, sessionID)
@@ -232,6 +234,7 @@ export class ToolNotifier extends Notifier {
     this.log = options.log
     this.now = options.now ?? Date.now
     this.quiet = options.quiet ?? QUIET_LINE
+    this.redact = options.redact ?? ((text) => text)
     this.lastLine = this.now()
     if (options.tick !== 0) {
       this.heartbeat = setInterval(() => this.beat(), options.tick ?? TICK)
@@ -249,7 +252,8 @@ export class ToolNotifier extends Notifier {
 
   /** The session keeps the stage lines too; the card shows them in its log as before. */
   override stage(text: string): void {
-    void super.say(oneLine(text))
+    // The card and its log may keep the raw text: only the session line is redacted.
+    void super.say(oneLine(this.redact(text)))
     void this.say(text)
   }
 
@@ -318,7 +322,7 @@ export class ToolNotifier extends Notifier {
     if (latest && this.now() - this.lastLine >= this.quiet) {
       const still = `${latest.what}: still going (${elapsed(this.now() - latest.since)})`
       // The card keeps its elapsed block; the session gets the same news in one line of its own.
-      void super.say(still)
+      void super.say(this.redact(still))
       void this.say(`  … ${still}`)
       return
     }
@@ -371,6 +375,8 @@ export interface CardOptions {
   quiet?: number
   /** The durable copy of the card's lines: see RunLog. */
   log?: RunLogPort
+  /** Takes the run's resolved substitutions out of a session line; the card keeps the raw text. */
+  redact?: (text: string) => string
 }
 
 export interface AckOptions {
@@ -400,6 +406,8 @@ export class Acknowledgement {
   private lastLine: number
   private finished = false
   private first: Promise<void> | undefined
+  /** Lines go out one at a time, so a late beat can never overtake a step line. */
+  private queue: Promise<void> = Promise.resolve()
   private readonly timer: ReturnType<typeof setInterval> | undefined
 
   constructor(notifier: Notifier, invocation: string, activity: string, options: AckOptions = {}) {
@@ -456,11 +464,19 @@ export class Acknowledgement {
   }
 
   private announce(text: string): Promise<void> {
+    if (this.finished) return Promise.resolve()
     const title = `${this.invocation} · ${this.activity}`
     this.notifier.claimTitle(title)
     // The title is immediate in every client; the line waits only for a turn that is already closing.
     void this.notifier.title(title)
-    return this.notifier.settle().then(() => this.notifier.say(text))
+    this.queue = this.queue.then(async () => {
+      // The reply may land while this line waits for a closing turn: nothing is posted after it.
+      if (this.finished) return
+      await this.notifier.settle()
+      if (this.finished) return
+      await this.notifier.say(text)
+    })
+    return this.queue
   }
 }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { redactSubstitutions } from "../../src/config/redact.ts"
 import { STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
 import type { RunEvent } from "../../src/engine/types.ts"
 import { beaconLabel, beaconTitle, describeEvent, elapsed, firstActivity, Notifier, oneLine, ToolNotifier, workerNotices } from "../../src/plugin/notify.ts"
@@ -315,6 +316,39 @@ describe("the acknowledgement of a command", () => {
     assert.equal(r.lines.length, count, "nothing is posted after done()")
   })
 
+  it("drops a line that waits for a closing turn when the reply lands first", async () => {
+    let clock = 0
+    const lines: string[] = []
+    const titles: string[] = []
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const ctx = {
+      session: {
+        synthetic: async ({ text }: { text: string }) => { lines.push(text) },
+        update: async ({ title }: { title: string }) => { titles.push(title) },
+      },
+    } as never
+    class GatedNotifier extends Notifier {
+      override async settle(): Promise<void> {
+        await gate
+      }
+    }
+    const ack = new GatedNotifier(ctx, "ses").acknowledge("/dev-rover doctor", "checking the project", {
+      tick: 0, now: () => clock, previousTitle: "My setup",
+    })
+
+    clock += 10 * 60_000
+    ack.beat()
+    await settle()
+    ack.done()
+    release()
+    await settle()
+    await settle()
+
+    assert.deepEqual(lines, [], "nothing is posted after the reply")
+    assert.equal(titles.at(-1), "My setup", "a waiting beat does not take the title back after the reply")
+  })
+
   it("puts back the title it replaced when the command is over", async () => {
     const r = recorder()
     const ack = r.notifier.acknowledge("/dev-rover init", "generating the starter configuration", { tick: 0, previousTitle: "My setup" })
@@ -426,6 +460,43 @@ describe("the run's stage lines in the session", () => {
     await settle()
     assert.ok(card.lines.some((text) => text.includes("dev #1 started")), "the worker notice stays on the card")
     assert.ok(!sessionLines.some((text) => text.includes("dev #1 started")), "the worker notice does not reach the session")
+    card.dispose()
+  })
+
+  it("redacts a resolved substitution in the session's stage line and keeps the raw text on the card", async () => {
+    const secret = "s3cr3t-token-value"
+    const sessionLines: string[] = []
+    const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
+    const card = new ToolNotifier(ctx, "ses", async () => {}, {
+      tick: 0, redact: (text) => redactSubstitutions(text, [secret]),
+    })
+    card.observer("ABC-1")({ type: "checks-run", repo: ".", commands: [`run --token=${secret}`], reused: [] })
+    await settle()
+
+    assert.ok(!sessionLines.some((text) => text.includes(secret)), sessionLines.join("\n"))
+    assert.match(sessionLines.at(-1)!, /run --token=\[redacted\]/)
+    assert.ok(card.lines.some((text) => text.includes(secret)), "the card keeps the command it ran")
+    card.dispose()
+  })
+
+  it("redacts a resolved substitution in the session's still-going line too", async () => {
+    let clock = 0
+    const secret = "s3cr3t-token-value"
+    const sessionLines: string[] = []
+    const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
+    const card = new ToolNotifier(ctx, "ses", async () => {}, {
+      tick: 0, now: () => clock, redact: (text) => redactSubstitutions(text, [secret]),
+    })
+    card.observer("ABC-1")({ type: "ci-run", repo: ".", branch: "main", run: { name: "build", url: `https://ci.test/8?token=${secret}` } })
+    await settle()
+
+    clock += 11 * 60_000
+    card.beat()
+    await settle()
+
+    assert.ok(!sessionLines.some((text) => text.includes(secret)), sessionLines.join("\n"))
+    assert.match(sessionLines.at(-1)!, /token=\[redacted\].*still going \(11 min\)/)
+    assert.ok(card.lines.some((text) => text.includes(secret)), "the card keeps its live link")
     card.dispose()
   })
 
