@@ -2,6 +2,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { defaults } from "./defaults.ts"
 import { deriveChecks, derivedSource } from "./derive.ts"
+import { duration } from "./duration.ts"
 import { ConfigError, type ConfigIssue } from "./errors.ts"
 import { readLayer, type ReadContext } from "./jsonc.ts"
 import { getPath, mergeLayer, setPath } from "./merge.ts"
@@ -191,7 +192,7 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
     const effectiveRule = key === "vcs.merge.mode" && Array.isArray(rule)
       ? rule.map((item) => item === "local-push" ? "local-merge" : item)
       : rule
-    const violation = checkLimit(value, effectiveRule)
+    const violation = limitViolation(value, effectiveRule)
     if (violation) {
       issues.push({
         source: sourceOf(sources, key),
@@ -200,18 +201,64 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
       })
     }
   }
+  issues.push(...checkCeilingIssues(config, sources))
   return issues
 }
 
-function checkLimit(value: unknown, rule: LimitRule): string | undefined {
-  if (Array.isArray(rule)) {
-    const allowed = rule.map((item) => JSON.stringify(item))
-    return allowed.includes(JSON.stringify(value)) ? undefined : `allowed values are ${rule.map(String).join(", ")}`
+/** Every check's own ceiling against the same `run.check_timeout` cap: the check id, value and limit are named. */
+function checkCeilingIssues(config: DevRoverConfig, sources: Sources): ConfigIssue[] {
+  const rule = config.limits["run.check_timeout"]
+  if (!rule) return []
+  const issues: ConfigIssue[] = []
+  for (const check of config.checks) {
+    if (check.timeout === undefined) continue
+    const violation = limitViolation(check.timeout, rule)
+    if (violation) {
+      issues.push({
+        source: sourceOf(sources, "checks"),
+        path: `checks.${check.id}.timeout`,
+        message: `check "${check.id}": ${JSON.stringify(check.timeout)} is not allowed by the project limits: ${violation}`,
+      })
+    }
   }
+  return issues
+}
+
+/** Why a value breaks a limit, if it does. Duration values compare as durations, numbers as numbers. */
+export function limitViolation(value: unknown, rule: LimitRule): string | undefined {
+  if (Array.isArray(rule)) return allowlistViolation(value, rule)
+  if (typeof value === "string") return durationViolation(value, rule)
   if (typeof value !== "number") return "a numeric limit applies to a non-numeric value"
+  if (typeof rule.min === "string" || typeof rule.max === "string") return "a duration limit cannot bound a number"
   if (rule.min !== undefined && value < rule.min) return `must be at least ${rule.min}`
   if (rule.max !== undefined && value > rule.max) return `must be at most ${rule.max}`
   return undefined
+}
+
+function allowlistViolation(value: unknown, rule: unknown[]): string | undefined {
+  const allowed = rule.map((item) => JSON.stringify(item))
+  return allowed.includes(JSON.stringify(value)) ? undefined : `allowed values are ${rule.map(String).join(", ")}`
+}
+
+function durationViolation(value: string, rule: { min?: number | string; max?: number | string }): string | undefined {
+  const ms = parseDuration(value)
+  if (ms === undefined) return "a duration limit applies to a non-duration value"
+  const min = parseDuration(rule.min)
+  const max = parseDuration(rule.max)
+  if (rule.min !== undefined && min === undefined) return `a duration limit needs a duration such as "30m", not ${JSON.stringify(rule.min)}`
+  if (rule.max !== undefined && max === undefined) return `a duration limit needs a duration such as "30m", not ${JSON.stringify(rule.max)}`
+  if (min !== undefined && ms < min) return `must be at least ${JSON.stringify(rule.min)}`
+  if (max !== undefined && ms > max) return `must be at most ${JSON.stringify(rule.max)}`
+  return undefined
+}
+
+function parseDuration(value: number | string | undefined): number | undefined {
+  if (typeof value !== "string") return undefined
+  try {
+    return duration(value)
+  } catch {
+    return undefined
+  }
 }
 
 /** The layer that set a path, or the closest ancestor/descendant that was set. */

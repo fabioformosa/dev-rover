@@ -41,6 +41,7 @@ export function defaults(): Record<string, unknown> {
       turn_idle_timeout: "15m",
       turn_ceiling: "6h",
       max_check_fixes: 3,
+      check_timeout: "30m",
       local_checks: "on",
       parallel: { work_items: 1, legs: 1, repos: 1 },
       ci: {

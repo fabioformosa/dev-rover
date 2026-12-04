@@ -96,6 +96,7 @@ const FORMAT_HINTS: Array<[definition: string, noun: string, hint: string]> = [
   ["/modelRef/", "a model reference", `expected "provider/model", "provider/model#variant" or "inherit"`],
   ["/layerModel/", "a layer model", `expected "provider/model#effort" with the model ID of the provider, e.g. "github-copilot/claude-haiku-4.5#low"`],
   ["/duration/", "a duration", `expected a duration such as "90s", "10m" or "1h"`],
+  ["/positiveDuration/", "a positive duration", `expected a positive duration such as "30m" or "2h"`],
   ["/adapterName/", "an adapter name", "expected lowercase letters, digits and dashes"],
   ["/paramName/", "a parameter name", "expected lowercase letters, digits, dashes and underscores"],
 ]

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { formatModelRef } from "../config/index.ts"
+import { formatDuration, formatModelRef } from "../config/index.ts"
 import { describeTally, STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY } from "./prompts.ts"
@@ -566,7 +566,13 @@ function describeDeliveryEvent(event: DeliveryEvent): string {
 }
 
 function describeCheckResult(result: CheckResult): string {
-  if (result.ok) return `${result.id} ${result.reused ? "✓ (unchanged, not run again)" : "✓"}`
+  const duration = result.durationMs !== undefined ? ` ${formatDuration(result.durationMs)}` : ""
+  if (result.timedOut) {
+    const ceiling = result.timeoutMs ?? result.durationMs
+    const after = ceiling !== undefined ? ` after ${formatDuration(ceiling)}` : ""
+    return `${result.id} ✗ timed out${after}${result.blocking ? "" : " (not blocking)"}`
+  }
+  if (result.ok) return `${result.id} ✓${duration}${result.reused ? " (unchanged, not run again)" : ""}`
   const log = result.logPath ? ` (log ${result.logPath})` : ""
-  return `${result.id} ✗${result.blocking ? "" : " (not blocking)"}${log}`
+  return `${result.id} ✗${duration}${result.blocking ? "" : " (not blocking)"}${log}`
 }

@@ -308,7 +308,7 @@ describe("doctor: the repositories discovery found", () => {
     const { lines } = await doctor({ project: h.project, models: [], skills: [] })
 
     assert.match(reposLine(lines), /^✓ repositories +2 found under repos: 1 with their own settings, 1 with derived settings only/)
-    assert.ok(lines.some((line) => line.includes("repo billing-service") && line.includes("checks: test")))
+    assert.ok(lines.some((line) => line.includes("repo billing-service") && line.includes("checks: test (30m, default)")))
     assert.equal(lines.some((line) => line.includes("repo s-onboarding-service")), false)
   })
 

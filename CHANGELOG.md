@@ -9,6 +9,17 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **Check timeouts are configurable per check, per run and with a launch flag**: a check may declare
+  `timeout` in `.dev-rover/repo.jsonc` (or `.dev-rover/repos/<repo>.jsonc`), `run.check_timeout`
+  sets the ceiling for checks that declare none (default `30m`), and `--check-timeout=2h` overrides
+  both for one run and survives `resume`. A check killed at its ceiling is still a blocking red that
+  consumes check-fixer attempts, but the live line, stop reason, closing card and tracker comment say
+  `id timed out after 45m` instead of reporting an ordinary failure. Checks now show how long they
+  took, and a reused green carries the duration stored with it. `doctor` prints each check as
+  `id (45m, repo.jsonc)` and `/dev-rover config checks` adds a `checks.<id>.timeout` row with value
+  and source. Team `limits` accept duration bounds such as `{"run.check_timeout": {"max": "2h"}}`
+  and refuse — never clamp — a flag, check or run value above them; `0s`, `none` and `unlimited` are
+  refused in favor of a positive duration. See `docs/reference.md` for precedence.
 - **Jira work item descriptions can be Atlassian HTML**: set
   `tracker.options.description_format` to `"html"` on the Jira preset and plan and explore write
   each section as the HTML the Jira editor renders best — info, note, warning, success and error
