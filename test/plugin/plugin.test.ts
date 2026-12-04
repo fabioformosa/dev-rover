@@ -28,6 +28,11 @@ const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]
  * loaded host: wait for it instead of failing.
  */
 const WAIT_TIMEOUT = 180_000
+/**
+ * How long a whole run is given to finish: its worktree, turns and release children, on a host that
+ * runs the other test files beside this one. Long enough for the run log to reach the session.
+ */
+const RUN_TIMEOUT = 600_000
 
 let script: Parameters<typeof startFakeLlm>[0] = (_request) => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
@@ -720,7 +725,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const notices = await noticeLines(sessionID)
     const stageLine = (line: string) =>
       (/^[▸◆■✓] /.test(line) && !line.startsWith("▸ /dev-rover")) ||
-      /^  [⎇⌫↑⚠]|^  release |^  tracker: /.test(line)
+      /^ {2}[⎇⌫↑⚠]|^ {2}release |^ {2}tracker: /.test(line)
     assert.deepEqual(notices.filter(stageLine), [], "a run posts no stage line to the session")
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
@@ -1657,13 +1662,13 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
       return { text: REPORT }
     }
     await launch(sessionID, `run ${id}`)
-    const release = await until("the fixture release", async () => (await messages(sessionID))
-      .find((text) => text.includes("release of app: published — fixture snapshot")), WAIT_TIMEOUT)
-    assert.ok(release)
+    // A run posts no chat line while its tool call is open: its card's log reaches the session with
+    // the call's result, so the release line is read once the run is done.
     const texts = await until("the released run to finish", async () => {
       const all = await messages(sessionID)
       return all.some((text) => text.includes(`${id} is done`)) ? all : undefined
-    }, WAIT_TIMEOUT)
+    }, RUN_TIMEOUT)
+    assert.ok(texts.some((text) => text.includes("release of app: published — fixture snapshot")), texts.join("\n"))
     assert.ok(texts.some((text) => text.includes("approval needed: merge") && text.includes("fixture snapshot v0.0.1")))
     const children = await childrenOf(sessionID)
     const worker = children.find((child) => child.title?.endsWith(" · dev #1"))
