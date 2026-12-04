@@ -303,9 +303,10 @@ The project’s `limits` still apply. `resume` accepts the same flags, except `-
 Use `resume` to pick up a stopped run from its last checkpoint without starting over. The run
 settings and the drive mode saved when the run started stay in force; the flags you pass override
 only the parameters they name, and from then on the run keeps the new values. `resume` takes no
-`--yes` and cannot change `--release.<name>` parameters. Progress and approvals appear in the chat
-that issued `resume`. New workers are children of that chat; earlier workers remain under the chat
-that started them.
+`--yes` and cannot change `--release.<name>` parameters. `resume` posts no chat line of its own:
+progress and approvals stay on the tool card, the run log keeps the durable copy, and the session
+title carries the current stage. New workers are children of the chat that issued `resume`; earlier
+workers remain under the chat that started them.
 
 The target branch of each repository is saved with the rest of the workflow, but a repository whose
 worktree was never created is resolved again from its remote when the run resumes: a run that
