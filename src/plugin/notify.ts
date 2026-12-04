@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import type { Command } from "../command/parse.ts"
 import { formatModelRef } from "../config/index.ts"
 import { describeTally, STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
@@ -15,10 +16,27 @@ export class Notifier {
   /** Messages go out one at a time, in the order of the events. */
   private queue: Promise<void> = Promise.resolve()
   private readonly labels = new Map<string, string>()
+  /** The activity title the acknowledgement of a command owns: the final reply may replace it. */
+  private ackTitle: string | undefined
 
   constructor(ctx: Context, sessionID: string) {
     this.ctx = ctx
     this.sessionID = sessionID
+  }
+
+  /** The first line of a command, its later steps and its silence watchdog. */
+  acknowledge(invocation: string, activity: string, options: AckOptions = {}): Acknowledgement {
+    return new Acknowledgement(this, invocation, activity, options)
+  }
+
+  /** The acknowledgement of the command put this title in place, so a reply may replace it. */
+  claimTitle(title: string): void {
+    this.ackTitle = title
+  }
+
+  /** The command's reply is in: its title belongs to the reply again. */
+  releaseTitle(): void {
+    this.ackTitle = undefined
   }
 
   /** Background notices never wake the model. Desktop can render their description from the inbox. */
@@ -68,8 +86,10 @@ export class Notifier {
   }): Promise<void> {
     if (options.signal?.aborted) return
     try {
-      // Give new sessions a title without a second model call.
-      if (!(await this.ctx.session.get({ sessionID: this.sessionID })).title) await this.title(options.title)
+      // Give new sessions a title without a second model call. A title the command's acknowledgement
+      // put there is not the human's: the reply replaces it with the outcome.
+      const current = (await this.ctx.session.get({ sessionID: this.sessionID })).title
+      if (!current || current === this.ackTitle) await this.title(options.title)
       const prompt = await this.ctx.session.prompt({
         sessionID: this.sessionID,
         text: invocation,
@@ -105,11 +125,19 @@ export class Notifier {
     return (event) => {
       this.track(taskId, event)
       const text = describeEvent(taskId, event)
-      if (text) void this.say(text)
+      if (text) this.stage(text)
       if (options.title === false) return
       const beacon = beaconOf(event)
       if (beacon) void this.beacon(taskId, beacon.state, beacon.detail)
     }
+  }
+
+  /**
+   * A stage line of a run: it reaches the session as one line. A live card also keeps it in its log;
+   * worker notices and the elapsed block stay card-only.
+   */
+  stage(text: string): void {
+    void this.say(oneLine(text))
   }
 
   /** What the run is doing now, from its events: only a live card shows it. */
@@ -202,6 +230,12 @@ export class ToolNotifier extends Notifier {
     return this.render(text.split("\n")[0]!)
   }
 
+  /** The session keeps the stage lines too; the card shows them in its log as before. */
+  override stage(text: string): void {
+    void super.say(oneLine(text))
+    void this.say(text)
+  }
+
   override tell(_invocation: string, report: string): Promise<void> {
     return this.say(report)
   }
@@ -265,7 +299,10 @@ export class ToolNotifier extends Notifier {
   beat(): void {
     const latest = [...this.doing.values()].at(-1)
     if (latest && this.now() - this.lastLine >= this.quiet) {
-      void this.say(`  … ${latest.what}: still going (${elapsed(this.now() - latest.since)})`)
+      const still = `${latest.what}: still going (${elapsed(this.now() - latest.since)})`
+      // The card keeps its elapsed block; the session gets the same news in one line of its own.
+      void super.say(still)
+      void this.say(`  … ${still}`)
       return
     }
     void this.render()
@@ -319,6 +356,85 @@ export interface CardOptions {
   log?: RunLogPort
 }
 
+export interface AckOptions {
+  /** The clock, for tests. */
+  now?: () => number
+  /** How often the watchdog looks at the silence; 0: never by itself (tests call beat()). */
+  tick?: number
+  /** Silence after which one line says the command still works. */
+  quiet?: number
+  /** The title the session had before the command: put back when the command is over. */
+  previousTitle?: string
+}
+
+/**
+ * One line per command at dispatch, one before each step it starts, and a line after ten silent
+ * minutes: the chat says at once that the command arrived and what it is doing. The same activity
+ * stays in the session title, which every client updates at once. The reply ends it: no line follows.
+ */
+export class Acknowledgement {
+  private readonly notifier: Notifier
+  private readonly invocation: string
+  private activity: string
+  private readonly now: () => number
+  private readonly quiet: number
+  private readonly previousTitle: string | undefined
+  private since: number
+  private lastLine: number
+  private finished = false
+  private readonly timer: ReturnType<typeof setInterval> | undefined
+
+  constructor(notifier: Notifier, invocation: string, activity: string, options: AckOptions = {}) {
+    this.notifier = notifier
+    this.invocation = invocation
+    this.activity = activity
+    this.now = options.now ?? Date.now
+    this.quiet = options.quiet ?? QUIET_LINE
+    this.previousTitle = options.previousTitle
+    this.since = this.now()
+    this.lastLine = this.since
+    this.post(`▸ ${invocation} · ${activity}`)
+    if (options.tick !== 0) {
+      this.timer = setInterval(() => this.beat(), options.tick ?? TICK)
+      this.timer.unref?.()
+    }
+  }
+
+  /** A line before the step starts; the title follows the activity. */
+  step(activity: string): void {
+    if (this.finished) return
+    this.activity = activity
+    this.since = this.now()
+    this.lastLine = this.since
+    this.post(`  · ${activity}`)
+  }
+
+  /** After a long silence, one line says the command still works; ten more minutes pass before another. */
+  beat(): void {
+    if (this.finished) return
+    const now = this.now()
+    if (now - this.lastLine < this.quiet) return
+    this.lastLine = now
+    this.post(`${this.activity}: still going (${elapsed(now - this.since)})`)
+  }
+
+  /** The reply is in, or the command failed: nothing more is posted. */
+  done(): void {
+    if (this.finished) return
+    this.finished = true
+    if (this.timer) clearInterval(this.timer)
+    this.notifier.releaseTitle()
+    if (this.previousTitle) void this.notifier.title(this.previousTitle)
+  }
+
+  private post(text: string): void {
+    void this.notifier.say(text)
+    const title = `${this.invocation} · ${this.activity}`
+    this.notifier.claimTitle(title)
+    void this.notifier.title(title)
+  }
+}
+
 /** The card keeps the recent lines: the full log stays in the tool result's metadata. */
 const MAX_CARD_LINES = 40
 const TICK = 30_000
@@ -330,6 +446,31 @@ export function elapsed(ms: number): string {
   if (minutes < 1) return "<1 min"
   if (minutes < 60) return `${minutes} min`
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`
+}
+
+/** One line of text: a stage line's parts, with its blank lines and breaks taken out. */
+export function oneLine(text: string): string {
+  return text.split("\n").map((part) => part.trim()).filter(Boolean).join(" · ")
+}
+
+/** What every command says it is doing on the first line, and in the session title while it works. */
+export function firstActivity(command: Command): string {
+  switch (command.kind) {
+    case "capture": return command.description ? "recording the work item" : "preparing the capture"
+    case "explore": return "starting the exploration"
+    case "plan": return "starting the plan"
+    case "run": return "preparing the run"
+    case "resume": return "resuming the run"
+    case "status": return "reading the run status"
+    case "stop": return "stopping the run"
+    case "setup": return "opening the setup wizard"
+    case "setup-answer": return "sending the answer"
+    case "init": return "preparing the starter configuration"
+    case "doctor": return "starting the check"
+    case "config": return "reading the configuration"
+    case "bot": return "reading the installed package"
+    case "help": return "showing help"
+  }
 }
 
 function turnOf(event: Extract<RunEvent, { type: "step" }>): string {

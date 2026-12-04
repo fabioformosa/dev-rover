@@ -18,6 +18,16 @@ release replaces the marker with its version and date.
   back as HTML. Four new templates — `builtin:work-item-html`, `builtin:bug-html`,
   `builtin:draft-html` and `builtin:initiative-html` — show the shapes, with the work item's
   Summary in an info panel. Comments stay Markdown, so the `[dev-rover]` markers are untouched.
+- **Every `/dev-rover` command answers at once**: the first line, `▸ /dev-rover <command> ·
+  <activity>`, repeats the command that disappeared and names what dev-rover is doing, and the
+  session title carries the same activity so it reads immediately in every client. `bot`, `plan`,
+  `explore`, `capture`, `init` and `doctor` add a line before each background step; after ten silent
+  minutes one line says the activity is still going, and it is not repeated until a new line and ten
+  more silent minutes. During `run` and `resume` the card's stage lines — development turn, checks,
+  review, merge, push, CI wait and result, release, tracker transition, a gate, a stop and done —
+  now also appear in the session, so the chat no longer goes silent after the review coordinator.
+  The live elapsed block, worker notices and approvals stay on the card, and nothing is posted after
+  the reply. No new command, flag or setting.
 
 ### Changed
 

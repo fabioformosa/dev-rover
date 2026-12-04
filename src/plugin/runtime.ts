@@ -27,7 +27,7 @@ import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from ".
 import { PermissionGate, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
-import { elapsed, gateDetail, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
+import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -95,6 +95,7 @@ export class DevRover {
     const invocation = /^\s*setup\s+answer(?:\s|$)/.test(text) ? "/dev-rover setup answer" : ["/dev-rover", text.trim()].filter(Boolean).join(" ")
     let kind: Command["kind"] | undefined
     let subject: string | undefined
+    let ack: Acknowledgement | undefined
     const substitutions = new Set<string>()
     const reply = (report: string, failed = false, signal?: AbortSignal) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: sessionTitle(kind, subject, failed),
@@ -107,12 +108,18 @@ export class DevRover {
       const command = parseCommand(text)
       kind = command.kind
       subject = taskOf(command)
-      await this.dispatch(sessionID, command, notifier, reply, substitutions, delivery)
+      // The typed command disappears when OpenCode runs it: its first line says it was received and
+      // what dev-rover is doing, before any step or reply.
+      const previousTitle = (await this.ctx.session.get({ sessionID })).title
+      ack = notifier.acknowledge(invocation, firstActivity(command), previousTitle ? { previousTitle } : {})
+      await this.dispatch(sessionID, command, notifier, ack, reply, substitutions, delivery)
     } catch (error) {
       if (kind === "capture" || text.trim() === "capture") {
         return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
       }
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
+    } finally {
+      ack?.done()
     }
   }
 
@@ -122,7 +129,7 @@ export class DevRover {
     for (const { controller } of this.setups.values()) controller.abort()
   }
 
-  private async dispatch(sessionID: string, command: Command, notifier: Notifier, reply: CommandReply, substitutions: Set<string>, delivery?: "steer" | "queue"): Promise<void> {
+  private async dispatch(sessionID: string, command: Command, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, substitutions: Set<string>, delivery?: "steer" | "queue"): Promise<void> {
     const trackSubstitution = (value: string) => { if (value) substitutions.add(value) }
     switch (command.kind) {
       case "help":
@@ -134,17 +141,17 @@ export class DevRover {
       case "doctor":
       case "status":
       case "stop":
-        return this.dispatchInspect(sessionID, command, reply, trackSubstitution)
+        return this.dispatchInspect(sessionID, command, ack, reply, trackSubstitution)
       case "capture":
-        return this.dispatchCapture(sessionID, command, notifier, reply, trackSubstitution, delivery)
+        return this.dispatchCapture(sessionID, command, notifier, ack, reply, trackSubstitution, delivery)
       case "bot":
-        return this.startBot(sessionID, delivery)
+        return this.startBot(sessionID, ack, delivery)
       case "init":
       case "plan":
       case "explore":
       case "run":
       case "resume":
-        return this.dispatchStart(sessionID, command, notifier, reply, substitutions, trackSubstitution, delivery)
+        return this.dispatchStart(sessionID, command, ack, reply, substitutions, trackSubstitution, delivery)
     }
   }
 
@@ -157,11 +164,12 @@ export class DevRover {
   }
 
   /** The commands that read the project: config, doctor, status and stop. */
-  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" }>, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
+  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     switch (command.kind) {
       case "config":
         return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, redactCredentialFields))
       case "doctor": {
+        ack.step("checking the project")
         let report: DoctorReport
         try {
           report = await this.diagnose(await this.project(sessionID, { onSubstitution: trackSubstitution }), sessionID)
@@ -185,13 +193,15 @@ export class DevRover {
   }
 
   /** The capture command: an agent turn, or the answers a typed description already holds. */
-  private async dispatchCapture(sessionID: string, command: Extract<Command, { kind: "capture" }>, notifier: Notifier, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
-    if (command.description === undefined) return this.startCapture(sessionID, delivery)
+  private async dispatchCapture(sessionID: string, command: Extract<Command, { kind: "capture" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+    if (command.description === undefined) return this.startCapture(sessionID, ack, delivery)
+    ack.step("resolving the project")
     const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
     const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
     const { session } = this.ctx
     // The command executor has no tool call of its own, so there is nowhere to draw the placement
     // form: capture leaves those optional fields out and names them, instead of waiting unseen.
+    ack.step("validating and writing")
     const result = await capture({
       config: project.config, tracker: project.tracker,
       gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
@@ -208,19 +218,20 @@ export class DevRover {
   }
 
   /** The commands that start work: init, plan, explore, and the run requests. */
-  private async dispatchStart(sessionID: string, command: Extract<Command, { kind: "init" | "plan" | "explore" | "run" | "resume" }>, notifier: Notifier, reply: CommandReply, substitutions: Set<string>, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
+  private async dispatchStart(sessionID: string, command: Extract<Command, { kind: "init" | "plan" | "explore" | "run" | "resume" }>, ack: Acknowledgement, reply: CommandReply, substitutions: Set<string>, trackSubstitution: (value: string) => void, delivery?: "steer" | "queue"): Promise<void> {
     switch (command.kind) {
       case "init": {
         const dir = await this.sessionDir(sessionID)
+        ack.step("writing the starter configuration")
         const notes = command.repo
           ? await initRepo(path.resolve(dir, command.repo))
-          : [...await initProject(dir), ...await this.initDriveModes(sessionID, dir)]
+          : await this.initNotes(sessionID, dir, ack)
         return reply(initReport(notes))
       }
       case "plan":
-        return this.startPlan(sessionID, command.task, delivery)
+        return this.startPlan(sessionID, command.task, ack, delivery)
       case "explore":
-        return this.startExplore(sessionID, command.source, delivery)
+        return this.startExplore(sessionID, command.source, ack, delivery)
       case "run":
       case "resume": {
         // The binding is checked before the request reaches the model: a session that hosts a
@@ -229,7 +240,7 @@ export class DevRover {
         // The run lives in a tool call, so the session stays busy while it works: the model only starts it.
         this.requests.set(sessionID, { command, substitutions, onSubstitution: trackSubstitution })
         const invocation = `/dev-rover ${command.kind} ${command.task}`
-        if (!(await this.ctx.session.get({ sessionID })).title) await notifier.title(`⚙️ ${command.task} · starting`)
+        ack.step("requesting the run")
         await this.ctx.session.prompt({
           sessionID, text: invocation,
           metadata: { [RUN_REQUEST_KEY]: { task: command.task } },
@@ -238,6 +249,13 @@ export class DevRover {
         return
       }
     }
+  }
+
+  /** The project part of init: the starter configuration, then the drive modes proposed for this session. */
+  private async initNotes(sessionID: string, dir: string, ack: Acknowledgement): Promise<string[]> {
+    const notes = await initProject(dir)
+    ack.step("proposing the drive modes")
+    return [...notes, ...await this.initDriveModes(sessionID, dir)]
   }
 
   /**
@@ -396,7 +414,7 @@ export class DevRover {
    * from the installed package. No project is opened: it works before a project is configured, and
    * a session that already hosts a phase is refused before anything is posted.
    */
-  private async startBot(sessionID: string, delivery?: "steer" | "queue") {
+  private async startBot(sessionID: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
     const sessions = this.sessionStore()
     await checkSession(sessions, sessionID, "bot")
     const root = packageRoot()
@@ -405,6 +423,7 @@ export class DevRover {
     const greeting = renderGreeting(whatsNew(readChangelog(root), installed, lastSeen))
     await bindSession(sessions, sessionID, "bot")
     await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: botContext(greeting) })
+    ack.step("starting the greeting turn")
     await this.ctx.session.prompt({
       sessionID,
       text: "/dev-rover bot: greet the human with the installed version and the changelog entries in the dev-rover context, then answer their questions about dev-rover and its releases. Follow the dev-rover bot playbook; start no work.",
@@ -427,11 +446,13 @@ export class DevRover {
    * A bare capture: one agent turn in this session. The playbook travels in the prompt text, never
    * in `session.instructions.entry`, so a plan or an explore in progress keeps its own.
    */
-  private async startCapture(sessionID: string, delivery?: "steer" | "queue") {
+  private async startCapture(sessionID: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
     // Fail with the usual command reply when the project cannot be used, before an agent turn starts.
+    ack.step("resolving the project")
     const project = await this.project(sessionID)
     const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
     const fields = captureFields(resolved.options, resolved.name)
+    ack.step("starting the capture turn")
     await this.ctx.session.prompt({
       sessionID,
       text: capturePrompt(project.config.tracker.language, fields),
@@ -439,10 +460,13 @@ export class DevRover {
     })
   }
 
-  private async startPlan(sessionID: string, id: string, delivery?: "steer" | "queue") {
+  private async startPlan(sessionID: string, id: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
+    ack.step("resolving the project")
     const project = await this.project(sessionID)
+    ack.step("reading the work item")
     const brief = await startPlan(this.planDeps(project, sessionID), id)
     await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief, await this.phaseSkills("plan", project.dir)) })
+    ack.step("starting the plan turn")
     await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover plan ${id}: start the plan of this work item. Follow the dev-rover plan playbook in the dev-rover context, from the echo; deliver with the dev_rover_plan tool.`,
@@ -450,11 +474,14 @@ export class DevRover {
     })
   }
 
-  private async startExplore(sessionID: string, source: Extract<Command, { kind: "explore" }>["source"], delivery?: "steer" | "queue") {
+  private async startExplore(sessionID: string, source: Extract<Command, { kind: "explore" }>["source"], ack: Acknowledgement, delivery?: "steer" | "queue") {
+    ack.step("resolving the project")
     const project = await this.project(sessionID)
+    ack.step(source.kind === "work-item" ? "reading the work item" : "shaping the idea")
     const brief = await startExplore(this.exploreDeps(project, sessionID), source)
     await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir)) })
     const what = exploreWhat(source)
+    ack.step("starting the explore turn")
     await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover explore: explore ${what}. Follow the dev-rover explore playbook in the dev-rover context, from the echo; deliver with the dev_rover_explore tool.`,

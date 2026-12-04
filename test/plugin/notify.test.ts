@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
 import type { RunEvent } from "../../src/engine/types.ts"
-import { beaconLabel, beaconTitle, describeEvent, elapsed, Notifier, ToolNotifier, workerNotices } from "../../src/plugin/notify.ts"
+import { beaconLabel, beaconTitle, describeEvent, elapsed, firstActivity, Notifier, oneLine, ToolNotifier, workerNotices } from "../../src/plugin/notify.ts"
 
 describe("session beacon", () => {
   it("keeps four icons and shows the detail only while the run works or waits", () => {
@@ -89,7 +89,7 @@ describe("card lines", () => {
 describe("the live card", () => {
   it("forwards the same engine events to the compact status without changing the card", () => {
     const seen: Array<{ taskId: string; event: RunEvent }> = []
-    const notifier = new ToolNotifier({ session: { update: async () => ({}) } } as never, "ses", async () => {}, {
+    const notifier = new ToolNotifier({ session: { update: async () => ({}), synthetic: async () => ({}) } } as never, "ses", async () => {}, {
       tick: 0, observe: (taskId, event) => seen.push({ taskId, event }),
     })
     const event: RunEvent = { type: "step", step: "checks", turn: 1, phase: "pre-merge", leg: 1 }
@@ -230,5 +230,191 @@ describe("the durable log of a card", () => {
     } finally {
       console.error = original
     }
+  })
+})
+
+describe("the acknowledgement of a command", () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  /** A notifier over a session that records every line, notice and title. */
+  function recorder() {
+    const lines: string[] = []
+    const titles: string[] = []
+    const ctx = {
+      session: {
+        synthetic: async ({ text }: { text: string }) => { lines.push(text) },
+        update: async ({ title }: { title: string }) => { titles.push(title) },
+      },
+    } as never
+    return { notifier: new Notifier(ctx, "ses"), lines, titles }
+  }
+
+  it("says the invocation and its first activity at once, in the line and in the title", async () => {
+    const r = recorder()
+    r.notifier.acknowledge("/dev-rover bot", "reading the installed package", { tick: 0 }).done()
+    await settle()
+
+    assert.deepEqual(r.lines, ["▸ /dev-rover bot · reading the installed package"])
+    assert.equal(r.titles[0], "/dev-rover bot · reading the installed package")
+  })
+
+  it("posts each later step with the activity alone, and the title follows it", async () => {
+    const r = recorder()
+    const ack = r.notifier.acknowledge("/dev-rover plan ABC-1", "resolving the project", { tick: 0 })
+    ack.step("reading the work item")
+    await settle()
+
+    assert.deepEqual(r.lines, [
+      "▸ /dev-rover plan ABC-1 · resolving the project",
+      "  · reading the work item",
+    ])
+    assert.equal(r.titles.at(-1), "/dev-rover plan ABC-1 · reading the work item")
+    ack.done()
+  })
+
+  it("writes one line after ten silent minutes, and again only after a new line and ten more", async () => {
+    let clock = 0
+    const r = recorder()
+    const ack = r.notifier.acknowledge("/dev-rover doctor", "checking the project", { now: () => clock, tick: 0 })
+
+    clock += 9 * 60_000
+    ack.beat()
+    await settle()
+    assert.equal(r.lines.length, 1, "nine minutes are not yet a silence")
+
+    clock += 60_000
+    ack.beat()
+    await settle()
+    assert.equal(r.lines.at(-1), "checking the project: still going (10 min)")
+
+    clock += 5 * 60_000
+    ack.beat()
+    await settle()
+    assert.equal(r.lines.length, 2, "the line is not repeated before ten more silent minutes")
+
+    clock += 5 * 60_000
+    ack.beat()
+    await settle()
+    assert.equal(r.lines.at(-1), "checking the project: still going (20 min)")
+
+    ack.step("reading the work item")
+    clock += 10 * 60_000
+    ack.beat()
+    await settle()
+    assert.equal(r.lines.at(-1), "reading the work item: still going (10 min)", "a new line starts a new silent stretch")
+
+    ack.done()
+    const count = r.lines.length
+    clock += 60 * 60_000
+    ack.beat()
+    await settle()
+    assert.equal(r.lines.length, count, "nothing is posted after done()")
+  })
+
+  it("puts back the title it replaced when the command is over", async () => {
+    const r = recorder()
+    const ack = r.notifier.acknowledge("/dev-rover init", "generating the starter configuration", { tick: 0, previousTitle: "My setup" })
+    await settle()
+    ack.done()
+    await settle()
+
+    assert.deepEqual(r.titles, ["/dev-rover init · generating the starter configuration", "My setup"])
+  })
+
+  it("gives every command a first activity, help and config included", async () => {
+    assert.equal(firstActivity({ kind: "help" }), "showing help")
+    assert.equal(firstActivity({ kind: "config" }), "reading the configuration")
+    assert.equal(firstActivity({ kind: "bot" }), "reading the installed package")
+    assert.equal(firstActivity({ kind: "doctor" }), "starting the check")
+    assert.equal(firstActivity({ kind: "plan", task: "ABC-1" }), "starting the plan")
+    assert.equal(firstActivity({ kind: "explore", source: { kind: "idea" } }), "starting the exploration")
+    assert.equal(firstActivity({ kind: "init" }), "preparing the starter configuration")
+    assert.equal(firstActivity({ kind: "capture", description: "one item" }), "recording the work item")
+    assert.equal(firstActivity({ kind: "run", task: "ABC-1", overrides: [], yes: false }), "preparing the run")
+    assert.equal(firstActivity({ kind: "resume", task: "ABC-1", overrides: [] }), "resuming the run")
+  })
+})
+
+describe("the run's stage lines in the session", () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  it("maps every stage the card shows to a single session line, stop and done included", () => {
+    const stages: RunEvent[] = [
+      { type: "step", step: "setup", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "dev", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "checks", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "review", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "merge", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "push", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "ci", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "release", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "step", step: "close", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "checks-run", repo: ".", commands: ["npm test"], reused: [] },
+      { type: "checks", repo: ".", results: [{ id: "test", ok: true, blocking: true }] },
+      { type: "review", verdict: "GO", mustFix: 0, notes: 0, actionable: 0 },
+      { type: "gate", action: "merge", approved: true },
+      { type: "merge", repo: ".", result: { kind: "fast-forward", sha: "abc123" } },
+      { type: "push", repo: ".", branch: "main", sha: "abc123", ok: true },
+      { type: "ci-wait", repo: ".", branch: "main", sha: "abc123" },
+      { type: "ci-run", repo: ".", branch: "main", run: { name: "build", url: "https://ci.test/8" } },
+      { type: "ci", repo: ".", branch: "main", result: { result: "success" } },
+      { type: "release", repo: ".", publication: { status: "published", summary: "1.0.0", artifacts: [] } },
+      { type: "transition", to: "in_review", state: "In Review" },
+      { type: "stopped", reason: "checks failed", mainRed: false, action: "fix the test" },
+      { type: "done" },
+    ]
+    for (const event of stages) {
+      const line = describeEvent("ABC-1", event)
+      assert.ok(line, `no line for ${event.type}`)
+      const single = oneLine(line)
+      assert.ok(single.length > 0, `empty line for ${event.type}`)
+      assert.doesNotMatch(single, /\n/, `line not single: ${JSON.stringify(line)}`)
+    }
+    const stop = oneLine(describeEvent("ABC-1", { type: "stopped", reason: "checks failed", mainRed: false, action: "fix the test" })!)
+    assert.match(stop, /Next: fix the test/)
+    assert.match(stop, /Resume with `\/dev-rover resume ABC-1`/)
+  })
+
+  it("posts the card's stage lines to the session too, and keeps the worker notices on the card", async () => {
+    const sessionLines: string[] = []
+    const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
+    const card = new ToolNotifier(ctx, "ses", async () => {}, { tick: 0 })
+    const observe = card.observer("ABC-1")
+    const stages: RunEvent[] = [
+      { type: "step", step: "dev", turn: 1, phase: "pre-merge", leg: 1 },
+      { type: "review", verdict: "GO", mustFix: 0, notes: 0, actionable: 0 },
+      { type: "gate", action: "merge", approved: true },
+      { type: "merge", repo: ".", result: { kind: "fast-forward", sha: "abc123" } },
+      { type: "ci", repo: ".", branch: "main", result: { result: "success" } },
+      { type: "stopped", reason: "checks failed", mainRed: false, action: "fix the test" },
+    ]
+    for (const event of stages) observe(event)
+    await settle()
+
+    assert.deepEqual(sessionLines, stages.map((event) => oneLine(describeEvent("ABC-1", event)!)))
+    assert.ok(card.lines.length >= stages.length, "the card keeps its own copy")
+
+    workerNotices(card, "ABC-1")({ type: "started", name: "dev #1", session: "ses_dev", model: "p/strong" })
+    await settle()
+    assert.ok(card.lines.some((text) => text.includes("dev #1 started")), "the worker notice stays on the card")
+    assert.ok(!sessionLines.some((text) => text.includes("dev #1 started")), "the worker notice does not reach the session")
+    card.dispose()
+  })
+
+  it("says in the session that a run with nothing new still works", async () => {
+    let clock = 0
+    const sessionLines: string[] = []
+    const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
+    const card = new ToolNotifier(ctx, "ses", async () => {}, { tick: 0, now: () => clock })
+    card.observer("ABC-1")({ type: "ci-run", repo: ".", branch: "main", run: { name: "build", url: "https://ci.test/8" } })
+    await settle()
+
+    clock += 11 * 60_000
+    card.beat()
+    await settle()
+
+    assert.equal(sessionLines.at(-1), "CI build of main: running — https://ci.test/8: still going (11 min)")
+    assert.match(card.lines.at(-1)!, /… CI build of main: running — https:\/\/ci\.test\/8: still going \(11 min\)$/)
+    card.dispose()
   })
 })

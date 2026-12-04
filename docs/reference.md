@@ -19,15 +19,31 @@ shows what runs now and for how long, and logs every step: worktree and branch, 
 turn, checks and check fixes, review verdicts, pushes with their branch, CI pipelines with their link
 while they run, state changes, tracker comments with their reason, and the cleanup. In the terminal,
 a compact status also appears above the input while the run tool is active; it clears when the tool
-ends. The card remains the place for approvals and detailed progress. Those lines are
+ends. The card remains the place for approvals, the live elapsed block and the worker notices. Those lines are
 also written to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log` (its path is in the card's
 header), because the card itself is a live event that is not stored: a resumed run opens its card
 with the last lines of the turn it goes on with. The closing card
 of a finished run lists the repositories, the commits that reached the target branch, and the time.
-Each worker session says in one line what it starts before every phase. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there. Messages written
-during a run are answered after it. The session title shows the run's state from the session list:
-⚙️ working, 🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped
-by you, ✅ done, followed by what it does or waits for and the work item title.
+Each worker session says in one line what it starts before every phase. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there.
+
+Every command acknowledges itself at once. The first line in the chat, `▸ /dev-rover <command> ·
+<activity>`, says the command was received and what dev-rover is doing; the session title carries the
+same activity (`<invocation> · <activity>`), so it stays readable in every client even when a message
+is admitted late. `bot`, `plan`, `explore`, `capture`, `init` and `doctor` post a `  · <activity>` line
+before each background step they start; `help` and `config` post the first line only. After ten
+silent minutes one line says `<activity>: still going (N min)`, and it is not repeated until a new
+line appears and ten more silent minutes pass. The reply or the error ends the lines: the
+acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials or
+substituted values.
+
+During `run` and `resume` the card's stage lines also appear in the session — the development turn,
+checks, review, merge, push, CI wait and result, release, tracker transition, a gate, a stop and done
+— so the chat follows the work after the review coordinator too. The live elapsed block, the worker
+notices and the approvals stay on the card. Messages written during a run are answered after it. The
+session title shows the run's state from the session list: ⚙️ working, 🟥 waiting for you (an
+approval, a manual pull request, a stop to sort out), ⏸️ stopped by you, ✅ done, followed by what it
+does or waits for and the work item title; the run's beacon takes the title back as soon as it sets
+its own state.
 
 `config` masks common credential fields and values resolved from environment variables or files
 before sending the report to the model.
