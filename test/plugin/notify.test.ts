@@ -70,6 +70,16 @@ describe("card lines", () => {
     assert.equal(line({ type: "check-fix", repo: ".", attempt: 1, max: 3, failing: ["test"] }), "  ✎ check-fixer #1 of 3: fixing test")
   })
 
+  it("shows how long each check took, and names a timeout at its ceiling", () => {
+    assert.equal(line({
+      type: "checks", repo: ".", results: [
+        { id: "test", ok: true, blocking: true, durationMs: 12 * 60_000 + 40_000 },
+        { id: "lint", ok: true, blocking: true, reused: true, durationMs: 2_000 },
+        { id: "e2e", ok: false, blocking: true, timedOut: true, timeoutMs: 45 * 60_000, durationMs: 45 * 60_000 },
+      ],
+    }), "  checks: test ✓ 12m 40s · lint ✓ 2s (unchanged, not run again) · e2e ✗ timed out after 45m")
+  })
+
   it("names the branch of every push and links the pipeline while it runs", () => {
     assert.equal(line({ type: "publish", repo: ".", branch: "dev-rover/ABC-1", sha: "0123456789abcdef", why: "for the branch CI" }), "  ↑ pushed branch dev-rover/ABC-1 at 0123456789 — for the branch CI")
     assert.equal(line({ type: "push", repo: ".", branch: "main", sha: "0123456789abcdef", ok: true }), "  ↑ push to main: 0123456789 pushed")

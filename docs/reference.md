@@ -290,6 +290,7 @@ The project’s `limits` still apply. `resume` accepts the same flags, except `-
 | `--max-dev-turns` | Integer `1`–`10` (default: `3`) | Caps charged development turns, including the initial turn: review-driven rework and red branch CI charge it. An alignment with main is a development turn too but does not charge this budget. |
 | `--max-check-fixes` | Integer `0`–`10` (default: `3`) | Caps check-fixer attempts on failing local checks before the run stops. |
 | `--local-checks` | `on` (default), `off` | `off` skips the local checks before the push and after a merge commit; CI, if enabled, is then the only verification. Projects can forbid it with `limits`. |
+| `--check-timeout` | Positive duration, such as `30m` or `2h` | Sets the ceiling of every local check of this run, overriding each check's own `timeout` and `run.check_timeout`. A check killed at its ceiling is a red check that names the timeout; the value is frozen in the checkpoint and a resume keeps it unless the resume passes the flag again. Projects can cap it with `limits`. |
 | `--max-fix-turns` | Integer `0`–`10` (default: `3`) | Caps fix-forward attempts after CI fails on the target branch. |
 | `--on-red-main` | `fix-forward` (default), `stop`, `revert` | Attempts a fix or stops on failed target-branch CI. `revert` is accepted but currently stops without reverting. |
 | `--parallel-work-items` | Integer `1`–`10` (default: `1`) | Limits how many eligible work items from a container run at once. Dependencies still apply. |
@@ -361,6 +362,32 @@ A check that already passed is not run again on the same files, whoever asks for
 gate before the push, the check after a merge, or a worker that follows a repository instruction such
 as "run all the tests before finishing" (it gets the green result back instead). Any change to the
 files, a red result, or a check that changed files while running makes it run again.
+
+Each check runs under a ceiling. Precedence: `--check-timeout` for the run, then the check's own
+`timeout` in its repository file, then `run.check_timeout` (default `30m`). A check killed at its
+ceiling is still a blocking red check — it consumes check-fixer attempts and can stop the run — but
+the live line, the stop reason, the closing card and the tracker comment say it timed out after that
+ceiling, with the check id, instead of reporting an ordinary failure. The checks lines and the green
+ledger also carry how long each check took; a reused green shows the duration stored with it.
+Set a ceiling per check in `.dev-rover/repo.jsonc` or `.dev-rover/repos/<repo>.jsonc`:
+
+```jsonc
+"checks": [
+  { "id": "test", "run": "npm test" },
+  { "id": "e2e", "run": "npm run e2e", "timeout": "45m" }
+]
+```
+
+Both keys accept only a positive duration (`90s`, `30m`, `2h`). `0s`, `none` and `unlimited` are
+refused: there is no "no ceiling". A team can cap every source of a check ceiling from the project's
+`limits`, and a value above the cap is refused, never clamped:
+
+```jsonc
+{ "limits": { "run.check_timeout": { "max": "2h" } } }
+```
+
+`doctor` prints each check as `id (ceiling, source)`, and `/dev-rover config checks` adds a derived
+`checks.<id>.timeout` row with the effective value and source.
 
 dev-rover never bypasses a repository's pre-push hook. When the hook refuses a push, its output is
 handled like a failing check: the check-fixer repairs it, then checks, review and your approval
@@ -471,7 +498,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `vcs.push_branch` | `true` (default) publishes the task branch to `origin`. `false` keeps it local and disallows PRs and task-branch CI. Resume a local-only run on the original machine. |
 | `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
-| `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), and `blocking`. `[]` means none. |
+| `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), `blocking`, and `timeout` (a positive duration that overrides `run.check_timeout` for that check; `--check-timeout` overrides both). `[]` means none. |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
 | `explore.target_state` | Logical draft target for `capture` and `explore`; must be accepted by `plan.entry_states`. Capture always uses it; explore keeps other plan-accepted states. |
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
@@ -479,11 +506,12 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `run.human_review_point`, `run.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |
 | `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the charged development turn limit (an alignment with main does not charge it). |
 | `run.max_check_fixes`, `run.local_checks` | Limit check-fixer attempts on failing local checks (default `3`), or turn the local checks off (`off`). |
+| `run.check_timeout` | The ceiling of every local check that declares none, as a positive duration (default `30m`). A check's own `timeout` overrides it; `--check-timeout` overrides both. |
 | `run.parallel.work_items`, `run.parallel.legs`, `run.parallel.repos` | Limit concurrent work items, independent stages, and repository development sessions (each `1`–`10`). |
 | `run.ci.run_on` | With CI enabled, defaults to `["branch", "main"]`: verify the pushed task branch before merge, and the target branch after merge. Set `["main"]` to monitor only after integration. `main` refers to `vcs.main_branch`. |
 | `run.ci.on_red_main`, `run.ci.max_fix_turns` | Choose what happens on failed target-branch CI and limit fix-forward attempts; see [`run` flags](#run). |
 | `run.ci.queue_timeout`, `run.ci.run_timeout` | Set CI wait limits as durations such as `60s`, `10m`, or `1h`. |
-| `limits` | Project-only allowed values or numeric minimum and maximum for settings addressed by dotted path. |
+| `limits` | Project-only allowed values, or numeric or duration minimum and maximum for settings addressed by dotted path. A duration cap such as `{"run.check_timeout": {"max": "2h"}}` applies to `--check-timeout`, `checks[].timeout` and `run.check_timeout`; a value above it is refused, naming the limit and the value. |
 | `drive_mode.default`, `drive_mode.eco`, `drive_mode.cruise`, `drive_mode.expedition` | Choose the default drive mode and model for each routed layer; model references use `provider/model` with optional `#variant`. |
 | `escalation.enabled`, `escalation.after_failed_turns` | Enable model escalation after a number of failed turns, up to the run's drive mode. |
 | `router.model` | Choose the classifier model, or `inherit` for the session model. |

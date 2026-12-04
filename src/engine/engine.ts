@@ -1,4 +1,4 @@
-import { allowedLayers, driveModeProblem, duration, layerModel, type CheckConfig, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, driveModeProblem, duration, formatDuration, layerModel, limitViolation, positiveDuration, type CheckConfig, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
@@ -48,6 +48,8 @@ export interface EngineDeps {
   router?: RouterPort
   /** Aborted by `/dev-rover stop`: the run stops cleanly at the next step, leaving everything in place. */
   signal?: AbortSignal
+  /** `--check-timeout` of this launch, when it names one: an override that must survive resume. */
+  checkTimeoutFlag?: string
   observe?: (event: RunEvent) => void
 }
 
@@ -88,6 +90,16 @@ export function abortedBy(signal?: AbortSignal): string {
   return typeof reason === "string" && reason ? reason : STOPPED_BY_HUMAN
 }
 
+/** What the launch adds to a fresh run state: the answers, the pin and the check-timeout flag. */
+function launchState(launch: LaunchInput, deps: EngineDeps): Pick<RunState, "answers" | "pin" | "check_timeout_flag"> {
+  const flag = launch.checkTimeoutFlag ?? deps.checkTimeoutFlag
+  return {
+    ...(launch.answers && Object.keys(launch.answers).length > 0 ? { answers: structuredClone(launch.answers) } : {}),
+    ...(launch.pin && Object.keys(launch.pin).length > 0 ? { pin: structuredClone(launch.pin) } : {}),
+    ...(flag !== undefined ? { check_timeout_flag: flag } : {}),
+  }
+}
+
 export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchInput = {}): Promise<RunState> {
   await checkSession(deps.store, deps.sessionId, "run")
   const existing = await deps.store.load(taskId)
@@ -98,14 +110,15 @@ export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchI
 
   const task = await deps.tracker.fetch(taskId)
   const route = readRoute(deps, task)
+  const launched = launchState(launch, deps)
+  requireCheckTimeout(launched.check_timeout_flag, deps.config)
   const state: RunState = {
     taskId, task, status: "active", step: "setup", phase: "pre-merge",
     devTurn: 1, turnNo: 1, fixTurns: 0, mergeAttempts: 0, seq: 0,
     route: route.legs, leg: 0,
     legs: route.legs.length > 0 ? route.legs.map((_, index) => newLeg(index === 0 ? "active" : "pending")) : [newLeg("active")],
     releaseParams: releaseParams(deps, route.legs),
-    ...(launch.answers && Object.keys(launch.answers).length > 0 ? { answers: structuredClone(launch.answers) } : {}),
-    ...(launch.pin && Object.keys(launch.pin).length > 0 ? { pin: structuredClone(launch.pin) } : {}),
+    ...launched,
     changeRequest: [], integrity: [],
   }
   const refusal = driveModeProblem(deps.config.drive_mode)
@@ -150,6 +163,9 @@ export async function resumeRun(deps: EngineDeps, taskId: string, overrides: rea
   // The work item may have been re-planned while the run was stopped.
   const task = await deps.tracker.fetch(taskId)
   const state = resumedState(deps, config, task, local, latest)
+  const checkTimeout = overrides.find((override) => override.path === "run.check_timeout")?.value ?? deps.checkTimeoutFlag
+  if (checkTimeout !== undefined) state.check_timeout_flag = String(checkTimeout)
+  requireCheckTimeout(state.check_timeout_flag, config)
   if (state.status === "done") return state
   if (state.invalidatedPullRequests) throw new Error(`the plan of ${taskId} changed after a pull request was prepared: do not merge the old plan; handle the amendment manually`)
   const resumedDeps = { ...deps, config }
@@ -175,6 +191,20 @@ function requireDriveMode(config: DevRoverConfig, taskId: string): void {
   if (!driveModeProblem(config.drive_mode)) return
   const drive = config.drive_mode.default
   throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
+}
+
+/** A flag or a frozen ceiling above the team limit is refused, never clamped: the value and the limit are named. */
+function requireCheckTimeout(value: string | undefined, config: DevRoverConfig): void {
+  const rule = config.limits["run.check_timeout"]
+  if (!rule) return
+  const ceiling = value ?? config.run.check_timeout
+  const violation = limitViolation(ceiling, rule)
+  if (!violation) return
+  throw new ConfigError([{
+    source: "the run state",
+    path: "run.check_timeout",
+    message: `the check ceiling ${JSON.stringify(ceiling)} is not allowed by the project limits: ${violation}`,
+  }])
 }
 
 /** The local copy when it is the same run at the same checkpoint; otherwise the tracker's checkpoint. */
@@ -1203,7 +1233,7 @@ class Run {
       this.emit({ type: "checks", repo, results })
       const failing = blockingFailures(results)
       if (failing.length > 0) {
-        await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map((r) => r.id).join(", ")}`)
+        await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map(describeCheck).join("; ")}`)
         return false
       }
     }
@@ -1517,7 +1547,7 @@ class Run {
       const failing = blockingFailures(results).map((result) => (repo === DEFAULT_REPO ? result : { ...result, repo }))
       if (failing.length === 0) return true
       if (attempt >= fixes) {
-        await this.stop(`checks still failing${this.where(repo)} after ${fixes} fix attempts: ${failing.map(describeCheck).join("; ")}`)
+        await this.stop(this.checkStopReason(repo, failing, fixes))
         return false
       }
       this.emit({ type: "check-fix", repo, attempt: attempt + 1, max: fixes, failing: failing.map((result) => result.id) })
@@ -1531,6 +1561,24 @@ class Run {
   }
 
   /**
+   * Why the checks stop the run. A check killed at its ceiling is named as a timeout; the ordinary
+   * failures keep their tail. Both consume the same check-fixer attempts.
+   */
+  private checkStopReason(repo: string, failing: CheckResult[], fixes: number): string {
+    const timedOut = failing.filter((result) => result.timedOut)
+    const ordinary = failing.filter((result) => !result.timedOut)
+    if (timedOut.length === 0) {
+      return `checks still failing${this.where(repo)} after ${fixes} fix attempts: ${ordinary.map(describeCheck).join("; ")}`
+    }
+    const where = this.where(repo)
+    return [
+      timedOut.map((result) => `${result.id}${where} timed out after ${formatDuration(result.timeoutMs ?? result.durationMs ?? 0)}`).join("; "),
+      ordinary.length > 0 ? `${ordinary.map(describeCheck).join("; ")} still failing` : "",
+      `the run stopped after ${fixes} check-fixer attempts`,
+    ].filter(Boolean).join("; ")
+  }
+
+  /**
    * One pass of the checks. A check already green on exactly this content is not run again: its
    * result is reused. A check that passes is recorded, unless running it changed the content.
    */
@@ -1540,9 +1588,15 @@ class Run {
     const reused = this.reusedChecks(repo, checks, before)
     const pending = checks.filter((check) => !reused.has(check.id))
     if (checks.length > 0) this.emit({ type: "checks-run", repo, commands: pending.map((check) => check.run), reused: [...reused.keys()] })
-    const ran = pending.length > 0 ? await this.deps.checks.run(workspace, pending) : []
+    const timeouts = Object.fromEntries(pending.map((check) => [check.id, positiveDuration(this.checkTimeout(repo, check))]))
+    const ran = pending.length > 0 ? await this.deps.checks.run(workspace, pending, timeouts) : []
     await this.recordGreenChecks(repo, workspace, before, pending, ran)
     return checks.map((check) => reused.get(check.id) ?? ran.find((result) => result.id === check.id)!).filter(Boolean)
+  }
+
+  /** The ceiling of one check: the launch flag, then the check's own, then the run's default. */
+  private checkTimeout(repo: string, check: CheckConfig): string {
+    return this.state.check_timeout_flag ?? check.timeout ?? this.repoConfig(repo).run.check_timeout ?? "30m"
   }
 
   private reusedChecks(repo: string, checks: DevRoverConfig["checks"], before: string | undefined): Map<string, CheckResult> {
@@ -1558,6 +1612,7 @@ class Run {
           reused: true,
           ...(green.tail ? { tail: green.tail } : {}),
           ...(green.logPath ? { logPath: green.logPath } : {}),
+          ...(green.durationMs !== undefined ? { durationMs: green.durationMs } : {}),
         })
       }
     }
@@ -1570,7 +1625,7 @@ class Run {
     if (after !== before) return
     for (const result of ran) {
       const check = pending.find((c) => c.id === result.id)
-      if (result.ok && check) this.ledger.record(repo, check.run, before, result.tail, result.logPath)
+      if (result.ok && check) this.ledger.record(repo, check.run, before, result.tail, result.logPath, result.durationMs)
     }
   }
 
@@ -2044,7 +2099,9 @@ function blockingFailures(results: CheckResult[]): CheckResult[] {
 }
 
 function describeCheck(result: CheckResult): string {
-  return result.tail ? `${result.id} (${result.tail.split("\n").at(-1)})` : result.id
+  const duration = result.durationMs !== undefined ? ` — ${formatDuration(result.durationMs)}` : ""
+  if (result.timedOut) return `${result.id} timed out after ${formatDuration(result.timeoutMs ?? result.durationMs ?? 0)}`
+  return result.tail ? `${result.id} (${result.tail.split("\n").at(-1)})${duration}` : `${result.id}${duration}`
 }
 
 function describeFinding(finding: Finding): string {

@@ -41,6 +41,8 @@ export interface CheckConfig {
   targeted?: string
   when?: "always" | "before-merge"
   blocking?: boolean
+  /** The ceiling of this check alone, as a positive duration: "45m". */
+  timeout?: string
 }
 
 /** The rules of a run: gates, attempts, parallelism, CI. Formerly `policy`. */
@@ -56,6 +58,8 @@ export interface RunSettings {
   turn_ceiling: string
   /** Check-fixer attempts on red local checks before the run stops. */
   max_check_fixes: number
+  /** The ceiling of every local check that declares none, as a positive duration: "30m". */
+  check_timeout: string
   /** off: no local checks before the push nor after the merge; CI, if any, is the only verification. */
   local_checks: "on" | "off"
   /** How much runs at the same time; 1 everywhere is one thing after the other. */
@@ -118,7 +122,7 @@ export interface DiscoveryConfig {
   aliases?: Record<string, string>
 }
 
-export type LimitRule = unknown[] | { min?: number; max?: number }
+export type LimitRule = unknown[] | { min?: number | string; max?: number | string }
 
 /**
  * The drive mode of a run, and the model each layer is worth: "provider/model#effort", with the

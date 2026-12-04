@@ -8,6 +8,8 @@ export interface GreenEntry {
   tail?: string
   /** The full log of that run; absent on a checkpoint written before the brief carried it. */
   logPath?: string
+  /** How long the command ran when it passed, in milliseconds. */
+  durationMs?: number
 }
 
 /** Repository -> normalized command -> its last green run. Kept in the run state, so it survives resume. */
@@ -51,12 +53,13 @@ export class GreenLedger {
     return entry?.fingerprint === this.key(tree) ? entry : undefined
   }
 
-  record(repo: string, command: string, tree: string, tail?: string, logPath?: string): void {
+  record(repo: string, command: string, tree: string, tail?: string, logPath?: string, durationMs?: number): void {
     const entry: GreenEntry = {
       fingerprint: this.key(tree),
       at: new Date().toISOString(),
       ...(tail ? { tail: lastLines(tail, 5) } : {}),
       ...(logPath ? { logPath } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     }
     this.greens[repo] ??= {}
     this.greens[repo][normalizeCommand(command)] = entry

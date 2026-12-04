@@ -107,6 +107,12 @@ export const RUN_FLAGS: Record<string, RunFlagDefinition> = {
       { value: "off", description: "No local checks before the push nor after the merge." },
     ],
   },
+  "--check-timeout": {
+    path: "run.check_timeout",
+    kind: "string",
+    description: "The ceiling of every local check of this run, overriding checks[].timeout and run.check_timeout.",
+    format: "Positive duration, such as 30m or 2h.",
+  },
   "--max-fix-turns": {
     path: "run.ci.max_fix_turns",
     kind: "integer",

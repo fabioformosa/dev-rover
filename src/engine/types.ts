@@ -181,10 +181,17 @@ export interface CheckResult {
   repo?: string
   /** Not run: it already passed on exactly this content. */
   reused?: true
+  /** How long the command ran, in milliseconds. */
+  durationMs?: number
+  /** The check was killed at its ceiling: a red check, reported as a timeout. */
+  timedOut?: true
+  /** The ceiling this run resolved for the check, in milliseconds. */
+  timeoutMs?: number
 }
 
 export interface ChecksPort {
-  run(workspace: Workspace, checks: CheckConfig[]): Promise<CheckResult[]>
+  /** `timeouts`: per check id, the ceiling in milliseconds this run resolved (flag, check, run default). */
+  run(workspace: Workspace, checks: CheckConfig[], timeouts?: Readonly<Record<string, number>>): Promise<CheckResult[]>
 }
 
 export interface CiResult {
@@ -558,6 +565,8 @@ export interface RunState {
   pin?: Record<string, RepoAnswers>
   /** The checks that passed, on which content: not run again on the same one. */
   greens?: Greens
+  /** The ceiling `--check-timeout` set at the launch: an override that survives resume, above checks[].timeout. */
+  check_timeout_flag?: string
   changeRequest: Finding[]
   integrity: Finding[]
   /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
@@ -584,6 +593,8 @@ export interface RepoAnswers {
 export interface LaunchInput {
   answers?: Record<string, RepoAnswers>
   pin?: Record<string, RepoAnswers>
+  /** The value of `--check-timeout` when the launch names it: an override that must survive resume. */
+  checkTimeoutFlag?: string
 }
 
 export interface RepoWorkflow {

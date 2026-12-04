@@ -267,19 +267,27 @@ function noOrigin(label: string, dir: string, root: boolean): DoctorCheck {
   return issue(severity, "repository", `${label.padEnd(13)} ${dir}: no remote "origin" (dev-rover merges by pushing to it)`, action)
 }
 
-/** The configured checks of a repository and the pre-push hook that may repeat them. */
+/** The configured checks of a repository, their effective ceiling and where it comes from, and the pre-push hook that may repeat them. */
 async function describeChecks(project: Project, repo: string, label: string, dir: string, main: string, hasOrigin: boolean): Promise<DoctorCheck[]> {
   const results: DoctorCheck[] = []
-  const checks = project.repoConfig(repo).checks
-  const from = project.repoSources(repo).checks
+  const config = project.repoConfig(repo)
+  const checks = config.checks
+  const sources = project.repoSources(repo)
+  const from = sources.checks
   const line = `${label.padEnd(13)} ${dir} · main ${main} · checks: `
   const source = from && from !== "default" ? ` (${from})` : ""
+  const ceilings = checks.map((check) => {
+    const declared = check.timeout
+    const value = declared ?? config.run.check_timeout
+    const ceilingSource = declared ? sources.checks ?? "default" : sources["run.check_timeout"] ?? "default"
+    return `${check.id} (${value}, ${ceilingSource})`
+  })
   if (checks.length === 0) {
     results.push(from && from !== "default"
       ? ok(`${line}none, as ${from} says`)
       : issue("warning", "repository", `${line}none found in the build files (a run will ask for them)`,
         `**${label} has no local checks.** No build file states them: set the commands that verify a change in \`${path.join(dir, ".dev-rover", "repo.jsonc")}\` under \`checks\`, or \`[]\` if the repository has none.`))
-  } else if (hasOrigin) results.push(ok(`${line}${checks.map((c) => c.id).join(", ")}${source}`))
+  } else if (hasOrigin) results.push(ok(`${line}${ceilings.join(", ")}${source}`))
   results.push(...await describePrePushHook(label, dir, checks))
   return results
 }

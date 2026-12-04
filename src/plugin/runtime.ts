@@ -9,7 +9,7 @@ import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { captureFields } from "../config/capture-fields.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
@@ -626,7 +626,7 @@ export class DevRover {
             void notifier.say(parametersNote(taskId, event.config, sourceOf))
           }
           observe(event)
-        }, onStopped: () => (stopped = true), source })
+        }, onStopped: () => (stopped = true), source, overrides: options.overrides })
         await project.tracker.fetch(taskId).then((fetched) => {
           task = fetched
           notifier.label(taskId, fetched.title)
@@ -678,15 +678,17 @@ export class DevRover {
     return run
   }
 
-  private async engineDeps({ project, sessionID, store, signal, worker, notifier, observe, onStopped, source }: {
+  private async engineDeps({ project, sessionID, store, signal, worker, notifier, observe, onStopped, source, overrides }: {
     project: Project; sessionID: string; store: PluginStore; signal: AbortSignal; worker: SessionWorker; notifier: Notifier
-    observe: (event: RunEvent) => void; onStopped: () => void; source: ToolSource
+    observe: (event: RunEvent) => void; onStopped: () => void; source: ToolSource; overrides?: readonly ConfigOverride[]
   }): Promise<EngineDeps> {
+    const checkTimeoutFlag = checkTimeoutFlagOf(overrides)
     return {
       config: project.config,
       tracker: project.tracker,
       git: project.git,
       checks: project.checks,
+      ...(checkTimeoutFlag !== undefined ? { checkTimeoutFlag } : {}),
       ...(project.ci ? { ci: project.ci } : {}),
       forgeFor: (repo) => project.forgeFor(repo, signal),
       ...(project.release ? { release: project.release } : {}),
@@ -760,8 +762,10 @@ export class DevRover {
         replay: this.replay,
       })
       const observe = notifier.observer(taskId, { title: false })
+      const checkTimeoutFlag = checkTimeoutFlagOf(options.overrides)
       return {
         config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
+        ...(checkTimeoutFlag !== undefined ? { checkTimeoutFlag } : {}),
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
         templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), store, sessionId: sessionID, directory: project.dir, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
@@ -1224,6 +1228,12 @@ function driveLine(modes: DevRoverConfig["drive_mode"], source: string): string 
 
 const FLAG_BY_PATH = new Map(Object.entries(RUN_FLAGS).map(([flag, { path, kind }]) => [path, { flag, kind }]))
 
+/** `--check-timeout` as this launch set it: only a flag, never the value a file happens to hold. */
+function checkTimeoutFlagOf(overrides: readonly ConfigOverride[] | undefined): string | undefined {
+  const override = overrides?.find((item) => item.path === "run.check_timeout" && item.source.startsWith("flag "))
+  return override === undefined ? undefined : String(override.value)
+}
+
 function runParameters(project: Project): string {
   const { flags, other } = parameterRows(project.config, (at) => project.sources[at] ?? "default")
   const width = Math.min(48, Math.max(...flags.map(([value]) => value.length)))
@@ -1289,17 +1299,30 @@ function configEntries(value: unknown, at = ""): Array<[string, unknown]> {
   return [[at, value]]
 }
 
-/** The effective configuration with the source of every value, optionally under a key. */
-function configTable(project: Project, key: string | undefined, renderValue: (at: string, value: unknown) => string): string {
-  const rows = configEntries(project.config)
+/** The effective configuration with the source of every value, optionally under a key; a check's ceiling is derived. */
+export function configTable(project: Project, key: string | undefined, renderValue: (at: string, value: unknown) => string): string {
+  const rows: Array<[string, unknown, string?]> = [
+    ...configEntries(project.config),
+    ...derivedCheckCeilings(project),
+  ]
+  const tableRows = rows
     .filter(([at]) => !key || at === key || at.startsWith(`${key}.`))
-    .map(([at, value]) => [at, renderValue(at, value), project.sources[at] ?? "default"] as const)
-  if (rows.length === 0) return `No configuration key ${key}.`
-  const width = Math.max(...rows.map(([at]) => at.length))
-  const valueWidth = Math.min(40, Math.max(...rows.map(([, value]) => value.length)))
-  const table = rows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
+    .map(([at, value, derived]) => [at, renderValue(at, value), derived ?? project.sources[at] ?? "default"] as const)
+  if (tableRows.length === 0) return `No configuration key ${key}.`
+  const width = Math.max(...tableRows.map(([at]) => at.length))
+  const valueWidth = Math.min(40, Math.max(...tableRows.map(([, value]) => value.length)))
+  const table = tableRows.map(([at, value, source]) => `${at.padEnd(width)}  ${value.padEnd(valueWidth)}  ${source}`).join("\n")
   const title = key ? ` ${key}` : ""
   return `**dev-rover config${title}** — ${project.dir}\n\n\`\`\`text\n${table}\n\`\`\``
+}
+
+/** One derived row per check of the project's repository: the ceiling that applies and where it comes from. */
+function derivedCheckCeilings(project: Project): Array<[string, unknown, string]> {
+  return project.config.checks.map((check) => [
+    `checks.${check.id}.timeout`,
+    check.timeout ?? project.config.run.check_timeout,
+    check.timeout ? project.sources["checks"] ?? "default" : project.sources["run.check_timeout"] ?? "default",
+  ])
 }
 
 function describePlan(outcome: PlanOutcome): string {

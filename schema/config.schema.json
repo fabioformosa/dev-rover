@@ -63,7 +63,7 @@
     "plan": { "$ref": "#/definitions/plan" },
     "run": { "$ref": "#/definitions/run" },
     "limits": {
-      "description": "Project-only. Allowed values for run and other keys, by dotted path (e.g. \"run.human_review_point\", \"release.params.kind\").",
+      "description": "Project-only. Allowed values for run and other keys, by dotted path (e.g. \"run.human_review_point\", \"release.params.kind\"). A duration key takes duration bounds: {\"run.check_timeout\": {\"max\": \"2h\"}}. The cap applies to every source of a check ceiling; a value above it is refused, never clamped.",
       "type": "object",
       "propertyNames": { "pattern": "^[a-z0-9_-]+(\\.[a-z0-9_-]+)*$" },
       "additionalProperties": {
@@ -73,7 +73,10 @@
             "type": "object",
             "additionalProperties": false,
             "minProperties": 1,
-            "properties": { "min": { "type": "number" }, "max": { "type": "number" } }
+            "properties": {
+              "min": { "oneOf": [{ "type": "number" }, { "$ref": "#/definitions/positiveDuration" }] },
+              "max": { "oneOf": [{ "type": "number" }, { "$ref": "#/definitions/positiveDuration" }] }
+            }
           }
         ]
       }
@@ -214,11 +217,20 @@
           "run": { "type": "string", "minLength": 1 },
           "targeted": { "type": "string", "minLength": 1 },
           "when": { "enum": ["always", "before-merge"] },
-          "blocking": { "type": "boolean" }
+          "blocking": { "type": "boolean" },
+          "timeout": {
+            "description": "The ceiling of this check alone, as a positive duration: the command is killed after it. Flag: --check-timeout (which overrides it for a whole run).",
+            "$ref": "#/definitions/positiveDuration"
+          }
         }
       }
     },
     "duration": { "type": "string", "pattern": "^[0-9]+(s|m|h)$" },
+    "positiveDuration": {
+      "description": "A positive duration such as \"90s\", \"30m\" or \"2h\". Zero and words such as \"none\" or \"unlimited\" are not durations: there is no \u201cno ceiling\u201d.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]*[smh]$"
+    },
     "templateRef": {
       "description": "\"builtin:<name>\" or a markdown file, relative to <project>/.dev-rover/.",
       "type": "string",
@@ -278,6 +290,10 @@
         "turn_idle_timeout": { "description": "A worker turn that produces nothing for this long is stopped as stalled. A running command is work, however silent. Flag: --turn-idle-timeout.", "$ref": "#/definitions/duration" },
         "turn_ceiling": { "description": "A worker turn that runs this long is stopped even while it works, so that an agent busy doing nothing cannot run forever. Flag: --turn-ceiling.", "$ref": "#/definitions/duration" },
         "max_check_fixes": { "description": "Check-fixer attempts on red local checks before the run stops. Default 3.", "type": "integer", "minimum": 0, "maximum": 10 },
+        "check_timeout": {
+          "description": "The ceiling of every local check that declares none, as a positive duration. Default 30m. Flag: --check-timeout, which overrides checks[].timeout for a whole run.",
+          "$ref": "#/definitions/positiveDuration"
+        },
         "local_checks": { "description": "off: no local checks before the push nor after the merge; CI, if any, is the only verification. Flag: --local-checks.", "enum": ["on", "off"] },
         "parallel": {
           "description": "How much runs at the same time; 1 is one after the other.",

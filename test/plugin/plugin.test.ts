@@ -24,15 +24,12 @@ const WORK_ITEM = "## Summary\n\nSay hello.\n\n## Context\n\nA greeting.\n\n## A
 const RELEASE_ITEM = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app [release]: publish a fixture artifact\n\n## Tasks")
 /**
  * How long a test waits for one thing to happen. `npm test` runs the test files in parallel, so a step
- * that takes seconds alone can take tens. A git worktree plus a child session can take minutes on a
- * loaded host: wait for it instead of failing.
+ * that takes seconds alone can take tens; and a run's card log reaches the session only when the
+ * dev_rover_run call ends, so a wait on a run lasts the whole run. A git worktree plus a child session
+ * takes 30-100 s here by itself, and on a host loaded by an IDE the same step has taken six times as
+ * long: wait for it instead of failing.
  */
-const WAIT_TIMEOUT = 180_000
-/**
- * How long a whole run is given to finish: its worktree, turns and release children, on a host that
- * runs the other test files beside this one. Long enough for the run log to reach the session.
- */
-const RUN_TIMEOUT = 600_000
+const WAIT_TIMEOUT = 600_000
 
 let script: Parameters<typeof startFakeLlm>[0] = (_request) => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
@@ -1667,7 +1664,7 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     const texts = await until("the released run to finish", async () => {
       const all = await messages(sessionID)
       return all.some((text) => text.includes(`${id} is done`)) ? all : undefined
-    }, RUN_TIMEOUT)
+    }, WAIT_TIMEOUT)
     assert.ok(texts.some((text) => text.includes("release of app: published — fixture snapshot")), texts.join("\n"))
     assert.ok(texts.some((text) => text.includes("approval needed: merge") && text.includes("fixture snapshot v0.0.1")))
     const children = await childrenOf(sessionID)

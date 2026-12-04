@@ -7,7 +7,7 @@ import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
 import { createCi, createForge, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
-import { loadConfig, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
+import { loadConfig, positiveDuration, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
 import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, RepoRef, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import { matchRepo, normalize, scanRepos, type RepoHit } from "../repos/index.ts"
@@ -133,7 +133,7 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     repoSources: (repo) => repoResolved(repo).sources,
     tracker: createTracker(context),
     git: new GitCli({ repoDir, worktreeRoot: path.resolve(dir, config.vcs.worktrees), ...(options.signal ? { signal: options.signal } : {}) }),
-    checks: new ShellChecks(options.signal ? { signal: options.signal } : {}),
+    checks: new ShellChecks({ timeout: positiveDuration(config.run.check_timeout), ...(options.signal ? { signal: options.signal } : {}) }),
     ...(config.ci.adapter !== "none" ? { ci: new CiByRepo(ciOf) } : {}),
     resolvePipelines: async (repo) => {
       const ci = ciOf(repo)

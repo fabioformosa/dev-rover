@@ -1,6 +1,7 @@
 import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
+import type { EngineDeps } from "../../src/engine/engine.ts"
 import type { ExploreDeps } from "../../src/engine/explore.ts"
 import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
@@ -278,6 +279,14 @@ export class FakeChecks implements ChecksPort {
   calls = 0
   /** Each entry answers one run; ids listed are failing. Afterwards everything passes. */
   failing: string[][] = []
+  /** Checks killed at their ceiling, by id. */
+  timedOut: string[] = []
+  /** The ceiling of a timed-out check, in milliseconds. */
+  timeoutMs: number | undefined
+  /** How long each check took, when a test plays the clock; omitted by default. */
+  durationMs: number | undefined
+  /** The per-check ceilings the engine resolved, one entry per run. */
+  timeouts: Array<Readonly<Record<string, number>> | undefined> = []
   private readonly journal: Journal
   constructor(journal: Journal) {
     this.journal = journal
@@ -286,19 +295,31 @@ export class FakeChecks implements ChecksPort {
   /** The checks of each run, in order. */
   lists: CheckConfig[][] = []
 
-  async run(_workspace: Workspace, checks: CheckConfig[]): Promise<CheckResult[]> {
+  async run(_workspace: Workspace, checks: CheckConfig[], timeouts?: Readonly<Record<string, number>>): Promise<CheckResult[]> {
     this.calls++
     this.lists.push(checks)
+    this.timeouts.push(timeouts)
     const failing = this.failing.shift() ?? []
     this.journal.push(failing.length ? `checks:red(${failing.join(",")})` : "checks:green")
-    return checks.map((check) => ({
-      id: check.id,
-      ok: !failing.includes(check.id),
-      blocking: check.blocking ?? true,
-      tail: failing.includes(check.id) ? `${check.id} failed: expected 3, got 2` : `${check.id} passed`,
-      logPath: `/logs/${check.id}.log`,
-    }))
+    return checks.map((check) => {
+      const timedOut = this.timedOut.includes(check.id)
+      return {
+        id: check.id,
+        ok: !failing.includes(check.id) && !timedOut,
+        blocking: check.blocking ?? true,
+        tail: checkTail(check.id, failing.includes(check.id), timedOut, this.timeoutMs ?? 60_000),
+        logPath: `/logs/${check.id}.log`,
+        ...(this.durationMs !== undefined ? { durationMs: this.durationMs } : {}),
+        ...(timedOut ? { timedOut: true as const, timeoutMs: this.timeoutMs ?? 60_000 } : {}),
+      }
+    })
   }
+}
+
+function checkTail(id: string, failed: boolean, timedOut: boolean, timeoutMs: number): string {
+  if (timedOut) return `${id} timed out after ${Math.round(timeoutMs / 60_000)}m and was killed`
+  if (failed) return `${id} failed: expected 3, got 2`
+  return `${id} passed`
 }
 
 export class FakeCi implements CiPort {
@@ -525,7 +546,7 @@ export function harness(options: HarnessOptions = {}) {
   const config = options.config ?? testConfig()
   const sessionId = options.sessionId ?? "ses_run"
   const templates = loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
-  const deps = {
+  const deps: EngineDeps = {
     config, tracker, git, checks, ci, gate, store, worker, sessionId, directory: options.directory ?? ".", hub: options.hub ?? false, templates, release,
     repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
