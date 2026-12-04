@@ -39,6 +39,23 @@ export class Notifier {
     this.ackTitle = undefined
   }
 
+  /**
+   * A text answer that just landed is still closing its turn. Waiting for that turn keeps a notice
+   * out of it: a notice promoted into a running turn is answered by the model with every tool
+   * offered, instead of being read by the human. A run whose tool call is pending has no such turn
+   * to wait for, and its card takes precedence over the notices around it.
+   */
+  async settle(): Promise<void> {
+    try {
+      const messages = await this.ctx.session.context({ sessionID: this.sessionID })
+      const last = messages.at(-1)
+      if (last?.type !== "assistant" || last.content.some((part) => part.type === "tool")) return
+      await this.ctx.session.wait({ sessionID: this.sessionID }, { signal: AbortSignal.timeout(SETTLE) })
+    } catch {
+      // A session that cannot be read or waited for is not a reason to withhold the line.
+    }
+  }
+
   /** Background notices never wake the model. Desktop can render their description from the inbox. */
   say(text: string): Promise<void> {
     this.queue = this.queue.then(async () => {
@@ -382,6 +399,7 @@ export class Acknowledgement {
   private since: number
   private lastLine: number
   private finished = false
+  private first: Promise<void> | undefined
   private readonly timer: ReturnType<typeof setInterval> | undefined
 
   constructor(notifier: Notifier, invocation: string, activity: string, options: AckOptions = {}) {
@@ -393,16 +411,22 @@ export class Acknowledgement {
     this.previousTitle = options.previousTitle
     this.since = this.now()
     this.lastLine = this.since
-    this.post(`▸ ${invocation} · ${activity}`)
     if (options.tick !== 0) {
       this.timer = setInterval(() => this.beat(), options.tick ?? TICK)
       this.timer.unref?.()
     }
   }
 
+  /** The first line of the command; await it before the step it announces, so a turn never starts without it. */
+  ready(): Promise<void> {
+    this.first ??= this.announce(`▸ ${this.invocation} · ${this.activity}`)
+    return this.first
+  }
+
   /** A line before the step starts; the title follows the activity. Await it before starting the step whose turn must see only its own prompt. */
-  step(activity: string): Promise<void> {
-    if (this.finished) return Promise.resolve()
+  async step(activity: string): Promise<void> {
+    if (this.finished) return
+    await this.ready()
     this.activity = activity
     this.since = this.now()
     this.lastLine = this.since
@@ -432,11 +456,11 @@ export class Acknowledgement {
   }
 
   private announce(text: string): Promise<void> {
-    const posted = this.notifier.say(text)
     const title = `${this.invocation} · ${this.activity}`
     this.notifier.claimTitle(title)
+    // The title is immediate in every client; the line waits only for a turn that is already closing.
     void this.notifier.title(title)
-    return posted
+    return this.notifier.settle().then(() => this.notifier.say(text))
   }
 }
 
@@ -444,6 +468,8 @@ export class Acknowledgement {
 const MAX_CARD_LINES = 40
 const TICK = 30_000
 const QUIET_LINE = 10 * 60_000
+/** How long a line waits for the turn a text answer just closed: enough to let it go idle, never a run. */
+const SETTLE = 5_000
 
 /** "<1 min", "12 min", "1 h 05 min". */
 export function elapsed(ms: number): string {

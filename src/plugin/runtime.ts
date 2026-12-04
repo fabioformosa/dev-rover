@@ -112,6 +112,9 @@ export class DevRover {
       // what dev-rover is doing, before any step or reply.
       const previousTitle = (await this.ctx.session.get({ sessionID })).title
       ack = notifier.acknowledge(invocation, firstActivity(command), previousTitle ? { previousTitle } : {})
+      // The line is in the session before the step it announces: a turn started by the step must see it,
+      // not answer a notice that arrived while it was running with every tool at its disposal.
+      await ack.ready()
       await this.dispatch(sessionID, command, notifier, ack, reply, substitutions, delivery)
     } catch (error) {
       if (kind === "capture" || text.trim() === "capture") {

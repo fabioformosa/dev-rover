@@ -251,7 +251,9 @@ describe("the acknowledgement of a command", () => {
 
   it("says the invocation and its first activity at once, in the line and in the title", async () => {
     const r = recorder()
-    r.notifier.acknowledge("/dev-rover bot", "reading the installed package", { tick: 0 }).done()
+    const ack = r.notifier.acknowledge("/dev-rover bot", "reading the installed package", { tick: 0 })
+    await ack.ready()
+    ack.done()
     await settle()
 
     assert.deepEqual(r.lines, ["▸ /dev-rover bot · reading the installed package"])
@@ -261,6 +263,7 @@ describe("the acknowledgement of a command", () => {
   it("posts each later step with the activity alone, and the title follows it", async () => {
     const r = recorder()
     const ack = r.notifier.acknowledge("/dev-rover plan ABC-1", "resolving the project", { tick: 0 })
+    await ack.ready()
     ack.step("reading the work item")
     await settle()
 
@@ -276,6 +279,7 @@ describe("the acknowledgement of a command", () => {
     let clock = 0
     const r = recorder()
     const ack = r.notifier.acknowledge("/dev-rover doctor", "checking the project", { now: () => clock, tick: 0 })
+    await ack.ready()
 
     clock += 9 * 60_000
     ack.beat()
@@ -297,7 +301,7 @@ describe("the acknowledgement of a command", () => {
     await settle()
     assert.equal(r.lines.at(-1), "checking the project: still going (20 min)")
 
-    ack.step("reading the work item")
+    await ack.step("reading the work item")
     clock += 10 * 60_000
     ack.beat()
     await settle()
@@ -314,11 +318,35 @@ describe("the acknowledgement of a command", () => {
   it("puts back the title it replaced when the command is over", async () => {
     const r = recorder()
     const ack = r.notifier.acknowledge("/dev-rover init", "generating the starter configuration", { tick: 0, previousTitle: "My setup" })
+    await ack.ready()
     await settle()
     ack.done()
     await settle()
 
     assert.deepEqual(r.titles, ["/dev-rover init · generating the starter configuration", "My setup"])
+  })
+
+  it("waits for the first line before the step it announces, and never wakes the model", async () => {
+    const admitted: Array<{ text: string; resume?: boolean }> = []
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const ctx = {
+      session: {
+        synthetic: async (input: { text: string; resume?: boolean }) => { await gate; admitted.push(input) },
+        update: async () => ({}),
+      },
+    } as never
+    const ack = new Notifier(ctx, "ses").acknowledge("/dev-rover doctor", "starting the check", { tick: 0 })
+    let started = false
+    const running = ack.ready().then(() => { started = true })
+    await settle()
+    assert.equal(started, false, "ready waits until the line is in the session")
+
+    release()
+    await running
+    assert.equal(admitted.length, 1)
+    assert.equal(admitted[0]?.resume, false, "a notice never wakes the model")
+    ack.done()
   })
 
   it("gives every command a first activity, help and config included", async () => {
