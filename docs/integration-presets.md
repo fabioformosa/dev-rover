@@ -103,7 +103,10 @@ and the individual configuration examples below.
 
 The `github` forge preset opens and tracks pull requests on GitHub.com using the authenticated GitHub
 CLI. It does not use the GitHub MCP connection used by the tracker and CI presets. A person merges
-the PR on GitHub; dev-rover checks its result when the run resumes.
+the PR on GitHub; dev-rover checks its result when the run resumes. The same preset lets
+[`/dev-rover pr <number|url>`](reference.md#pr) read a pull request of the configured origin, whoever
+opened it and wherever its head branch lives: a fork is read through the base repository, and its
+own repository is named in the report.
 
 If you need to change how an MCP-backed preset calls tools or interprets their responses, you can
 override its operation mappings. For custom integrations or release logic, see

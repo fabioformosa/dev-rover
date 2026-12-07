@@ -21,6 +21,9 @@
   "ci": {
     "adapter": "github-actions"
   },
+  "forge": {
+    "adapter": "github"
+  },
   "vcs": {
     "worktrees": "../worktrees"
   },

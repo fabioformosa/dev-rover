@@ -502,6 +502,7 @@ export function firstActivity(command: Command): string {
     case "resume": return "resuming the run"
     case "status": return "reading the run status"
     case "stop": return "stopping the run"
+    case "pr": return "reading the pull request"
     case "setup": return "opening the setup wizard"
     case "setup-answer": return "sending the answer"
     case "init": return "preparing the starter configuration"

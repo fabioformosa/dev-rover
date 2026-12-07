@@ -169,6 +169,22 @@ export const COMMANDS: readonly CommandHelp[] = [
     flags: [],
   },
   {
+    name: "pr",
+    summary: "Read a pull request and name its stage.",
+    usage: "/dev-rover pr <number|url>",
+    sample: "pr 7",
+    positionals: [
+      {
+        index: 0,
+        label: "<number|url>",
+        description: "The pull request, by number or as https://github.com/<owner>/<repo>/pull/<number>.",
+        required: true,
+      },
+    ],
+    flags: [],
+    note: "Pr takes no flags. The pull request must belong to the configured origin; dev-rover only reads it.",
+  },
+  {
     name: "setup",
     summary: "Create or revise configuration interactively.",
     usage: "/dev-rover setup  ·  /dev-rover setup chat|cancel  ·  /dev-rover setup answer <value>",
@@ -255,7 +271,7 @@ export const COMMANDS: readonly CommandHelp[] = [
         label: "[<topic>]",
         description: "A subcommand to describe.",
         required: false,
-        values: ["capture", "explore", "plan", "run", "resume", "status", "stop", "setup", "init", "doctor", "config", "bot", "help"].map((value) => ({
+        values: ["capture", "explore", "plan", "run", "resume", "status", "stop", "pr", "setup", "init", "doctor", "config", "bot", "help"].map((value) => ({
           value,
           description: `Help for /dev-rover ${value}.`,
         })),

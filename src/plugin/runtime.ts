@@ -18,9 +18,11 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
+import { nextPullRecord, pullReport } from "../engine/pull.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
 import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
+import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
@@ -144,6 +146,7 @@ export class DevRover {
       case "doctor":
       case "status":
       case "stop":
+      case "pr":
         return this.dispatchInspect(sessionID, command, ack, reply, trackSubstitution)
       case "capture":
         return this.dispatchCapture(sessionID, command, notifier, ack, reply, trackSubstitution, delivery)
@@ -166,11 +169,13 @@ export class DevRover {
     if (!chat.answer(command.answer)) return reply("That answer did not match an open question. Use a listed number (such as `#1`), or repeat the question with `/dev-rover setup chat`.")
   }
 
-  /** The commands that read the project: config, doctor, status and stop. */
-  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
+  /** The commands that read the project: config, doctor, status, stop and pr. */
+  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" | "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     switch (command.kind) {
       case "config":
         return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, redactCredentialFields))
+      case "pr":
+        return this.dispatchPull(sessionID, command, ack, reply, trackSubstitution)
       case "doctor": {
         await ack.step("checking the project")
         let report: DoctorReport
@@ -193,6 +198,48 @@ export class DevRover {
         return reply(`Stopping ${command.task} at the next step: the work stays where it is.`)
       }
     }
+  }
+
+  /**
+   * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
+   * head branch lives — remember the evidence, and report where the work stands. Deterministic: no
+   * model turn. Every failure is one actionable line and writes nothing, so a stored record survives
+   * a forge that cannot be read exactly as it was.
+   */
+  private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
+    await ack.step("resolving the project")
+    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
+    const forge = project.forgeFor(DEFAULT_REPO)
+    if (!forge) {
+      return reply('No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.', true)
+    }
+    if (!forge.pull) {
+      return reply("The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\".", true)
+    }
+    const origin = originOf(project.repoDir(DEFAULT_REPO))
+    const owner = origin ? ownerOf(origin) : undefined
+    const repo = origin ? slugOf(origin) : undefined
+    if (!owner || !repo) {
+      return reply("This project has no origin naming a repository: add one with `git remote add origin https://github.com/<owner>/<repo>.git`, then run the command again.", true)
+    }
+    // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
+    const repository = `${owner}/${repo}`
+    if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
+      return reply(`Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.`, true)
+    }
+    await ack.step("reading the pull request")
+    let live
+    try {
+      live = await forge.pull({ number: command.number })
+    } catch (error) {
+      return reply(describeError(error), true)
+    }
+    const store = this.store(project)
+    const previous = await store.loadPull(repository, command.number)
+    const record = nextPullRecord(previous, live, repository, new Date().toISOString())
+    // The record is written only after a successful read: a failed one leaves the previous one alone.
+    await store.savePull(record)
+    return reply(pullReport({ pull: live, record, ...(previous ? { previous } : {}) }))
   }
 
   /** The capture command: an agent turn, or the answers a typed description already holds. */
@@ -1360,8 +1407,9 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The work item a command names, so the session title says which one it is about. */
+/** The work item or pull request a command names, so the session title says which one it is about. */
 function taskOf(command: Command): string | undefined {
+  if (command.kind === "pr") return `#${command.number}`
   if (!("task" in command)) return undefined
   const task = command.task
   return typeof task === "string" ? task : undefined

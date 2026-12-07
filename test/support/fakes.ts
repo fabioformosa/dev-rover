@@ -7,7 +7,7 @@ import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, ChecksPort, CiPort, CiResult, CiRun, Commit, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
-  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace,
+  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullRecord,
 } from "../../src/engine/types.ts"
 import { HookRejected } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates, type DescriptionFormat } from "../../src/template/index.ts"
@@ -402,6 +402,7 @@ export class FakeGate implements GatePort {
 export class MemoryStore implements StorePort {
   states = new Map<string, RunState>()
   sessions = new Map<string, SessionRecord>()
+  pulls = new Map<string, PullRecord>()
 
   async load(taskId: string): Promise<RunState | undefined> {
     const state = this.states.get(taskId)
@@ -419,6 +420,15 @@ export class MemoryStore implements StorePort {
 
   async saveSession(record: SessionRecord): Promise<void> {
     this.sessions.set(record.sessionId, structuredClone(record))
+  }
+
+  async loadPull(repository: string, number: number): Promise<PullRecord | undefined> {
+    const record = this.pulls.get(`${repository.toLowerCase()}/${number}`)
+    return record ? structuredClone(record) : undefined
+  }
+
+  async savePull(record: PullRecord): Promise<void> {
+    this.pulls.set(`${record.repository.toLowerCase()}/${record.number}`, structuredClone(record))
   }
 }
 

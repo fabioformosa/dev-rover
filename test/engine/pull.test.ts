@@ -1,0 +1,182 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+import { nextPullRecord, pullDelta, pullNextStep, pullReport, pullStage } from "../../src/engine/pull.ts"
+import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
+
+const sha = "a".repeat(40)
+const next = "b".repeat(40)
+
+function pull(edit: Partial<ForgePull> = {}): ForgePull {
+  return {
+    number: 7,
+    url: "https://github.com/acme/app/pull/7",
+    title: "Export invoices as CSV",
+    author: "octocat",
+    state: "open",
+    merged: false,
+    draft: false,
+    base: "main",
+    headSha: sha,
+    headRef: "dev-rover/46-export",
+    headRepo: "acme/app",
+    fork: false,
+    commits: [
+      { sha: "1111111" + "1".repeat(33), subject: "Add the export endpoint", author: "octocat" },
+      { sha, subject: "Add the button", author: "octocat" },
+    ],
+    files: [
+      { path: "src/export.ts", status: "modified", additions: 12, deletions: 3, patch: "@@ -1 +1 @@" },
+      { path: "docs/export.md", status: "added", additions: 40, deletions: 0, patch: "@@ -0,0 +1 @@" },
+    ],
+    filesTruncated: false,
+    comments: ["issue:1", "review:2"],
+    ...edit,
+  }
+}
+
+function record(edit: Partial<PullRecord> = {}): PullRecord {
+  return {
+    repository: "acme/app",
+    number: 7,
+    url: "https://github.com/acme/app/pull/7",
+    headSha: sha,
+    commentIds: ["issue:1", "review:2"],
+    seenAt: "2026-01-01T00:00:00.000Z",
+    ...edit,
+  }
+}
+
+describe("pull stage", () => {
+  it("reads a record that only exists as identified, with explained as the next step", () => {
+    assert.equal(pullStage(record()), "identified")
+    assert.equal(pullNextStep("identified"), "explained")
+  })
+
+  it("raises the stage when the explanation and then the review covered the live head", () => {
+    assert.equal(pullStage(record({ lastExplainedHead: sha })), "explained")
+    assert.equal(pullNextStep("explained"), "reviewed")
+    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: sha })), "reviewed")
+    assert.equal(pullNextStep("reviewed"), "findings agreed")
+  })
+
+  it("falls back to identified when the head moved past what the explanation covered", () => {
+    assert.equal(pullStage(record({ lastExplainedHead: next, lastReviewedHead: next })), "identified")
+    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: next })), "explained")
+  })
+
+  it("let every later-slice field raise the stage along the fixed order", () => {
+    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: sha, agreed: { findings: [] } })), "findings agreed")
+    assert.equal(pullNextStep("findings agreed"), "published")
+    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12 })), "published")
+    assert.equal(pullNextStep("published"), "decided")
+    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12, verdict: "GO" })), "decided")
+    assert.equal(pullNextStep("decided"), "nothing left")
+  })
+
+  it("keeps the highest stage whose evidence holds, whatever the head is", () => {
+    assert.equal(pullStage(record({ verdict: "NO-GO" })), "decided")
+    assert.equal(pullStage(record({ postedReviewId: 3 })), "published")
+  })
+})
+
+describe("pull record", () => {
+  it("keys on the live head and the sorted comment set, and only seenAt moves on a quiet re-read", () => {
+    const first = nextPullRecord(undefined, pull(), "acme/app", "2026-01-01T00:00:00.000Z")
+    const second = nextPullRecord(first, pull({ comments: ["review:2", "issue:1"] }), "acme/app", "2026-01-02T00:00:00.000Z")
+    assert.deepEqual(second, { ...first, seenAt: "2026-01-02T00:00:00.000Z" })
+  })
+
+  it("keeps the fields a later slice wrote when the head has not moved", () => {
+    const previous = record({ lastExplainedHead: sha, agreed: { findings: [] } })
+    const saved = nextPullRecord(previous, pull(), "acme/app", "2026-01-02T00:00:00.000Z")
+    assert.equal(saved.lastExplainedHead, sha)
+    assert.deepEqual(saved.agreed, { findings: [] })
+  })
+})
+
+describe("pull delta", () => {
+  it("counts the commits on top of the recorded head and the comments that arrived", () => {
+    const delta = pullDelta(record({ headSha: "1".repeat(40) }), pull({ comments: ["issue:1", "review:2", "issue:3"] }))
+    assert.equal(delta.headMoved, true)
+    assert.equal(delta.newCommits, 2)
+    assert.equal(delta.newComments, 1)
+  })
+
+  it("says nothing changed when the head and the comment set are equal", () => {
+    assert.deepEqual(pullDelta(record(), pull()), { headMoved: false, newComments: 0 })
+  })
+})
+
+describe("pull report", () => {
+  it("prints the pull request, its commits, its files and the first stage", () => {
+    const live = pull()
+    const report = pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    assert.match(report, /^\*\*Pull request #7\*\* — https:\/\/github\.com\/acme\/app\/pull\/7$/m)
+    assert.match(report, /^- \*\*Title\*\* Export invoices as CSV$/m)
+    assert.match(report, /^- \*\*Author\*\* octocat$/m)
+    assert.match(report, /^- \*\*Branches\*\* `main` ← `dev-rover\/46-export`$/m)
+    assert.match(report, /^- \*\*State\*\* open$/m)
+    assert.match(report, /^\*\*Commits\*\* \(2\)$/m)
+    assert.match(report, /^- `1111111` Add the export endpoint · octocat$/m)
+    assert.match(report, /^\*\*Files changed\*\* \(2\)$/m)
+    assert.match(report, /^- `src\/export\.ts` modified · \+12 −3$/m)
+    assert.match(report, /^- `docs\/export\.md` added · \+40 −0$/m)
+    assert.match(report, /^\*\*Stage\*\* identified · \*\*Next\*\* explained$/m)
+    assert.doesNotMatch(report, /previous read/)
+  })
+
+  it("names the head repository when the head is a fork", () => {
+    const live = pull({ headRepo: "someone/app", fork: true, headRef: "46-export" })
+    const report = pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    assert.match(report, /^- \*\*Branches\*\* `main` ← `someone\/app:46-export`$/m)
+  })
+
+  it("names a deleted head repository instead of inventing one", () => {
+    const live = pull({ headRepo: undefined, fork: false })
+    const report = pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    assert.match(report, /`main` ← `dev-rover\/46-export` \(the head repository was deleted\)/)
+  })
+
+  it("reports an omitted patch as omitted, never as an empty diff", () => {
+    const live = pull({ files: [{ path: "assets/logo.png", status: "modified", additions: 0, deletions: 0 }] })
+    const report = pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    assert.match(report, /`assets\/logo\.png` modified · \+0 −0 — the patch is not shown: GitHub omitted it/)
+  })
+
+  it("says when the file list stops at GitHub's cap", () => {
+    const live = pull({ filesTruncated: true })
+    const report = pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    assert.match(report, /The list stops at GitHub's 3 000-file cap\./)
+  })
+
+  it("reports the state of a draft and of a merged pull request", () => {
+    const draft = pull({ draft: true })
+    const merged = pull({ state: "closed", merged: true })
+    const render = (live: ForgePull) => pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    assert.match(render(draft), /^- \*\*State\*\* draft$/m)
+    assert.match(render(merged), /^- \*\*State\*\* merged$/m)
+  })
+
+  it("says nothing changed since the previous read, and names the next step", () => {
+    const previous = record()
+    const live = pull()
+    const saved = nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z")
+    const report = pullReport({ pull: live, record: saved, previous })
+    assert.match(report, /Nothing changed since the previous read of 2026-01-01T00:00:00\.000Z\./)
+    assert.match(report, /^\*\*Stage\*\* identified · \*\*Next\*\* explained$/m)
+  })
+
+  it("says how many commits are new and that the files changed when the head moved", () => {
+    const previous = record({ headSha: "1".repeat(40) })
+    const live = pull()
+    const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
+    assert.match(report, /^2 new commits since the previous read, and the files changed\.$/m)
+  })
+
+  it("says how many comments arrived when the comments changed", () => {
+    const previous = record()
+    const live = pull({ comments: ["issue:1", "review:2", "issue:3"] })
+    const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
+    assert.match(report, /^1 new comment since the previous read\.$/m)
+  })
+})

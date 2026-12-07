@@ -218,12 +218,88 @@ export interface PullRequest {
   url: string
 }
 
+/** One commit of a pull request, as the forge lists it: `subject` is the first line of its message. */
+export interface ForgeCommit {
+  sha: string
+  subject: string
+  author: string
+}
+
+/** One file of a pull request. `patch` is absent when the forge omits it, which is not an empty diff. */
+export interface ForgeFile {
+  path: string
+  status: string
+  additions: number
+  deletions: number
+  patch?: string
+}
+
+/**
+ * A pull request as the forge reports it, whoever opened it and wherever its head branch lives: a
+ * fork is read through the base repository, which names the head repository.
+ */
+export interface ForgePull {
+  number: number
+  url: string
+  title: string
+  author: string
+  state: "open" | "closed"
+  merged: boolean
+  draft: boolean
+  base: string
+  headSha: string
+  headRef: string
+  /** `owner/name` of the head repository; absent when the forge reports it deleted. */
+  headRepo?: string
+  /** The head repository is not the base one: a fork. */
+  fork: boolean
+  commits: ForgeCommit[]
+  files: ForgeFile[]
+  /** The changed-file list stops at the forge's cap. */
+  filesTruncated: boolean
+  /** `issue:<id>` and `review:<id>`, sorted: the two sets collide by id. */
+  comments: string[]
+}
+
 export interface ForgePort {
   /** Opens or recovers a PR for this branch, base, and reviewed SHA. No merge operation. */
   open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
   read(input: { number: number; url: string; head: string; base: string }): Promise<
     { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string }
   >
+  /**
+   * Reads one pull request of the configured repository: whoever opened it, wherever the head branch
+   * lives. Absent on a forge that cannot read them.
+   */
+  pull?(input: { number: number }): Promise<ForgePull>
+}
+
+/**
+ * What dev-rover remembers about one pull request: the evidence of the last read, plus the fields the
+ * later slices of the pull-request work fill. The stage is derived from these fields and never
+ * stored, so a record cannot disagree with itself.
+ */
+export interface PullRecord {
+  /** `owner/name` of the repository the pull request belongs to. */
+  repository: string
+  number: number
+  url: string
+  /** The head commit the last read saw. */
+  headSha: string
+  /** The comment ids of the last read, as `<source>:<id>`, sorted. */
+  commentIds: string[]
+  /** When the last read happened, ISO 8601. */
+  seenAt: string
+  /** The head the explanation covered: present once that slice has explained this pull request. */
+  lastExplainedHead?: string
+  /** The head the review covered: present once that slice has reviewed it. */
+  lastReviewedHead?: string
+  /** The findings the human agreed: the agreeing slice owns its shape, its presence is the evidence. */
+  agreed?: unknown
+  /** The id of the review the publishing slice posted. */
+  postedReviewId?: string | number
+  /** The verdict the deciding slice recorded. */
+  verdict?: "GO" | "NO-GO"
 }
 
 /** What a release adapter receives. dev-rover knows nothing of the technology behind it. */
@@ -425,6 +501,9 @@ export interface StorePort {
   save(state: RunState): Promise<void>
   loadSession(sessionId: string): Promise<SessionRecord | undefined>
   saveSession(record: SessionRecord): Promise<void>
+  /** The record of one pull request of the project, keyed by its repository and number. */
+  loadPull(repository: string, number: number): Promise<PullRecord | undefined>
+  savePull(record: PullRecord): Promise<void>
 }
 
 export type Step = "setup" | "dev" | "checks" | "review" | "merge" | "pullRequest" | "push" | "ci" | "release" | "arrive" | "close"

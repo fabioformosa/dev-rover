@@ -59,6 +59,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
+| [`/dev-rover pr <number\|url>`](#pr) | Reads one pull request of the configured origin — whoever opened it — and names the stage of its work and the next step. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -428,6 +429,48 @@ If the session model returns no text, dev-rover posts the result as a session no
 | Flag | Value | Effect |
 |---|---|---|
 | `--repo` | Repository path | Configures that repository instead of the project. Use `--repo <path>` or `--repo=<path>`. |
+
+### `pr`
+
+Use `/dev-rover pr <number>` or `/dev-rover pr https://github.com/<owner>/<repo>/pull/<number>` to
+read one pull request of the configured origin, whoever opened it and wherever the head branch lives.
+It is deterministic — no model turn — and only reads: it writes nothing to the pull request or to the
+tracker. The report names the number and url, the title, the author, `base ← head` (naming the head
+repository when the pull request comes from a fork, and saying so when that repository was deleted),
+the commits, the files changed with their additions and deletions, and the state: open, draft, closed
+or merged. A file whose patch GitHub omits is marked as such rather than shown as an empty diff, and a
+list past GitHub's 3 000-file cap says it is truncated.
+
+Each pull request has a record in the plugin storage, keyed by repository and number, so the next read
+compares against it:
+
+| The read finds | The report says |
+|---|---|
+| The same head and the same comment ids | Nothing changed since the previous read. Only the read time is updated. |
+| A moved head | How many commits are new, and that the files changed. |
+| New comments | How many are new. |
+
+The report also names the stage of the work and the next step. The stage is derived from the record,
+never stored:
+
+| Stage | Evidence | Next step |
+|---|---|---|
+| `identified` | The record exists: the pull request has been read. | `explained` |
+| `explained` | `lastExplainedHead` is the live head. | `reviewed` |
+| `reviewed` | `lastReviewedHead` is the live head. | `findings agreed` |
+| `findings agreed` | `agreed` is present. | `published` |
+| `published` | `postedReviewId` is present. | `decided` |
+| `decided` | `verdict` is present. | nothing left |
+
+This slice only reads: until the later slices write those fields, every pull request reads
+`identified`, which is the correct stage and not a placeholder. The next step is a label, not a
+command.
+
+The repository identity comes from the configured `origin`: a url naming another repository is
+refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an
+authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or unreachable forge, a
+missing pull request, another repository's url — stops with one actionable line and writes no record;
+a record already stored stays exactly as it was. `pr` takes no flags.
 
 ### `bot`
 

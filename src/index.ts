@@ -232,7 +232,7 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "dev-rover",
-        description: "capture · explore · plan · run · resume · status · stop · setup · init · doctor · config · bot · help",
+        description: "capture · explore · plan · run · resume · status · stop · pr · setup · init · doctor · config · bot · help",
         execute: ({ sessionID, prompt, delivery }) => rover.command(sessionID, prompt.text, delivery),
       })
     })

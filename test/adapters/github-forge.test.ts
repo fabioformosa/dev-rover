@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { githubForge, githubRepository } from "../../presets/github/forge.ts"
+import { githubForge, githubRepository, ghFailure } from "../../presets/github/forge.ts"
 import { git, gitFixture } from "../support/git.ts"
 
 const head = "dev-rover/ABC-1"
@@ -37,6 +37,110 @@ it("recovers a matching PR without creating another one and rejects a mismatched
   })
   assert.deepEqual(await forge.open(input), { number: 7, url })
   await assert.rejects(forge.read({ number: 7, url, head, base }), /unexpected pull request/)
+})
+
+const pullRecord = {
+  number: 7,
+  html_url: url,
+  title: "Export invoices as CSV",
+  user: { login: "octocat" },
+  state: "open",
+  merged: false,
+  draft: false,
+  base: { ref: base, repo: { full_name: "acme/app" } },
+  head: { ref: "46-export", sha, repo: { full_name: "acme/app" } },
+}
+
+/** The GitHub answers of one pull request read, by the endpoint each call names. */
+function pullApi(answers: {
+  pull?: unknown
+  commits?: unknown[]
+  files?: unknown[]
+  issueComments?: unknown[]
+  reviewComments?: unknown[]
+}) {
+  return async (args: string[]): Promise<unknown> => {
+    const endpoint = args[0]!
+    if (endpoint === "repos/acme/app/pulls/7/commits") return answers.commits ?? []
+    if (endpoint === "repos/acme/app/pulls/7/files") return answers.files ?? []
+    if (endpoint === "repos/acme/app/issues/7/comments") return answers.issueComments ?? []
+    if (endpoint === "repos/acme/app/pulls/7/comments") return answers.reviewComments ?? []
+    assert.equal(endpoint, "repos/acme/app/pulls/7")
+    return answers.pull ?? pullRecord
+  }
+}
+
+it("reads a pull request with its commits, its files and its comment ids", async () => {
+  const forge = githubForge("acme/app", pullApi({
+    commits: [
+      [{ sha: "1".repeat(40), commit: { message: "Add the export endpoint\n\nWhy it exists.", author: { name: "Octo Cat" } }, author: { login: "octocat" } }],
+      [{ sha, commit: { message: "Add the button", author: { name: "Octo Cat" } }, author: null }],
+    ],
+    files: [[
+      { filename: "src/export.ts", status: "modified", additions: 12, deletions: 3, patch: "@@ -1 +1 @@" },
+      { filename: "assets/logo.png", status: "modified", additions: 0, deletions: 0 },
+    ]],
+    issueComments: [[{ id: 1 }, { id: 3 }]],
+    reviewComments: [[{ id: 2 }]],
+  }))
+  const read = await forge.pull!({ number: 7 })
+  assert.deepEqual(read, {
+    number: 7, url, title: "Export invoices as CSV", author: "octocat",
+    state: "open", merged: false, draft: false,
+    base, headSha: sha, headRef: "46-export", headRepo: "acme/app", fork: false,
+    commits: [
+      { sha: "1".repeat(40), subject: "Add the export endpoint", author: "octocat" },
+      { sha, subject: "Add the button", author: "Octo Cat" },
+    ],
+    files: [
+      { path: "src/export.ts", status: "modified", additions: 12, deletions: 3, patch: "@@ -1 +1 @@" },
+      { path: "assets/logo.png", status: "modified", additions: 0, deletions: 0 },
+    ],
+    filesTruncated: false,
+    comments: ["issue:1", "issue:3", "review:2"],
+  })
+  assert.equal(Object.hasOwn(read.files[1]!, "patch"), false, "an omitted patch is not an empty one")
+})
+
+it("reads a fork through the base repository and names the head repository", async () => {
+  const forge = githubForge("acme/app", pullApi({
+    pull: { ...pullRecord, head: { ref: "46-export", sha, repo: { full_name: "someone/app" } } },
+  }))
+  const read = await forge.pull!({ number: 7 })
+  assert.equal(read.fork, true)
+  assert.equal(read.headRepo, "someone/app")
+})
+
+it("reports a deleted head repository as absent", async () => {
+  const forge = githubForge("acme/app", pullApi({ pull: { ...pullRecord, head: { ref: "46-export", sha, repo: null } } }))
+  const read = await forge.pull!({ number: 7 })
+  assert.equal(read.headRepo, undefined)
+  assert.equal(read.fork, false)
+})
+
+it("says the file list stops at GitHub's cap of 3 000 files", async () => {
+  const files = Array.from({ length: 3000 }, (_, index) => ({ filename: `file-${index}.ts`, status: "modified", additions: 0, deletions: 0 }))
+  const forge = githubForge("acme/app", pullApi({ files: [files] }))
+  assert.equal((await forge.pull!({ number: 7 })).filesTruncated, true)
+})
+
+it("rejects a pull request answer of an unexpected shape", async () => {
+  const forge = githubForge("acme/app", pullApi({ pull: { ...pullRecord, head: { ref: "46-export", sha: "not-a-sha" } } }))
+  await assert.rejects(forge.pull!({ number: 7 }), /unexpected answer/)
+})
+
+it("names a pull request the repository does not have", async () => {
+  const forge = githubForge("acme/app", async () => {
+    throw new Error("GitHub CLI request failed: gh: Not Found (HTTP 404)")
+  })
+  await assert.rejects(forge.pull!({ number: 7 }), /pull request #7 was not found in acme\/app/)
+})
+
+it("turns a failed sign-in into the one step that fixes it", () => {
+  assert.match(ghFailure("gh: Bad credentials (HTTP 401)"), /not authenticated or does not have access[\s\S]+gh auth login --hostname github.com/)
+  assert.match(ghFailure("HTTP 403: Resource not accessible by integration"), /gh auth login/)
+  assert.match(ghFailure("gh: Not logged in to any GitHub hosts"), /gh auth login/)
+  assert.equal(ghFailure("gh: Server Error (HTTP 502)"), "GitHub CLI request failed: gh: Server Error (HTTP 502)")
 })
 
 it("requires one GitHub repository for both fetching and pushing", async () => {

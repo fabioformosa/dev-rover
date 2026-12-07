@@ -169,6 +169,45 @@ describe("parseCommand — run", () => {
   })
 })
 
+describe("parseCommand — pr", () => {
+  it("reads a pull request by number", () => {
+    assert.deepEqual(parseCommand("pr 7"), { kind: "pr", number: 7 })
+  })
+
+  it("reads the same pull request from its url, with an optional trailing slash", () => {
+    const expected = { kind: "pr", number: 7, repository: "acme/app" }
+    assert.deepEqual(parseCommand("pr https://github.com/acme/app/pull/7"), expected)
+    assert.deepEqual(parseCommand("pr https://github.com/acme/app/pull/7/"), expected)
+    assert.deepEqual(parseCommand("pr https://GitHub.com/Acme/App/pull/7"), { kind: "pr", number: 7, repository: "Acme/App" })
+  })
+
+  it("refuses a bare pr with one line naming both forms", () => {
+    assert.throws(() => parseCommand("pr"), (error: unknown) => {
+      assert.ok(error instanceof CommandError)
+      assert.match(error.message, /\/dev-rover pr <number>/)
+      assert.match(error.message, /https:\/\/github\.com\/<owner>\/<repo>\/pull\/<number>/)
+      return true
+    })
+  })
+
+  it("refuses what is neither a number nor a pull request url", () => {
+    assert.throws(() => parseCommand("pr seven"), /pr needs/)
+    assert.throws(() => parseCommand("pr https://github.com/acme/app"), /pr needs/)
+    assert.throws(() => parseCommand("pr https://gitlab.com/acme/app/pull/7"), /pr needs/)
+    assert.throws(() => parseCommand("pr https://github.com/acme/app/pull/seven"), /pr needs/)
+    assert.throws(() => parseCommand("pr 0"), /pr needs/)
+  })
+
+  it("refuses flags and a second argument", () => {
+    assert.throws(() => parseCommand("pr 7 --wait"), /pr takes no flags/)
+    assert.throws(() => parseCommand("pr 7 8"), /pr takes/)
+  })
+
+  it("lists pr in the usage text", () => {
+    assert.match(USAGE, /\/dev-rover pr <number\|url>\s+read a pull request and name its stage/)
+  })
+})
+
 describe("parseCommand — explore", () => {
   it("shapes an existing work item", () => {
     assert.deepEqual(parseCommand("explore ABC-12"), { kind: "explore", source: { kind: "work-item", id: "ABC-12" } })

@@ -1,4 +1,4 @@
-import type { RunState, SessionRecord, StorePort } from "../engine/types.ts"
+import type { PullRecord, RunState, SessionRecord, StorePort } from "../engine/types.ts"
 
 /** The part of the plugin storage dev-rover uses. */
 export interface KeyValue {
@@ -14,10 +14,12 @@ export interface KeyValue {
 export class PluginStore implements StorePort {
   private readonly storage: KeyValue
   private readonly prefix: string
+  private readonly pulls: string
 
   constructor(storage: KeyValue, projectKey: string) {
     this.storage = storage
     this.prefix = `projects/${projectKey}/runs/`
+    this.pulls = `projects/${projectKey}/prs/`
   }
 
   async load(taskId: string): Promise<RunState | undefined> {
@@ -34,6 +36,19 @@ export class PluginStore implements StorePort {
 
   async saveSession(record: SessionRecord): Promise<void> {
     await this.storage.set(`sessions/${record.sessionId}`, JSON.parse(JSON.stringify(record)) as never)
+  }
+
+  async loadPull(repository: string, number: number): Promise<PullRecord | undefined> {
+    return ((await this.storage.get(this.pullKey(repository, number))) ?? undefined) as PullRecord | undefined
+  }
+
+  async savePull(record: PullRecord): Promise<void> {
+    await this.storage.set(this.pullKey(record.repository, record.number), JSON.parse(JSON.stringify(record)) as never)
+  }
+
+  /** `projects/<projectKey>/prs/<owner>/<repo>/<n>`: one home for dev-rover's memory, nothing to gitignore. */
+  private pullKey(repository: string, number: number): string {
+    return `${this.pulls}${repository.toLowerCase()}/${number}`
   }
 
   /** Every run of the project this machine knows. */

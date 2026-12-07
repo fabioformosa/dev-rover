@@ -46,6 +46,19 @@ describe("command catalog", () => {
     assert.ok(help.positionals[0]?.values?.some((value) => value.value === "bot"), "bot is a help topic")
   })
 
+  it("documents pr with one required positional and no flags", () => {
+    const pr = commandHelp("pr")
+    assert.ok(pr)
+    assert.equal(pr.usage, "/dev-rover pr <number|url>")
+    assert.equal(pr.positionals.length, 1)
+    assert.equal(pr.positionals[0]?.label, "<number|url>")
+    assert.equal(pr.positionals[0]?.required, true)
+    assert.deepEqual(pr.flags, [])
+    const help = commandHelp("help")
+    assert.ok(help)
+    assert.ok(help.positionals[0]?.values?.some((value) => value.value === "pr"), "pr is a help topic")
+  })
+
   it("lists the run flags with the parser's config paths", () => {
     const run = commandHelp("run")
     assert.ok(run)
@@ -120,6 +133,7 @@ const REQUIRED_POSITIONALS: Record<string, { complete: string; incomplete: strin
   run: { complete: "run ABC-1", incomplete: "run" },
   resume: { complete: "resume ABC-1", incomplete: "resume" },
   stop: { complete: "stop ABC-1", incomplete: "stop" },
+  pr: { complete: "pr 7", incomplete: "pr" },
 }
 
 /** Drafts for the commands with an optional positional: one omitting it, one using it. */

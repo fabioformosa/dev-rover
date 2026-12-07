@@ -9,6 +9,21 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **`/dev-rover pr <number|url>` reads a pull request someone else opened**: it prints the number and
+  url, the title, the author, `base ← head` (naming the head repository of a fork, and saying when
+  that repository was deleted), the commits, the files changed with their additions and deletions,
+  and the state — open, draft, closed or merged. A file whose patch GitHub omits is marked as such
+  instead of looking like an empty diff, and a list past GitHub's 3 000-file cap says it is
+  truncated. Each invocation names the pull request; a url must belong to the configured `origin`.
+  Every read is remembered in the plugin storage, keyed by repository and number, so the next one
+  tells you whether the head moved (how many commits are new), whether comments arrived (how many),
+  or that nothing changed. The report also names the stage of the work — `identified`, `explained`,
+  `reviewed`, `findings agreed`, `published`, `decided` — with the next step; until the later slices
+  write their evidence every pull request is `identified`, which is the truth, not a placeholder.
+  Set `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc` and authenticate `gh`: the
+  command needs both, reads nothing from Git, and writes neither the pull request nor the tracker. A
+  failure — no forge, missing or unauthenticated `gh`, a missing pull request, another repository's
+  url — stops with one actionable line and leaves a stored record untouched. `pr` takes no flags.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a
