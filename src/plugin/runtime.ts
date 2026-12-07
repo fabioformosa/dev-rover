@@ -18,9 +18,9 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { nextPullRecord, pullReport } from "../engine/pull.ts"
+import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, type PullAction } from "../engine/pull.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
+import { DEFAULT_REPO, type ForgePull, type GateAction, type LaunchInput, type PullRecord, type RunEvent, type RunState, type Task } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { routeOf, templateFor } from "../template/index.ts"
@@ -33,7 +33,7 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
+import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY } from "./prompts.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
@@ -202,9 +202,10 @@ export class DevRover {
 
   /**
    * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
-   * head branch lives — remember the evidence, and report where the work stands. Deterministic: no
-   * model turn. Every failure is one actionable line and writes nothing, so a stored record survives
-   * a forge that cannot be read exactly as it was.
+   * head branch lives — remember the evidence, report where the work stands, then hand the session
+   * the explanation turn: its playbook and the brief, the patches the budget allowed. Every failure
+   * is one actionable line and writes nothing, so a stored record survives a forge that cannot be
+   * read exactly as it was; a failed read starts no turn.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     await ack.step("resolving the project")
@@ -240,7 +241,72 @@ export class DevRover {
     const record = nextPullRecord(previous, live, repository, new Date().toISOString())
     // The record is written only after a successful read: a failed one leaves the previous one alone.
     await store.savePull(record)
-    return reply(pullReport({ pull: live, record, ...(previous ? { previous } : {}) }))
+    await reply(pullReport({ pull: live, record, ...(previous ? { previous } : {}) }))
+    await ack.step("starting the explanation turn")
+    await this.startPullExplain(sessionID, project, live, previous)
+  }
+
+  /**
+   * The explanation turn: the same session receives the pr-explain playbook and the brief of this
+   * read. A head the last explanation covered goes without commits and patches, so the turn offers
+   * the actions without repeating the seven parts; a moved head carries the one line that says what
+   * changed.
+   */
+  private async startPullExplain(sessionID: string, project: Project, live: ForgePull, previous: PullRecord | undefined): Promise<void> {
+    const brief = pullExplainBrief({
+      pull: live,
+      ...(previous ? { previous } : {}),
+      options: project.repoConfig(DEFAULT_REPO).forge.options,
+    })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: prExplainContext(brief) })
+    await this.ctx.session.prompt({ sessionID, text: prExplainKickoff(brief) })
+  }
+
+  /**
+   * The dev_rover_pr tool: record the explanation of one pull request, and the action the human chose
+   * after it. The record is dev-rover's own memory in plugin storage; nothing reaches the forge.
+   */
+  async prTool(input: unknown, call: { sessionID: string }): Promise<string> {
+    let parsed: { number: number; head: string; action?: PullAction }
+    try {
+      parsed = prToolInput(input)
+    } catch (error) {
+      return describeError(error)
+    }
+    try {
+      const project = await this.project(call.sessionID)
+      const forge = project.forgeFor(DEFAULT_REPO)
+      if (!forge) return 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run `/dev-rover pr` again.'
+      const origin = originOf(project.repoDir(DEFAULT_REPO))
+      const owner = origin ? ownerOf(origin) : undefined
+      const repo = origin ? slugOf(origin) : undefined
+      if (!owner || !repo) return "This project has no origin naming a repository: add one with `git remote add origin https://github.com/<owner>/<repo>.git`, then run `/dev-rover pr` again."
+      const repository = `${owner}/${repo}`
+      const store = this.store(project)
+      const record = await store.loadPull(repository, parsed.number)
+      if (!record) return `Pull request #${parsed.number} has no record in this project: read and explain it first with \`/dev-rover pr ${parsed.number}\`. Nothing was recorded.`
+      let live: ForgePull | undefined
+      try {
+        live = await forge.pull?.({ number: parsed.number })
+      } catch (error) {
+        return describeError(error)
+      }
+      if (live === undefined) return "The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\". Nothing was recorded."
+      // The head the brief carried must still be the live one: a pull request that moved is explained again, not claimed.
+      if (live.headSha !== parsed.head) {
+        return `Pull request #${parsed.number} moved to \`${live.headSha.slice(0, 7)}\` since this explanation: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
+      }
+      await store.savePull({
+        ...record,
+        lastExplainedHead: parsed.head,
+        ...(parsed.action !== undefined ? { nextAction: parsed.action, chosenAt: new Date().toISOString() } : {}),
+      })
+      return parsed.action === undefined
+        ? `Recorded the explanation of pull request #${parsed.number} at \`${parsed.head.slice(0, 7)}\`. Nothing has been written to the forge.`
+        : `Recorded \`${parsed.action}\` as the next action for pull request #${parsed.number} at \`${parsed.head.slice(0, 7)}\`. Nothing has been written to the forge.`
+    } catch (error) {
+      return describeError(error)
+    }
   }
 
   /** The capture command: an agent turn, or the answers a typed description already holds. */
@@ -1203,6 +1269,22 @@ function placementInput(value: unknown): Record<string, string> | undefined {
     placement[key] = answer
   }
   return placement
+}
+
+/** The input of `dev_rover_pr`: the pull request, the head the brief carried, and the chosen action when there is one. */
+export function prToolInput(input: unknown): { number: number; head: string; action?: PullAction } {
+  const value = input as { number?: unknown; head?: unknown; action?: unknown } | null
+  if (typeof value?.number !== "number" || !Number.isSafeInteger(value.number) || value.number < 1) {
+    throw new Error("dev_rover_pr needs the pull request number the brief names, as a whole number.")
+  }
+  if (typeof value.head !== "string" || value.head.trim() === "") {
+    throw new Error("dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha.")
+  }
+  const action = value.action
+  if (action !== undefined && (typeof action !== "string" || !(PULL_ACTIONS as readonly string[]).includes(action))) {
+    throw new Error(`dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${String(action)}" is not one of them. Nothing was recorded.`)
+  }
+  return { number: value.number, head: value.head, ...(action !== undefined ? { action: action as PullAction } : {}) }
 }
 
 /** What the human reads after a typed capture: the item, what it is not, and the plan/explore block. */

@@ -1,4 +1,12 @@
-import type { ForgePull, PullRecord } from "./types.ts"
+import type { ForgeCommit, ForgeFile, ForgePull, PullRecord } from "./types.ts"
+
+/** The four actions an explanation offers: an intent recorded against the pull request, never executed. */
+export const PULL_ACTIONS = ["comment", "review", "accept", "reject"] as const
+
+export type PullAction = (typeof PULL_ACTIONS)[number]
+
+/** How many lines of patch `/dev-rover pr` hands the explanation when `forge.options.explain_max_patch_lines` is absent. */
+export const EXPLAIN_MAX_PATCH_LINES = 4000
 
 /**
  * The stages a pull request moves through, in order: a record's stage is the highest one its evidence
@@ -71,6 +79,170 @@ export function pullDelta(previous: PullRecord | undefined, pull: ForgePull): Pu
     ...(commits !== undefined ? { newCommits: commits } : {}),
     newComments: pull.comments.filter((id) => !known.has(id)).length,
   }
+}
+
+/**
+ * One file of the explanation's brief: how the explanation knows it. `diff` carries the patch the
+ * budget allowed, `counts` knows only its status and counts, `omitted` is a file whose patch the
+ * forge did not send at all.
+ */
+export interface PullExplainFile {
+  path: string
+  status: string
+  additions: number
+  deletions: number
+  read: "diff" | "counts" | "omitted"
+  patch?: string
+}
+
+/** The pull request as the explanation reads it: everything the forge said, nothing summarized. */
+export interface PullExplainPull {
+  number: number
+  url: string
+  title: string
+  description: string
+  author: string
+  state: "open" | "closed"
+  merged: boolean
+  draft: boolean
+  base: string
+  headSha: string
+  headRef: string
+  headRepo?: string
+  fork: boolean
+}
+
+/**
+ * What `/dev-rover pr` hands the explanation turn: the read's facts, the patches the budget allowed,
+ * the changed-head line when the head moved, and the actions the human may choose. `unchanged` is a
+ * head the last explanation covered: the brief then carries no commits and no patch, so the turn
+ * offers the actions without repeating the seven parts.
+ */
+export interface PullExplainBrief {
+  mode: "explain" | "unchanged"
+  pull: PullExplainPull
+  commits: ForgeCommit[]
+  files: PullExplainFile[]
+  filesTruncated: boolean
+  /** The head the last explanation covered, when this one follows it. */
+  previousHead?: string
+  /** One line naming the commits and the files now changed since `previousHead`; only when the head moved. */
+  changedSince?: string
+  /** The four actions, in the order to offer them; empty when the pull request is closed or merged. */
+  actions: PullAction[]
+  /** Why no action is offered, when `actions` is empty. */
+  noAction?: string
+}
+
+/**
+ * The brief of one explanation. The patches enter file by file in the forge's order until the budget
+ * (`forge.options.explain_max_patch_lines`, 4 000 when absent) is spent; a file the budget cannot hold
+ * is kept for its counts. Nothing else is compacted: the explanation reads what the forge said.
+ */
+export function pullExplainBrief({ pull, previous, options }: {
+  pull: ForgePull
+  previous?: PullRecord
+  options?: Record<string, unknown>
+}): PullExplainBrief {
+  const previousHead = previous?.lastExplainedHead
+  const identity: PullExplainPull = {
+    number: pull.number,
+    url: pull.url,
+    title: pull.title,
+    description: pull.description ?? "",
+    author: pull.author,
+    state: pull.state,
+    merged: pull.merged,
+    draft: pull.draft,
+    base: pull.base,
+    headSha: pull.headSha,
+    headRef: pull.headRef,
+    ...(pull.headRepo !== undefined ? { headRepo: pull.headRepo } : {}),
+    fork: pull.fork,
+  }
+  const current = state(pull)
+  const actions: PullAction[] = current === "open" || current === "draft" ? [...PULL_ACTIONS] : []
+  const noAction = actions.length > 0 ? undefined : noActionLine(pull)
+  if (previousHead !== undefined && previousHead === pull.headSha) {
+    return {
+      mode: "unchanged",
+      pull: identity,
+      commits: [],
+      files: [],
+      filesTruncated: false,
+      previousHead,
+      actions,
+      ...(noAction !== undefined ? { noAction } : {}),
+    }
+  }
+  return {
+    mode: "explain",
+    pull: identity,
+    commits: pull.commits,
+    files: explainFiles(pull.files, explainMaxPatchLines(options)),
+    filesTruncated: pull.filesTruncated,
+    ...(previousHead !== undefined ? { previousHead, changedSince: changedSinceLine(pull, previousHead) } : {}),
+    actions,
+    ...(noAction !== undefined ? { noAction } : {}),
+  }
+}
+
+/** The patch budget: a non-negative whole number, or the 4 000-line default. */
+function explainMaxPatchLines(options: Record<string, unknown> | undefined): number {
+  const value = options?.["explain_max_patch_lines"]
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : EXPLAIN_MAX_PATCH_LINES
+}
+
+/** The files with the patches the budget could hold, in the forge's order. */
+function explainFiles(files: ForgeFile[], budget: number): PullExplainFile[] {
+  let remaining = budget
+  return files.map((file) => {
+    const counts = { path: file.path, status: file.status, additions: file.additions, deletions: file.deletions }
+    if (file.patch === undefined) return { ...counts, read: "omitted" as const }
+    const lines = patchLines(file.patch)
+    if (lines > remaining) return { ...counts, read: "counts" as const }
+    remaining -= lines
+    return { ...counts, read: "diff" as const, patch: file.patch }
+  })
+}
+
+/** A patch's lines: an empty patch is no line, not one empty one. */
+function patchLines(patch: string): number {
+  return patch === "" ? 0 : patch.split("\n").length
+}
+
+/** The one line that opens a moved head's explanation: what arrived since the last one. */
+function changedSinceLine(pull: ForgePull, previousHead: string): string {
+  const commits = newCommitsLine(commitsAfter(pull, previousHead))
+  return `Since the last explanation (head \`${previousHead.slice(0, 7)}\`): ${commits}; ${filesNowLine(pull.files)}.`
+}
+
+function newCommitsLine(after: ForgeCommit[] | undefined): string {
+  if (after === undefined) return "the commits since the last explanation cannot be counted: the head it covered is no longer in the forge's list"
+  if (after.length === 0) return "no commit after the one the last explanation covered"
+  return `${count(after.length, "new commit")} (${after.map(commitName).join(", ")})`
+}
+
+function filesNowLine(files: ForgeFile[]): string {
+  return files.length === 0 ? "no file" : `${count(files.length, "file")} in the pull request now (${fileNames(files)})`
+}
+
+function commitName(commit: ForgeCommit): string {
+  return `\`${inline(commit.sha.slice(0, 7))}\` ${inline(commit.subject)}`
+}
+
+/** The file paths in forge order, capped so one line stays readable. */
+function fileNames(files: ForgeFile[]): string {
+  const named = files.slice(0, 12).map((file) => `\`${inline(file.path)}\``)
+  const more = files.length > named.length ? ` and ${files.length - named.length} more` : ""
+  return `${named.join(", ")}${more}`
+}
+
+/** The one line that says nothing is left to decide. */
+function noActionLine(pull: ForgePull): string {
+  return pull.merged
+    ? "The pull request is merged: nothing is left to decide."
+    : "The pull request is closed: nothing is left to decide."
 }
 
 /**
@@ -155,9 +327,14 @@ function changeLines(delta: PullDelta, previous?: PullRecord): string[] {
  * still be inside GitHub's 250-commit cap while the live head lies beyond it.
  */
 function commitsSince(pull: ForgePull, previous: PullRecord): number | undefined {
+  return commitsAfter(pull, previous.headSha)?.length
+}
+
+/** The commits after `sha` in the oldest-first list, or `undefined` when the list does not reach the live head. */
+function commitsAfter(pull: ForgePull, sha: string): ForgeCommit[] | undefined {
   if (pull.commits.at(-1)?.sha !== pull.headSha) return undefined
-  const at = pull.commits.findIndex((commit) => commit.sha === previous.headSha)
-  return at === -1 ? undefined : pull.commits.length - 1 - at
+  const at = pull.commits.findIndex((commit) => commit.sha === sha)
+  return at === -1 ? undefined : pull.commits.slice(at + 1)
 }
 
 function count(n: number, what: string): string {

@@ -43,6 +43,7 @@ const pullRecord = {
   number: 7,
   html_url: url,
   title: "Export invoices as CSV",
+  body: "Downloads the invoices of a month as a CSV file.",
   user: { login: "octocat" },
   state: "open",
   merged: false,
@@ -85,7 +86,7 @@ it("reads a pull request with its commits, its files and its comment ids", async
   }))
   const read = await forge.pull!({ number: 7 })
   assert.deepEqual(read, {
-    number: 7, url, title: "Export invoices as CSV", author: "octocat",
+    number: 7, url, title: "Export invoices as CSV", description: "Downloads the invoices of a month as a CSV file.", author: "octocat",
     state: "open", merged: false, draft: false,
     base, headSha: sha, headRef: "46-export", headRepo: "acme/app", fork: false,
     commits: [

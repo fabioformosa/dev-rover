@@ -242,6 +242,8 @@ export interface ForgePull {
   number: number
   url: string
   title: string
+  /** The pull request description as the forge holds it; empty when it has none. */
+  description?: string
   author: string
   state: "open" | "closed"
   merged: boolean
@@ -292,6 +294,10 @@ export interface PullRecord {
   seenAt: string
   /** The head the explanation covered: present once that slice has explained this pull request. */
   lastExplainedHead?: string
+  /** The action the human chose after an explanation: an intent, not something written to the forge. */
+  nextAction?: "comment" | "review" | "accept" | "reject"
+  /** When the human chose `nextAction`, ISO 8601. */
+  chosenAt?: string
   /** The head the review covered: present once that slice has reviewed it. */
   lastReviewedHead?: string
   /** The findings the human agreed: the agreeing slice owns its shape, its presence is the evidence. */

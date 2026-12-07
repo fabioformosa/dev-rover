@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { capturePrompt, extractReport, isWorkerReport } from "../../src/plugin/prompts.ts"
+import type { PullExplainBrief } from "../../src/engine/pull.ts"
+import { capturePrompt, extractReport, isWorkerReport, playbook, prExplainContext, prExplainKickoff } from "../../src/plugin/prompts.ts"
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the
@@ -40,5 +41,47 @@ describe("capture prompt", () => {
     assert.ok(declared, withPlacement)
     assert.deepEqual(JSON.parse(declared[1]!), fields)
     assert.match(withPlacement, /"placement":\{"assignee":"<answer>","milestone":"<answer>"\}/)
+  })
+})
+
+describe("pr explain prompt", () => {
+  const head = "a".repeat(40)
+  const brief: PullExplainBrief = {
+    mode: "explain",
+    pull: {
+      number: 7, url: "https://github.com/acme/app/pull/7", title: "Export invoices as CSV",
+      description: "Downloads a month of invoices.", author: "octocat", state: "open", merged: false,
+      draft: false, base: "main", headSha: head, headRef: "46-export", headRepo: "acme/app", fork: false,
+    },
+    commits: [{ sha: head, subject: "Add the button", author: "octocat" }],
+    files: [{ path: "src/export.ts", status: "modified", additions: 12, deletions: 3, read: "diff", patch: "@@ -1 +1 @@" }],
+    filesTruncated: false,
+    actions: ["comment", "review", "accept", "reject"],
+  }
+
+  it("carries the playbook and the brief, patches included", () => {
+    const context = prExplainContext(brief)
+    assert.match(context, /Seven parts,\s+always in this order/)
+    assert.match(context, /## Brief/)
+    assert.match(context, /"number": 7/)
+    assert.match(context, /"headSha": "a{40}"/)
+    assert.match(context, /"patch": "@@ -1 \+1 @@"/)
+  })
+
+  it("starts the turn by naming the pull request to explain", () => {
+    assert.match(prExplainKickoff(brief), /^dev-rover pr #7\./)
+    assert.match(prExplainKickoff(brief), /dev_rover_pr/)
+  })
+
+  it("keeps the seven parts in the required order, the four actions and no stage or command", () => {
+    const text = playbook("phases/pr-explain.md")
+    const parts = ["**Context**", "**Problem**", "**Solution**", "**Approach**", "**Mechanics**", "**Strengths**", "**Limits**"]
+    const positions = parts.map((part) => text.indexOf(part))
+    assert.ok(positions.every((at) => at >= 0), "every part is named")
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the parts are in the required order")
+    assert.match(text, /2 to 6 lines/)
+    assert.match(text, /Never name a stage of the work or a `\/dev-rover` command in the seven parts or in the four actions/)
+    for (const key of ["comment", "review", "accept", "reject"]) assert.match(text, new RegExp("`" + key + "`"))
+    assert.match(text, /closed or merged pull request[\s\S]*no action/i)
   })
 })

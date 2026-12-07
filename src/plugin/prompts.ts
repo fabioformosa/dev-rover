@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { SkillRun } from "../adapters/release.ts"
 import type { CaptureField } from "../config/capture-fields.ts"
+import type { PullExplainBrief } from "../engine/pull.ts"
 import type { Brief, WorkerRole, Workspace } from "../engine/types.ts"
 
 const SKILL_DIR = fileURLToPath(new URL("../../skills/dev-rover/", import.meta.url))
@@ -115,6 +116,22 @@ export function phaseContext(phase: "explore" | "plan", brief: unknown, skills =
     JSON.stringify(brief, null, 2),
     "```",
   ].join("\n\n")
+}
+
+/** What the explanation turn of `/dev-rover pr` receives: its playbook and the brief the engine read. */
+export function prExplainContext(brief: PullExplainBrief): string {
+  return [
+    playbook("phases/pr-explain.md"),
+    "## Brief",
+    "```json",
+    JSON.stringify(brief, null, 2),
+    "```",
+  ].join("\n\n")
+}
+
+/** The first message of the explanation turn: the pull request it explains, and where its playbook is. */
+export function prExplainKickoff(brief: PullExplainBrief): string {
+  return `dev-rover pr #${brief.pull.number}. Explain this pull request from the dev-rover pr-explain playbook and your brief, then record it with the dev_rover_pr tool.`
 }
 
 /**

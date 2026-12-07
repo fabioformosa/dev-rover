@@ -434,12 +434,37 @@ If the session model returns no text, dev-rover posts the result as a session no
 
 Use `/dev-rover pr <number>` or `/dev-rover pr https://github.com/<owner>/<repo>/pull/<number>` to
 read one pull request of the configured origin, whoever opened it and wherever the head branch lives.
-It is deterministic — no model turn — and only reads: it writes nothing to the pull request or to the
-tracker. The report names the number and url, the title, the author, `base ← head` (naming the head
-repository when the pull request comes from a fork, and saying so when that repository was deleted),
-the commits, the files changed with their additions and deletions, and the state: open, draft, closed
-or merged. A file whose patch GitHub omits is marked as such rather than shown as an empty diff, and a
-list past GitHub's 3 000-file cap says it is truncated.
+It first prints a report and then explains the pull request in the chat. The report only reads: it
+names the number and url, the title, the author, `base ← head` (naming the head repository when the
+pull request comes from a fork, and saying so when that repository was deleted), the commits, the
+files changed with their additions and deletions, and the state: open, draft, closed or merged. A file
+whose patch GitHub omits is marked as such rather than shown as an empty diff, and a list past
+GitHub's 3 000-file cap says it is truncated.
+
+After the report, the same session explains the pull request in the language you are writing, in
+seven parts, always in this order: **Context**, **Problem**, **Solution**, **Approach**, **Mechanics**,
+**Strengths** and **Limits**, each under its own heading with 2 to 6 lines. The explanation names the
+files it read from their diff, the files it knows only from their counts, and any file whose patch
+GitHub did not send — so a file it did not read is never presented as read. It names no dev-rover stage
+and no `/dev-rover` command.
+
+The explanation reads at most 4 000 lines of patch — `forge.options.explain_max_patch_lines` changes
+the ceiling — taken file by file in GitHub's order; the files the budget leaves out are known only
+from their counts. The description, the commits with their first line and author, the files with
+status and counts, the patches that fit and the head repository of a fork all come from the read.
+
+An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with
+the **reviewers**, **accept**, **reject**. They are intents, not executions: choosing one records
+`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
+records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
+one. Nothing is written to the pull request: commenting is a later slice, the verdict and the reviewers
+too. A closed or merged pull request is still explained but offers no action and says that nothing is
+left to decide.
+
+A head the last explanation already covered is not explained again: the report says nothing changed
+and the turn offers the four actions without repeating the seven parts. After a push, the full
+explanation comes again, opened by one line naming the commits and files changed since the last
+explanation, and the record's `lastExplainedHead` becomes the new head.
 
 Each pull request has a record in the plugin storage, keyed by repository and number, so the next read
 compares against it:
@@ -462,15 +487,18 @@ never stored:
 | `published` | `postedReviewId` is present. | `decided` |
 | `decided` | `verdict` is present. | nothing left |
 
-This slice only reads: until the later slices write those fields, every pull request reads
-`identified`, which is the correct stage and not a placeholder. The next step is a label, not a
-command.
+`dev_rover_pr` takes `{ number, head, action? }`: `head` is the head the explanation covered, and
+`action` is one of `comment`, `review`, `accept`, `reject`. It refuses, with one actionable line and no
+write, when the pull request has no record, when `head` is no longer the live head (the pull request
+moved while it was being read), or when `action` is outside the four; a stored record is left exactly
+as it was. The stage raises to `explained` once `lastExplainedHead` is the live head; the later stages
+still wait for their slices.
 
 The repository identity comes from the configured `origin`: a url naming another repository is
 refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an
 authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or unreachable forge, a
-missing pull request, another repository's url — stops with one actionable line and writes no record;
-a record already stored stays exactly as it was. `pr` takes no flags.
+missing pull request, another repository's url — stops with one actionable line, writes no record and
+starts no explanation turn; a record already stored stays exactly as it was. `pr` takes no flags.
 
 ### `bot`
 
@@ -530,7 +558,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, and to read a pull request with `pr`; `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines its explanation reads. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |

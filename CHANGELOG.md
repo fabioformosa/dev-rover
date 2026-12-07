@@ -9,6 +9,18 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **`/dev-rover pr <number|url>` explains the pull request it read**: after the report, the same
+  session explains it in the chat's language in seven parts — context, problem, solution, approach,
+  mechanics, strengths and limits — each under its own heading, so two pull requests can be compared
+  part by part. The explanation reads at most 4 000 lines of patch, file by file in GitHub's order
+  (`forge.options.explain_max_patch_lines` changes the ceiling), and says which files it read from
+  their diff, which it knows only from their counts, and which patch GitHub omitted. An open or draft
+  pull request ends with four actions — comment, go on with the reviewers, accept, reject — recorded
+  as an intent through the new `dev_rover_pr` tool without writing anything to the forge; a closed or
+  merged one offers no action. A head already explained and unchanged is not repeated: the turn only
+  offers the actions, while a moved head is explained in full, opened by one line naming the new
+  commits and files. `dev_rover_pr` refuses an unknown pull request, a head that is no longer live and
+  an action outside the four with one actionable line and no write.
 - **`/dev-rover pr <number|url>` reads a pull request someone else opened**: it prints the number and
   url, the title, the author, `base ← head` (naming the head repository of a fork, and saying when
   that repository was deleted), the commits, the files changed with their additions and deletions,

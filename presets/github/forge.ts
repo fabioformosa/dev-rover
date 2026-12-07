@@ -170,6 +170,7 @@ function detail(
     number,
     url: raw.html_url,
     title: raw.title,
+    description: typeof raw.body === "string" ? raw.body : "",
     author: user.login,
     state: raw.state,
     merged: raw.merged === true,

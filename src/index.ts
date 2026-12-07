@@ -95,6 +95,21 @@ const EXPLORE_INPUT = {
   additionalProperties: false,
 } as const
 
+const PR_INPUT = {
+  type: "object",
+  properties: {
+    number: { type: "integer", minimum: 1, description: "The pull request number the explanation's brief names." },
+    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha." },
+    action: {
+      type: "string",
+      enum: ["comment", "review", "accept", "reject"],
+      description: "The action the human chose after the explanation. Omit it when only recording the explanation.",
+    },
+  },
+  required: ["number", "head"],
+  additionalProperties: false,
+} as const
+
 /**
  * The text a tool call answered with, if this tool message carries its result.
  */
@@ -258,6 +273,13 @@ export default Plugin.define({
         input: EXPLORE_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
+        name: "dev_rover_pr",
+        description: "Record the dev-rover explanation of one pull request: the head it covered, and the action the human chose after it. It writes dev-rover's own record only, never the forge. Use it after /dev-rover pr delivered an explanation.",
+        input: PR_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID }) }),
       })
       editor.add({
         name: "dev_rover_docs",
