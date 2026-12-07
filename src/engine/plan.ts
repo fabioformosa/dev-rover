@@ -84,7 +84,7 @@ export async function startPlan(deps: PlanDeps, id: string): Promise<PlanBrief> 
   if (run === "active") throw new PlanRefusedError(`a run on ${id} is active: stop it with /dev-rover stop ${id} before planning it again`)
 
   const task = await tracker.fetch(id)
-  if (isContainer(config, task.type)) {
+  if (await isContainer(config, tracker, task)) {
     throw new PlanRefusedError(`${id} is a ${task.type}: it holds other work items and is never developed. Use /dev-rover explore ${id} to shape it, then plan its work items one by one`)
   }
   const accepted = stateNames(config, config.plan.entry_states)

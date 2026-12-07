@@ -2,7 +2,7 @@ import type { DevRoverConfig } from "../config/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { resumeRun, startRun, type EngineDeps } from "./engine.ts"
 import type { RunState, StorePort, Task, TrackerPort } from "./types.ts"
-import { isContainer, isFinished, lastIndexOf } from "./work-items.ts"
+import { isContainer, isContainerType, isFinished, lastIndexOf } from "./work-items.ts"
 
 export interface ContainerDeps {
   config: DevRoverConfig
@@ -42,15 +42,16 @@ export interface ContainerOutcome {
  */
 export async function planContainer(deps: Pick<ContainerDeps, "config" | "tracker" | "store">, id: string): Promise<ContainerPlan> {
   const container = await deps.tracker.fetch(id)
-  if (!isContainer(deps.config, container.type)) throw new Error(`${id} is not a container: run it with /dev-rover run ${id}`)
-  const children = await deps.tracker.children(id)
+  // The children are read only once the type matches, and the plan below reuses them.
+  const children = isContainerType(deps.config, container.type) ? await deps.tracker.children(id) : []
+  if (!await isContainer(deps.config, deps.tracker, container, children)) throw new Error(`${id} is not a container: run it with /dev-rover run ${id}`)
   const plan: ContainerPlan = { container, runnable: [], done: [], skipped: [] }
   for (const child of children) {
     if (isFinished(deps.config, child.status)) {
       plan.done.push(child.id)
       continue
     }
-    if (isContainer(deps.config, child.type)) {
+    if (await isContainer(deps.config, deps.tracker, child)) {
       plan.skipped.push({ id: child.id, reason: "it is a container itself" })
       continue
     }

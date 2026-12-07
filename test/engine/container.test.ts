@@ -99,6 +99,47 @@ describe("container — work items in parallel", () => {
 
     assert.deepEqual(plan.runnable.map((r) => [r.task.id, r.resume]), [["A", true], ["B", false], ["C", false]])
   })
+
+  it("skips a child that is itself a container holding children", async () => {
+    const { deps } = epic(1, (t) => {
+      t.items.set("NESTED", testTask({ id: "NESTED", type: "Epic", parent: "EPIC" }))
+      t.items.set("DEEP", testTask({ id: "DEEP", parent: "NESTED" }))
+    })
+
+    const plan = await planContainer(deps, "EPIC")
+
+    assert.deepEqual(plan.skipped, [{ id: "NESTED", reason: "it is a container itself" }])
+  })
+
+  it("develops a container-typed child that holds no children", async () => {
+    const { deps } = epic(1, (t) => {
+      t.items.set("EMPTY", testTask({ id: "EMPTY", type: "Epic", parent: "EPIC" }))
+      t.log.set("EMPTY", [{ marker: "Planned", body: "**[dev-rover] Planned**" }])
+    })
+
+    const plan = await planContainer(deps, "EPIC")
+
+    assert.ok(plan.runnable.some(({ task }) => task.id === "EMPTY"))
+  })
+
+  it("refuses a container-typed work item that holds no children as a container", async () => {
+    const { deps } = epic(1, (t) => {
+      t.items.set("EMPTY", testTask({ id: "EMPTY", type: "Epic", parent: "EPIC" }))
+    })
+
+    await assert.rejects(planContainer(deps, "EMPTY"), /EMPTY is not a container/)
+  })
+
+  it("plans a container whose children are all done as nothing to develop", async () => {
+    const { deps } = epic(1, (t) => {
+      for (const id of ["A", "B", "C"]) t.items.set(id, testTask({ id, parent: "EPIC", status: "Done" }))
+    })
+
+    const plan = await planContainer(deps, "EPIC")
+
+    assert.deepEqual(plan.done, ["A", "B", "C"])
+    assert.deepEqual(plan.runnable, [])
+  })
 })
 
 describe("container — finished states", () => {

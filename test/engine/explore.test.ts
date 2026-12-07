@@ -150,6 +150,17 @@ describe("explore — from a work item", () => {
     assert.deepEqual(h.tracker.updates, [])
   })
 
+  it("still offers an empty container-typed work item as the container to explore", async () => {
+    const h = exploreHarness({ task: testTask({ id: "EPIC-1", type: "Epic", status: "Draft" }) })
+    const brief = await startExplore(h.deps, { kind: "work-item", id: "EPIC-1" })
+    assert.deepEqual(brief.children, [])
+
+    const outcome = await submitExplore(h.deps, { outcome: "split", items: [item("csv", "Export as CSV")] })
+
+    assert.equal(outcome.status === "written" && outcome.root, "EPIC-1")
+    assert.equal(h.tracker.items.get("NEW-1")!.parent, "EPIC-1")
+  })
+
   it("refuses while a run on the work item is active", async () => {
     const tracker = new FakeTracker(testTask(), [], { planned: true })
     tracker.log.get("ABC-1")!.push({ marker: "Started", body: "", data: { v: 1, seq: 1, status: "active", step: "dev", policy: {} } })

@@ -7,6 +7,14 @@ import { SessionKindError } from "../../src/engine/sessions.ts"
 import { FakeTracker, harness, MemoryStore, planHarness, refined, testConfig, testTask } from "../support/fakes.ts"
 
 describe("plan — refining a work item", () => {
+  it("selects the template of the work item's type, such as the bug template for a Bug", async () => {
+    const h = planHarness({ task: testTask({ type: "Bug", status: "Draft" }) })
+
+    const brief = await startPlan(h.deps, "ABC-1")
+
+    assert.equal(brief.template.name, "builtin:bug")
+  })
+
   it("echoes the work item with what it lacks against its template, writing nothing", async () => {
     const h = planHarness()
 
@@ -173,10 +181,31 @@ describe("plan — refining a work item", () => {
 })
 
 describe("plan — what it accepts", () => {
-  it("refuses a container and points to explore", async () => {
+  it("refuses a container that holds children and points to explore", async () => {
+    const epic = testTask({ id: "EPIC-1", type: "Epic", status: "Draft" })
+    const child = testTask({ id: "ABC-2", parent: "EPIC-1", status: "Draft" })
+    const h = planHarness({ tracker: new FakeTracker([epic, child], [], { planned: false }) })
+
+    await assert.rejects(startPlan(h.deps, "EPIC-1"), /holds other work items.*\/dev-rover explore EPIC-1/)
+  })
+
+  it("plans a container-typed work item that holds no children", async () => {
     const h = planHarness({ task: testTask({ type: "Epic", status: "Draft" }) })
 
-    await assert.rejects(startPlan(h.deps, "ABC-1"), /holds other work items.*\/dev-rover explore ABC-1/)
+    const brief = await startPlan(h.deps, "ABC-1")
+    const outcome = await submitPlan(h.deps, refined)
+
+    assert.equal(brief.task.type, "Epic")
+    assert.equal(brief.template.name, "builtin:work-item")
+    assert.equal(outcome.status, "written")
+  })
+
+  it("refuses a container whose children are all done", async () => {
+    const epic = testTask({ id: "EPIC-1", type: "Epic", status: "Draft" })
+    const child = testTask({ id: "ABC-2", parent: "EPIC-1", status: "Done" })
+    const h = planHarness({ tracker: new FakeTracker([epic, child], [], { planned: false }) })
+
+    await assert.rejects(startPlan(h.deps, "EPIC-1"), /holds other work items/)
   })
 
   it("refuses a work item outside the plan's entry states", async () => {

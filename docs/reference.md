@@ -486,7 +486,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
-| `tracker.hierarchy.container_types` | Work item types that contain other items; the first is used by `explore`. |
+| `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
 | `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
@@ -703,6 +703,10 @@ To use GitHub Issues and map the rover’s `ready` state to your own label, add 
   such as `{ "Release 1.0.0": 2 }`; the number is the one in the milestone’s URL. A title missing
   from the map fails at creation, naming the ones declared. Pair a title with a
   `capture.fields` entry for `milestone`, typically with a `default`, to place every issue there.
+- The issue type is read from `issue_type`, the field the GitHub server sends, falling back to an
+  older `type` as a string or `{ "name": … }`. List the types that hold child work items in
+  `tracker.hierarchy.container_types`; the type also selects the `plan.templates` template, so a
+  `Bug`-typed issue is planned with the bug template.
 
 ### Jenkins (`jenkins`)
 

@@ -610,6 +610,33 @@ describe("preset github-issues", () => {
     assert.equal(calls[2]!.args.issue_number, 12)
   })
 
+  it("reads the type from issue_type first, then from type as a string or an object, and keeps none when neither is sent", async () => {
+    assert.equal((await tracker({ issue_read: { ...issue, issue_type: "Feature" }, issue_dependency_read: dependencies }).port.fetch("12")).type, "Feature")
+    assert.equal((await tracker({ issue_read: { ...issue, type: "Bug" }, issue_dependency_read: dependencies }).port.fetch("12")).type, "Bug")
+    assert.equal((await tracker({ issue_read: { ...issue, type: { name: "Bug" } }, issue_dependency_read: dependencies }).port.fetch("12")).type, "Bug")
+    assert.equal((await tracker({ issue_read: { ...issue, issue_type: { name: "Feature" } }, issue_dependency_read: dependencies }).port.fetch("12")).type, "Feature")
+    assert.equal((await tracker({ issue_read: { ...issue, issue_type: "", type: "Bug" }, issue_dependency_read: dependencies }).port.fetch("12")).type, "Bug")
+    assert.equal((await tracker({ issue_read: issue, issue_dependency_read: dependencies }).port.fetch("12")).type, undefined)
+  })
+
+  it("prefers issue_type over the legacy type field", async () => {
+    const { port } = tracker({
+      issue_read: { ...issue, issue_type: "Feature", type: "Bug" },
+      issue_dependency_read: { issues: [], pageInfo: { hasNextPage: false } },
+    })
+
+    assert.equal((await port.fetch("12")).type, "Feature")
+  })
+
+  it("yields the type of a child read one by one", async () => {
+    const { port } = tracker({
+      issue_read: (args: Record<string, unknown>) => args.method === "get_sub_issues" ? [{ number: 12 }] : { ...issue, issue_type: "Feature" },
+      issue_dependency_read: dependencies,
+    })
+
+    assert.equal((await port.children("1"))[0]!.type, "Feature")
+  })
+
   it("keeps unrelated labels and supports custom state labels and closing", async () => {
     const { port, calls } = tracker({ issue_read: issue, issue_write: {} }, { state_labels: { in_progress: "working" } })
     await port.transition("12", "in_progress")

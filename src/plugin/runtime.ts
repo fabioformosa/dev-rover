@@ -844,7 +844,8 @@ export class DevRover {
   private async isContainerTask(sessionID: string, id: string): Promise<boolean> {
     try {
       const project = await this.project(sessionID)
-      return isContainer(project.config, (await project.tracker.fetch(id)).type)
+      const task = await project.tracker.fetch(id)
+      return await isContainer(project.config, project.tracker, task)
     } catch {
       return false
     }

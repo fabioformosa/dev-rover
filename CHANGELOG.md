@@ -57,6 +57,18 @@ release replaces the marker with its version and date.
   published — instead of only saying that stages must be marked `[release]`. A task confined to one
   repository still just merges its code, and how releases run is unchanged.
 
+### Fixed
+
+- **GitHub Issues containers are recognised, and a container means a type with children**: the
+  GitHub adapter read the issue type from a field the server does not send, so every GitHub issue
+  looked untyped — `/dev-rover run` on a Feature full of planned work items started a normal run and
+  stopped on "has not been planned", `plan` accepted containers, a container inside a container run
+  was not skipped and a `Bug`-typed issue fell back to the default template. The type is now read
+  from `issue_type`, falling back to the older `type`, and on every tracker a work item counts as a
+  container only when its type is in `tracker.hierarchy.container_types` **and** it holds at least
+  one child, open or closed. A container-typed work item with no children is an ordinary work item:
+  it is planned and developed like any other, including as a child inside a container run.
+
 ## [0.9.1] - 2026-12-02
 
 ### Changed

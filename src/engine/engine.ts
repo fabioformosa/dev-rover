@@ -122,7 +122,7 @@ export async function startRun(deps: EngineDeps, taskId: string, launch: LaunchI
     changeRequest: [], integrity: [],
   }
   const refusal = driveModeProblem(deps.config.drive_mode)
-    ?? entryProblem(task, deps.config, markers)
+    ?? await entryProblem(task, deps.config, deps.tracker, markers)
     ?? route.problem
     ?? routeProblem(task, route.legs, deps)
   if (refusal) return { ...state, status: "stopped", stopReason: refusal }
@@ -255,8 +255,8 @@ function amendmentSince(markers: MarkerComment[], checkpointIndex: number): Mark
   return index > checkpointIndex ? markers[index] : undefined
 }
 
-function entryProblem(task: Task, config: DevRoverConfig, markers: MarkerComment[]): string | undefined {
-  if (isContainer(config, task.type)) {
+async function entryProblem(task: Task, config: DevRoverConfig, tracker: TrackerPort, markers: MarkerComment[]): Promise<string | undefined> {
+  if (await isContainer(config, tracker, task)) {
     return `${task.id} is a ${task.type}: it holds other work items and is never developed. Run one of its work items`
   }
   const allowed = stateNames(config, config.tracker.entry_states)

@@ -9,11 +9,23 @@ type Issue = {
   body?: string | null
   state?: string
   html_url?: string
+  /** The type as the MCP sends it today; `type` is the older shape, kept as a fallback. */
+  issue_type?: string | { name?: string } | null
   type?: string | { name?: string } | null
   labels?: Array<string | { name?: string }>
   parent?: { number?: number; repository?: string }
   repository?: string
   url?: string
+}
+
+/** The issue type: `issue_type` first, then the older `type`, as a plain string or `{ name }`. */
+function issueType(issue: Issue): string | undefined {
+  return typeName(issue.issue_type) ?? typeName(issue.type)
+}
+
+function typeName(value: string | { name?: string } | null | undefined): string | undefined {
+  const name = typeof value === "string" ? value : value?.name
+  return name || undefined
 }
 
 function labelNames(issue: Issue): string[] {
@@ -129,7 +141,7 @@ export default function githubIssues(options: Record<string, unknown>, context: 
     if (issue.parent?.repository && issue.parent.repository.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
       throw new Error(`github-issues: cross-repository parent ${issue.parent.repository} is not supported`)
     }
-    const type = typeof issue.type === "string" ? issue.type : issue.type?.name
+    const type = issueType(issue)
     const description = issue.body ?? ""
     return {
       id: String(issue.number), title: issue.title ?? "", status: status(issue), description,

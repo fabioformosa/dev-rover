@@ -264,10 +264,30 @@ describe("run — locks and entry checks from the tracker", () => {
     assert.equal((await startRun(h.deps, "ABC-1")).status, "done")
   })
 
-  it("never develops a container", async () => {
+  it("never develops a container that holds children", async () => {
+    const epic = testTask({ id: "EPIC-1", type: "Epic" })
+    const child = testTask({ id: "ABC-2", parent: "EPIC-1" })
+    const h = harness({ tracker: new FakeTracker([epic, child], []) })
+
+    const state = await startRun(h.deps, "EPIC-1")
+
+    assert.match(state.stopReason!, /holds other work items and is never developed/)
+  })
+
+  it("develops a container-typed work item that holds no children", async () => {
     const h = harness({ task: testTask({ type: "Epic" }) })
 
     const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+  })
+
+  it("never develops a container whose children are all done", async () => {
+    const epic = testTask({ id: "EPIC-1", type: "Epic" })
+    const child = testTask({ id: "ABC-2", parent: "EPIC-1", status: "Done" })
+    const h = harness({ tracker: new FakeTracker([epic, child], []) })
+
+    const state = await startRun(h.deps, "EPIC-1")
 
     assert.match(state.stopReason!, /holds other work items and is never developed/)
   })

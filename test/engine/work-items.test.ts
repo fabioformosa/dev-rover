@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { finishedStates, isFinished } from "../../src/engine/work-items.ts"
-import { testConfig } from "../support/fakes.ts"
+import { finishedStates, isContainer, isContainerType, isFinished } from "../../src/engine/work-items.ts"
+import { testConfig, testTask } from "../support/fakes.ts"
 
 describe("work-items — finished states", () => {
   it("counts the configured done state as finished without listing it", () => {
@@ -50,5 +50,46 @@ describe("work-items — finished states", () => {
 
     assert.deepEqual(finishedStates(config), ["ready to test"])
     assert.equal(isFinished(config, "In Progress"), false)
+  })
+})
+
+describe("work-items — containers", () => {
+  const config = testConfig()
+  const withChildren = (byId: Record<string, string[]>) => ({
+    children: async (id: string) => (byId[id] ?? []).map((child) => testTask({ id: child })),
+  })
+  const epic = testTask({ id: "EPIC", type: "Epic" })
+  const story = testTask({ id: "ABC-1", type: "Story" })
+
+  it("is a container only when the type matches and the work item holds a child", async () => {
+    assert.equal(await isContainer(config, withChildren({ EPIC: ["A"] }), epic), true)
+    assert.equal(await isContainer(config, withChildren({ EPIC: [] }), epic), false)
+    assert.equal(await isContainer(config, withChildren({ "ABC-1": ["A"] }), story), false)
+  })
+
+  it("does not read the children of a type that is not a container", async () => {
+    const unread = { children: async () => { throw new Error("children must not be read") } }
+
+    assert.equal(await isContainer(config, unread, story), false)
+  })
+
+  it("reuses the children a caller already fetched", async () => {
+    let reads = 0
+    const counted = {
+      children: async () => {
+        reads++
+        return [testTask({ id: "A" })]
+      },
+    }
+
+    assert.equal(await isContainer(config, counted, epic, [testTask({ id: "A" })]), true)
+    assert.equal(reads, 0)
+  })
+
+  it("tells a container type by its name, whatever the work item holds", () => {
+    assert.equal(isContainerType(config, "epic"), true)
+    assert.equal(isContainerType(config, "EPIC"), true)
+    assert.equal(isContainerType(config, "Story"), false)
+    assert.equal(isContainerType(config, undefined), false)
   })
 })

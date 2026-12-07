@@ -4,7 +4,7 @@ import { runStatus } from "./checkpoint.ts"
 import { isSections, parseJson } from "./plan.ts"
 import { bindSession, checkSession } from "./sessions.ts"
 import type { ExploreProgress, ExploreSource, GatePort, Marker, PlanEvent, SessionRecord, StorePort, Task, TrackerPort } from "./types.ts"
-import { isContainer, stateName, stateNames } from "./work-items.ts"
+import { isContainerType, stateName, stateNames } from "./work-items.ts"
 
 /**
  * The explore phase: from an idea (or a work item too large for one run) to the shape of the work.
@@ -79,7 +79,7 @@ export async function startExplore(deps: ExploreDeps, source: ExploreSource): Pr
     const run = local && local.status !== "done" ? local.status : runStatus(await tracker.markers(source.id))
     if (run === "active") throw new ExploreRefusedError(`a run on ${source.id} is active: stop it with /dev-rover stop ${source.id} first`)
     task = await tracker.fetch(source.id)
-    if (isContainer(config, task.type)) {
+    if (isContainerType(config, task.type)) {
       children = (await tracker.children(task.id)).map(({ id, title, status, type }) => ({ id, title, status, ...(type ? { type } : {}) }))
     }
   }
@@ -135,7 +135,7 @@ export async function submitExplore(deps: ExploreDeps, raw: unknown): Promise<Ex
 function check(deps: ExploreDeps, draft: ExploreDraft, source: Task | undefined): { prepared: Prepared } | { problems: string[] } {
   const { config } = deps
   const problems: string[] = []
-  const sourceIsContainer = source !== undefined && isContainer(config, source.type)
+  const sourceIsContainer = source !== undefined && isContainerType(config, source.type)
   const prepared: Prepared = { items: [] }
 
   if (draft.outcome === "discard") {
@@ -179,7 +179,7 @@ function checkSplit(deps: ExploreDeps, draft: ExploreDraft, source: Task | undef
   }
   if (!draft.container) return
   const type = containerType(config, draft.container, source, sourceIsContainer)
-  if (!sourceIsContainer && !isContainer(config, type)) {
+  if (!sourceIsContainer && !isContainerType(config, type)) {
     problems.push(`container type "${type}" is not one of: ${config.tracker.hierarchy.container_types.join(", ")}`)
   }
   const conformed = conform(templates.container, toSections(draft.container.sections), descriptionFormat(deps))
@@ -208,7 +208,7 @@ function checkItems(deps: ExploreDeps, draft: ExploreDraft, source: Task | undef
     if (item.key === "source" && (!source || sourceIsContainer || draft.outcome !== "split")) {
       problems.push(`"source" reuses the explored work item, and only when it is split into a new container`)
     }
-    if (isContainer(config, item.type)) problems.push(`item "${item.key}": a ${item.type} holds work items and cannot be one`)
+    if (isContainerType(config, item.type)) problems.push(`item "${item.key}": a ${item.type} holds work items and cannot be one`)
     const conformed = conform(templates.item, toSections(item.sections), descriptionFormat(deps))
     problems.push(...conformed.problems.map((p) => `item "${item.key}": ${p}`))
     prepared.items.push({ key: item.key, ...(item.type ? { type: item.type } : {}), title: item.title, description: renderWorkItem(conformed.sections, descriptionFormat(deps)), blocks: item.blocks ?? [] })
@@ -264,7 +264,7 @@ async function keptOutcome(deps: ExploreDeps, source: Task, draft: ExploreDraft)
 async function ensureContainer(deps: ExploreDeps, progress: ExploreProgress, source: Task | undefined, prepared: Prepared, save: () => Promise<void>) {
   const { config, tracker } = deps
   if (progress.root) return
-  if (source && isContainer(config, source.type)) {
+  if (source && isContainerType(config, source.type)) {
     if (prepared.container) await tracker.update(source.id, { title: prepared.container.title, description: prepared.container.description })
     progress.root = source.id
   } else {

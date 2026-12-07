@@ -1,5 +1,5 @@
 import type { DevRoverConfig, LogicalState } from "../config/index.ts"
-import type { Marker, MarkerComment } from "./types.ts"
+import type { Marker, MarkerComment, Task, TrackerPort } from "./types.ts"
 
 /** The tracker's name for a logical state; an unmapped state keeps its logical name. */
 export function stateName(config: DevRoverConfig, logical: LogicalState): string {
@@ -32,9 +32,29 @@ function normalizeState(state: string): string {
   return state.trim().toLowerCase()
 }
 
-/** Containers hold other work items and are never developed or planned, only explored. */
-export function isContainer(config: DevRoverConfig, type: string | undefined): boolean {
+/**
+ * Whether the type is one of the tracker's container types, whatever the work item holds:
+ * `explore`'s judgement, which creates containers before their children exist and refuses a
+ * container type as a child.
+ */
+export function isContainerType(config: DevRoverConfig, type: string | undefined): boolean {
   return type !== undefined && config.tracker.hierarchy.container_types.some((t) => t.toLowerCase() === type.toLowerCase())
+}
+
+/**
+ * Whether a written work item is a container: a container type that holds at least one child, open
+ * or closed. Every tracker follows this rule. The children are read only once the type matches, and
+ * a caller that already fetched them passes them in.
+ */
+export async function isContainer(
+  config: DevRoverConfig,
+  tracker: Pick<TrackerPort, "children">,
+  task: Pick<Task, "id" | "type">,
+  children?: readonly Pick<Task, "id">[],
+): Promise<boolean> {
+  if (!isContainerType(config, task.type)) return false
+  const held = children ?? await tracker.children(task.id)
+  return held.length > 0
 }
 
 export function lastIndexOf(markers: MarkerComment[], marker: Marker): number {
