@@ -19,6 +19,7 @@ import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTE
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { nextPullRecord, pullReport } from "../engine/pull.ts"
+import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
 import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
 import { isContainer } from "../engine/work-items.ts"
@@ -202,9 +203,11 @@ export class DevRover {
 
   /**
    * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
-   * head branch lives — remember the evidence, and report where the work stands. Deterministic: no
-   * model turn. Every failure is one actionable line and writes nothing, so a stored record survives
-   * a forge that cannot be read exactly as it was.
+   * head branch lives — remember the evidence, and report where the work stands. After the report, a
+   * record that says the live head was explained and the human chose the reviewers runs them on the
+   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker. Every
+   * failure is one actionable line and writes nothing beyond the read, so a stored record survives a
+   * forge that cannot be read exactly as it was.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     await ack.step("resolving the project")
@@ -240,7 +243,14 @@ export class DevRover {
     const record = nextPullRecord(previous, live, repository, new Date().toISOString())
     // The record is written only after a successful read: a failed one leaves the previous one alone.
     await store.savePull(record)
-    return reply(pullReport({ pull: live, record, ...(previous ? { previous } : {}) }))
+    await reply(pullReport({ pull: live, record, ...(previous ? { previous } : {}) }))
+    // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
+    // is explained again first, and another choice starts nothing.
+    if (record.lastExplainedHead !== live.headSha || record.nextAction !== "review") return
+    await ack.step("reviewing the pull request")
+    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+    const outcome = await reviewPull({ config: project.config, git: project.git, worker, store }, { pull: live, record })
+    return reply(outcome.text)
   }
 
   /** The capture command: an agent turn, or the answers a typed description already holds. */

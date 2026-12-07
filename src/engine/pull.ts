@@ -1,4 +1,5 @@
-import type { ForgePull, PullRecord } from "./types.ts"
+import type { Finding, ForgePull, PullRecord, PullRoleVerdict } from "./types.ts"
+import { describeFinding, describeTally } from "./findings.ts"
 
 /**
  * The stages a pull request moves through, in order: a record's stage is the highest one its evidence
@@ -162,4 +163,72 @@ function commitsSince(pull: ForgePull, previous: PullRecord): number | undefined
 
 function count(n: number, what: string): string {
   return `${n} ${what}${n === 1 ? "" : "s"}`
+}
+
+/** A commit as the report names it: the seven characters a reader recognises. */
+export function shortSha(sha: string): string {
+  return sha.slice(0, 7)
+}
+
+/** The line an invocation on an already-reviewed head prints: the head and when it was reviewed. */
+export function skippedReviewLine(reviewed: { headSha: string; at: string }): string {
+  return `**Review skipped** — head \`${shortSha(reviewed.headSha)}\` was already reviewed on ${reviewed.at}: no reviewer ran and nothing was written.`
+}
+
+/** A closed or merged pull request: one line, nothing to review. */
+export function closedPullLine(pull: ForgePull): string {
+  return `Pull request #${pull.number} is ${pull.merged ? "merged" : "closed"}: there is nothing to review.`
+}
+
+/** A configuration with no reviewer selected: one line, no turn. */
+export function noReviewersLine(): string {
+  return "No reviewers are selected in `run.reviewers`: nothing was reviewed."
+}
+
+/** A reviewer or the coordinator refused to review: its blocker, and the step only the human can take. */
+export function blockedReviewLine(blocker: string, action?: string): string {
+  return [`**Review blocked** — ${blocker}`, ...(action ? ["", `**Next** ${action}`] : [])].join("\n")
+}
+
+/** The head could not be materialised: one actionable line, nothing written. */
+export function failedReviewLine(pull: ForgePull, reason: string): string {
+  return `Pull request #${pull.number} could not be read as a git change: ${reason}`
+}
+
+/** Everything the completed review prints: the verdicts, the findings, the summary and what comes next. */
+export interface PullReviewReportInput {
+  pull: ForgePull
+  /** The selected reviewers' own verdicts, counted. */
+  verdicts: PullRoleVerdict[]
+  /** The kept findings, verbatim as the coordinator left them. */
+  findings: Finding[]
+  /** The coordinator's summary. */
+  summary: string
+  verdict: "GO" | "NO-GO"
+  /** Set when the previous head was dropped by a force-push: the review read the whole change. */
+  fullReview?: { droppedHead: string }
+}
+
+/**
+ * The review's chat report: fixed English, the findings verbatim. It names the head, the reviewers'
+ * verdicts, the MUST-FIX list and the notes, the coordinator's summary and the verdict, says that no
+ * local check ran on this content, and names the next step as a label, never a command.
+ */
+export function pullReviewReport({ pull, verdicts, findings, summary, verdict, fullReview }: PullReviewReportInput): string {
+  const mustFix = findings.filter((finding) => finding.severity === "MUST-FIX")
+  const notes = findings.filter((finding) => finding.severity !== "MUST-FIX")
+  const lines = [`**Review of pull request #${pull.number}** — head \`${shortSha(pull.headSha)}\``]
+  if (fullReview) {
+    lines.push("", `The previously reviewed head \`${shortSha(fullReview.droppedHead)}\` is gone (the branch was rewritten): this is a full review, not a delta.`)
+  }
+  lines.push("", "**Reviewers**", ...(verdicts.length > 0
+    ? verdicts.map((entry) => `- ${entry.role}: ${describeTally(entry)}`)
+    : ["- none"]))
+  lines.push("", `**MUST-FIX** (${mustFix.length})`, ...(mustFix.length > 0 ? mustFix.map((finding) => `- ${describeFinding(finding)}`) : ["- none"]))
+  lines.push("", `**Notes** (${notes.length})`, ...(notes.length > 0 ? notes.map((finding) => `- ${describeFinding(finding)}`) : ["- none"]))
+  lines.push("", "**Coordinator**", summary)
+  lines.push("", `**Verdict** ${verdict}`)
+  lines.push("No local check ran on this content: dev-rover runs no checks on an inbound pull request.")
+  lines.push("", "**Next** agreeing the findings")
+  return lines.join("\n")
 }

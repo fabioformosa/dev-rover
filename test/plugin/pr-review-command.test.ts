@@ -1,0 +1,341 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { describe, it } from "node:test"
+import { DevRover, type Context } from "../../src/plugin/runtime.ts"
+import { COMMAND_REPORT_KEY } from "../../src/plugin/prompts.ts"
+import type { KeyValue } from "../../src/plugin/store.ts"
+import type { PullRecord, PullReview } from "../../src/engine/types.ts"
+import { git } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
+
+/**
+ * A real repository whose origin is a bare repo under an `acme/app` path, so the project's origin
+ * reads as `acme/app`, and whose pull head lives only at `refs/pull/7/head` on that origin. The
+ * forge is a module answering from a file, the worker turns are scripted child sessions, and the
+ * plugin storage is in memory: no network, no `gh`, no model.
+ */
+
+const reviewReport = {
+  status: "DONE",
+  summary: "changes needed",
+  verdict: "NO-GO",
+  findings: [{ severity: "MUST-FIX", title: "The header row is missing", location: "src/export.ts:12", detail: "Prove it with the `npm test` check on `export.spec.ts`." }],
+}
+
+function repositoryFixture() {
+  const root = tempDir("dev-rover-pr-review-")
+  const origin = path.join(root, "acme", "app.git")
+  mkdirSync(origin, { recursive: true })
+  git(origin, "init", "--quiet", "--bare", "--initial-branch=main")
+  const seed = path.join(root, "seed")
+  git(root, "clone", "--quiet", origin, seed)
+  git(seed, "config", "user.name", "dev-rover test")
+  git(seed, "config", "user.email", "test@dev-rover.dev")
+  git(seed, "config", "core.autocrlf", "false")
+  writeFileSync(path.join(seed, "README.md"), "# app\n")
+  git(seed, "add", ".")
+  git(seed, "commit", "--quiet", "-m", "init")
+  git(seed, "push", "--quiet", "origin", "HEAD:main")
+  git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+  // The pull head: a branch that exists on the origin only as refs/pull/7/head.
+  git(seed, "checkout", "--quiet", "-b", "pr-7")
+  mkdirSync(path.join(seed, "src"), { recursive: true })
+  writeFileSync(path.join(seed, "src", "export.ts"), "export const rows: string[] = []\n")
+  git(seed, "add", ".")
+  git(seed, "commit", "--quiet", "-m", "Add the export endpoint")
+  const head = git(seed, "rev-parse", "HEAD")
+  git(seed, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
+  // The base branch moves on after the fork: baseSha is the fork point, not this tip.
+  git(seed, "checkout", "--quiet", "main")
+  writeFileSync(path.join(seed, "CHANGELOG.md"), "next\n")
+  git(seed, "add", ".")
+  git(seed, "commit", "--quiet", "-m", "main moved")
+  git(seed, "push", "--quiet", "origin", "HEAD:main")
+  const project = path.join(root, "project")
+  git(root, "clone", "--quiet", origin, project)
+  return { root, origin, project, head }
+}
+
+function pullAnswer(head: string, edit: Record<string, unknown> = {}) {
+  return {
+    number: 7,
+    url: "https://github.com/acme/app/pull/7",
+    title: "Export invoices as CSV",
+    description: "Users need a CSV export of the invoice list.",
+    author: "octocat",
+    state: "open",
+    merged: false,
+    draft: false,
+    base: "main",
+    headSha: head,
+    headRef: "pr-7",
+    headRepo: "acme/app",
+    fork: false,
+    commits: [{ sha: head, subject: "Add the export endpoint", author: "octocat" }],
+    files: [{ path: "src/export.ts", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@" }],
+    filesTruncated: false,
+    comments: [],
+    ...edit,
+  }
+}
+
+function storage(): KeyValue & { values: Map<string, unknown> } {
+  const values = new Map<string, unknown>()
+  return {
+    values,
+    async get(key: string) {
+      return values.get(key)
+    },
+    async set(key: string, value: never) {
+      values.set(key, JSON.parse(JSON.stringify(value)) as never)
+    },
+    async scan(options: { prefix: string }) {
+      return { entries: [...values.entries()].filter(([key]) => key.startsWith(options.prefix)).map(([key, value]) => ({ key, value })) }
+    },
+  }
+}
+
+interface ChildSession {
+  id: string
+  parentID: string
+  title?: string
+  metadata: Record<string, unknown>
+  location: { directory: string }
+  messages: Array<unknown>
+  model?: unknown
+}
+
+function harness(options: {
+  answers: Record<string, unknown>
+  reviewers?: string[]
+  scripts?: Record<string, unknown>
+}) {
+  const fx = repositoryFixture()
+  const roverDir = path.join(fx.project, ".dev-rover")
+  mkdirSync(roverDir, { recursive: true })
+  const answersFile = path.join(roverDir, "pull.json")
+  const callsFile = path.join(roverDir, "forge-calls.log")
+  writeFileSync(answersFile, JSON.stringify(options.answers))
+  writeFileSync(path.join(fx.project, "fake-forge.mjs"), `
+import { appendFileSync, readFileSync } from "node:fs"
+
+export default function create() {
+  return {
+    async pull({ number }) {
+      const answers = JSON.parse(readFileSync(${JSON.stringify(answersFile)}, "utf8"))
+      const answer = answers[String(number)] ?? answers.default
+      if (answer?.error) throw new Error(answer.error)
+      return answer
+    },
+    async open() { appendFileSync(${JSON.stringify(callsFile)}, "open\\n"); throw new Error("the fake forge opens nothing") },
+    async read() { appendFileSync(${JSON.stringify(callsFile)}, "read\\n"); throw new Error("the fake forge reads no status") },
+  }
+}
+`)
+  writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
+    tracker: { adapter: "local-md" },
+    forge: { adapter: "script", options: { module: "./fake-forge.mjs" } },
+    run: { reviewers: options.reviewers ?? ["code", "security", "test"] },
+  }))
+
+  const disk = storage()
+  const replies: Array<{ invocation: string; report: string }> = []
+  const notices: string[] = []
+  const children: ChildSession[] = []
+  const scripts = new Map(Object.entries(options.scripts ?? {}))
+  const sessions = new Map<string, ChildSession>()
+  let counter = 0
+  const main: ChildSession = { id: "ses_pr", parentID: "", title: "a human title", location: { directory: fx.project }, metadata: {}, messages: [] }
+  sessions.set(main.id, main)
+  const answer = (role: string) => scripts.get(role)
+    ?? (role.startsWith("reviewer.") || role === "coordinator" ? { status: "DONE", summary: "looks good", verdict: "GO", findings: [] } : { status: "DONE", summary: "ok" })
+  const ctx = {
+    session: {
+      async get({ sessionID }: { sessionID: string }) {
+        const found = sessions.get(sessionID)
+        if (!found) throw new Error(`no session ${sessionID}`)
+        return found
+      },
+      async update() {},
+      async context({ sessionID }: { sessionID: string }) {
+        return sessions.get(sessionID)?.messages ?? []
+      },
+      async synthetic(input: { text?: string }) {
+        notices.push(input.text ?? "")
+      },
+      async prompt(input: { sessionID: string; text: string; metadata?: Record<string, unknown> }) {
+        const session = sessions.get(input.sessionID)!
+        const reply = input.metadata?.[COMMAND_REPORT_KEY] as { report?: unknown } | undefined
+        if (session === main) {
+          if (typeof reply?.report === "string") replies.push({ invocation: input.text, report: reply.report })
+          return { id: `msg_${++counter}` }
+        }
+        const role = (session.metadata.devRover as { role?: string } | undefined)?.role ?? ""
+        session.messages = [{ id: `msg_${++counter}`, type: "assistant", content: [{ type: "text", text: JSON.stringify(answer(role)) }] }]
+        return { id: `msg_${counter}` }
+      },
+      async wait() {},
+      async interrupt() {},
+      async move({ sessionID, directory }: { sessionID: string; directory: string }) {
+        const found = sessions.get(sessionID)
+        if (found) found.location = { directory }
+      },
+      async create(input: { parentID: string; title?: string; metadata?: Record<string, unknown> }) {
+        const child: ChildSession = {
+          id: `ses_child_${++counter}`,
+          parentID: input.parentID,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          metadata: input.metadata ?? {},
+          location: { directory: fx.project },
+          messages: [],
+        }
+        sessions.set(child.id, child)
+        children.push(child)
+        return child
+      },
+      async list() {
+        return { data: [] }
+      },
+      instructions: { entry: { put: async () => {} } },
+    },
+    storage: disk,
+    location: { directory: fx.project, project: { directory: fx.project } },
+    model: { list: async () => ({ data: [] }) },
+    skill: { list: async () => ({ data: [] }) },
+  }
+  const rover = new DevRover(ctx as unknown as Context)
+  const command = (text: string) => rover.command("ses_pr", text)
+  const pullKeys = () => [...disk.values.keys()].filter((key) => key.includes("/prs/")).sort((a, b) => a.localeCompare(b))
+  const stored = () => disk.values.get(pullKeys()[0]!) as PullRecord
+  const chooseReview = () => {
+    const key = pullKeys()[0]!
+    const record = structuredClone(stored())
+    record.lastExplainedHead = record.headSha
+    record.nextAction = "review"
+    record.chosenAt = "2026-01-02T00:00:00.000Z"
+    disk.values.set(key, record)
+  }
+  const worktree = path.join(fx.root, "worktrees", "pr-7", "project")
+  const roverFiles = () => readdirSync(roverDir).sort((a, b) => a.localeCompare(b))
+  return {
+    ...fx, answersFile, callsFile, command, replies, notices, children, disk, pullKeys, stored, chooseReview, worktree, roverFiles,
+    answer: (answers: Record<string, unknown>) => writeFileSync(answersFile, JSON.stringify(answers)),
+  }
+}
+
+describe("/dev-rover pr — the review of the head", () => {
+  it("runs the selected reviewers and the coordinator after the read, writes the record once and posts nothing to the forge", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": reviewReport, coordinator: reviewReport },
+    })
+    h.answer({ "7": pullAnswer(h.head) })
+
+    await h.command("pr 7")
+    h.chooseReview()
+    const before = h.roverFiles()
+    await h.command("pr 7")
+
+    assert.equal(h.replies.length, 3, "the read report, then the review report")
+    const review = h.replies[2]!.report
+    assert.match(review, /^\*\*Review of pull request #7\*\* — head `[0-9a-f]{7}`$/m)
+    assert.match(review, /^- reviewer\.code: NO-GO · 1 MUST-FIX · 0 notes$/m)
+    assert.match(review, /^- \[MUST-FIX\] The header row is missing — src\/export\.ts:12$/m)
+    assert.match(review, /^ {3}Prove it with the `npm test` check on `export\.spec\.ts`\.$/m)
+    assert.match(review, /^No local check ran on this content: dev-rover runs no checks on an inbound pull request\.$/m)
+    assert.match(review, /^\*\*Next\*\* agreeing the findings$/m)
+
+    assert.deepEqual(h.children.map((child) => child.title), [
+      `dev-rover · PR-7 · reviewer.code PR #7`,
+      `dev-rover · PR-7 · reviewer.security PR #7`,
+      `dev-rover · PR-7 · reviewer.test PR #7`,
+      `dev-rover · PR-7 · coordinator PR #7`,
+    ])
+    const record = h.stored()
+    assert.equal(record.lastReviewedHead, h.head)
+    const saved = record.review as PullReview
+    assert.equal(saved.headSha, h.head)
+    assert.equal(saved.verdict, "NO-GO")
+    assert.deepEqual(saved.findings.map((finding) => finding.title), ["The header row is missing"])
+    assert.equal(existsSync(h.worktree), false, "the throw-away worktree is removed")
+    assert.equal(existsSync(h.callsFile), false, "nothing was written to the forge")
+    assert.deepEqual(h.roverFiles(), before, "nothing was written to the tracker or the repository")
+  })
+
+  it("skips a head already reviewed: no child turn, no worktree, no review write", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": reviewReport, coordinator: reviewReport },
+    })
+    h.answer({ "7": pullAnswer(h.head) })
+    await h.command("pr 7")
+    h.chooseReview()
+    await h.command("pr 7")
+    const reviewed = structuredClone(h.stored())
+    const children = h.children.length
+
+    await h.command("pr 7")
+
+    assert.equal(h.children.length, children, "no reviewer turn")
+    assert.equal(existsSync(h.worktree), false, "no worktree")
+    const last = h.replies.at(-1)!.report
+    assert.match(last, new RegExp(`^\\*\\*Review skipped\\*\\* — head \`${h.head.slice(0, 7)}\` was already reviewed on ${reviewed.review!.at}: no reviewer ran and nothing was written\\.$`, "m"))
+    assert.deepEqual(h.stored().review, reviewed.review, "no review record was written")
+    assert.equal(h.stored().lastReviewedHead, h.head)
+  })
+
+  it("runs only the reviewers the configuration selects", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      reviewers: ["test"],
+    })
+    h.answer({ "7": pullAnswer(h.head) })
+    await h.command("pr 7")
+    h.chooseReview()
+    await h.command("pr 7")
+
+    assert.deepEqual(h.children.map((child) => child.title), [
+      "dev-rover · PR-7 · reviewer.test PR #7",
+      "dev-rover · PR-7 · coordinator PR #7",
+    ])
+    assert.match(h.replies.at(-1)!.report, /^- reviewer\.test: GO · 0 MUST-FIX · 0 notes$/m)
+
+    const none = harness({ answers: { "7": pullAnswer("placeholder") }, reviewers: [] })
+    none.answer({ "7": pullAnswer(none.head) })
+    await none.command("pr 7")
+    none.chooseReview()
+    await none.command("pr 7")
+    assert.equal(none.replies.at(-1)!.report, "No reviewers are selected in `run.reviewers`: nothing was reviewed.")
+    assert.equal(none.children.length, 0)
+  })
+
+  it("says one line for a closed or merged pull request, starting nothing", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    h.answer({ "7": pullAnswer(h.head, { state: "closed", merged: true }) })
+    await h.command("pr 7")
+    h.chooseReview()
+    await h.command("pr 7")
+
+    assert.equal(h.replies.at(-1)!.report, "Pull request #7 is merged: there is nothing to review.")
+    assert.equal(h.children.length, 0)
+    assert.equal(h.stored().lastReviewedHead, undefined)
+  })
+
+  it("does not run a review when the record chose another action", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    h.answer({ "7": pullAnswer(h.head) })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const record = structuredClone(h.stored())
+    record.lastExplainedHead = record.headSha
+    record.nextAction = "accept"
+    h.disk.values.set(key, record)
+
+    await h.command("pr 7")
+
+    assert.equal(h.replies.length, 2, "the read report only")
+    assert.equal(h.children.length, 0)
+    assert.equal(h.stored().lastReviewedHead, undefined)
+  })
+})

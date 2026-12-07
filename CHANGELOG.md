@@ -24,6 +24,16 @@ release replaces the marker with its version and date.
   command needs both, reads nothing from Git, and writes neither the pull request nor the tracker. A
   failure — no forge, missing or unauthenticated `gh`, a missing pull request, another repository's
   url — stops with one actionable line and leaves a stored record untouched. `pr` takes no flags.
+- **`/dev-rover pr <number|url>` reviews the head once you chose the reviewers**: after the report,
+  dev-rover fetches `pull/<number>/head` and the base branch into a throw-away worktree, runs the
+  roles of `run.reviewers` in parallel and the coordinator on their reports, and shows the verdicts
+  with their counts, the MUST-FIX list and the notes — each with severity, location and detail — the
+  coordinator's summary, a line saying no local check ran on this content, and the finding to agree
+  next. The worktree is removed on every path, the record keeps the head, the verdicts, the findings
+  and the time, and nothing is written to the pull request or the tracker. Asking again on a head
+  already reviewed starts no reviewer turn and says the review was skipped, naming the head and when
+  it was reviewed; a closed or merged pull request gets one line. The review starts only after the
+  explanation of the live head records your choice of the reviewers.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

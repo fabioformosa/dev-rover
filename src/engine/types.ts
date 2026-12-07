@@ -168,6 +168,17 @@ export interface GitPort {
    * brought in, or `to` alone.
    */
   log(workspace: Workspace, to: string, from?: string): Promise<Commit[]>
+  /**
+   * Materialises a pull request's head in a throw-away worktree: fetches `pull/<number>/head` and the
+   * base branch from the configured remote, checks the head out detached, and returns the merge-base
+   * of the base branch and the head. A fork adds no remote: `pull/<number>/head` of the base
+   * repository already is the head.
+   */
+  fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout>
+  /** Removes the throw-away worktree of a pull request and the ref the fetch left; never throws for one already gone. */
+  releasePull(checkout: PullCheckout): Promise<void>
+  /** Whether `sha` is an ancestor of the commit checked out in the workspace: a previous review's base is still readable. */
+  contains(workspace: Workspace, sha: string): Promise<boolean>
 }
 
 export interface CheckResult {
@@ -242,6 +253,8 @@ export interface ForgePull {
   number: number
   url: string
   title: string
+  /** The pull request description (its body), empty when it has none: the requirement the reviewers read. */
+  description?: string
   author: string
   state: "open" | "closed"
   merged: boolean
@@ -292,14 +305,55 @@ export interface PullRecord {
   seenAt: string
   /** The head the explanation covered: present once that slice has explained this pull request. */
   lastExplainedHead?: string
+  /** What the human chose after the explanation: the explanation slice writes it. */
+  nextAction?: PullNextAction
+  /** When the human chose `nextAction`, ISO 8601. */
+  chosenAt?: string
   /** The head the review covered: present once that slice has reviewed it. */
   lastReviewedHead?: string
+  /** What the last completed review of this pull request left: written once, on success only. */
+  review?: PullReview
   /** The findings the human agreed: the agreeing slice owns its shape, its presence is the evidence. */
   agreed?: unknown
   /** The id of the review the publishing slice posted. */
   postedReviewId?: string | number
   /** The verdict the deciding slice recorded. */
   verdict?: "GO" | "NO-GO"
+}
+
+/** The four next actions the explanation offers; `review` is the one this slice executes. */
+export type PullNextAction = "comment" | "review" | "accept" | "reject"
+
+/** One reviewer's verdict on the pull request head, as the record keeps it. */
+export interface PullRoleVerdict {
+  role: WorkerRole
+  verdict: "GO" | "NO-GO"
+  mustFix: number
+  notes: number
+}
+
+/** What a completed pull-request review left in the record: written once, when every role answered. */
+export interface PullReview {
+  /** The head the reviewers and the coordinator read. */
+  headSha: string
+  /** When the review completed, ISO 8601. */
+  at: string
+  /** The engine's verdict: GO only when no MUST-FIX survived. */
+  verdict: "GO" | "NO-GO"
+  /** The selected reviewers' own verdicts, counted. */
+  roles: PullRoleVerdict[]
+  /** The kept findings, verbatim as the coordinator left them. */
+  findings: Finding[]
+}
+
+/**
+ * The throw-away worktree of a pull request head: checked out detached, at the merge-base of the
+ * base branch and the head, so `git diff baseSha` is exactly the pull request's change.
+ */
+export interface PullCheckout {
+  workspace: Workspace
+  /** The local ref the fetch wrote; deleted with the worktree. */
+  ref: string
 }
 
 /** What a release adapter receives. dev-rover knows nothing of the technology behind it. */
@@ -400,6 +454,8 @@ export interface Brief {
   repos: Array<{ repo: string; path: string; branch: string; baseSha: string; reviewFrom?: string }>
   /** On a route of several legs: the leg of this turn. The other legs are not its work. */
   leg?: { number: number; of: number; summary: string; release: boolean }
+  /** An inbound pull request: its identity, when the task is the pull request and not a work item. */
+  pull?: { number: number; url: string; base: string; headRepo?: string }
   /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
   upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
   /** The other repositories of the leg, developed at the same time by other sessions. */

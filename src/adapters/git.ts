@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { HookRejected, type Commit, type GitPort, type MergeResult, type PushResult, type Workspace } from "../engine/types.ts"
+import { HookRejected, type Commit, type GitPort, type MergeResult, type PullCheckout, type PushResult, type Workspace } from "../engine/types.ts"
 import { exec, tail } from "./exec.ts"
 import { contentFingerprint } from "./fingerprint.ts"
 import { prePushHook } from "./hooks.ts"
@@ -138,6 +138,60 @@ export class GitCli implements GitPort {
       const [sha, ...subject] = line.split("\t")
       return { sha: sha!, subject: subject.join("\t") }
     })
+  }
+
+  async fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout> {
+    return this.locked(input.repo, () => this.openPull(input))
+  }
+
+  async releasePull(checkout: PullCheckout): Promise<void> {
+    return this.locked(checkout.workspace.repo, () => this.removePull(checkout))
+  }
+
+  async contains(workspace: Workspace, sha: string): Promise<boolean> {
+    // A recorded head is git's own object name: anything else cannot be an ancestor, and must not reach argv.
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha)) return false
+    return this.locked(workspace.repo, async () => {
+      const head = await this.git(workspace.path, ["rev-parse", "HEAD"])
+      return this.isAncestor(workspace.path, sha, head)
+    })
+  }
+
+  /**
+   * The head and the base branch in one fetch, the head in a ref of our own so the detached worktree
+   * has something to check out. A leftover worktree from a crash is removed before a fresh one is
+   * added; a leftover that no longer exists is pruned.
+   */
+  private async openPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout> {
+    const repoDir = this.options.repoDir(input.repo)
+    await this.checkMainBranch(repoDir, input.mainBranch)
+    await this.requireRemote(repoDir)
+    const ref = `refs/dev-rover/pulls/${input.number}`
+    await this.git(repoDir, ["fetch", "--quiet", this.remote,
+      `+refs/pull/${input.number}/head:${ref}`,
+      `+refs/heads/${input.mainBranch}:${this.remoteRef(input.mainBranch)}`])
+    const baseSha = await this.git(repoDir, ["merge-base", ref, this.remoteRef(input.mainBranch)])
+    const dir = this.worktreePath(`pr-${input.number}`, input.repo, repoDir)
+    // A leftover worktree of the same head is reused; one of another head, or no worktree at all, is pruned first.
+    if (await this.owns(dir, repoDir) && await this.git(dir, ["rev-parse", "HEAD"]) === await this.git(repoDir, ["rev-parse", ref])) {
+      return { workspace: { repo: input.repo, path: dir, branch: `pull/${input.number}/head`, baseSha }, ref }
+    }
+    if (await this.owns(dir, repoDir)) await this.removeWorktree(repoDir, dir)
+    else await this.git(repoDir, ["worktree", "prune"])
+    mkdirSync(path.dirname(dir), { recursive: true })
+    await this.git(repoDir, ["worktree", "add", "--quiet", "--detach", dir, ref])
+    return { workspace: { repo: input.repo, path: dir, branch: `pull/${input.number}/head`, baseSha }, ref }
+  }
+
+  private async removePull(checkout: PullCheckout): Promise<void> {
+    const repoDir = this.options.repoDir(checkout.workspace.repo)
+    if (await this.owns(checkout.workspace.path, repoDir)) await this.removeWorktree(repoDir, checkout.workspace.path)
+    await this.run(repoDir, ["update-ref", "-d", checkout.ref])
+  }
+
+  private async removeWorktree(repoDir: string, dir: string): Promise<void> {
+    const removed = await this.run(repoDir, ["worktree", "remove", "--force", dir])
+    if (removed.code !== 0) throw new GitError("worktree", tail(removed.stderr, 3))
   }
 
   async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {

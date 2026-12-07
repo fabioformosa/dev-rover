@@ -21,6 +21,12 @@ installed).
 
 A previous NOTE becomes MUST-FIX only when the new code made it worse: say what changed.
 
+**An inbound pull request.** When the brief has a `pull` block, the change under review is a pull
+request someone else opened: its title and description are the task, there is no development turn
+behind it, and nothing is fixed or posted here. No local check ran on this content — `verified` is
+empty — so a finding that needs runtime proof names the check it needs. The verdict is a judgement
+of the code against the pull request description, and dev-rover keeps it in its own record.
+
 ## What you may run
 
 This session is read-only: `edit` is denied, and `shell` accepts only read-only git — `git diff`,

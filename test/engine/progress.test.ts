@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { describeTally, resumeRun, startRun, tallyOf } from "../../src/engine/engine.ts"
+import { describeTally, tallyOf } from "../../src/engine/findings.ts"
+import { resumeRun, startRun } from "../../src/engine/engine.ts"
 import type { RunEvent } from "../../src/engine/types.ts"
 import { findings, harness, mustFix, note, testConfig } from "../support/fakes.ts"
 

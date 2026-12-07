@@ -59,7 +59,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url>`](#pr) | Reads one pull request of the configured origin — whoever opened it — and names the stage of its work and the next step. |
+| [`/dev-rover pr <number\|url>`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work, and reviews the head once you chose the reviewers. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -462,9 +462,50 @@ never stored:
 | `published` | `postedReviewId` is present. | `decided` |
 | `decided` | `verdict` is present. | nothing left |
 
-This slice only reads: until the later slices write those fields, every pull request reads
-`identified`, which is the correct stage and not a placeholder. The next step is a label, not a
-command.
+This slice reads and reviews: until the later slices write the fields before the review, a pull
+request reads `identified`, which is the correct stage and not a placeholder. The next step is a
+label, not a command.
+
+#### Reviewing the head
+
+The review runs in the same `/dev-rover pr <number>` invocation, after the report, when the record
+says the live head was explained and the human chose to go on with the reviewers (`nextAction` is
+`review`; a moved head is explained again first, and another choice starts nothing).
+
+- The head is materialised, not read from the API: dev-rover fetches `pull/<number>/head` and the base
+  branch from `origin` and checks the head out detached in a throw-away worktree at
+  `<vcs.worktrees>/pr-<number>/<repo>`. A fork adds no remote, because `pull/<number>/head` of the
+  base repository already is the head. The worktree's `baseSha` is the merge-base of the base branch
+  and the head, so `git diff baseSha` is exactly the pull request's change and not whatever the base
+  branch received meanwhile. The worktree is removed at the end of every invocation, success or
+  failure; a leftover from a crash is reused or pruned by the next one.
+- The roles come from `run.reviewers` of the effective configuration (`code`, `security`, `test`, or
+  none). The reviewers run in parallel and do not see each other; the coordinator receives their
+  reports, verifies each finding against the diff, drops contradictions, merges duplicates, adds what
+  everyone missed and decides. The engine keeps a reviewer's MUST-FIX from being lowered, demotes a
+  note re-opened on a file the delta did not touch, and computes the verdict: `GO` only when no
+  MUST-FIX survives. With no reviewer selected the invocation says so in one line and starts no turn.
+- The requirement is the pull request: the reviewers' brief carries its title and description as the
+  task, an empty acceptance criterion list, the pull identity (number, url, base ref, head repository),
+  an empty `verified` block, and `previousReview` with the recorded findings. Each turn is named
+  `<role> PR #<number>`.
+- No local check runs on an inbound pull request. A finding that needs runtime proof names the check
+  it needs; the report states that no local check ran on this content.
+- The previous head is the delta: `reviewFrom` is the recorded `lastReviewedHead`. When it is no longer
+  reachable (a force-push dropped it), the review runs from `baseSha` and the report says it is a full
+  review, not a delta.
+- The record is written once, only when every selected reviewer and the coordinator answered `DONE`:
+  `lastReviewedHead`, plus `review` with the head, the per-role verdicts with their counts, the kept
+  findings (severity, title, location, detail) and the time. A `BLOCKED` report shows its blocker and
+  the step it names, and writes nothing, so the next invocation asks again.
+- Asking again on a head already reviewed starts no reviewer turn, creates no worktree and writes no
+  review record: the chat says the review was skipped, naming the head and when it was reviewed. A
+  closed or merged pull request gets one line and nothing runs.
+- The chat report is fixed English: the head, the reviewers' verdicts with their counts, the MUST-FIX
+  list and the notes with severity, location and detail, the coordinator's summary, the no-local-check
+  line, and the next step label (agreeing the findings) — never a command. The findings stay verbatim
+  as the reviewers wrote them. Nothing is written to the forge or the tracker, and the repository is
+  not changed.
 
 The repository identity comes from the configured `origin`: a url naming another repository is
 refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an

@@ -251,7 +251,7 @@ See the [configuration reference](docs/reference.md#workflow-configuration), [co
 - `/dev-rover doctor`: check your setup.
 - `/dev-rover config <key>`: inspect an effective configuration value and where it came from.
 - `/dev-rover status`: track execution progress.
-- `/dev-rover pr <number|url>`: read a pull request of this repository, whoever opened it, and see where its work stands and what comes next.
+- `/dev-rover pr <number|url>`: read a pull request of this repository, whoever opened it, see where its work stands and what comes next; once the explanation records your choice of the reviewers, it reviews the head in a throw-away worktree and shows the verdicts and the must-fix, writing nothing to the pull request.
 
 OpenCode Desktop also provides [contextual command help](docs/reference.md#contextual-help-in-opencode-desktop) beside the composer.
 

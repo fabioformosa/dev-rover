@@ -26,6 +26,12 @@ A finding already raised as a NOTE in `previousReview.findings` does not become 
 new code made it worse: say what changed. Do not re-open code the previous reviews already accepted.
 If `reviewFrom` is not an ancestor of the worktree (a rewritten branch), say so and read `baseSha`.
 
+**An inbound pull request.** When the brief has a `pull` block, the task is the pull request itself —
+its title and description, with no acceptance criteria — and there is no development turn behind it.
+Nothing is fixed here and nothing is posted to the pull request. No local check ran on this content:
+`verified` is empty. A finding that needs runtime proof names the check it needs; the evidence is
+named, never produced here.
+
 ## What you may run
 
 This session is read-only: `edit` is denied, and `shell` accepts only read-only git — `git diff`,

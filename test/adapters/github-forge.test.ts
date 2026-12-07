@@ -43,6 +43,7 @@ const pullRecord = {
   number: 7,
   html_url: url,
   title: "Export invoices as CSV",
+  body: "Users need a CSV export of the invoice list.",
   user: { login: "octocat" },
   state: "open",
   merged: false,
@@ -85,7 +86,7 @@ it("reads a pull request with its commits, its files and its comment ids", async
   }))
   const read = await forge.pull!({ number: 7 })
   assert.deepEqual(read, {
-    number: 7, url, title: "Export invoices as CSV", author: "octocat",
+    number: 7, url, title: "Export invoices as CSV", description: "Users need a CSV export of the invoice list.", author: "octocat",
     state: "open", merged: false, draft: false,
     base, headSha: sha, headRef: "46-export", headRepo: "acme/app", fork: false,
     commits: [
@@ -100,6 +101,11 @@ it("reads a pull request with its commits, its files and its comment ids", async
     comments: ["issue:1", "issue:3", "review:2"],
   })
   assert.equal(Object.hasOwn(read.files[1]!, "patch"), false, "an omitted patch is not an empty one")
+})
+
+it("reads no description when the pull request body is empty", async () => {
+  const forge = githubForge("acme/app", pullApi({ pull: { ...pullRecord, body: null } }))
+  assert.equal(Object.hasOwn(await forge.pull!({ number: 7 }), "description"), false)
 })
 
 it("reads a fork through the base repository and names the head repository", async () => {

@@ -4,6 +4,7 @@ import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatus, toCheckpoint } from "./checkpoint.ts"
+import { describeFinding, describeTally, demoteReopenedNotes, keepReviewerMustFix, tallyOf } from "./findings.ts"
 import { changedPaths, integrityFindings } from "./integrity.ts"
 import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
@@ -11,7 +12,7 @@ import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
   type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
-  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type ReviewTally, type RouterPort,
+  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -991,7 +992,7 @@ class Run {
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`, false, blocked.action)
 
     const merged = keepReviewerMustFix(verdict.findings, reviews)
-    const kept = await this.demoteReopenedNotes(merged)
+    const kept = await this.demoteNotes(merged)
     const actionable = [...selectActionable(kept.findings, this.config.run.review_gate), ...this.s.integrity]
     const report = reviewReport(verdict, kept.findings, this.s.integrity, actionable, kept.demoted)
     const tally = tallyOf([...kept.findings, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
@@ -1013,7 +1014,7 @@ class Run {
    * remembered review touched: the note's severity stands. A file the delta touched keeps the
    * reviewer's MUST-FIX, and a delta git cannot read demotes nothing: the reviewer's word stands.
    */
-  private async demoteReopenedNotes(findings: Finding[]): Promise<{ findings: Finding[]; demoted: Finding[] }> {
+  private async demoteNotes(findings: Finding[]): Promise<{ findings: Finding[]; demoted: Finding[] }> {
     const previous = this.s.lastReview
     if (!previous) return { findings, demoted: [] }
     const touched = new Set<string>()
@@ -1035,20 +1036,7 @@ class Run {
         return { findings, demoted: [] }
       }
     }
-    const demoted: Finding[] = []
-    const output = findings.map((finding) => {
-      if (finding.severity !== "MUST-FIX") return finding
-      const path = findingPath(finding.location)
-      if (!path || touched.has(path)) return finding
-      const note = previous.findings.find((known) => known.severity !== "MUST-FIX"
-        && sameFile(known.location, finding.location)
-        && normalizedTitle(known.title) === normalizedTitle(finding.title))
-      if (!note) return finding
-      const back = { ...finding, severity: note.severity }
-      demoted.push(back)
-      return back
-    })
-    return { findings: output, demoted }
+    return demoteReopenedNotes(findings, previous.findings, touched)
   }
 
   /**
@@ -2032,59 +2020,9 @@ function namesRepo(finding: Finding, repo: string): boolean {
     || new RegExp(String.raw`\bin ${escaped}\b`).test(finding.title)
 }
 
-/**
- * The coordinator may merge or add findings, but it cannot lower a reviewer's MUST-FIX: when it
- * keeps a finding in the same file with a lower severity, the engine keeps the reviewer's. A
- * finding the coordinator drops entirely stays dropped: it judged it contradicted by the code.
- */
-function keepReviewerMustFix(findings: Finding[], reviews: Array<{ role: WorkerRole; report: ReviewReport }>): Finding[] {
-  const merged = [...findings]
-  for (const { report } of reviews) {
-    for (const finding of report.findings) {
-      if (finding.severity !== "MUST-FIX") continue
-      const same = merged.filter((kept) => sameFile(kept.location, finding.location))
-      if (same.some((kept) => kept.severity === "MUST-FIX" && sameLocation(kept.location, finding.location))) continue
-      if (same.length > 0) merged.push(finding)
-    }
-  }
-  return merged
-}
-
-/** The repository-relative path of a finding: "repo: src/x.ts:12" and "src/x.ts:12" agree. */
-function locationPath(location: string | undefined): string | undefined {
-  if (!location) return undefined
-  const raw = location.replaceAll("\\", "/").trim()
-  // A multi-repository run prefixes the location with "<repo>: "; the repository name may hold a slash.
-  const prefix = raw.indexOf(": ")
-  const path = (prefix >= 0 ? raw.slice(prefix + 2) : raw).trim()
-  return path || undefined
-}
-
-/** The file a finding points at, without its line. */
-function findingPath(location: string | undefined): string | undefined {
-  return locationPath(location)?.replace(/:\d+(?::\d+)?$/, "").trim()
-}
-
-/** Two findings point at the same file. */
-function sameFile(a: string | undefined, b: string | undefined): boolean {
-  const left = findingPath(a)
-  return left !== undefined && left === findingPath(b)
-}
-
-/** A title compared as a reviewer rewrites it: case, quotes and whitespace do not change the note. */
-function normalizedTitle(title: string): string {
-  return title.toLowerCase().replace(/[`"'“”‘’]/g, "").replace(/\s+/g, " ").trim()
-}
-
 /** Two conflict file sets name the same files, in any order. */
 function sameFileSet(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((file) => b.includes(file))
-}
-
-/** Two findings point at the same line, or at the same file when neither names one. */
-function sameLocation(a: string | undefined, b: string | undefined): boolean {
-  const left = locationPath(a)
-  return left !== undefined && left === locationPath(b)
 }
 
 function selectActionable(findings: Finding[], gate: DevRoverConfig["run"]["review_gate"]): Finding[] {
@@ -2103,12 +2041,6 @@ function describeCheck(result: CheckResult): string {
   return result.tail ? `${result.id} (${result.tail.split("\n").at(-1)})${duration}` : `${result.id}${duration}`
 }
 
-function describeFinding(finding: Finding): string {
-  const where = finding.location ? ` — ${finding.location}` : ""
-  const detail = finding.detail ? `\n   ${finding.detail}` : ""
-  return `[${finding.severity}] ${finding.title}${where}${detail}`
-}
-
 /** A turn as the human reads it, on the card and in the title of its session. */
 function turnName(role: WorkerRole, turn: number): string {
   return role === "ci-fixer" ? `ci-fixer fix ${turn}` : `${role} #${turn}`
@@ -2124,16 +2056,6 @@ function failedTurnsOf(role: WorkerRole, run: LegRun): number {
 function onlyLayerReason(floor: number, allowed: DriveLayer[], modes: DevRoverConfig["drive_mode"]): string {
   if (floor > 0 && allowed.length === 1) return "a review never goes below the model of the development it reviews"
   return `the only model drive mode "${modes.default}" allows`
-}
-
-/** The verdict and the findings of a review, counted. Without a verdict, MUST-FIX findings decide. */
-export function tallyOf(findings: Finding[], verdict?: "GO" | "NO-GO"): ReviewTally {
-  const mustFix = findings.filter((finding) => finding.severity === "MUST-FIX").length
-  return { verdict: verdict ?? (mustFix > 0 ? "NO-GO" : "GO"), mustFix, notes: findings.length - mustFix }
-}
-
-export function describeTally(tally: ReviewTally): string {
-  return `${tally.verdict} · ${tally.mustFix} MUST-FIX · ${tally.notes} ${tally.notes === 1 ? "note" : "notes"}`
 }
 
 /** Why development goes again, in a few words: what the findings are and who raised them. */
