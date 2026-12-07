@@ -148,4 +148,18 @@ describe("container — finished states", () => {
     await runContainer(deps, plan)
     assert.ok(developing.includes("A"))
   })
+
+  it("still skips a child whose blocker outside the container is unfinished", async () => {
+    const { deps, developing } = epic(1, (t) => {
+      t.items.set("A", testTask({ id: "A", parent: "EPIC", title: "Export", blockedBy: ["EXT"] }))
+      t.items.set("EXT", testTask({ id: "EXT", title: "Outside", status: "In Progress" }))
+    }, finished())
+
+    const plan = await planContainer(deps, "EPIC")
+
+    assert.deepEqual(plan.skipped, [{ id: "A", reason: "blocked by work outside EPIC not done yet: EXT" }])
+    assert.ok(!plan.runnable.some(({ task }) => task.id === "A"))
+    await runContainer(deps, plan)
+    assert.ok(!developing.includes("A"))
+  })
 })
