@@ -150,9 +150,12 @@ function changeLines(delta: PullDelta, previous?: PullRecord): string[] {
 
 /**
  * How many commits arrived since the recorded head: the entries after it in the oldest-first list.
- * Absent when the recorded head is no longer there (a force-push, or GitHub's 250-commit cap).
+ * Absent when the list does not reach the live head, because then the entries after the recorded
+ * head are not necessarily the whole story: the recorded head may be gone (a force-push), or it may
+ * still be inside GitHub's 250-commit cap while the live head lies beyond it.
  */
 function commitsSince(pull: ForgePull, previous: PullRecord): number | undefined {
+  if (pull.commits.at(-1)?.sha !== pull.headSha) return undefined
   const at = pull.commits.findIndex((commit) => commit.sha === previous.headSha)
   return at === -1 ? undefined : pull.commits.length - 1 - at
 }

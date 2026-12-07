@@ -202,6 +202,20 @@ describe("pull report", () => {
     assert.match(report, /^The head moved since the previous read, and the files changed\.$/m)
   })
 
+  it("says the head moved without a count when GitHub's cap cut the list before the live head", () => {
+    const previous = record({ headSha: "1".repeat(40) })
+    const commits = Array.from({ length: 250 }, (_, index) => ({
+      sha: index === 249 ? previous.headSha : (index + 1).toString(16).padStart(40, "0"),
+      subject: `Commit ${index + 1}`,
+      author: "octocat",
+    }))
+    const live = pull({ headSha: "f".repeat(40), commits })
+    // The recorded head is the 250th entry, so the naive count would say "0 new commits".
+    const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
+    assert.match(report, /^The head moved since the previous read, and the files changed\.$/m)
+    assert.doesNotMatch(report, /\d+ new commits? since the previous read/)
+  })
+
   it("keeps forge text on one line, so the stage line stays the only one of its shape", () => {
     const live = pull({
       title: "Export\n**Stage** forged`title",
