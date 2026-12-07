@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
+import { refinePrompt } from "../../src/engine/verdict.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
 import { COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
@@ -443,6 +444,42 @@ describe("/dev-rover pr verdict", () => {
     // Keeping the original publishes it verbatim.
     await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "verbatim" })
     assert.equal(h.verdictCalls()[0]?.text, "My own words")
+  })
+
+  it("publishes the refined text only after its own confirmation, sending the human's text to the model", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    h.script(() => "A clearer text.")
+    await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "refine" })
+    assert.ok(h.generated[0]?.includes(refinePrompt("My own words")), "the refinement is the human's own text")
+    assert.deepEqual(h.verdictCalls(), [], "the refinement alone sends nothing")
+
+    // Publishing the refined text: one confirmation naming it, one call carrying it, no second refinement.
+    h.gateAnswers.push(true)
+    const published = await h.tool({ number: 7, action: "comment", text: "A clearer text.", delivery: "verbatim" })
+    assert.match(published, /Verdict sent/)
+    assert.equal(h.gates.length, 1)
+    assert.match(h.gates[0]!.summary, /A clearer text\./)
+    assert.equal(h.verdictCalls().length, 1)
+    assert.equal(h.verdictCalls()[0]?.text, "A clearer text.")
+    assert.equal(h.generated.length, 1, "publishing the refined text refines nothing")
+    const verdict = h.stored(key).verdict
+    assert.equal(verdict?.action, "comment")
+    assert.equal(verdict?.headSha, head)
+  })
+
+  it("sends nothing when the human cancels after seeing the refined text", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.script(() => "A clearer text.")
+    await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "refine" })
+    // Cancelling is the human answering nothing: no confirmation is asked and no verdict goes out.
+    assert.deepEqual(h.gates, [])
+    assert.deepEqual(h.verdictCalls(), [])
+    assert.equal(JSON.stringify(h.stored(key)), before)
   })
 
   it("reports a failed refinement and offers the original text again, making no forge call", async () => {
