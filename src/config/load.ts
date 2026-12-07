@@ -166,24 +166,7 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
   if (!config.tracker?.adapter) {
     issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover setup" })
   }
-  const done = config.tracker.states.done
-  const doneIsBlank = done === null || (typeof done === "string" && done.trim() === "")
-  const hasFinishedState = config.tracker.finished_states.some((state) => state.trim() !== "")
-  // A blank name is not a state: left in, it would match a tracker item that carries no status at all.
-  if (typeof done === "string" && done.trim() === "") {
-    issues.push({
-      source: sourceOf(sources, "tracker.states.done"),
-      path: "tracker.states.done",
-      message: "tracker.states.done is blank: name the tracker state a run writes when it finishes, or set it to null and list the finished states in tracker.finished_states",
-    })
-  }
-  if (doneIsBlank && !hasFinishedState) {
-    issues.push({
-      source: sourceOf(sources, "tracker.states.done"),
-      path: "tracker.finished_states",
-      message: "nothing would ever count as finished: tracker.states.done is null or blank and tracker.finished_states lists no state; map a done state or list at least one finished state",
-    })
-  }
+  issues.push(...finishedStateIssues(config, sources))
   const target = config.plan.target_state
   if (!config.tracker.entry_states.includes(target)) {
     issues.push({
@@ -223,6 +206,30 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
     }
   }
   issues.push(...checkCeilingIssues(config, sources))
+  return issues
+}
+
+/** Something must count as finished: the written done state, or one of the states dependencies accept. */
+function finishedStateIssues(config: DevRoverConfig, sources: Sources): ConfigIssue[] {
+  const issues: ConfigIssue[] = []
+  const done = config.tracker.states.done
+  const doneIsBlank = done === null || (typeof done === "string" && done.trim() === "")
+  const hasFinishedState = config.tracker.finished_states.some((state) => state.trim() !== "")
+  // A blank name is not a state: left in, it would match a tracker item that carries no status at all.
+  if (typeof done === "string" && done.trim() === "") {
+    issues.push({
+      source: sourceOf(sources, "tracker.states.done"),
+      path: "tracker.states.done",
+      message: "tracker.states.done is blank: name the tracker state a run writes when it finishes, or set it to null and list the finished states in tracker.finished_states",
+    })
+  }
+  if (doneIsBlank && !hasFinishedState) {
+    issues.push({
+      source: sourceOf(sources, "tracker.states.done"),
+      path: "tracker.finished_states",
+      message: "nothing would ever count as finished: tracker.states.done is null or blank and tracker.finished_states lists no state; map a done state or list at least one finished state",
+    })
+  }
   return issues
 }
 
