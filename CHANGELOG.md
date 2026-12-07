@@ -65,8 +65,23 @@ release replaces the marker with its version and date.
   on the card. No line carries a credential or a resolved substitution, and nothing is posted after
   the reply. No new command, flag or setting.
 
-### Changed
-
+- **`/dev-rover pr` ends the review with a verdict on the pull request**: an open pull request now
+  offers exactly the decisions its forge declares — on GitHub `approve`, `request-changes`,
+  `comment`, `merge` and `close` — asks for the text only where the action takes one (required for
+  comment and request changes, optional for approve), and, before sending, offers `verbatim` (the
+  default) or `refine with AI`. Refining is one pass of the session's own model in the text's
+  language, keeping every fact; the rewritten text is shown and published only after its own
+  confirmation (`publish refined`, `keep my text`, or cancel, which sends nothing), and a failed
+  refinement is reported and the original offered again verbatim. The confirmation names the pull
+  request, the short head, the action, the merge method when merging and the exact text, with a
+  `no review on this head` warning; merging asks `dev-rover.merge`, every other verdict asks
+  `dev-rover.pr`. A confirmed verdict makes exactly one forge call; a refused confirmation or a
+  failed call sends nothing and leaves the record unchanged. The verdict is remembered on the head
+  it answered: a later `/dev-rover pr` on an unchanged head reports it without asking, and on a
+  changed head reports it as expired and offers the actions again only with
+  `/dev-rover pr <number|url> decide`. A merged or closed pull request is reported with no actions.
+  `forge.options.merge_method` chooses `merge` (a merge commit, the default), `squash` or `rebase`;
+  the GitHub preset refuses any other value when the adapter is created.
 - **The release question in `/dev-rover setup` says when a release happens**: it names the case — a
   task that changes several repositories, where a later stage builds against the version just
   published — instead of only saying that stages must be marked `[release]`. A task confined to one

@@ -69,13 +69,18 @@ describe("pull stage", () => {
     assert.equal(pullNextStep("findings agreed"), "published")
     assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12 })), "published")
     assert.equal(pullNextStep("published"), "decided")
-    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12, verdict: "GO" })), "decided")
+    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12, verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
     assert.equal(pullNextStep("decided"), "nothing left")
   })
 
-  it("keeps the highest stage whose evidence holds, whatever the head is", () => {
-    assert.equal(pullStage(record({ verdict: "NO-GO" })), "decided")
+  it("keeps the highest stage whose evidence holds", () => {
+    assert.equal(pullStage(record({ verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
     assert.equal(pullStage(record({ postedReviewId: 3 })), "published")
+  })
+
+  it("does not count a verdict on an earlier head as a decision on this one", () => {
+    assert.equal(pullStage(record({ verdict: { action: "approve", headSha: next, at: "2026-01-02T00:00:00.000Z" } })), "identified")
+    assert.equal(pullStage(record({ lastReviewedHead: sha, verdict: { action: "comment", headSha: next, at: "2026-01-02T00:00:00.000Z" } })), "reviewed")
   })
 })
 

@@ -1,12 +1,13 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, PR_DECISION_KEY, PR_TOOL, prDecisionInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
 import type { WorkerRole } from "./engine/types.ts"
+import { VERDICT_ACTIONS } from "./engine/verdict.ts"
 import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
@@ -62,6 +63,18 @@ const WORK_ITEM = {
     blocks: { type: "array", items: { type: "string" }, description: "Keys (or ids) of the work items that can start only after this one is done." },
   },
   required: ["key", "title", "sections"],
+  additionalProperties: false,
+} as const
+
+const PR_INPUT = {
+  type: "object",
+  properties: {
+    number: { type: "integer", minimum: 1, description: "The pull request the human decided on." },
+    action: { type: "string", enum: [...VERDICT_ACTIONS], description: "The one verdict the human chose." },
+    text: { type: "string", description: "The human's own text: required for comment and request changes, optional for approve." },
+    delivery: { type: "string", enum: ["verbatim", "refine"], description: "Refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
+  },
+  required: ["number", "action", "delivery"],
   additionalProperties: false,
 } as const
 
@@ -123,6 +136,13 @@ function reportText(latest: TurnMessage | undefined): string | undefined {
   const reply = latest?.role === "user" ? latest.metadata?.[COMMAND_REPORT_KEY] : undefined
   if (!reply || typeof reply !== "object" || !("report" in reply) || typeof reply.report !== "string") return undefined
   return commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true)
+}
+
+/** The verdict decision this turn asks the human for, when its latest user message is one. */
+function prDecision(latest: TurnMessage | undefined): PrDecision | undefined {
+  const decision = latest?.role === "user" ? latest.metadata?.[PR_DECISION_KEY] : undefined
+  if (!decision || typeof decision !== "object" || !("number" in decision) || typeof decision.number !== "number") return undefined
+  return decision as PrDecision
 }
 
 /** The task a /dev-rover run|resume request names, when the latest user message is one. */
@@ -205,6 +225,15 @@ export default Plugin.define({
         return
       }
 
+      // A verdict: this turn asks the native questions and calls dev_rover_pr, with nothing else in reach.
+      const decision = prDecision(latest)
+      if (latest && decision) {
+        event.messages = [latest]
+        event.system = [{ type: "text", text: prDecisionInstructions(decision) }]
+        event.tools = Object.fromEntries(Object.entries(event.tools).filter(([name]) => name === "question" || name === PR_TOOL))
+        return
+      }
+
       // /dev-rover run|resume: this turn only starts the run, inside the dev_rover_run call.
       const task = runRequestTask(latest)
       if (latest && task !== undefined) {
@@ -258,6 +287,13 @@ export default Plugin.define({
         input: EXPLORE_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
+        name: PR_TOOL,
+        description: "Give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. With delivery \"refine\" it only rewrites the text and sends nothing; with \"verbatim\" it asks the one confirmation and makes one forge call.",
+        input: PR_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
         name: "dev_rover_docs",

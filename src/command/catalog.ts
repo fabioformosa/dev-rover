@@ -170,8 +170,8 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "pr",
-    summary: "Read a pull request and name its stage.",
-    usage: "/dev-rover pr <number|url>",
+    summary: "Read a pull request, name its stage, and give a verdict.",
+    usage: "/dev-rover pr <number|url> [decide]",
     sample: "pr 7",
     positionals: [
       {
@@ -180,9 +180,15 @@ export const COMMANDS: readonly CommandHelp[] = [
         description: "The pull request, by number or as https://github.com/<owner>/<repo>/pull/<number>.",
         required: true,
       },
+      {
+        index: 1,
+        label: "[decide]",
+        description: "Offer the verdict actions again after the head moved past an earlier verdict.",
+        required: false,
+      },
     ],
     flags: [],
-    note: "Pr takes no flags. The pull request must belong to the configured origin; dev-rover only reads it.",
+    note: "Pr takes no flags. The pull request must belong to the configured origin. A verdict asks one confirmation and makes one forge call.",
   },
   {
     name: "setup",

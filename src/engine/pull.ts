@@ -24,12 +24,12 @@ export function pullNextStep(stage: PullStage): PullStage | "nothing left" {
 }
 
 /**
- * The stage of the record: the highest one whose evidence holds. `explained` and `reviewed` speak
- * about the live head, so a head that moved past them falls back to `identified`; the later fields
- * are evidence of their own and keep the stage whatever the head is.
+ * The stage of the record: the highest one whose evidence holds. `explained`, `reviewed` and
+ * `decided` speak about the live head, so a head that moved past them falls back to the highest
+ * evidence that still holds; a verdict on an earlier head is expired, not a decision on this one.
  */
 export function pullStage(record: PullRecord): PullStage {
-  if (record.verdict !== undefined) return "decided"
+  if (record.verdict !== undefined && record.verdict.headSha === record.headSha) return "decided"
   if (record.postedReviewId !== undefined) return "published"
   if (record.agreed !== undefined) return "findings agreed"
   if (record.lastReviewedHead !== undefined && record.lastReviewedHead === record.headSha) return "reviewed"

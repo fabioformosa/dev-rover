@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { capturePrompt, extractReport, isWorkerReport } from "../../src/plugin/prompts.ts"
+import { capturePrompt, extractReport, isWorkerReport, prDecisionInstructions } from "../../src/plugin/prompts.ts"
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the
@@ -21,6 +21,30 @@ describe("worker reports", () => {
 
   it("extracts a report the parser can validate", () => {
     assert.deepEqual(extractReport('prose\n{"status":"DONE","summary":"ok"}\n'), { status: "DONE", summary: "ok" })
+  })
+})
+
+describe("verdict decision prompt", () => {
+  it("lists exactly the declared actions, asks the text only where it belongs, and names the tool", () => {
+    const text = prDecisionInstructions({
+      number: 7, headSha: "a".repeat(40), actions: ["approve", "request-changes", "comment", "merge", "close"],
+      mergeMethod: "squash", warnNoReview: true, report: "**Pull request #7**",
+    })
+    assert.match(text, /approve, request changes, comment, merge, close/)
+    assert.match(text, /Only for approve, request changes, comment: the text/)
+    assert.match(text, /"verbatim" first and "refine with AI" second/)
+    assert.match(text, /dev_rover_pr/)
+    assert.match(text, /"mergeMethod":"squash"/)
+    assert.match(text, /"warnNoReview":true/)
+  })
+
+  it("offers only the actions an adapter declares", () => {
+    const text = prDecisionInstructions({
+      number: 7, headSha: "a".repeat(40), actions: ["approve", "comment", "close"],
+      mergeMethod: "merge", warnNoReview: false, report: "report",
+    })
+    assert.match(text, /approve, comment, close/)
+    assert.doesNotMatch(text, /request changes/)
   })
 })
 

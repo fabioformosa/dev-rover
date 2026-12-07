@@ -106,7 +106,10 @@ CLI. It does not use the GitHub MCP connection used by the tracker and CI preset
 the PR on GitHub; dev-rover checks its result when the run resumes. The same preset lets
 [`/dev-rover pr <number|url>`](reference.md#pr) read a pull request of the configured origin, whoever
 opened it and wherever its head branch lives: a fork is read through the base repository, and its
-own repository is named in the report.
+own repository is named in the report. On an open pull request it also offers the verdicts it
+declares — approve, request changes, comment, merge and close — each behind one confirmation, and
+records the one the human confirms against the head it answered. `forge.options.merge_method` picks
+merge, squash or rebase for a merge; the default is a merge commit.
 
 If you need to change how an MCP-backed preset calls tools or interprets their responses, you can
 override its operation mappings. For custom integrations or release logic, see

@@ -1,7 +1,8 @@
 import { exec } from "../../src/adapters/exec.ts"
 import type { ScriptContext } from "../../src/adapters/registry.ts"
 import { isPlainObject } from "../../src/config/jsonc.ts"
-import type { ForgeCommit, ForgeFile, ForgePort, ForgePull, PullRequest } from "../../src/engine/types.ts"
+import { mergeMethodOf } from "../../src/engine/verdict.ts"
+import type { ForgeCommit, ForgeFile, ForgePort, ForgePull, MergeMethod, PullRequest, VerdictAction } from "../../src/engine/types.ts"
 
 const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([a-z0-9-]+)\/([a-z0-9_.-]+?)\/?$/i
 const SHA = /^[0-9a-f]{40}$/i
@@ -10,6 +11,8 @@ const env = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" }
 const FILE_CAP = 3000
 /** The flags every paginated list of the REST API is read with. */
 const PAGES = ["--method", "GET", "--paginate", "--slurp", "-f", "per_page=100"]
+/** The decisions this forge performs, in the order the engine offers them. */
+const ACTIONS: readonly VerdictAction[] = ["approve", "request-changes", "comment", "merge", "close"]
 
 export async function githubRepository(dir: string, signal?: AbortSignal): Promise<string> {
   const read = async (flags: string[]) => {
@@ -23,7 +26,10 @@ export async function githubRepository(dir: string, signal?: AbortSignal): Promi
   return pushRepo
 }
 
-export default async function create(_options: Record<string, unknown>, context: ScriptContext): Promise<ForgePort> {
+export default async function create(options: Record<string, unknown>, context: ScriptContext): Promise<ForgePort> {
+  // The configuration schema leaves forge.options free-form, so the preset is where a merge method
+  // that GitHub would refuse is rejected, before anything reaches the forge.
+  const mergeMethod = mergeMethodOf(options)
   const repository = await githubRepository(context.projectDir, context.signal)
   return githubForge(repository, async (args, stdin) => {
     let result
@@ -38,7 +44,7 @@ export default async function create(_options: Record<string, unknown>, context:
     }
     if (result.code !== 0) throw new Error(ghFailure(result.stderr.trim() || String(result.killed || result.code)))
     return JSON.parse(result.stdout) as unknown
-  })
+  }, { mergeMethod })
 }
 
 /**
@@ -54,9 +60,14 @@ export function ghFailure(detail: string): string {
 }
 
 /** REST exposes the actual merge SHA for all three merge methods, unlike the MCP's trimmed PR response. */
-export function githubForge(repository: string, api: (args: string[], stdin?: string) => Promise<unknown>): ForgePort {
+export function githubForge(
+  repository: string,
+  api: (args: string[], stdin?: string) => Promise<unknown>,
+  options: { mergeMethod?: MergeMethod } = {},
+): ForgePort {
   const endpoint = `repos/${repository}/pulls`
   const comments = `repos/${repository}/issues`
+  const mergeMethod = options.mergeMethod ?? "merge"
   const owner = repository.split("/")[0]!
   const isBranch = (branch: unknown, ref: string) => isPlainObject(branch) && branch.ref === ref
     && isPlainObject(branch.repo) && typeof branch.repo.full_name === "string" && branch.repo.full_name.toLowerCase() === repository.toLowerCase()
@@ -70,6 +81,9 @@ export function githubForge(repository: string, api: (args: string[], stdin?: st
     return { number: raw.number, url: raw.html_url, headSha: raw.head.sha, raw }
   }
   return {
+    async actions() {
+      return ACTIONS
+    },
     async open({ head, base, sha, title, body }) {
       const find = async () => {
         const pages = await api([endpoint, "--method", "GET", "--paginate", "--slurp",
@@ -117,6 +131,35 @@ export function githubForge(repository: string, api: (args: string[], stdin?: st
       ])
       return detail(repository, number, raw, commitPages, filePages, issueComments, reviewComments)
     },
+    async verdict({ number, action, headSha, text, mergeMethod: method }) {
+      if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid pull request number")
+      if (!ACTIONS.includes(action)) throw new Error(`the github forge performs no "${action}" verdict`)
+      if (!SHA.test(headSha)) throw new Error("the verdict must name the confirmed head SHA")
+      switch (action) {
+        case "approve":
+        case "request-changes": {
+          if (action === "request-changes" && !hasText(text)) throw new Error("request changes needs the human's text")
+          const event = action === "approve" ? "APPROVE" : "REQUEST_CHANGES"
+          const body = hasText(text) ? { event, body: text } : { event }
+          return urlOf(await api([`${endpoint}/${number}/reviews`, "--method", "POST", "--input", "-"], JSON.stringify(body)))
+        }
+        case "comment": {
+          if (!hasText(text)) throw new Error("a comment needs the human's text")
+          return urlOf(await api([`${comments}/${number}/comments`, "--method", "POST", "--input", "-"], JSON.stringify({ body: text })))
+        }
+        case "merge": {
+          // The head is part of the body: GitHub answers 409 when it has moved since the human confirmed it.
+          const body = { merge_method: method ?? mergeMethod, sha: headSha }
+          try {
+            return urlOf(await api([`${endpoint}/${number}/merge`, "--method", "PUT", "--input", "-"], JSON.stringify(body)))
+          } catch (error) {
+            throw mergeFailure(error)
+          }
+        }
+        case "close":
+          return urlOf(await api([`${endpoint}/${number}`, "--method", "PATCH", "--input", "-"], JSON.stringify({ state: "closed" })))
+      }
+    },
   }
 
   /** The pull request itself, a missing one named as such instead of as a raw CLI failure. */
@@ -142,6 +185,26 @@ export function githubForge(repository: string, api: (args: string[], stdin?: st
 /** The unexpected answer of one read, as the human must read it. */
 function shapeError(repository: string, number: number): string {
   return `GitHub returned an unexpected answer for pull request #${number} of ${repository}: check that \`gh\` is authenticated for that repository`
+}
+
+/** Where the verdict landed, when GitHub reports it: a review, a comment, or the pull request. */
+function urlOf(raw: unknown): { url?: string } {
+  return isPlainObject(raw) && typeof raw.html_url === "string" ? { url: raw.html_url } : {}
+}
+
+function hasText(text: string | undefined): text is string {
+  return typeof text === "string" && text.trim().length > 0
+}
+
+/**
+ * A refused merge, as the human must read it: GitHub answers 405 when the pull request is not
+ * mergeable and 409 when its head moved after the confirmation. The CLI's own message stays.
+ */
+function mergeFailure(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error)
+  if (/\b405\b/.test(message)) return new Error(`GitHub refused the merge: the pull request is not mergeable (HTTP 405). ${message}`)
+  if (/\b409\b/.test(message)) return new Error(`GitHub refused the merge: the pull request head moved after you confirmed it (HTTP 409). ${message}`)
+  return error instanceof Error ? error : new Error(message)
 }
 
 /** The pull request, its commits, its files and its comment ids, from the answers of one read. */

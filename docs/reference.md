@@ -59,7 +59,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url>`](#pr) | Reads one pull request of the configured origin — whoever opened it — and names the stage of its work and the next step. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -434,11 +434,11 @@ If the session model returns no text, dev-rover posts the result as a session no
 
 Use `/dev-rover pr <number>` or `/dev-rover pr https://github.com/<owner>/<repo>/pull/<number>` to
 read one pull request of the configured origin, whoever opened it and wherever the head branch lives.
-It is deterministic — no model turn — and only reads: it writes nothing to the pull request or to the
-tracker. The report names the number and url, the title, the author, `base ← head` (naming the head
-repository when the pull request comes from a fork, and saying so when that repository was deleted),
-the commits, the files changed with their additions and deletions, and the state: open, draft, closed
-or merged. A file whose patch GitHub omits is marked as such rather than shown as an empty diff, and a
+The read is deterministic — no model turn — and writes nothing to the pull request or to the tracker.
+The report names the number and url, the title, the author, `base ← head` (naming the head repository
+when the pull request comes from a fork, and saying so when that repository was deleted), the
+commits, the files changed with their additions and deletions, and the state: open, draft, closed or
+merged. A file whose patch GitHub omits is marked as such rather than shown as an empty diff, and a
 list past GitHub's 3 000-file cap says it is truncated.
 
 Each pull request has a record in the plugin storage, keyed by repository and number, so the next read
@@ -460,11 +460,52 @@ never stored:
 | `reviewed` | `lastReviewedHead` is the live head. | `findings agreed` |
 | `findings agreed` | `agreed` is present. | `published` |
 | `published` | `postedReviewId` is present. | `decided` |
-| `decided` | `verdict` is present. | nothing left |
+| `decided` | `verdict.headSha` is the live head. | nothing left |
 
-This slice only reads: until the later slices write those fields, every pull request reads
-`identified`, which is the correct stage and not a placeholder. The next step is a label, not a
-command.
+A pull request that has only been read is `identified`, which is the correct stage and not a
+placeholder; each later slice raises it with its own evidence.
+
+#### Verdicts
+
+An open pull request also offers the decisions its forge declares, in the adapter's presentation
+order. The GitHub preset declares `approve`, `request-changes`, `comment`, `merge` and `close`; an
+adapter without merge never shows it. A merged or a closed pull request is reported with no actions.
+
+Choosing an action asks for its text only where the action takes one: required for comment and
+request changes, optional for approve, and never asked for merge and close. Before anything is sent,
+a native question offers `verbatim` (first and the default) or `refine with AI`. Refining is one pass
+of the session's own model in the language of the original text, instructed to keep every fact and
+add none; the rewritten text is shown next and published only after its own confirmation —
+`publish refined`, `keep my text`, or cancel, which sends nothing. If the model call fails, the
+failure is reported and the original text is offered again verbatim: there is no silent substitution.
+
+The confirmation names the pull request, the confirmed head, the action, the merge method when
+merging, the exact text that will be sent, and the warning `no review on this head` when the record
+holds no review of the confirmed head. A verdict is allowed without a review: the warning says what
+dev-rover knows, and a warning is not a permission. Merging asks `dev-rover.merge`; every other
+verdict asks `dev-rover.pr`, so a team that forbids merging can still comment or approve. Nothing is
+sent without a confirmation in the same invocation: a refused confirmation sends nothing, and a
+failed forge call reports the forge's own message, leaves the record unchanged and is not retried —
+a second attempt needs a new confirmation.
+
+A confirmed verdict makes exactly one forge call and is written to the record only after the call
+succeeds, as `verdict: { action, headSha, at, url? }` keyed to the confirmed head. A later invocation
+on the same head reports the verdict and does not ask again. On a changed head it reports the verdict
+as expired, naming both heads, and offers the actions again only when you explicitly ask to decide,
+with `/dev-rover pr <number|url> decide`: a verdict on one content is not a verdict on another.
+
+| Action | GitHub request |
+|---|---|
+| approve | `POST .../pulls/<n>/reviews` with `event: APPROVE` |
+| request-changes | the same review endpoint with `event: REQUEST_CHANGES` and the text |
+| comment | `POST .../issues/<n>/comments` with the text: a conversation comment, so it never creates or changes a review state |
+| merge | `PUT .../pulls/<n>/merge` with the project's `merge_method` and the confirmed head as `sha` |
+| close | `PATCH .../pulls/<n>` with `state: closed` |
+
+The merge method is the project setting `forge.options.merge_method`: `merge` (a merge commit) by
+default, or `squash` or `rebase`. The GitHub preset rejects any other value when the adapter is
+created. dev-rover does not pre-check mergeability: GitHub answers 405 when the pull request is not
+mergeable and 409 when its head moved, and both are reported.
 
 The repository identity comes from the configured `origin`: a url naming another repository is
 refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an
@@ -530,7 +571,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. Its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`; the preset refuses any other value when the adapter is created. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |
