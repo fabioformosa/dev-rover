@@ -169,6 +169,14 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
   const done = config.tracker.states.done
   const doneIsBlank = done === null || (typeof done === "string" && done.trim() === "")
   const hasFinishedState = config.tracker.finished_states.some((state) => state.trim() !== "")
+  // A blank name is not a state: left in, it would match a tracker item that carries no status at all.
+  if (typeof done === "string" && done.trim() === "") {
+    issues.push({
+      source: sourceOf(sources, "tracker.states.done"),
+      path: "tracker.states.done",
+      message: "tracker.states.done is blank: name the tracker state a run writes when it finishes, or set it to null and list the finished states in tracker.finished_states",
+    })
+  }
   if (doneIsBlank && !hasFinishedState) {
     issues.push({
       source: sourceOf(sources, "tracker.states.done"),

@@ -31,6 +31,17 @@ describe("work-items — finished states", () => {
     assert.equal(isFinished(config, "ACCEPTED"), true)
   })
 
+  it("never counts a blank status as finished, even with a blank done state", () => {
+    const config = testConfig((c) => {
+      c.tracker.states.done = "   "
+      c.tracker.finished_states = ["Accepted"]
+    })
+
+    assert.deepEqual(finishedStates(config), ["accepted"])
+    assert.equal(isFinished(config, ""), false)
+    assert.equal(isFinished(config, "   "), false)
+  })
+
   it("knows only the done state when no finished states are configured", () => {
     const config = testConfig((c) => {
       c.tracker.states.done = "Ready to Test"

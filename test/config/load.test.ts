@@ -342,6 +342,16 @@ describe("loadConfig — validation", () => {
     )
   })
 
+  it("rejects a blank done state even when a finished state is listed", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", states: { done: "   " }, finished_states: ["Accepted"] } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "tracker.states.done",
+    )
+  })
+
   it("accepts a null done state when a finished state is listed", () => {
     const ws = workspace()
     ws.project({ tracker: { adapter: "local-md", states: { done: null }, finished_states: ["Accepted"] } })

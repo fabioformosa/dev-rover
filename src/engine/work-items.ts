@@ -16,7 +16,11 @@ export function stateNames(config: DevRoverConfig, logicals: LogicalState[]): st
  * included, normalized so that hand-typed names match whatever case and padding the board shows.
  */
 export function finishedStates(config: DevRoverConfig): string[] {
-  return [...new Set([stateName(config, "done"), ...config.tracker.finished_states].map(normalizeState))]
+  return [...new Set(
+    [stateName(config, "done"), ...config.tracker.finished_states]
+      .map(normalizeState)
+      .filter((state) => state !== ""),
+  )]
 }
 
 /** Whether a tracker status counts as finished: the same comparison everywhere a dependency is checked. */
