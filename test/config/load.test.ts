@@ -141,7 +141,7 @@ describe("loadConfig — layers", () => {
 
   it("drops inherited adapter settings when a higher layer switches adapter", () => {
     const ws = workspace()
-    ws.project({ tracker: { adapter: "jira", options: { site: "acme.atlassian.net", project: "ABC" }, states: { done: "Done" } } })
+    ws.project({ tracker: { adapter: "jira", options: { site: "acme.atlassian.net", project: "ABC" }, states: { done: "Done" }, finished_states: ["Accepted"] } })
     ws.local({ tracker: { adapter: "local-md", options: { dir: "tasks" } } })
 
     const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
@@ -149,6 +149,17 @@ describe("loadConfig — layers", () => {
     assert.equal(config.tracker.adapter, "local-md")
     assert.deepEqual(config.tracker.options, { dir: "tasks" })
     assert.deepEqual(config.tracker.states, {})
+    assert.deepEqual(config.tracker.finished_states, [])
+  })
+
+  it("keeps the finished states of a higher layer that only refines the adapter settings", () => {
+    const ws = workspace()
+    ws.project({ ...minimalProject, tracker: { adapter: "local-md", states: { done: "Done" } } })
+    ws.local({ tracker: { finished_states: ["Accepted"] } })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.tracker.finished_states, ["Accepted"])
   })
 
   it("keeps adapter options when a higher layer only refines them", () => {
@@ -284,6 +295,49 @@ describe("loadConfig — validation", () => {
       "tracker.adapter",
       "/dev-rover setup",
     )
+  })
+
+  it("defaults the finished states to an empty list", () => {
+    const ws = workspace()
+    ws.project(minimalProject)
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.deepEqual(config.tracker.finished_states, [])
+  })
+
+  it("rejects finished states that are not a list of unique non-empty names", () => {
+    for (const finished_states of ["Accepted", ["Accepted", "Accepted"], [""]]) {
+      const ws = workspace()
+      ws.project({ ...minimalProject, tracker: { adapter: "local-md", finished_states } })
+
+      expectConfigError(
+        () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+        "tracker.finished_states",
+      )
+    }
+  })
+
+  it("rejects a configuration where nothing can ever be finished", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", states: { done: null } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "tracker.states.done",
+      "tracker.finished_states",
+      "nothing would ever count as finished",
+    )
+  })
+
+  it("accepts a null done state when a finished state is listed", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", states: { done: null }, finished_states: ["Accepted"] } })
+
+    const { config } = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+
+    assert.equal(config.tracker.states.done, null)
+    assert.deepEqual(config.tracker.finished_states, ["Accepted"])
   })
 
   it("runs in eco by default, and loads without the models: a run asks for them", () => {

@@ -527,7 +527,7 @@ class Wizard {
     const updated = this.draft.resolve()
     if (current !== updated.config[port].adapter) {
       // Never reuse settings for a different adapter or leave an override pointing at the wrong port.
-      const specific = port === "tracker" ? ["options", "states"] : ["options"]
+      const specific = port === "tracker" ? ["options", "states", "finished_states"] : ["options"]
       for (const name of specific) {
         const prefix = `${port}.${name}`
         const override = Object.keys(view.sources).find((at) => (at === prefix || at.startsWith(`${prefix}.`)) && this.draft.override(view, at, "project"))
@@ -551,15 +551,16 @@ class Wizard {
 
   /** The settings the chosen tracker adapter needs, asked after the adapter is picked. */
   private async trackerFields(view: ResolvedConfig, name: string) {
-    if (name === "local-md") return this.fields(view, localTrackerFields())
-    if (name === "jira") {
+    if (name === "local-md") await this.fields(view, localTrackerFields())
+    else if (name === "jira") {
       await this.fields(view, jiraTrackerFields())
-      return this.fields(this.draft.resolve(), jiraStateFields())
-    }
-    if (name === "github-issues") {
+      await this.fields(this.draft.resolve(), jiraStateFields())
+    } else if (name === "github-issues") {
       await this.fields(view, githubTrackerFields())
       return this.fields(this.draft.resolve(), githubStateFields())
-    }
+    } else return
+    const resolved = this.draft.resolve()
+    return this.fields(resolved, [finishedStatesField(resolved.config.tracker.states.done)])
   }
 
   /** The optional read of one existing work item: the connection test the guided setup offers. */
@@ -867,6 +868,26 @@ function githubTrackerFields(): Field[] {
 function githubStateFields(): Field[] {
   return (["draft", "ready", "in_progress", "in_review", "blocked"] as const).map((state) =>
     trackerOption(`state_labels.${state}`, `GitHub label: ${state.replaceAll("_", " ")}`, `Existing GitHub label for issues that are ${TRACKER_STATES[state][0]}. The done state closes the issue instead.`, `status:${state.replaceAll("_", "-")}`, `status:${state.replaceAll("_", "-")}`))
+}
+
+/**
+ * The extra states that count as finished when dev-rover checks dependencies. The configured done
+ * state is always included, and a name that repeats it is not written.
+ */
+function finishedStatesField(done: string | null | undefined): Field {
+  return {
+    key: "tracker.finished_states",
+    title: "Finished states",
+    help: "States that count as finished when dev-rover checks what depends on it: a blocker or a child in one of these is treated as done, so the work that waits on it can start. The configured done state is always included, so list only the other states a person moves an accepted item to. Enter comma-separated state names, or “none”.",
+    example: "Accepted, Closed",
+    parse: (text) => finishedStatesAnswer(text, done),
+  }
+}
+
+/** The typed names minus the done state, which is always included and so is never written. */
+function finishedStatesAnswer(text: string, done: string | null | undefined): string[] {
+  const normalizedDone = done?.trim().toLowerCase()
+  return [...new Set(csv(text).filter((state) => state.trim().toLowerCase() !== normalizedDone))]
 }
 
 function csv(text: string): string[] {

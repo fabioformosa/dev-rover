@@ -3,7 +3,7 @@ import type { Sources } from "./types.ts"
 
 /** Ports whose adapter-specific settings are dropped when a higher layer switches adapter. */
 const PORTS = new Set(["tracker", "forge", "ci", "release"])
-const ADAPTER_SPECIFIC = ["options", "states"]
+const ADAPTER_SPECIFIC = ["options", "states", "finished_states"]
 
 /**
  * Merges `overlay` into `target` in place.

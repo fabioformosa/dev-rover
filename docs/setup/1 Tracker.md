@@ -70,6 +70,21 @@ Current: "new" (default).
 2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example new)
 3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
+### Finished states
+
+```text
+States that count as finished when dev-rover checks what depends on it: a blocker or a child in one of these is treated as done, so the work that waits on it can start. The configured done state is always included, so list only the other states a person moves an accepted item to. Enter comma-separated state names, or “none”. Example: Accepted, Closed.
+Current: [] (default).
+```
+
+1. ▸ **Keep current: []** — Current value: [].
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Accepted, Closed)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+
 ### Test tracker (optional)
 
 ```text
@@ -268,6 +283,21 @@ Current: not set (default).
 
 1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
 2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Blocked)
+3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+
+### Finished states
+
+```text
+States that count as finished when dev-rover checks what depends on it: a blocker or a child in one of these is treated as done, so the work that waits on it can start. The configured done state is always included, so list only the other states a person moves an accepted item to. Enter comma-separated state names, or “none”. Example: Accepted, Closed.
+Current: [] (default).
+```
+
+1. ▸ **Keep current: []** — Current value: [].
+
+**What do I do now?**
+
+1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Accepted, Closed)
 3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Test tracker (optional)

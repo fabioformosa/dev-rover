@@ -74,6 +74,7 @@ dire a dev-rover sito, progetto, stati e job.
     "adapter": "jira",
     "options": { "cloudId": "acme.atlassian.net", "project": "ABC", "site": "acme.atlassian.net" },
     "states": { "ready": "Ready for Development", "in_progress": "In Progress", "in_review": "Developer review", "done": "Ready to Test" },
+    "finished_states": ["Accepted"],
     "hierarchy": { "container_types": ["Epic"] }
   },
   "ci": { "adapter": "jenkins", "options": { "pipelines": ["Team/{repo}"] } }   // {repo}: il nome di ogni repository; eccezioni nel suo repo.jsonc

@@ -2,7 +2,7 @@ import type { DevRoverConfig } from "../config/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { resumeRun, startRun, type EngineDeps } from "./engine.ts"
 import type { RunState, StorePort, Task, TrackerPort } from "./types.ts"
-import { isContainer, lastIndexOf, stateName } from "./work-items.ts"
+import { isContainer, isFinished, lastIndexOf } from "./work-items.ts"
 
 export interface ContainerDeps {
   config: DevRoverConfig
@@ -43,11 +43,10 @@ export interface ContainerOutcome {
 export async function planContainer(deps: Pick<ContainerDeps, "config" | "tracker" | "store">, id: string): Promise<ContainerPlan> {
   const container = await deps.tracker.fetch(id)
   if (!isContainer(deps.config, container.type)) throw new Error(`${id} is not a container: run it with /dev-rover run ${id}`)
-  const done = stateName(deps.config, "done")
   const children = await deps.tracker.children(id)
   const plan: ContainerPlan = { container, runnable: [], done: [], skipped: [] }
   for (const child of children) {
-    if (child.status === done) {
+    if (isFinished(deps.config, child.status)) {
       plan.done.push(child.id)
       continue
     }
@@ -69,7 +68,7 @@ export async function planContainer(deps: Pick<ContainerDeps, "config" | "tracke
     const resume = onTracker === "stopped" || onTracker === "active" || local === "stopped" || local === "active"
     plan.runnable.push({ task: child, resume })
   }
-  const outside = await outsideBlockers(deps, children, plan.runnable, done)
+  const outside = await outsideBlockers(deps, children, plan.runnable)
   const waitingOutside = plan.runnable.filter(({ task }) => (task.blockedBy ?? []).some((blocker) => outside.get(blocker) === false))
   for (const { task } of waitingOutside) {
     plan.skipped.push({ id: task.id, reason: `blocked by work outside ${id} not done yet: ${(task.blockedBy ?? []).filter((b) => outside.get(b) === false).join(", ")}` })
@@ -79,16 +78,15 @@ export async function planContainer(deps: Pick<ContainerDeps, "config" | "tracke
 }
 
 async function outsideBlockers(
-  deps: Pick<ContainerDeps, "tracker">,
+  deps: Pick<ContainerDeps, "config" | "tracker">,
   children: Task[],
   runnable: ContainerPlan["runnable"],
-  done: string,
 ): Promise<Map<string, boolean>> {
   const outside = new Map<string, boolean>()
   for (const { task } of runnable) {
     for (const blocker of task.blockedBy ?? []) {
       if (children.some((child) => child.id === blocker) || outside.has(blocker)) continue
-      outside.set(blocker, (await deps.tracker.fetch(blocker)).status === done)
+      outside.set(blocker, isFinished(deps.config, (await deps.tracker.fetch(blocker)).status))
     }
   }
   return outside

@@ -24,6 +24,12 @@ export interface ReleaseConfig extends PortConfig {
 
 export interface TrackerConfig extends PortConfig {
   states: Partial<Record<LogicalState, string | null>>
+  /**
+   * Tracker state names that count as finished when dev-rover checks dependencies, in the tracker's
+   * own vocabulary. Unioned with `states.done`, which is the state a run writes and is always
+   * included. Matching ignores letter case and surrounding whitespace.
+   */
+  finished_states: string[]
   /** Logical states a run starts from. */
   entry_states: LogicalState[]
   require_acceptance_criteria: boolean

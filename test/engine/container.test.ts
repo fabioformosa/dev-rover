@@ -5,7 +5,7 @@ import type { WorkerInput } from "../../src/engine/types.ts"
 import { done, FakeTracker, findings, harness, mustFix, testConfig, testTask } from "../support/fakes.ts"
 
 /** An epic with A and B independent, and C blocked by both. */
-function epic(parallel: number, edit: (tracker: FakeTracker) => void = () => {}) {
+function epic(parallel: number, edit: (tracker: FakeTracker) => void = () => {}, config = testConfig((c) => { c.run.parallel.work_items = parallel })) {
   const tracker = new FakeTracker([
     testTask({ id: "EPIC", type: "Epic", title: "Invoices" }),
     testTask({ id: "A", parent: "EPIC", title: "Export" }),
@@ -13,7 +13,7 @@ function epic(parallel: number, edit: (tracker: FakeTracker) => void = () => {})
     testTask({ id: "C", parent: "EPIC", title: "Report", blockedBy: ["A", "B"] }),
   ], [])
   edit(tracker)
-  const h = harness({ tracker, config: testConfig((c) => { c.run.parallel.work_items = parallel }) })
+  const h = harness({ tracker, config })
   let inFlight = 0
   const overlap: string[] = []
   const developing: string[] = []
@@ -98,5 +98,54 @@ describe("container — work items in parallel", () => {
     const plan = await planContainer(deps, "EPIC")
 
     assert.deepEqual(plan.runnable.map((r) => [r.task.id, r.resume]), [["A", true], ["B", false], ["C", false]])
+  })
+})
+
+describe("container — finished states", () => {
+  const finished = () => testConfig((c) => {
+    c.run.parallel.work_items = 1
+    c.tracker.states.done = "Ready to Test"
+    c.tracker.finished_states = ["Accepted"]
+  })
+
+  it("reports a child in a finished state as already done and never develops it", async () => {
+    const { deps, developing } = epic(1, (t) => {
+      t.items.set("A", testTask({ id: "A", parent: "EPIC", title: "Export", status: "Accepted" }))
+    }, finished())
+
+    const plan = await planContainer(deps, "EPIC")
+    const outcome = await runContainer(deps, plan)
+
+    assert.deepEqual(plan.done, ["A"])
+    assert.deepEqual(plan.runnable.map(({ task }) => task.id), ["B", "C"])
+    assert.deepEqual(developing, ["B", "C"])
+    assert.deepEqual(outcome.stopped, [], "the container does not halt on a finished child")
+    assert.deepEqual(outcome.done.toSorted((a, b) => a.localeCompare(b)), ["B", "C"])
+  })
+
+  it("still develops a child outside the finished states", async () => {
+    const { deps, developing } = epic(1, (t) => {
+      t.items.set("A", testTask({ id: "A", parent: "EPIC", title: "Export", status: "Ready" }))
+    }, finished())
+
+    const plan = await planContainer(deps, "EPIC")
+    await runContainer(deps, plan)
+
+    assert.deepEqual(plan.done, [])
+    assert.deepEqual(developing, ["A", "B", "C"])
+  })
+
+  it("plans and develops a child whose blocker outside the container is finished", async () => {
+    const { deps, developing } = epic(1, (t) => {
+      t.items.set("A", testTask({ id: "A", parent: "EPIC", title: "Export", blockedBy: ["EXT"] }))
+      t.items.set("EXT", testTask({ id: "EXT", title: "Outside", status: "Accepted" }))
+    }, finished())
+
+    const plan = await planContainer(deps, "EPIC")
+
+    assert.deepEqual(plan.runnable.map(({ task }) => task.id), ["A", "B", "C"])
+    assert.deepEqual(plan.skipped, [])
+    await runContainer(deps, plan)
+    assert.ok(developing.includes("A"))
   })
 })

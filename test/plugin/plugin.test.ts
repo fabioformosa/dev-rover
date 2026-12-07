@@ -441,6 +441,8 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await command("setup answer #1")
     await assistantSays(sessionID, /Initial status/)
     await command("setup answer #1")
+    await assistantSays(sessionID, /Finished states/)
+    await command("setup answer #1")
     await assistantSays(sessionID, /Test tracker \(optional\)/)
     await command("setup answer #1")
     await assistantSays(sessionID, /Unsaved changes[\s\S]+1\. ▸ \*\*✓ Save and run doctor\*\*/)

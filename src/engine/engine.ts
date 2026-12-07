@@ -15,7 +15,7 @@ import {
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
-import { isContainer, lastIndexOf, stateName, stateNames } from "./work-items.ts"
+import { isContainer, isFinished, lastIndexOf, stateNames } from "./work-items.ts"
 
 export interface EngineDeps {
   config: DevRoverConfig
@@ -274,9 +274,8 @@ function entryProblem(task: Task, config: DevRoverConfig, markers: MarkerComment
 }
 
 async function blockerProblem(task: Task, deps: EngineDeps): Promise<string | undefined> {
-  const done = stateName(deps.config, "done")
   const blockers = await Promise.all((task.blockedBy ?? []).map((id) => deps.tracker.fetch(id)))
-  const open = blockers.filter((blocker) => blocker.status !== done)
+  const open = blockers.filter((blocker) => !isFinished(deps.config, blocker.status))
   if (open.length === 0) return undefined
   return `${task.id} is blocked by work not done yet: ${open.map(blockerLabel).join(", ")}`
 }

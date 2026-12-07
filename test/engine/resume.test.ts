@@ -230,6 +230,33 @@ describe("run — locks and entry checks from the tracker", () => {
     assert.match(state.stopReason!, /blocked by work not done yet: ABC-0 \(In Progress\)/)
   })
 
+  it("starts a work item whose blocker is in a configured finished state", async () => {
+    const config = testConfig((c) => {
+      c.tracker.states.done = "Ready to Test"
+      c.tracker.finished_states = ["Accepted"]
+    })
+    const blocker = testTask({ id: "ABC-0", status: "Accepted" })
+    const h = harness({ config, tracker: new FakeTracker([blocker, testTask({ blockedBy: ["ABC-0"] })], []) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+  })
+
+  it("still refuses a blocker outside the finished states", async () => {
+    const config = testConfig((c) => {
+      c.tracker.states.done = "Ready to Test"
+      c.tracker.finished_states = ["Accepted"]
+    })
+    const blocker = testTask({ id: "ABC-0", status: "In Progress" })
+    const h = harness({ config, tracker: new FakeTracker([blocker, testTask({ blockedBy: ["ABC-0"] })], []) })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /blocked by work not done yet: ABC-0 \(In Progress\)/)
+  })
+
   it("runs a work item whose blockers are done", async () => {
     const blocker = testTask({ id: "ABC-0", status: "Done" })
     const h = harness({ tracker: new FakeTracker([blocker, testTask({ blockedBy: ["ABC-0"] })], []) })

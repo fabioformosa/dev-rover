@@ -9,6 +9,15 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
+  tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
+  which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a
+  person moved to Accepted no longer stops a run or jams a container, and names match regardless of
+  letter case and surrounding whitespace. `/dev-rover setup` asks for the list on the Jira and
+  Markdown paths (GitHub Issues needs nothing: a closed issue is already done), a configuration whose
+  done state is `null` with no finished state is refused at load, and switching tracker adapter drops
+  inherited names. The setup and reference docs say both the effect and the difference from
+  `tracker.states.done`.
 - **Check timeouts are configurable per check, per run and with a launch flag**: a check may declare
   `timeout` in `.dev-rover/repo.jsonc` (or `.dev-rover/repos/<repo>.jsonc`), `run.check_timeout`
   sets the ceiling for checks that declare none (default `30m`), and `--check-timeout=2h` overrides

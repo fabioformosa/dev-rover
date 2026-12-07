@@ -4,6 +4,7 @@ export function defaults(): Record<string, unknown> {
     tracker: {
       options: {},
       states: {},
+      finished_states: [],
       entry_states: ["ready", "in_progress"],
       require_acceptance_criteria: true,
       comments: "summary",

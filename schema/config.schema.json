@@ -161,6 +161,12 @@
             "blocked": { "type": ["string", "null"] }
           }
         },
+        "finished_states": {
+          "description": "Tracker state names that count as finished when dev-rover checks what depends on a work item: a blocker or a container child in one of these is treated as done. The state in states.done is always included; with no entry the classification is exactly that state. Matching ignores letter case and surrounding whitespace.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
         "entry_states": { "description": "Logical states a run starts from.", "$ref": "#/definitions/logicalStates" },
         "require_acceptance_criteria": { "type": "boolean" },
         "comments": { "enum": ["full", "summary", "none"] },

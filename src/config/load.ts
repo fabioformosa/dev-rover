@@ -153,7 +153,10 @@ function normalize(merged: Record<string, unknown>) {
     const value = merged[port] as Record<string, unknown> | undefined
     if (!value) continue
     value.options ??= {}
-    if (port === "tracker") value.states ??= {}
+    if (port === "tracker") {
+      value.states ??= {}
+      value.finished_states ??= []
+    }
     if (port === "release") value.params ??= {}
   }
 }
@@ -162,6 +165,13 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
   const issues: ConfigIssue[] = []
   if (!config.tracker?.adapter) {
     issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover setup" })
+  }
+  if (config.tracker.states.done === null && config.tracker.finished_states.length === 0) {
+    issues.push({
+      source: sourceOf(sources, "tracker.states.done"),
+      path: "tracker.finished_states",
+      message: "nothing would ever count as finished: tracker.states.done is null and tracker.finished_states is empty; map a done state or list at least one finished state",
+    })
   }
   const target = config.plan.target_state
   if (!config.tracker.entry_states.includes(target)) {

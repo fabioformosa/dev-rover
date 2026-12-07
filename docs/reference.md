@@ -481,7 +481,8 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 |---|---|
 | `$schema` | JSON schema URL for editor validation and completion. |
 | `tracker.adapter`, `tracker.options` | Select and configure the issue tracker; see [integration presets](#integration-presets). |
-| `tracker.states` | Map logical states `draft`, `ready`, `in_progress`, `in_review`, `done`, and `blocked` to tracker states; `null` means comment only. |
+| `tracker.states` | Map logical states `draft`, `ready`, `in_progress`, `in_review`, `done`, and `blocked` to tracker states; `null` means comment only. `done` is the state a run writes at the end. |
+| `tracker.finished_states` | Tracker state names that count as finished when dev-rover checks what depends on a work item, such as a human acceptance stage: a blocker or a container child in one of them stops blocking the work that waits on it. This is a classification, not a transition, so it is distinct from `tracker.states.done`, which is always included. Matching ignores letter case and surrounding whitespace. |
 | `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |

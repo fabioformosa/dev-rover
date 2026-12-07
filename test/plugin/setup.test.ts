@@ -90,6 +90,7 @@ it("puts the recommended full setup first and goes through every section", async
     }],
     ["tracker adapter", ["Keep current"]],
     ["Markdown directory", ["Keep current"]],
+    ["Finished states", ["Keep current"]],
     ["Test tracker (optional)", ["Skip test"]],
     ["Task branch name", ["Keep current"]],
     ["ci adapter", ["Keep current"]],
@@ -163,6 +164,7 @@ it("can revise just the Markdown settings and preserves comments, overrides and 
       assert.match(questions[1]!.question, /Managed by \.dev-rover\/config\.local\.jsonc/)
       assert.equal(questions[1]!.options[0]!.label, 'Keep current: "MINE"')
     }],
+    ["Finished states", ["Keep current"]],
     ["Test tracker (optional)", ["Skip test"]],
     save,
   ])
@@ -342,6 +344,7 @@ it("follows the chosen adapter and only saves the new adapter's settings", async
     ["tracker adapter", ["jira"]],
     ["Jira site", ["example.atlassian.net", "APP", "company-jira"]],
     ["Jira container types", ["Epic", undefined, "Selected for development"]],
+    ["Finished states", ["Keep current"]],
     ["Test tracker (optional)", ["APP-3"]],
     ["Tracker test result", ["Continue"], ([result]) => assert.match(result!.question, /Example issue/)],
     save,
@@ -359,6 +362,41 @@ it("follows the chosen adapter and only saves the new adapter's settings", async
   assert.equal(tracker.language, "it")
   assert.deepEqual(tracker.options, { cloudId: "example.atlassian.net", project: "APP", server: "company-jira" })
   assert.deepEqual(tracker.states, { ready: "Selected for development" })
+})
+
+it("asks for the states that stop blocking dependent work", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Task Tracker"]],
+    ["tracker adapter", ["Keep current"]],
+    ["Markdown directory", ["Keep current"]],
+    ["Finished states", ["Accepted, Closed"], ([question]) => {
+      assert.match(question!.question, /count as finished/)
+      assert.match(question!.question, /depends on it/)
+      assert.match(question!.question, /done state[^.]*always included/)
+    }],
+    ["Test tracker (optional)", ["Skip test"]],
+    save,
+  ])
+
+  assert.deepEqual(fx.resolve().config.tracker.finished_states, ["Accepted", "Closed"])
+})
+
+it("does not write a finished state that repeats the configured done state", async () => {
+  const fx = fixture('{"tracker":{"adapter":"local-md"}}')
+  await fx.run([
+    ["dev-rover setup", ["Task Tracker"]],
+    ["tracker adapter", ["jira"]],
+    ["Jira site", ["example.atlassian.net", "APP", "company-jira"]],
+    ["Jira container types", ["Epic", undefined, undefined, undefined, undefined, "Accepted"]],
+    ["Finished states", [" accepted "]],
+    ["Test tracker (optional)", ["Skip test"]],
+    save,
+  ])
+
+  assert.doesNotMatch(fx.read(), /finished_states/)
+  assert.deepEqual(fx.resolve().config.tracker.finished_states, [])
+  assert.equal(fx.resolve().config.tracker.states.done, "Accepted")
 })
 
 it("focuses only the sections with actionable doctor warnings and can discard the draft", async () => {
