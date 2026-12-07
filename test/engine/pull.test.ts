@@ -213,7 +213,7 @@ describe("pull report", () => {
     // The recorded head is the 250th entry, so the naive count would say "0 new commits".
     const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
     assert.match(report, /^The head moved since the previous read, and the files changed\.$/m)
-    assert.doesNotMatch(report, /\d+ new commits? since the previous read/)
+    assert.doesNotMatch(report, /new commit/)
   })
 
   it("keeps forge text on one line, so the stage line stays the only one of its shape", () => {
