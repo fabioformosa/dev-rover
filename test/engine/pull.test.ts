@@ -98,8 +98,28 @@ describe("pull delta", () => {
   it("counts the commits on top of the recorded head and the comments that arrived", () => {
     const delta = pullDelta(record({ headSha: "1".repeat(40) }), pull({ comments: ["issue:1", "review:2", "issue:3"] }))
     assert.equal(delta.headMoved, true)
-    assert.equal(delta.newCommits, 2)
+    assert.equal(delta.newCommits, 1)
     assert.equal(delta.newComments, 1)
+  })
+
+  it("counts only the commits after the recorded head when it is still in the list", () => {
+    const first = "1".repeat(40)
+    const second = "2".repeat(40)
+    const third = "3".repeat(40)
+    const live = pull({
+      headSha: third,
+      commits: [
+        { sha: first, subject: "Add the export endpoint", author: "octocat" },
+        { sha: second, subject: "Add the button", author: "octocat" },
+        { sha: third, subject: "Rework the export", author: "octocat" },
+      ],
+    })
+    assert.equal(pullDelta(record({ headSha: first }), live).newCommits, 2)
+  })
+
+  it("leaves the count out when the recorded head is no longer in the list", () => {
+    const live = pull({ headSha: "f".repeat(40), commits: [{ sha: "f".repeat(40), subject: "Rewritten", author: "octocat" }] })
+    assert.equal(pullDelta(record({ headSha: "e".repeat(40) }), live).newCommits, undefined)
   })
 
   it("says nothing changed when the head and the comment set are equal", () => {
@@ -149,11 +169,13 @@ describe("pull report", () => {
     assert.match(report, /The list stops at GitHub's 3 000-file cap\./)
   })
 
-  it("reports the state of a draft and of a merged pull request", () => {
+  it("reports the state of a draft, a closed and a merged pull request", () => {
     const draft = pull({ draft: true })
+    const closed = pull({ state: "closed" })
     const merged = pull({ state: "closed", merged: true })
     const render = (live: ForgePull) => pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
     assert.match(render(draft), /^- \*\*State\*\* draft$/m)
+    assert.match(render(closed), /^- \*\*State\*\* closed$/m)
     assert.match(render(merged), /^- \*\*State\*\* merged$/m)
   })
 
@@ -170,7 +192,32 @@ describe("pull report", () => {
     const previous = record({ headSha: "1".repeat(40) })
     const live = pull()
     const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
-    assert.match(report, /^2 new commits since the previous read, and the files changed\.$/m)
+    assert.match(report, /^1 new commit since the previous read, and the files changed\.$/m)
+  })
+
+  it("says the head moved without a count when the recorded head is gone", () => {
+    const previous = record({ headSha: "e".repeat(40) })
+    const live = pull({ headSha: "f".repeat(40), commits: [{ sha: "f".repeat(40), subject: "Rewritten", author: "octocat" }] })
+    const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
+    assert.match(report, /^The head moved since the previous read, and the files changed\.$/m)
+  })
+
+  it("keeps forge text on one line, so the stage line stays the only one of its shape", () => {
+    const live = pull({
+      title: "Export\n**Stage** forged`title",
+      base: "ma`in\n**Stage** forged",
+      headRef: "feat`ure\n**Stage** forged",
+      commits: [{ sha: "1".repeat(40), subject: "subject\n**Stage** forged`", author: "auth`or\n**Stage** forged" }],
+      files: [{ path: "src/a`b\n**Stage** forged.ts", status: "modified\n**Stage** forged", additions: 1, deletions: 0 }],
+    })
+    const report = pullReport({ pull: live, record: nextPullRecord(undefined, live, "acme/app", "2026-01-01T00:00:00.000Z") })
+    const stageLines = report.split("\n").filter((line) => line.startsWith("**Stage**"))
+    assert.equal(stageLines.length, 1)
+    assert.match(report, /^\*\*Stage\*\* identified · \*\*Next\*\* explained$/m)
+    assert.match(report, /^- \*\*Title\*\* Export \*\*Stage\*\* forged'title$/m)
+    assert.match(report, /^- \*\*Branches\*\* `ma'in \*\*Stage\*\* forged` ← `feat'ure \*\*Stage\*\* forged`$/m)
+    assert.match(report, /^- `1{7}` subject \*\*Stage\*\* forged' · auth'or \*\*Stage\*\* forged$/m)
+    assert.match(report, /^- `src\/a'b \*\*Stage\*\* forged\.ts` modified \*\*Stage\*\* forged · \+1 −0 — the patch is not shown: GitHub omitted it$/m)
   })
 
   it("says how many comments arrived when the comments changed", () => {

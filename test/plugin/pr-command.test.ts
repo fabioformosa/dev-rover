@@ -77,13 +77,13 @@ function storage(): KeyValue & { values: Map<string, unknown> } {
   }
 }
 
-function harness(options: { config?: Record<string, unknown>; answers?: Record<string, unknown> } = {}) {
+function harness(options: { config?: Record<string, unknown>; answers?: Record<string, unknown>; forge?: string } = {}) {
   const fx = gitFixture("app")
   git(fx.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answers = path.join(roverDir, "pull.json")
-  writeFileSync(path.join(fx.project, "fake-forge.mjs"), fakeForge(answers))
+  writeFileSync(path.join(fx.project, "fake-forge.mjs"), options.forge ?? fakeForge(answers))
   writeFileSync(answers, JSON.stringify(options.answers ?? {}))
   writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md" },
@@ -182,16 +182,43 @@ describe("/dev-rover pr", () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
     const moved = "b".repeat(40)
-    h.answer({ "7": pull({ headSha: moved, comments: ["issue:1", "review:5"], commits: [{ sha: moved, subject: "Rework the export", author: "octocat" }] }) })
+    h.answer({
+      "7": pull({
+        headSha: moved,
+        comments: ["issue:1", "review:5"],
+        commits: [
+          { sha: "1".repeat(40), subject: "Add the export endpoint", author: "octocat" },
+          { sha: head, subject: "Add the button", author: "octocat" },
+          { sha: moved, subject: "Rework the export", author: "octocat" },
+        ],
+      }),
+    })
     await h.command("pr 7")
     assert.match(h.replies[1]!.report, /^1 new commit since the previous read, and the files changed\.$/m)
     assert.match(h.replies[1]!.report, /^1 new comment since the previous read\.$/m)
+  })
+
+  it("prints the state of a closed pull request", async () => {
+    const h = harness({ answers: { "7": pull({ state: "closed" }) } })
+    await h.command("pr 7")
+    assert.match(h.replies[0]!.report, /^- \*\*State\*\* closed$/m)
   })
 
   it("stops when the url names another repository, writing nothing", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr https://github.com/acme/other/pull/7")
     assert.match(h.replies[0]!.report, /belongs to acme\/other, not to this project's acme\/app/)
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
+  it("stops with one actionable line when the configured forge cannot read pull requests, writing nothing", async () => {
+    const h = harness({
+      config: { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } } },
+      answers: { "7": pull() },
+      forge: `export default () => ({ async open() {}, async read() {} })`,
+    })
+    await h.command("pr 7")
+    assert.match(h.replies[0]!.report, /The configured forge cannot read pull requests[\s\S]+such as "github"/)
     assert.deepEqual(h.pullKeys(), [])
   })
 

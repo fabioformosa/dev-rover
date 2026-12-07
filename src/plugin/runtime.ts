@@ -213,9 +213,6 @@ export class DevRover {
     if (!forge) {
       return reply('No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.', true)
     }
-    if (!forge.pull) {
-      return reply("The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\".", true)
-    }
     const origin = originOf(project.repoDir(DEFAULT_REPO))
     const owner = origin ? ownerOf(origin) : undefined
     const repo = origin ? slugOf(origin) : undefined
@@ -230,9 +227,13 @@ export class DevRover {
     await ack.step("reading the pull request")
     let live
     try {
-      live = await forge.pull({ number: command.number })
+      live = await forge.pull?.({ number: command.number })
     } catch (error) {
       return reply(describeError(error), true)
+    }
+    // A forge module that implements open and read only answers `undefined`, never a pull request.
+    if (live === undefined) {
+      return reply("The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\".", true)
     }
     const store = this.store(project)
     const previous = await store.loadPull(repository, command.number)

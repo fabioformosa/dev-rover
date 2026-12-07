@@ -64,7 +64,7 @@ export interface PullDelta {
 export function pullDelta(previous: PullRecord | undefined, pull: ForgePull): PullDelta {
   if (!previous) return { headMoved: false, newComments: 0 }
   const headMoved = previous.headSha !== pull.headSha
-  const commits = headMoved ? commitsSince(pull) : undefined
+  const commits = headMoved ? commitsSince(pull, previous) : undefined
   const known = new Set(previous.commentIds)
   return {
     headMoved,
@@ -79,9 +79,9 @@ export function pullDelta(previous: PullRecord | undefined, pull: ForgePull): Pu
  */
 export function pullReport({ pull, record, previous }: { pull: ForgePull; record: PullRecord; previous?: PullRecord }): string {
   const lines = [
-    `**Pull request #${pull.number}** — ${pull.url}`,
-    `- **Title** ${pull.title}`,
-    `- **Author** ${pull.author}`,
+    `**Pull request #${pull.number}** — ${inline(pull.url)}`,
+    `- **Title** ${inline(pull.title)}`,
+    `- **Author** ${inline(pull.author)}`,
     `- **Branches** ${branches(pull)}`,
     `- **State** ${state(pull)}`,
     "",
@@ -100,9 +100,9 @@ export function pullReport({ pull, record, previous }: { pull: ForgePull; record
 
 /** `base ← head`, naming the head repository when it is a fork or when it was deleted. */
 function branches(pull: ForgePull): string {
-  const head = pull.fork && pull.headRepo ? `${pull.headRepo}:${pull.headRef}` : pull.headRef
+  const head = pull.fork && pull.headRepo ? `${inline(pull.headRepo)}:${inline(pull.headRef)}` : inline(pull.headRef)
   const gone = pull.headRepo === undefined ? " (the head repository was deleted)" : ""
-  return `\`${pull.base}\` ← \`${head}\`${gone}`
+  return `\`${inline(pull.base)}\` ← \`${head}\`${gone}`
 }
 
 function state(pull: ForgePull): string {
@@ -112,12 +112,20 @@ function state(pull: ForgePull): string {
 }
 
 function commitLine(commit: ForgePull["commits"][number]): string {
-  return `- \`${commit.sha.slice(0, 7)}\` ${commit.subject} · ${commit.author}`
+  return `- \`${inline(commit.sha.slice(0, 7))}\` ${inline(commit.subject)} · ${inline(commit.author)}`
 }
 
 function fileLine(file: ForgePull["files"][number]): string {
   const patch = file.patch === undefined ? " — the patch is not shown: GitHub omitted it" : ""
-  return `- \`${file.path}\` ${file.status} · +${file.additions} −${file.deletions}${patch}`
+  return `- \`${inline(file.path)}\` ${inline(file.status)} · +${file.additions} −${file.deletions}${patch}`
+}
+
+/**
+ * Forge-controlled text on one line: line breaks become spaces and backticks become apostrophes, so
+ * a title, ref or path cannot close a code span or forge a second stage line in dev-rover's report.
+ */
+function inline(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").replaceAll("`", "'")
 }
 
 /** The stage and the step it leaves open. */
@@ -140,10 +148,13 @@ function changeLines(delta: PullDelta, previous?: PullRecord): string[] {
   return lines
 }
 
-/** How many commits are on top of the recorded head: the live head's place in the oldest-first list. */
-function commitsSince(pull: ForgePull): number | undefined {
-  const at = pull.commits.findIndex((commit) => commit.sha === pull.headSha)
-  return at === -1 ? undefined : at + 1
+/**
+ * How many commits arrived since the recorded head: the entries after it in the oldest-first list.
+ * Absent when the recorded head is no longer there (a force-push, or GitHub's 250-commit cap).
+ */
+function commitsSince(pull: ForgePull, previous: PullRecord): number | undefined {
+  const at = pull.commits.findIndex((commit) => commit.sha === previous.headSha)
+  return at === -1 ? undefined : pull.commits.length - 1 - at
 }
 
 function count(n: number, what: string): string {
