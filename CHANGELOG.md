@@ -33,7 +33,10 @@ release replaces the marker with its version and date.
   and the time, and nothing is written to the pull request or the tracker. Asking again on a head
   already reviewed starts no reviewer turn and says the review was skipped, naming the head and when
   it was reviewed; a closed or merged pull request gets one line. The review starts only after the
-  explanation of the live head records your choice of the reviewers.
+  explanation of the live head records your choice of the reviewers. The reviewer sessions run in the
+  project directory — the head's own OpenCode configuration and instructions are read as content, never
+  loaded — and the commit the fetch checks out must be the sha the forge named, or the invocation says
+  so and writes nothing.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

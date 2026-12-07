@@ -479,6 +479,15 @@ says the live head was explained and the human chose to go on with the reviewers
   and the head, so `git diff baseSha` is exactly the pull request's change and not whatever the base
   branch received meanwhile. The worktree is removed at the end of every invocation, success or
   failure; a leftover from a crash is reused or pruned by the next one.
+- The head is read, not attested: before any turn dev-rover compares the commit the fetch checked out
+  with the `headSha` the forge read named. A push between the read and the fetch makes them differ,
+  and the invocation says so and writes nothing rather than marking a commit reviewed that no
+  reviewer saw; the record keeps the sha that was actually read.
+- The reviewer sessions run in the project directory, never in the head's checkout: a session's
+  location decides which OpenCode configuration, plugins, agents and `AGENTS.md` load, and whoever
+  opened the pull request is not trusted. The brief still points at the head's worktree, so the
+  reviewers read the change there; the checkout's own configuration is content to review, not
+  configuration to load.
 - The roles come from `run.reviewers` of the effective configuration (`code`, `security`, `test`, or
   none). The reviewers run in parallel and do not see each other; the coordinator receives their
   reports, verifies each finding against the diff, drops contradictions, merges duplicates, adds what

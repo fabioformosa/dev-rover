@@ -249,7 +249,7 @@ export class DevRover {
     if (record.lastExplainedHead !== live.headSha || record.nextAction !== "review") return
     await ack.step("reviewing the pull request")
     const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
-    const outcome = await reviewPull({ config: project.config, git: project.git, worker, store }, { pull: live, record })
+    const outcome = await reviewPull({ config: project.config, git: project.git, worker, store, directory: project.dir }, { pull: live, record })
     return reply(outcome.text)
   }
 

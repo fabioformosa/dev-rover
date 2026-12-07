@@ -48,13 +48,15 @@ function record(edit: Partial<PullRecord> = {}): PullRecord {
 
 function harness(options: { reviewers?: ReviewerKind[]; record?: Partial<PullRecord>; pull?: Partial<ForgePull> } = {}) {
   const config = testConfig((draft) => { draft.run.reviewers = options.reviewers ?? ["code", "security", "test"] })
+  const live = pull(options.pull)
   const git = new FakeGit([])
+  // The worktree the fetch materialises holds the head the pull names: a test moves one without the other.
+  git.heads["."] = live.headSha
   const worker = new ScriptedWorker([])
   const store = new MemoryStore()
-  const live = pull(options.pull)
   const seeded = record({ headSha: live.headSha, ...options.record })
   store.pulls.set("acme/app/7", structuredClone(seeded))
-  const deps = { config, git, worker, store, now: () => new Date("2026-02-01T00:00:00.000Z") }
+  const deps = { config, git, worker, store, directory: "/project", now: () => new Date("2026-02-01T00:00:00.000Z") }
   const run = () => reviewPull(deps, { pull: live, record: seeded })
   const stored = () => store.pulls.get("acme/app/7")
   return { deps, git, worker, store, live, seeded, run, stored }
@@ -88,6 +90,7 @@ describe("pull review — first review", () => {
     assert.equal(h.git.released.length, 1, "the throw-away worktree is removed")
 
     const brief = h.worker.calls[0]!.brief
+    assert.equal(h.worker.calls[0]!.directory, "/project", "the reviewer runs in the project, not the untrusted head")
     assert.equal(brief.task.title, "Export invoices as CSV")
     assert.equal(brief.task.description, "Users need a CSV export of the invoice list.")
     assert.deepEqual(brief.task.acceptanceCriteria, [], "the pull request is the requirement: it has no acceptance criteria")
@@ -210,6 +213,21 @@ describe("pull review — the head and the delta", () => {
     assert.equal(brief.repos[0]!.reviewFrom, undefined, "the dropped head cannot be the delta")
     assert.deepEqual(brief.previousReview?.findings.map((finding) => finding.title), ["The header row is missing"], "the MUST-FIX to verify is still named")
     assert.match(result.text, /^The previously reviewed head `a{7}` is gone \(the branch was rewritten\): this is a full review, not a delta\.$/m)
+  })
+
+  it("stops before any turn when the fetch checked out a commit other than the pull's head", async () => {
+    const h = harness()
+    // The forge read named `sha`; the pull ref moved on before the fetch, or the forge lied about it.
+    h.git.heads["."] = next
+    const before = structuredClone(h.stored())
+
+    const result = await h.run()
+
+    assert.equal(result.wrote, false)
+    assert.match(result.text, /^Pull request #7 could not be read as a git change: the fetch checked out `b{7}`, not the pull request head `a{7}`: run the command again$/m)
+    assert.equal(h.worker.calls.length, 0, "no reviewer reads a commit the forge did not name")
+    assert.deepEqual(h.stored(), before, "nothing is attested to a head that was not read")
+    assert.equal(h.git.released.length, 1, "the worktree is removed on this path too")
   })
 })
 

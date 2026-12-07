@@ -1,7 +1,7 @@
 import { allowedLayers, duration, layerModel, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { keepReviewerMustFix, demoteReopenedNotes, tallyOf } from "./findings.ts"
 import { changedPaths } from "./integrity.ts"
-import { blockedReviewLine, closedPullLine, failedReviewLine, noReviewersLine, pullReviewReport, skippedReviewLine } from "./pull.ts"
+import { blockedReviewLine, closedPullLine, failedReviewLine, noReviewersLine, pullReviewReport, shortSha, skippedReviewLine } from "./pull.ts"
 import { MalformedReportError, parseReviewReport } from "./reports.ts"
 import type {
   Brief, Finding, ForgePull, GitPort, LastReview, PullCheckout, PullRecord, PullReview, PullRoleVerdict, ReviewReport, StorePort,
@@ -20,6 +20,12 @@ export interface PullReviewDeps {
   git: GitPort
   worker: WorkerPort
   store: StorePort
+  /**
+   * The trusted directory the reviewer sessions run in: the project. A session's location decides
+   * which OpenCode configuration and `AGENTS.md` load, so a turn must never run in the pull request's
+   * checkout, whose author is not trusted.
+   */
+  directory: string
   /** The clock the record's time comes from: a test can freeze it. */
   now?: () => Date
 }
@@ -56,7 +62,18 @@ export async function reviewPull(deps: PullReviewDeps, { pull, record }: PullRev
     return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
   }
   try {
-    return await runReview(deps, { pull, record }, checkout, roles)
+    let headSha: string
+    try {
+      headSha = await deps.git.head(checkout.workspace)
+    } catch (error) {
+      return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
+    }
+    // The forge read and the fetch are two moments: a push between them would attest one commit's
+    // findings to another, and a later invocation would skip the sha never actually read.
+    if (headSha !== pull.headSha) {
+      return { text: failedReviewLine(pull, `the fetch checked out \`${shortSha(headSha)}\`, not the pull request head \`${shortSha(pull.headSha)}\`: run the command again`), wrote: false }
+    }
+    return await runReview(deps, { pull, record }, checkout, roles, headSha)
   } finally {
     // The worktree is throw-away on every path; a leftover from a crash is pruned by the next invocation.
     try {
@@ -72,18 +89,18 @@ function rolesOf(config: DevRoverConfig): WorkerRole[] {
   return config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)
 }
 
-async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput, checkout: PullCheckout, roles: WorkerRole[]): Promise<PullReviewResult> {
+async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput, checkout: PullCheckout, roles: WorkerRole[], headSha: string): Promise<PullReviewResult> {
   const workspace = checkout.workspace
   const previousHead = record.lastReviewedHead
   let reachable = false
   try {
-    reachable = previousHead !== undefined && previousHead !== pull.headSha && await deps.git.contains(workspace, previousHead)
+    reachable = previousHead !== undefined && previousHead !== headSha && await deps.git.contains(workspace, previousHead)
   } catch (error) {
     return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
   }
   // The previous head is the delta when it is still readable; a force-pushed head makes this a full review, said so.
   const reviewFrom = reachable ? previousHead : undefined
-  const fullReview = previousHead !== undefined && previousHead !== pull.headSha && !reachable ? { droppedHead: previousHead } : undefined
+  const fullReview = previousHead !== undefined && previousHead !== headSha && !reachable ? { droppedHead: previousHead } : undefined
   const previous = previousReviewOf(record)
   const model = reviewModel(deps.config)
   const limits = { idle: duration(deps.config.run.turn_idle_timeout), ceiling: duration(deps.config.run.turn_ceiling) }
@@ -92,12 +109,15 @@ async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput
   try {
     answered = await Promise.all(roles.map(async (role) => ({
       role,
-      report: parseReviewReport(await deps.worker.run({ role, name: `${role} PR #${pull.number}`, model, workspaces: [workspace], brief: briefOf(role, pull, workspace, reviewFrom, previous), limits })),
+      report: parseReviewReport(await deps.worker.run({
+        role, name: `${role} PR #${pull.number}`, model, workspaces: [workspace], directory: deps.directory,
+        brief: briefOf(role, pull, workspace, reviewFrom, previous), limits,
+      })),
     })))
     const blocked = answered.find((entry) => entry.report.status === "BLOCKED")
     if (blocked) return blockerOf(blocked.report)
     coordinator = parseReviewReport(await deps.worker.run({
-      role: "coordinator", name: `coordinator PR #${pull.number}`, model, workspaces: [workspace],
+      role: "coordinator", name: `coordinator PR #${pull.number}`, model, workspaces: [workspace], directory: deps.directory,
       brief: { ...briefOf("coordinator", pull, workspace, reviewFrom, previous), reviews: answered }, limits,
     }))
   } catch (error) {
@@ -112,8 +132,8 @@ async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput
   const verdict = tallyOf(findings).verdict
   const verdicts = answered.map(({ role, report }): PullRoleVerdict => ({ role, ...tallyOf(report.findings, report.verdict) }))
   const at = (deps.now?.() ?? new Date()).toISOString()
-  const review: PullReview = { headSha: pull.headSha, at, verdict, roles: verdicts, findings }
-  await deps.store.savePull({ ...record, lastReviewedHead: pull.headSha, review })
+  const review: PullReview = { headSha, at, verdict, roles: verdicts, findings }
+  await deps.store.savePull({ ...record, lastReviewedHead: headSha, review })
   return {
     text: pullReviewReport({ pull, verdicts, findings, summary: coordinator.summary, verdict, ...(fullReview ? { fullReview } : {}) }),
     wrote: true,

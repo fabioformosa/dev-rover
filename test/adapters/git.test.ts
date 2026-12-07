@@ -414,6 +414,19 @@ describe("git adapter — a pull request head", { concurrency: true }, () => {
     assert.equal(git(checkout.workspace.path, "diff", "--name-only", checkout.workspace.baseSha), "export.ts")
   })
 
+  it("checks out the commit the pull ref holds now, not the one a forge read named earlier", async () => {
+    const { fx, cli, head } = pullSetup()
+    // The forge read named `head`; by the time of the fetch another push moved the pull ref on.
+    git(fx.project, "checkout", "--quiet", "pr-branch")
+    const moved = commitFile(fx.project, "export.ts", "export const rows = ['a']\n")
+    git(fx.project, "push", "--quiet", "origin", `${moved}:refs/pull/7/head`)
+
+    const checkout = await cli.fetchPull({ number: 7, repo: ".", mainBranch: "main" })
+
+    assert.equal(await cli.head(checkout.workspace), moved, "the reviewer reads what the ref holds now")
+    assert.notEqual(await cli.head(checkout.workspace), head, "not the sha the forge read before the push")
+  })
+
   it("removes the worktree and the ref on request, and a second removal is harmless", async () => {
     const { fx, cli } = pullSetup()
     const checkout = await cli.fetchPull({ number: 7, repo: ".", mainBranch: "main" })
