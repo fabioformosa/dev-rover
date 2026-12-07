@@ -166,11 +166,14 @@ function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: 
   if (!config.tracker?.adapter) {
     issues.push({ source: projectLabel, path: "tracker.adapter", message: "no tracker configured: run /dev-rover setup" })
   }
-  if (config.tracker.states.done === null && config.tracker.finished_states.length === 0) {
+  const done = config.tracker.states.done
+  const doneIsBlank = done === null || (typeof done === "string" && done.trim() === "")
+  const hasFinishedState = config.tracker.finished_states.some((state) => state.trim() !== "")
+  if (doneIsBlank && !hasFinishedState) {
     issues.push({
       source: sourceOf(sources, "tracker.states.done"),
       path: "tracker.finished_states",
-      message: "nothing would ever count as finished: tracker.states.done is null and tracker.finished_states is empty; map a done state or list at least one finished state",
+      message: "nothing would ever count as finished: tracker.states.done is null or blank and tracker.finished_states lists no state; map a done state or list at least one finished state",
     })
   }
   const target = config.plan.target_state

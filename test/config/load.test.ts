@@ -307,7 +307,7 @@ describe("loadConfig — validation", () => {
   })
 
   it("rejects finished states that are not a list of unique non-empty names", () => {
-    for (const finished_states of ["Accepted", ["Accepted", "Accepted"], [""]]) {
+    for (const finished_states of ["Accepted", ["Accepted", "Accepted"], [""], ["   "]]) {
       const ws = workspace()
       ws.project({ ...minimalProject, tracker: { adapter: "local-md", finished_states } })
 
@@ -321,6 +321,18 @@ describe("loadConfig — validation", () => {
   it("rejects a configuration where nothing can ever be finished", () => {
     const ws = workspace()
     ws.project({ tracker: { adapter: "local-md", states: { done: null } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
+      "tracker.states.done",
+      "tracker.finished_states",
+      "nothing would ever count as finished",
+    )
+  })
+
+  it("rejects a blank done state with no finished state to fall back on", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md", states: { done: "   " } } })
 
     expectConfigError(
       () => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
