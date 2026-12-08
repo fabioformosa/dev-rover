@@ -19,8 +19,8 @@ release replaces the marker with its version and date.
   as an intent through the new `dev_rover_pr` tool without writing anything to the forge; a closed or
   merged one offers no action. A head already explained and unchanged is not repeated: the turn only
   offers the actions, while a moved head is explained in full, opened by one line naming the new
-  commits and files. `dev_rover_pr` refuses an unknown pull request, a head that is no longer live and
-  an action outside the four with one actionable line and no write.
+  commits and the files the pull request changes now. `dev_rover_pr` refuses an unknown pull request, a
+  head that is no longer live and an action outside the four with one actionable line and no write.
 - **`/dev-rover pr <number|url>` reads a pull request someone else opened**: it prints the number and
   url, the title, the author, `base ← head` (naming the head repository of a fork, and saying when
   that repository was deleted), the commits, the files changed with their additions and deletions,

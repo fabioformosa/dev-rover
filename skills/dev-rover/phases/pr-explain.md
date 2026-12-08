@@ -44,8 +44,10 @@ paths exactly as the brief gives them.
 ## The changed head
 
 When the brief carries `changedSince`, open with that line, in the human's language, before the first
-heading. Keep the commit shas and the file paths it names. Then write all seven parts in full: an
-explanation of this head, not a delta on the previous one.
+heading. Keep the commit shas and the file paths it names. It names the commits added since the last
+explanation and the files the pull request changes now: that file list is the whole current change
+set, not an arrival, so never present a listed file as newly touched unless the line says so. Then
+write all seven parts in full: an explanation of this head, not a delta on the previous one.
 
 When the brief's `mode` is `unchanged`, the head is the one the last explanation already covered. Say
 in one line that nothing changed since that explanation and repeat no part of the seven. Go on to the

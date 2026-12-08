@@ -446,7 +446,8 @@ seven parts, always in this order: **Context**, **Problem**, **Solution**, **App
 **Strengths** and **Limits**, each under its own heading with 2 to 6 lines. The explanation names the
 files it read from their diff, the files it knows only from their counts, and any file whose patch
 GitHub did not send — so a file it did not read is never presented as read. It names no dev-rover stage
-and no `/dev-rover` command.
+and no `/dev-rover` command. Because the brief carries text the pull request's author controls, that
+turn can use only `dev_rover_pr` and the read-only tools: no shell, no edit, no web, no run.
 
 The explanation reads at most 4 000 lines of patch — `forge.options.explain_max_patch_lines` changes
 the ceiling — taken file by file in GitHub's order; the files the budget leaves out are known only
@@ -463,8 +464,9 @@ left to decide.
 
 A head the last explanation already covered is not explained again: the report says nothing changed
 and the turn offers the four actions without repeating the seven parts. After a push, the full
-explanation comes again, opened by one line naming the commits and files changed since the last
-explanation, and the record's `lastExplainedHead` becomes the new head.
+explanation comes again, opened by one line naming the commits added since the last explanation and
+the files the pull request changes now — the whole current change set, because the read cannot tell
+which files the new commits touched — and the record's `lastExplainedHead` becomes the new head.
 
 Each pull request has a record in the plugin storage, keyed by repository and number, so the next read
 compares against it:

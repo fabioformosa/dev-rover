@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
-import { capturePrompt, extractReport, isWorkerReport, playbook, prExplainContext, prExplainKickoff } from "../../src/plugin/prompts.ts"
+import {
+  capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools,
+} from "../../src/plugin/prompts.ts"
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the
@@ -83,5 +85,34 @@ describe("pr explain prompt", () => {
     assert.match(text, /Never name a stage of the work or a `\/dev-rover` command in the seven parts or in the four actions/)
     for (const key of ["comment", "review", "accept", "reject"]) assert.match(text, new RegExp("`" + key + "`"))
     assert.match(text, /closed or merged pull request[\s\S]*no action/i)
+  })
+
+  it("says which files were read, which are counts only and which patch the forge omitted", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /Name the files you read from their diff; say which files you\s+know only from their counts[\s\S]*forge sent no patch/)
+    assert.match(text, /Never present a file you did not read as\s+if you had read it/)
+  })
+
+  it("repeats no part of an unchanged head and opens a moved head with the changed-head line", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /When the brief carries `changedSince`, open with that line[\s\S]*all seven parts in full/)
+    assert.match(text, /`unchanged`[\s\S]*nothing changed since that explanation[\s\S]*repeat no part of the seven/)
+  })
+
+  it("tells the turn to say the tool's one line back and that nothing reached the forge", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /The tool answers in one line: say it back to the human,[\s\S]*nothing\s+has been written to the forge\./)
+  })
+
+  it("narrows the explanation turn to the recorder and the read-only tools", () => {
+    const all = {
+      dev_rover_pr: {}, read: {}, glob: {}, grep: {}, list: {},
+      shell: {}, edit: {}, write: {}, webfetch: {}, websearch: {}, task: {}, dev_rover_run: {}, dev_rover_docs: {},
+    }
+    assert.deepEqual(Object.keys(prExplainTools(all)).sort(), ["dev_rover_pr", "glob", "grep", "list", "read"])
+    assert.equal(isPrExplainRequest({ role: "user", metadata: { [PR_EXPLAIN_KEY]: true } }), true)
+    assert.equal(isPrExplainRequest({ role: "user", metadata: {} }), false)
+    assert.equal(isPrExplainRequest({ role: "assistant", metadata: { [PR_EXPLAIN_KEY]: true } }), false)
+    assert.equal(isPrExplainRequest(undefined), false)
   })
 })

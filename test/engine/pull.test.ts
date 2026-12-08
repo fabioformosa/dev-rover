@@ -245,6 +245,9 @@ describe("pull report", () => {
 
 describe("pull explain brief", () => {
   const budget = (lines: number) => ({ explain_max_patch_lines: lines })
+  /** The patch lines the brief actually carries: the budget counts these, not the files. */
+  const patchLines = (brief: { files: Array<{ patch?: string }> }) =>
+    brief.files.reduce((lines, file) => lines + (file.patch === undefined ? 0 : file.patch.split("\n").length), 0)
 
   it("carries the read's facts and every patch when the pull request fits the budget", () => {
     const live = pull()
@@ -299,6 +302,29 @@ describe("pull explain brief", () => {
     assert.equal(brief.files[1]!.read, "counts")
   })
 
+  it("budgets patch lines, not files: a two-line patch spends two lines", () => {
+    const files = [
+      { path: "a.ts", status: "modified", additions: 2, deletions: 0, patch: "first line\nsecond line" },
+      { path: "b.ts", status: "modified", additions: 2, deletions: 0, patch: "first line\nsecond line" },
+    ]
+    const brief = pullExplainBrief({ pull: pull({ files }), options: budget(3) })
+    assert.deepEqual(brief.files.map((file) => [file.path, file.read]), [["a.ts", "diff"], ["b.ts", "counts"]])
+    assert.equal(brief.files[1]!.patch, undefined)
+    assert.ok(patchLines(brief) <= 3, `the brief spent ${patchLines(brief)} of 3 patch lines`)
+  })
+
+  it("spends nothing on a file whose patch is larger than the whole budget", () => {
+    const files = [
+      { path: "huge.ts", status: "modified", additions: 5, deletions: 0, patch: "1\n2\n3\n4\n5" },
+      { path: "small.ts", status: "modified", additions: 1, deletions: 0, patch: "only line" },
+    ]
+    const brief = pullExplainBrief({ pull: pull({ files }), options: budget(3) })
+    assert.equal(brief.files[0]!.read, "counts")
+    assert.equal(brief.files[0]!.patch, undefined)
+    assert.equal(brief.files[1]!.read, "diff")
+    assert.ok(patchLines(brief) <= 3, `the brief spent ${patchLines(brief)} of 3 patch lines`)
+  })
+
   it("marks a file whose patch the forge omitted, never as an empty diff", () => {
     const files = [{ path: "assets/logo.png", status: "modified", additions: 0, deletions: 0 }]
     const brief = pullExplainBrief({ pull: pull({ files }) })
@@ -313,7 +339,7 @@ describe("pull explain brief", () => {
     assert.equal(brief.pull.headRef, "46-export")
   })
 
-  it("opens a moved head with the new commits and the files now changed", () => {
+  it("opens a moved head with the new commits and the files the pull request changes now", () => {
     const moved = "b".repeat(40)
     const live = pull({
       headSha: moved,
@@ -322,6 +348,7 @@ describe("pull explain brief", () => {
         { sha, subject: "Add the button", author: "octocat" },
         { sha: moved, subject: "Rework the export", author: "octocat" },
       ],
+      // `src/export.ts` was in the pull request before the last explanation: it is current, not new.
       files: [
         { path: "src/export.ts", status: "modified", additions: 12, deletions: 3, patch: "@@ -1 +1 @@" },
         { path: "src/rework.ts", status: "added", additions: 20, deletions: 0, patch: "@@ -0,0 +1 @@" },
@@ -333,8 +360,11 @@ describe("pull explain brief", () => {
     assert.match(brief.changedSince!, /^Since the last explanation/)
     assert.match(brief.changedSince!, /1 new commit/)
     assert.match(brief.changedSince!, /Rework the export/)
-    assert.match(brief.changedSince!, /`src\/export\.ts`/)
-    assert.match(brief.changedSince!, /`src\/rework\.ts`/)
+    // The files are named as the pull request's current change set: the unchanged file is not an arrival.
+    assert.match(brief.changedSince!, /now changes 2 files in all \(`src\/export\.ts`, `src\/rework\.ts`\)/)
+    assert.doesNotMatch(brief.changedSince!, /new files?|files? added/)
+    const since = brief.changedSince!.split(". The pull request now changes ")[0]!
+    assert.doesNotMatch(since, /src\/export\.ts/, "a file that was already there is not named as an arrival")
   })
 
   it("says the commits cannot be counted when the list no longer reaches the recorded head", () => {

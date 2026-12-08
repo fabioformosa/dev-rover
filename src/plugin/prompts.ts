@@ -31,6 +31,26 @@ export function draftPrompt(input: { request: string; language: string }): strin
 export const RUN_REQUEST_KEY = "dev-rover.run-request"
 export const RUN_TOOL = "dev_rover_run"
 
+/**
+ * The metadata key of the explanation turn `/dev-rover pr` starts: the pull request's text — description,
+ * commit subjects, paths, patches — reaches the instruction channel there, so the turn carries the recorder
+ * and the read-only tools only.
+ */
+export const PR_EXPLAIN_KEY = "dev-rover.pr-explain"
+
+/** The tools the explanation turn keeps: the recorder and read-only reads, never a shell, an edit, the web or a run. */
+const PR_EXPLAIN_TOOLS: ReadonlySet<string> = new Set(["dev_rover_pr", "read", "glob", "grep", "list"])
+
+/** Whether the latest user message starts the explanation turn. */
+export function isPrExplainRequest(message: { role?: string; metadata?: Record<string, unknown> } | undefined): boolean {
+  return message?.role === "user" && message.metadata?.[PR_EXPLAIN_KEY] === true
+}
+
+/** The explanation turn's tool set: everything but the recorder and the read-only tools is withdrawn. */
+export function prExplainTools<T>(tools: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(tools).filter(([name]) => PR_EXPLAIN_TOOLS.has(name)))
+}
+
 export function runRequestInstructions(task: string): string {
   return [
     "This is a dev-rover run request. The plugin runs it inside one tool call.",

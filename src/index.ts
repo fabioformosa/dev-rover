@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
@@ -207,6 +207,13 @@ export default Plugin.define({
     await ctx.session.hook("context", async (event) => {
       // OpenCode replays even empty synthetic text as a user message.
       event.messages = event.messages.filter((message) => message.metadata?.[DISPLAY_NOTICE_KEY] !== true)
+      // The explanation turn carries text the pull request's author controls — description, commit
+      // subjects, paths, patches. Every request of that turn keeps the recorder and the read-only
+      // tools only, so the text cannot drive a shell, an edit, the web or a run. The turn is the one
+      // whose latest user message carries the marker, tool results included.
+      if (isPrExplainRequest(event.messages.findLast((message) => message.role === "user"))) {
+        event.tools = prExplainTools(event.tools)
+      }
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")

@@ -126,7 +126,10 @@ export interface PullExplainBrief {
   filesTruncated: boolean
   /** The head the last explanation covered, when this one follows it. */
   previousHead?: string
-  /** One line naming the commits and the files now changed since `previousHead`; only when the head moved. */
+  /**
+   * One line naming the commits added since `previousHead`, then the files the pull request changes now;
+   * only when the head moved.
+   */
   changedSince?: string
   /** The four actions, in the order to offer them; empty when the pull request is closed or merged. */
   actions: PullAction[]
@@ -214,7 +217,7 @@ function patchLines(patch: string): number {
 /** The one line that opens a moved head's explanation: what arrived since the last one. */
 function changedSinceLine(pull: ForgePull, previousHead: string): string {
   const commits = newCommitsLine(commitsAfter(pull, previousHead))
-  return `Since the last explanation (head \`${previousHead.slice(0, 7)}\`): ${commits}; ${filesNowLine(pull.files)}.`
+  return `Since the last explanation (head \`${previousHead.slice(0, 7)}\`): ${commits}. The pull request now changes ${filesNowLine(pull.files)}.`
 }
 
 function newCommitsLine(after: ForgeCommit[] | undefined): string {
@@ -223,8 +226,9 @@ function newCommitsLine(after: ForgeCommit[] | undefined): string {
   return `${count(after.length, "new commit")} (${after.map(commitName).join(", ")})`
 }
 
+/** The current change set: the brief cannot tell which of these files the new commits touched, so it claims no arrival. */
 function filesNowLine(files: ForgeFile[]): string {
-  return files.length === 0 ? "no file" : `${count(files.length, "file")} in the pull request now (${fileNames(files)})`
+  return files.length === 0 ? "no file" : `${count(files.length, "file")} in all (${fileNames(files)})`
 }
 
 function commitName(commit: ForgeCommit): string {

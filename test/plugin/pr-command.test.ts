@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, PR_EXPLAIN_KEY } from "../../src/plugin/prompts.ts"
 import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
@@ -274,6 +274,7 @@ describe("/dev-rover pr explanation turn", () => {
     await h.command("pr 7")
     assert.equal(h.replies.length, 1)
     assert.equal(h.explanations().length, 1)
+    assert.equal(h.prompts.at(-1)?.metadata?.[PR_EXPLAIN_KEY], true, "the turn is marked, so the plugin narrows its tools")
     assert.match(h.contexts[0]!, /Seven parts,\s+always in this order/)
     const brief = h.brief()
     assert.equal(brief.mode, "explain")
@@ -308,7 +309,7 @@ describe("/dev-rover pr explanation turn", () => {
     assert.deepEqual(brief.actions, ["comment", "review", "accept", "reject"])
   })
 
-  it("opens a moved head with the commits and the files added since the last explanation", async () => {
+  it("opens a moved head with the commits added since and the files the pull request changes now", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
     await h.tool({ number: 7, head })
@@ -333,7 +334,9 @@ describe("/dev-rover pr explanation turn", () => {
     assert.equal(brief.previousHead, head)
     assert.match(brief.changedSince!, /1 new commit/)
     assert.match(brief.changedSince!, /Rework the export/)
-    assert.match(brief.changedSince!, /`src\/rework\.ts`/)
+    // `src/export.ts` was already in the pull request: only the current change set names it.
+    assert.match(brief.changedSince!, /now changes 2 files in all \(`src\/export\.ts`, `src\/rework\.ts`\)/)
+    assert.doesNotMatch(brief.changedSince!, /new files?|files? added/)
     assert.equal(brief.pull.headSha, moved)
   })
 

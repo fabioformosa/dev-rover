@@ -33,7 +33,7 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY } from "./prompts.ts"
+import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY } from "./prompts.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
@@ -259,7 +259,9 @@ export class DevRover {
       options: project.repoConfig(DEFAULT_REPO).forge.options,
     })
     await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: prExplainContext(brief) })
-    await this.ctx.session.prompt({ sessionID, text: prExplainKickoff(brief) })
+    // The marker lets the plugin withdraw every tool but the recorder and the read-only ones:
+    // the brief carries text the pull request's author controls.
+    await this.ctx.session.prompt({ sessionID, text: prExplainKickoff(brief), metadata: { [PR_EXPLAIN_KEY]: true } })
   }
 
   /**
