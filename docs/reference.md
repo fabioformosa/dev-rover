@@ -485,9 +485,10 @@ says the live head was explained and the human chose to go on with the reviewers
   reviewer saw; the record keeps the sha that was actually read.
 - The reviewer sessions run in the project directory, never in the head's checkout: a session's
   location decides which OpenCode configuration, plugins, agents and `AGENTS.md` load, and whoever
-  opened the pull request is not trusted. The brief still points at the head's worktree, so the
-  reviewers read the change there; the checkout's own configuration is content to review, not
-  configuration to load.
+  opened the pull request is not trusted. The brief points at the head's worktree and every git read
+  of the change passes that path as the shell's `workdir`, so `git diff baseSha` reads the pull
+  request and not the project's own checkout; the checkout's own configuration is content to review,
+  not configuration to load.
 - The roles come from `run.reviewers` of the effective configuration (`code`, `security`, `test`, or
   none). The reviewers run in parallel and do not see each other; the coordinator receives their
   reports, verifies each finding against the diff, drops contradictions, merges duplicates, adds what

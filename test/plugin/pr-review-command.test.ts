@@ -150,13 +150,25 @@ export default function create() {
   const children: ChildSession[] = []
   /** What moving a session into a directory would load from it: OpenCode reads the config and the AGENTS.md there. */
   const loadedInstructions: string[] = []
+  /** The dev-rover context entry each child session was given, as the worker builds it. */
+  const instructions = new Map<string, string>()
   const scripts = new Map(Object.entries(options.scripts ?? {}))
   const sessions = new Map<string, ChildSession>()
   let counter = 0
   const main: ChildSession = { id: "ses_pr", parentID: "", title: "a human title", location: { directory: fx.project }, metadata: {}, messages: [] }
   sessions.set(main.id, main)
-  const answer = (role: string) => scripts.get(role)
-    ?? (role.startsWith("reviewer.") || role === "coordinator" ? { status: "DONE", summary: "looks good", verdict: "GO", findings: [] } : { status: "DONE", summary: "ok" })
+  const answer = (role: string, session: ChildSession) => {
+    const scripted = scripts.get(role)
+    if (typeof scripted === "function") {
+      return (scripted as (input: { role: string; context: string; directory: string }) => unknown)({
+        role,
+        context: instructions.get(session.id) ?? "",
+        directory: session.location.directory,
+      })
+    }
+    return scripted
+      ?? (role.startsWith("reviewer.") || role === "coordinator" ? { status: "DONE", summary: "looks good", verdict: "GO", findings: [] } : { status: "DONE", summary: "ok" })
+  }
   const ctx = {
     session: {
       async get({ sessionID }: { sessionID: string }) {
@@ -179,7 +191,7 @@ export default function create() {
           return { id: `msg_${++counter}` }
         }
         const role = (session.metadata.devRover as { role?: string } | undefined)?.role ?? ""
-        session.messages = [{ id: `msg_${++counter}`, type: "assistant", content: [{ type: "text", text: JSON.stringify(answer(role)) }] }]
+        session.messages = [{ id: `msg_${++counter}`, type: "assistant", content: [{ type: "text", text: JSON.stringify(answer(role, session)) }] }]
         return { id: `msg_${counter}` }
       },
       async wait() {},
@@ -211,7 +223,7 @@ export default function create() {
       async list() {
         return { data: [] }
       },
-      instructions: { entry: { put: async () => {} } },
+      instructions: { entry: { put: async (input: { sessionID: string; value: string }) => { instructions.set(input.sessionID, input.value) } } },
     },
     storage: disk,
     location: { directory: fx.project, project: { directory: fx.project } },
@@ -234,6 +246,7 @@ export default function create() {
   const roverFiles = () => readdirSync(roverDir).sort((a, b) => a.localeCompare(b))
   return {
     ...fx, answersFile, callsFile, command, replies, notices, children, disk, pullKeys, stored, chooseReview, worktree, roverFiles, loadedInstructions,
+    instructionOf: (sessionID: string) => instructions.get(sessionID),
     answer: (answers: Record<string, unknown>) => writeFileSync(answersFile, JSON.stringify(answers)),
   }
 }
@@ -321,6 +334,38 @@ describe("/dev-rover pr — the review of the head", () => {
     assert.ok(h.children.length > 0, "the reviewers ran")
     assert.ok(h.children.every((child) => child.location.directory === h.project), "every turn ran in the trusted project, not the head")
     assert.equal(existsSync(h.worktree), false, "the head's worktree is still removed")
+  })
+
+  it("points a reviewer's git read at the head's worktree, so the diff is the pull request and not the project checkout", async () => {
+    const seen: Array<{ cwd: string; diff: string }> = []
+    // The shell runs a call in the turn's directory unless the call names a `workdir`.
+    const runLikeTheShell = (directory: string, command: string[], workdir?: string) => {
+      const cwd = workdir ? path.resolve(directory, workdir) : directory
+      return { cwd, diff: git(cwd, ...command) }
+    }
+    const reviewer = ({ context, directory }: { context: string; directory: string }) => {
+      const brief = JSON.parse(/## Brief\n\n```json\n([\s\S]*?)\n```/.exec(context)![1]!) as { repos: Array<{ path: string; baseSha: string }> }
+      const repo = brief.repos[0]!
+      // The reviewer's read, resolved the way the shell resolves it: `workdir` (the brief's path) wins.
+      seen.push(runLikeTheShell(directory, ["diff", repo.baseSha], repo.path))
+      seen.push(runLikeTheShell(directory, ["diff", repo.baseSha]))
+      return reviewReport
+    }
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, scripts: { "reviewer.code": reviewer } })
+    h.answer({ "7": pullAnswer(h.head) })
+    await h.command("pr 7")
+    h.chooseReview()
+    await h.command("pr 7")
+
+    const context = h.instructionOf(h.children[0]!.id)!
+    assert.match(context, /`workdir`/, "the reviewer is told to name the checkout the shell must read")
+    const brief = JSON.parse(/## Brief\n\n```json\n([\s\S]*?)\n```/.exec(context)![1]!) as { repos: Array<{ path: string }> }
+    assert.equal(brief.repos[0]!.path, h.worktree, "the brief names the head's throw-away worktree")
+    assert.equal(seen.length, 2)
+    assert.equal(seen[0]!.cwd, h.worktree, "the read lands in the head's worktree")
+    assert.match(seen[0]!.diff, /^\+\+\+ b\/src\/export\.ts$/m, "it reads the pull request's change")
+    assert.match(seen[0]!.diff, /^\+export const rows: string\[\] = \[\]$/m)
+    assert.doesNotMatch(seen[1]!.diff, /src\/export\.ts/, "the same command in the turn directory reads the project, not the change")
   })
 
   it("runs only the reviewers the configuration selects", async () => {

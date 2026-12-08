@@ -30,7 +30,10 @@ If `reviewFrom` is not an ancestor of the worktree (a rewritten branch), say so 
 its title and description, with no acceptance criteria — and there is no development turn behind it.
 Nothing is fixed here and nothing is posted to the pull request. No local check ran on this content:
 `verified` is empty. A finding that needs runtime proof names the check it needs; the evidence is
-named, never produced here.
+named, never produced here. This session runs in the trusted project, not in the pull request's
+checkout: for every git read of the change, pass the repository `path` from the brief as the shell's
+`workdir`, so `git diff <baseSha>` (and `git diff <reviewFrom>`, `git show`, `git log`) reads the
+pull request and not the project's own working tree.
 
 ## What you may run
 

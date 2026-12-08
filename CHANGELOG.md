@@ -35,8 +35,9 @@ release replaces the marker with its version and date.
   it was reviewed; a closed or merged pull request gets one line. The review starts only after the
   explanation of the live head records your choice of the reviewers. The reviewer sessions run in the
   project directory — the head's own OpenCode configuration and instructions are read as content, never
-  loaded — and the commit the fetch checks out must be the sha the forge named, or the invocation says
-  so and writes nothing.
+  loaded — and each one points the shell's `workdir` at the head's worktree, so the diff it reads is
+  the pull request's; the commit the fetch checks out must be the sha the forge named, or the
+  invocation says so and writes nothing.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

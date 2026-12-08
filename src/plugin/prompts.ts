@@ -73,12 +73,18 @@ export function workerContext(role: WorkerRole, brief: Brief, workspaces: Worksp
     ...(skills ? [skills] : []),
     // The recon role has no worktree: it reads the project root, which is the session's directory.
     ...(where ? ["## Your worktrees", where] : []),
+    // A review runs in the trusted project while it reads a checkout elsewhere: the shell call that
+    // reads a repository must name that checkout, or git acts on the project's own working tree.
+    ...(where ? [WORKDIR_RULE] : []),
     "## Brief",
     "```json",
     JSON.stringify(brief, null, 2),
     "```",
   ].join("\n\n")
 }
+
+/** A shell starts in the session's directory; a review reads a checkout that is not it. */
+const WORKDIR_RULE = "A shell call starts in the session's directory. When that is not a repository's path — a review session runs in the trusted project — pass the path as the shell's `workdir`, or git reads the session's directory instead of the checkout."
 
 export function workerKickoff(role: WorkerRole, brief: Brief): string {
   return `dev-rover ${brief.task.id} · ${role} · turn ${brief.turn}. Your playbook and your brief are in the dev-rover context. Do your turn, then answer with the JSON report only.`
