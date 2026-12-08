@@ -46,13 +46,15 @@ describe("command catalog", () => {
     assert.ok(help.positionals[0]?.values?.some((value) => value.value === "bot"), "bot is a help topic")
   })
 
-  it("documents pr with one required positional and no flags", () => {
+  it("documents pr with a required pull request, an optional decide and no flags", () => {
     const pr = commandHelp("pr")
     assert.ok(pr)
-    assert.equal(pr.usage, "/dev-rover pr <number|url>")
-    assert.equal(pr.positionals.length, 1)
+    assert.equal(pr.usage, "/dev-rover pr <number|url> [decide]")
+    assert.equal(pr.positionals.length, 2)
     assert.equal(pr.positionals[0]?.label, "<number|url>")
     assert.equal(pr.positionals[0]?.required, true)
+    assert.equal(pr.positionals[1]?.label, "[decide]")
+    assert.equal(pr.positionals[1]?.required, false)
     assert.deepEqual(pr.flags, [])
     const help = commandHelp("help")
     assert.ok(help)
@@ -141,6 +143,7 @@ const OPTIONAL_POSITIONALS: Record<string, { without: string; with: string }> = 
   capture: { without: "capture", with: "capture Export invoices as CSV" },
   explore: { without: "explore new", with: "explore new an idea" },
   status: { without: "status", with: "status ABC-1" },
+  pr: { without: "pr 7", with: "pr 7 decide" },
   setup: { without: "setup", with: "setup chat" },
   config: { without: "config", with: "config run.review_gate" },
   help: { without: "help", with: "help run" },

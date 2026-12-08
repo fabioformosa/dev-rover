@@ -1,12 +1,14 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, prExplainTools, PR_EXPLAIN_KEY, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
 import type { WorkerRole } from "./engine/types.ts"
+import { PULL_ACTIONS } from "./engine/pull.ts"
+import { VERDICT_ACTIONS } from "./engine/verdict.ts"
 import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
@@ -65,6 +67,23 @@ const WORK_ITEM = {
   additionalProperties: false,
 } as const
 
+const PR_INPUT = {
+  type: "object",
+  properties: {
+    number: { type: "integer", minimum: 1, description: "The pull request the human decided on or explained." },
+    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha. Include it to record the explanation; omit it to give a verdict." },
+    action: {
+      type: "string",
+      enum: [...new Set([...PULL_ACTIONS, ...VERDICT_ACTIONS])],
+      description: "With `head`: the action the human chose after the explanation (comment, review, accept, reject), omitted when only recording the explanation. Without `head`: the one verdict the human chose (approve, request changes, comment, merge, close).",
+    },
+    text: { type: "string", description: "The human's own text, for a verdict: required for comment and request changes, optional for approve." },
+    delivery: { type: "string", enum: ["verbatim", "refine"], description: "For a verdict: refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
+  },
+  required: ["number"],
+  additionalProperties: false,
+} as const
+
 const DOCS_INPUT = {
   type: "object",
   properties: {
@@ -92,21 +111,6 @@ const EXPLORE_INPUT = {
     items: { type: "array", items: WORK_ITEM },
   },
   required: ["outcome", "items"],
-  additionalProperties: false,
-} as const
-
-const PR_INPUT = {
-  type: "object",
-  properties: {
-    number: { type: "integer", minimum: 1, description: "The pull request number the explanation's brief names." },
-    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha." },
-    action: {
-      type: "string",
-      enum: ["comment", "review", "accept", "reject"],
-      description: "The action the human chose after the explanation. Omit it when only recording the explanation.",
-    },
-  },
-  required: ["number", "head"],
   additionalProperties: false,
 } as const
 
@@ -168,6 +172,13 @@ async function endPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: s
   } catch (error) {
     console.error(`[dev-rover] could not clear the explanation of session ${sessionID}:`, error)
   }
+}
+
+/** The verdict decision this turn asks the human for, when its latest user message is one. */
+function prDecision(latest: TurnMessage | undefined): PrDecision | undefined {
+  const decision = latest?.role === "user" ? latest.metadata?.[PR_DECISION_KEY] : undefined
+  if (!decision || typeof decision !== "object" || !("number" in decision) || typeof decision.number !== "number") return undefined
+  return decision as PrDecision
 }
 
 /** The task a /dev-rover run|resume request names, when the latest user message is one. */
@@ -237,13 +248,6 @@ export default Plugin.define({
     await ctx.session.hook("context", async (event) => {
       // OpenCode replays even empty synthetic text as a user message.
       event.messages = event.messages.filter((message) => message.metadata?.[DISPLAY_NOTICE_KEY] !== true)
-      // The explanation turn carries text the pull request's author controls — description, commit
-      // subjects, paths, patches — in its instructions entry. Every request made while that entry
-      // exists keeps the recorder and the read-only tools only, so the text cannot drive a shell, an
-      // edit, the web or a run: no message of the turn decides it, a tool result or a notice neither.
-      // Once the entry is gone the turn is over, and the brief leaves the prompt with it.
-      if (await explainingPull(ctx, event)) event.tools = prExplainTools(event.tools)
-      else event.system = withoutPullExplain(event.system)
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")
@@ -254,6 +258,15 @@ export default Plugin.define({
         event.messages = [latest]
         event.system = [{ type: "text", text: report }]
         event.tools = {}
+        return
+      }
+
+      // A verdict: this turn asks the native questions and calls dev_rover_pr, with nothing else in reach.
+      const decision = prDecision(latest)
+      if (latest && decision) {
+        event.messages = [latest]
+        event.system = [{ type: "text", text: prDecisionInstructions(decision) }]
+        event.tools = Object.fromEntries(Object.entries(event.tools).filter(([name]) => name === "question" || name === PR_TOOL))
         return
       }
 
@@ -277,6 +290,15 @@ export default Plugin.define({
           return
         }
       }
+
+      // The explanation turn carries text the pull request's author controls — description, commit
+      // subjects, paths, patches — in its instructions entry. Every request made while that entry
+      // exists keeps the recorder and the read-only tools only, so the text cannot drive a shell, an
+      // edit, the web or a run: no message of the turn decides it, a tool result or a notice neither.
+      // Once the entry is gone the turn is over, and the brief leaves the prompt with it. The branches
+      // above replace the tools and the system prompt wholesale, so a verdict turn keeps its own set.
+      if (await explainingPull(ctx, event)) event.tools = prExplainTools(event.tools)
+      else event.system = withoutPullExplain(event.system)
 
       await trimWorkerWake(ctx, event)
     })
@@ -318,11 +340,11 @@ export default Plugin.define({
         execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
-        name: "dev_rover_pr",
-        description: "Record the dev-rover explanation of one pull request: the head it covered, and the action the human chose after it. It writes dev-rover's own record only, never the forge. Use it after /dev-rover pr delivered an explanation.",
+        name: PR_TOOL,
+        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. With `head` it writes dev-rover's own record only, never the forge; without `head` the verdict is confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
         input: PR_INPUT,
         options: { codemode: false },
-        execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID }) }),
+        execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
         name: "dev_rover_docs",

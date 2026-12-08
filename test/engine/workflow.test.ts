@@ -84,6 +84,7 @@ it("opens a PR, waits for a human merge, then resumes using its actual target SH
   let head = "task1"
   h.git.publish = async () => "task1"
   const forgeFor = () => ({
+    async actions() { return [] as const },
     async open(input: { head: string; base: string }) {
       assert.equal(input.head, branch)
       assert.equal(input.base, "main")
@@ -93,6 +94,7 @@ it("opens a PR, waits for a human merge, then resumes using its actual target SH
     async read() {
       return merged ? { status: "merged" as const, headSha: head, mergeSha: "squash1" } : { status: "open" as const, headSha: head }
     },
+    async verdict() { throw new Error("the fake gives no verdict") },
   })
   const stopped = await startRun({ ...h.deps, forgeFor }, "ABC-1")
   assert.equal(stopped.status, "stopped")
@@ -122,8 +124,10 @@ it("does not push a direct fix for red CI after a manually merged PR", async () 
   const h = harness({ config })
   h.ci.queue.push({ result: "failure" })
   const forgeFor = () => ({
+    async actions() { return [] as const },
     async open() { return { number: 1, url: "https://github.com/acme/app/pull/1" } },
     async read() { return { status: "merged" as const, headSha: "task1", mergeSha: "squash1" } },
+    async verdict() { throw new Error("the fake gives no verdict") },
   })
   const state = await startRun({ ...h.deps, forgeFor }, "ABC-1")
   assert.equal(state.mainRed, true)

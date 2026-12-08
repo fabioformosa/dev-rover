@@ -251,7 +251,7 @@ See the [configuration reference](docs/reference.md#workflow-configuration), [co
 - `/dev-rover doctor`: check your setup.
 - `/dev-rover config <key>`: inspect an effective configuration value and where it came from.
 - `/dev-rover status`: track execution progress.
-- `/dev-rover pr <number|url>`: read a pull request of this repository, whoever opened it, see where its work stands, and have it explained in seven comparable parts, ending with the four actions that come next.
+- `/dev-rover pr <number|url> [decide]`: read a pull request of this repository, whoever opened it, see where its work stands, and have it explained in seven comparable parts ending with the four actions that come next. `decide` asks for one verdict behind a confirmation (approve, request changes, comment, merge or close) instead of the explanation.
 
 OpenCode Desktop also provides [contextual command help](docs/reference.md#contextual-help-in-opencode-desktop) beside the composer.
 

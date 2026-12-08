@@ -263,8 +263,39 @@ export interface ForgePull {
   comments: string[]
 }
 
+/** A decision a human can take on a pull request. The adapter declares which of them it performs. */
+export type VerdictAction = "approve" | "request-changes" | "comment" | "merge" | "close"
+
+/** How a forge records a merge when it performs one. */
+export type MergeMethod = "merge" | "squash" | "rebase"
+
+/** The decision a human confirmed on one head of a pull request. */
+export interface VerdictRecord {
+  action: VerdictAction
+  /** The head the human confirmed: a verdict on one content is not a verdict on another. */
+  headSha: string
+  /** When the forge accepted it, ISO 8601. */
+  at: string
+  /** Where the verdict landed, when the forge reports a link. */
+  url?: string
+}
+
+/** One confirmed verdict, exactly as the adapter performs it. */
+export interface ForgeVerdictInput {
+  number: number
+  action: VerdictAction
+  /** The confirmed head, which a merge is pinned to. */
+  headSha: string
+  /** The human's own words: required for comment and request changes, optional for approve. */
+  text?: string
+  /** The merge method, for merge alone. */
+  mergeMethod?: MergeMethod
+}
+
 export interface ForgePort {
-  /** Opens or recovers a PR for this branch, base, and reviewed SHA. No merge operation. */
+  /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
+  actions(): Promise<readonly VerdictAction[]>
+  /** Opens or recovers a PR for this branch, base, and reviewed SHA. */
   open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
   read(input: { number: number; url: string; head: string; base: string }): Promise<
     { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string }
@@ -274,6 +305,8 @@ export interface ForgePort {
    * lives. Absent on a forge that cannot read them.
    */
   pull?(input: { number: number }): Promise<ForgePull>
+  /** Performs exactly the one confirmed verdict. One call: a failure is reported, never retried. */
+  verdict(input: ForgeVerdictInput): Promise<{ url?: string }>
 }
 
 /**
@@ -304,8 +337,8 @@ export interface PullRecord {
   agreed?: unknown
   /** The id of the review the publishing slice posted. */
   postedReviewId?: string | number
-  /** The verdict the deciding slice recorded. */
-  verdict?: "GO" | "NO-GO"
+  /** The decision the human confirmed, with the head it answered. */
+  verdict?: VerdictRecord
 }
 
 /** What a release adapter receives. dev-rover knows nothing of the technology behind it. */
@@ -468,7 +501,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "capture" | "explore" | "plan" | "run" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */
