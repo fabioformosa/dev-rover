@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, prExplainTools, PR_EXPLAIN_KEY, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
@@ -140,6 +140,36 @@ function reportText(latest: TurnMessage | undefined): string | undefined {
   return commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true)
 }
 
+/**
+ * Whether this request belongs to the explanation turn `/dev-rover pr` started. Only that turn's kickoff
+ * carries the marker, so a session that explained no pull request costs no lookup; the turn itself is the
+ * lifetime of the entry its brief lives in, not the message, which stays in the transcript when it ends.
+ */
+async function explainingPull(
+  ctx: Pick<Plugin.Context, "session">,
+  event: { sessionID: string; messages: Array<TurnMessage> },
+): Promise<boolean> {
+  if (!event.messages.some((message) => isPrExplainRequest(message))) return false
+  // A lookup that fails narrows: the brief may still be in the context.
+  return hasPullExplain(ctx, event.sessionID).catch(() => true)
+}
+
+/** Whether the session's instructions carry the explanation turn's brief. */
+async function hasPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+  const entries = await ctx.session.instructions.entry.list({ sessionID })
+  return entries.some((entry) => entry.key === PR_EXPLAIN_KEY)
+}
+
+/** Drops the explanation turn's brief once the turn is over: its text leaves the session with it. */
+async function endPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<void> {
+  try {
+    if (!(await hasPullExplain(ctx, sessionID))) return
+    await ctx.session.instructions.entry.remove({ sessionID, key: PR_EXPLAIN_KEY })
+  } catch (error) {
+    console.error(`[dev-rover] could not clear the explanation of session ${sessionID}:`, error)
+  }
+}
+
 /** The task a /dev-rover run|resume request names, when the latest user message is one. */
 function runRequestTask(latest: TurnMessage | undefined): string | undefined {
   const request = latest?.role === "user" ? latest.metadata?.[RUN_REQUEST_KEY] : undefined
@@ -208,12 +238,12 @@ export default Plugin.define({
       // OpenCode replays even empty synthetic text as a user message.
       event.messages = event.messages.filter((message) => message.metadata?.[DISPLAY_NOTICE_KEY] !== true)
       // The explanation turn carries text the pull request's author controls — description, commit
-      // subjects, paths, patches. Every request of that turn keeps the recorder and the read-only
-      // tools only, so the text cannot drive a shell, an edit, the web or a run. The turn is the one
-      // whose latest user message carries the marker, tool results included.
-      if (isPrExplainRequest(event.messages.findLast((message) => message.role === "user"))) {
-        event.tools = prExplainTools(event.tools)
-      }
+      // subjects, paths, patches — in its instructions entry. Every request made while that entry
+      // exists keeps the recorder and the read-only tools only, so the text cannot drive a shell, an
+      // edit, the web or a run: no message of the turn decides it, a tool result or a notice neither.
+      // Once the entry is gone the turn is over, and the brief leaves the prompt with it.
+      if (await explainingPull(ctx, event)) event.tools = prExplainTools(event.tools)
+      else event.system = withoutPullExplain(event.system)
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")
@@ -249,6 +279,12 @@ export default Plugin.define({
       }
 
       await trimWorkerWake(ctx, event)
+    })
+
+    await ctx.session.hook("experimental.idle", async (event) => {
+      // The explanation turn is over: its brief leaves the session with it, so the pull request's text
+      // is neither in the context of whatever the human says next nor the reason a tool set is narrowed.
+      await endPullExplain(ctx, event.sessionID)
     })
 
     await ctx.command.transform((editor) => {

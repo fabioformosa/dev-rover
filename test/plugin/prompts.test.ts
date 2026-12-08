@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import {
-  capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools,
+  capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain,
 } from "../../src/plugin/prompts.ts"
 
 /**
@@ -102,6 +102,14 @@ describe("pr explain prompt", () => {
   it("tells the turn to say the tool's one line back and that nothing reached the forge", () => {
     const text = playbook("phases/pr-explain.md")
     assert.match(text, /The tool answers in one line: say it back to the human,[\s\S]*nothing\s+has been written to the forge\./)
+  })
+
+  it("drops the brief from the system prompt once the turn is over, keeping the other parts", () => {
+    const block = `<context key="${PR_EXPLAIN_KEY}">\n${prExplainContext(brief)}\n</context>`
+    const parts = [{ type: "text", text: "core instructions" }, { type: "text", text: block }, { type: "text", text: "plan instructions" }]
+    const stripped = withoutPullExplain(parts)
+    assert.deepEqual(stripped.map((part) => part.text), ["core instructions", "", "plan instructions"])
+    assert.deepEqual(withoutPullExplain([{ type: "text", text: "core instructions" }]), [{ type: "text", text: "core instructions" }])
   })
 
   it("narrows the explanation turn to the recorder and the read-only tools", () => {

@@ -258,9 +258,10 @@ export class DevRover {
       ...(previous ? { previous } : {}),
       options: project.repoConfig(DEFAULT_REPO).forge.options,
     })
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: prExplainContext(brief) })
-    // The marker lets the plugin withdraw every tool but the recorder and the read-only ones:
-    // the brief carries text the pull request's author controls.
+    await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief) })
+    // The entry is the turn: while it exists the plugin withdraws every tool but the recorder and the
+    // read-only ones, because the brief carries text the pull request's author controls, and the entry
+    // leaves the session when the turn ends.
     await this.ctx.session.prompt({ sessionID, text: prExplainKickoff(brief), metadata: { [PR_EXPLAIN_KEY]: true } })
   }
 

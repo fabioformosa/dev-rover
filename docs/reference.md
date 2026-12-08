@@ -447,7 +447,9 @@ seven parts, always in this order: **Context**, **Problem**, **Solution**, **App
 files it read from their diff, the files it knows only from their counts, and any file whose patch
 GitHub did not send — so a file it did not read is never presented as read. It names no dev-rover stage
 and no `/dev-rover` command. Because the brief carries text the pull request's author controls, that
-turn can use only `dev_rover_pr` and the read-only tools: no shell, no edit, no web, no run.
+turn can use only `dev_rover_pr` and the read-only tools: no shell, no edit, no web, no run. The
+restriction lasts exactly that turn: the brief leaves the session when it ends, so your next message is
+answered with no pull-request text in the model's context and with every tool back.
 
 The explanation reads at most 4 000 lines of patch — `forge.options.explain_max_patch_lines` changes
 the ceiling — taken file by file in GitHub's order; the files the budget leaves out are known only

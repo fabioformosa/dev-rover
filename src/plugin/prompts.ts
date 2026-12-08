@@ -32,16 +32,20 @@ export const RUN_REQUEST_KEY = "dev-rover.run-request"
 export const RUN_TOOL = "dev_rover_run"
 
 /**
- * The metadata key of the explanation turn `/dev-rover pr` starts: the pull request's text — description,
- * commit subjects, paths, patches — reaches the instruction channel there, so the turn carries the recorder
- * and the read-only tools only.
+ * The explanation turn `/dev-rover pr` starts: the key of the instructions entry its brief lives in, and of
+ * the metadata its first message carries. The pull request's text — description, commit subjects, paths,
+ * patches — reaches the instruction channel there, so every request made while that entry exists carries the
+ * recorder and the read-only tools only, and the entry is removed when the turn ends.
  */
 export const PR_EXPLAIN_KEY = "dev-rover.pr-explain"
 
 /** The tools the explanation turn keeps: the recorder and read-only reads, never a shell, an edit, the web or a run. */
 const PR_EXPLAIN_TOOLS: ReadonlySet<string> = new Set(["dev_rover_pr", "read", "glob", "grep", "list"])
 
-/** Whether the latest user message starts the explanation turn. */
+/**
+ * Whether a message is the explanation turn's first one. Only a fallback: the turn is the lifetime of the
+ * entry its brief lives in, which is exact and survives a restart, while this marker stays in the transcript.
+ */
 export function isPrExplainRequest(message: { role?: string; metadata?: Record<string, unknown> } | undefined): boolean {
   return message?.role === "user" && message.metadata?.[PR_EXPLAIN_KEY] === true
 }
@@ -49,6 +53,27 @@ export function isPrExplainRequest(message: { role?: string; metadata?: Record<s
 /** The explanation turn's tool set: everything but the recorder and the read-only tools is withdrawn. */
 export function prExplainTools<T>(tools: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(tools).filter(([name]) => PR_EXPLAIN_TOOLS.has(name)))
+}
+
+/** The opening of the context block an instruction entry renders into the system prompt. */
+const PR_EXPLAIN_BLOCK = `<context key="${PR_EXPLAIN_KEY}">`
+/** The line that closes a rendered block; a value of the block cannot produce one at the start of a line. */
+const BLOCK_END = "\n</context>"
+
+/**
+ * The system prompt without the explanation turn's brief. The turn's entry leaves the session when the
+ * turn ends, but a request admitted in that moment can still carry the rendered block: its text — the pull
+ * request's description, commit subjects, paths, patches — is dropped before the request is sent, so it is
+ * never replayed to a turn whose tools are open. Every other part, and every other block, stays.
+ */
+export function withoutPullExplain<T extends { text?: string }>(system: T[]): T[] {
+  return system.map((part) => {
+    const text = typeof part.text === "string" ? part.text : ""
+    const start = text.indexOf(PR_EXPLAIN_BLOCK)
+    if (start === -1) return part
+    const end = text.indexOf(BLOCK_END, start)
+    return { ...part, text: end === -1 ? text.slice(0, start) : `${text.slice(0, start)}${text.slice(end + BLOCK_END.length)}` }
+  })
 }
 
 export function runRequestInstructions(task: string): string {
