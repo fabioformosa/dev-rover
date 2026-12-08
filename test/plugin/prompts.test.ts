@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import {
   capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain,
+  withoutPullExplainMessages,
 } from "../../src/plugin/prompts.ts"
 import { prDecisionInstructions } from "../../src/plugin/prompts.ts"
 
@@ -135,6 +136,18 @@ describe("pr explain prompt", () => {
     const stripped = withoutPullExplain(parts)
     assert.deepEqual(stripped.map((part) => part.text), ["core instructions", "", "plan instructions"])
     assert.deepEqual(withoutPullExplain([{ type: "text", text: "core instructions" }]), [{ type: "text", text: "core instructions" }])
+  })
+
+  it("drops the brief's own message and its removal notice once the turn is over, keeping the others", () => {
+    const block = `<context key="${PR_EXPLAIN_KEY}">\n${prExplainContext(brief)}\n</context>`
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "the human's own words" }] },
+      { role: "system", content: [{ type: "text", text: block }] },
+      { role: "system", content: [{ type: "text", text: `The context under "${PR_EXPLAIN_KEY}" no longer applies. Disregard it.` }] },
+      { role: "user", content: prExplainKickoff(brief) },
+    ]
+    assert.deepEqual(withoutPullExplainMessages(messages), [messages[0], messages[3]])
+    assert.deepEqual(withoutPullExplainMessages([{ role: "user", content: "nothing of the turn" }]), [{ role: "user", content: "nothing of the turn" }])
   })
 
   it("narrows the explanation turn to the recorder and the read-only tools", () => {

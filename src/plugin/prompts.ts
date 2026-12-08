@@ -131,6 +131,29 @@ export function withoutPullExplain<T extends { text?: string }>(system: T[]): T[
   })
 }
 
+/** The notice the host writes when the turn's entry is removed: the block above no longer applies. */
+const PR_EXPLAIN_REMOVED = `The context under "${PR_EXPLAIN_KEY}" no longer applies`
+
+/**
+ * The session's messages without the explanation turn's brief. An entry put mid-session reaches the
+ * model as a message of its own, not as a system part, so once the turn is over the brief sits in the
+ * transcript and every later request would replay it with its tools open. The message that carries
+ * the block is dropped, and so is the host's notice that cancels it; every other message stays.
+ */
+export function withoutPullExplainMessages<M extends { content?: unknown }>(messages: M[]): M[] {
+  return messages.filter((message) => {
+    const text = messageText(message.content)
+    return !text.includes(PR_EXPLAIN_BLOCK) && !text.includes(PR_EXPLAIN_REMOVED)
+  })
+}
+
+/** A message's text, whatever shape its content has: the hook hands parts, a provider a string. */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content.map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("\n")
+}
+
 export function runRequestInstructions(task: string): string {
   return [
     "This is a dev-rover run request. The plugin runs it inside one tool call.",

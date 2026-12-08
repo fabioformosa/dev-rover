@@ -590,6 +590,8 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await assistantSays(sessionID, /Spiegazione\./)
 
     // The report reply is tool-free; the explanation turn is the only request that offers tools.
+    // The turn's own request can land after the reply's answer has reached the chat: wait for it.
+    await until("the explanation turn's request", () => requestsOf(sessionID).some(explainingPull))
     const withTools = requestsOf(sessionID).filter((request) => (request.body.tools?.length ?? 0) > 1)
     assert.equal(withTools.length, 1, "one explanation turn")
     assertNarrowed(withTools[0]!)

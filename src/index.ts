@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain, type PrDecision } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
@@ -295,10 +295,15 @@ export default Plugin.define({
       // subjects, paths, patches — in its instructions entry. Every request made while that entry
       // exists keeps the recorder and the read-only tools only, so the text cannot drive a shell, an
       // edit, the web or a run: no message of the turn decides it, a tool result or a notice neither.
-      // Once the entry is gone the turn is over, and the brief leaves the prompt with it. The branches
-      // above replace the tools and the system prompt wholesale, so a verdict turn keeps its own set.
+      // Once the entry is gone the turn is over, and the brief leaves the prompt with it: the host
+      // writes an entry put mid-session as a message of its own, so its text leaves the messages too.
+      // The branches above replace the tools and the system prompt wholesale, so a verdict turn keeps
+      // its own set.
       if (await explainingPull(ctx, event)) event.tools = prExplainTools(event.tools)
-      else event.system = withoutPullExplain(event.system)
+      else {
+        event.system = withoutPullExplain(event.system)
+        event.messages = withoutPullExplainMessages(event.messages)
+      }
 
       await trimWorkerWake(ctx, event)
     })
