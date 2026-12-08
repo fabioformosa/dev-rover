@@ -109,7 +109,7 @@ describe("pr explain prompt", () => {
       dev_rover_pr: {}, read: {}, glob: {}, grep: {}, list: {},
       shell: {}, edit: {}, write: {}, webfetch: {}, websearch: {}, task: {}, dev_rover_run: {}, dev_rover_docs: {},
     }
-    assert.deepEqual(Object.keys(prExplainTools(all)).sort(), ["dev_rover_pr", "glob", "grep", "list", "read"])
+    assert.deepEqual(Object.keys(prExplainTools(all)).sort((a, b) => a.localeCompare(b)), ["dev_rover_pr", "glob", "grep", "list", "read"])
     assert.equal(isPrExplainRequest({ role: "user", metadata: { [PR_EXPLAIN_KEY]: true } }), true)
     assert.equal(isPrExplainRequest({ role: "user", metadata: {} }), false)
     assert.equal(isPrExplainRequest({ role: "assistant", metadata: { [PR_EXPLAIN_KEY]: true } }), false)
