@@ -80,7 +80,9 @@ function isReadOnlyGit(command: string): boolean {
 export const REVIEW_SHELL_DENIAL = [
   "dev-rover: a review session is read-only: it does not run builds or tests.",
   "The declared checks already run on exactly this content are the brief's `verified` block: one entry per check, with its command, fingerprint, head, timestamp, tail and `logPath`. Use those as the evidence. An empty `verified` block means no declared check has run on this content.",
-  "If a finding needs runtime proof the declared checks do not give, report it as a MUST-FIX that names the check needed: the next development turn produces it, and the repository owner adds a missing check to `.dev-rover/repo.jsonc`.",
+  "The brief's `proofs` is one entry per acceptance criterion: the developer's test and mutation, or `missing`. Open the declared test and check by reading that its mutation would make it fail; a missing or false proof is a MUST-FIX under its criterion.",
+  "A MUST-FIX about a test names the mutation it must catch and requires the real mechanism (the real shell, hook or host, never a copy of it); text dev-rover sends to a model needs a positive and a negative assertion, present then gone. A required behaviour is an acceptance criterion or a security property.",
+  "When a finding needs a check the declared ones do not give, report it as a MUST-FIX with `needsCheck` (the id or command line as `.dev-rover/repo.jsonc` writes it): the run stops at this review when no declared check of its repository matches, and a declared check runs with the next development turn.",
   "Only read-only git is allowed here: git diff, log, show, status, rev-parse, merge-base, blame, ls-files.",
 ].join("\n")
 

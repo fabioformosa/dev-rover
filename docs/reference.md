@@ -310,6 +310,11 @@ progress and approvals stay on the tool card, the run log keeps the durable copy
 title carries the current stage. New workers are children of the chat that issued `resume`; earlier
 workers remain under the chat that started them.
 
+A run stopped because its development budget was spent refuses to resume until
+`run.max_dev_turns` is above the spent value: pass `--max-dev-turns=<spent + 1>` (or a higher value),
+and the refusal names that command when the project's `limits["run.max_dev_turns"]` allows it. The
+refusal happens before any worker turn.
+
 The target branch of each repository is saved with the rest of the workflow, but a repository whose
 worktree was never created is resolved again from its remote when the run resumes: a run that
 stopped during setup can continue after the default branch is found, including on the historical
@@ -589,7 +594,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
 | `plan.entry_states`, `plan.target_state` | Set accepted planning states and the state after planning; the target must be accepted by `tracker.entry_states`. |
 | `run.human_review_point`, `run.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |
-| `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the charged development turn limit (an alignment with main does not charge it). |
+| `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the charged development turn limit (an alignment with main does not charge it). When the budget is spent the run stops; a resume continues only with `/dev-rover resume <id> --max-dev-turns=<spent + 1>`, or after the project raises `limits["run.max_dev_turns"]`. |
 | `run.max_check_fixes`, `run.local_checks` | Limit check-fixer attempts on failing local checks (default `3`), or turn the local checks off (`off`). |
 | `run.check_timeout` | The ceiling of every local check that declares none, as a positive duration (default `30m`). A check's own `timeout` overrides it; `--check-timeout` overrides both. |
 | `run.parallel.work_items`, `run.parallel.legs`, `run.parallel.repos` | Limit concurrent work items, independent stages, and repository development sessions (each `1`–`10`). |
@@ -601,6 +606,45 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `escalation.enabled`, `escalation.after_failed_turns` | Enable model escalation after a number of failed turns, up to the run's drive mode. |
 | `router.model` | Choose the classifier model, or `inherit` for the session model. |
 | `adapters` | Additional directories or npm packages containing adapters or presets. |
+
+### Review, proofs and the development budget
+
+A development turn proves every acceptance criterion before it reports. The report carries `proofs`,
+one entry per criterion by its 1-based index: `{ "criterion": n, "test": "path:line", "mutation":
+"what makes that test fail" }`, or `{ "criterion": n, "none": "why no test can prove it" }`. The
+engine keeps the newest entry per criterion in the run state, so a criterion proven at turn 1 stays
+proven when a later turn fixes another, and every reviewer's brief lists one entry per criterion —
+the declared proof, or `{ "criterion": n, "missing": true }`, which reads "no proof declared". A
+report without `proofs` is accepted and changes nothing. A reviewer opens each declared test and
+checks by reading that its mutation would make it fail; a missing or false proof is a MUST-FIX. A
+proof MUST-FIX names its mutation and requires the real mechanism, and for text dev-rover sends to
+a model it requires a positive and a negative assertion.
+
+A finding may name the check it needs in `needsCheck`, as `.dev-rover/repo.jsonc` writes its id or
+command line. The engine compares it, whitespace-normalized, with the declared checks of the
+finding's repository — named by its `location` (`repo: path:line`) or its title. When none matches,
+the run stops at that review, before the coordinator turn and without charging a development turn,
+and the action names the check and the repository to declare it in. A declared check behaves as
+before: it runs with the next turn, and a missing green stays a MUST-FIX. In a run of several
+repositories a finding that names none is ambiguous, and stays an ordinary MUST-FIX.
+
+The coordinator may drop a reviewer's MUST-FIX only through its `dropped` ledger:
+`[{ "role": "reviewer.test", "title": "…", "reason": "the code contradicts it: …" }]`. A reviewer
+MUST-FIX is kept when the coordinator's findings hold a MUST-FIX at the same file and line, or when
+`dropped` lists it; otherwise the engine restores it with its reviewer as `source`. An entry without
+role, title or reason is not a listed drop, so its finding is restored. The listed drops and their
+reasons appear in the Review report comment.
+
+A note re-raised as a MUST-FIX is demoted back to its note's severity when no changed line range of
+the delta since the previous review, on the previous head's side, covers the note's line. It stays a
+MUST-FIX when a range covers that line, when its location names no line, when the previous head is
+unknown, or when the diff cannot be read: the reviewer's word stands rather than a guess.
+
+When `run.max_dev_turns` is spent the run stops, naming the spent budget and the command
+`/dev-rover resume <id> --max-dev-turns=<spent + 1>` — or, when the project's
+`limits["run.max_dev_turns"]` forbids that value, naming the limit instead. Resuming such a run
+without a higher `run.max_dev_turns` refuses before any worker turn and prints the same command; a
+higher value clears the marker and continues.
 
 ### Branch CI and pull requests
 

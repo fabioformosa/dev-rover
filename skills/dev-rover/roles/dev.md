@@ -47,6 +47,28 @@ and UI skills when the work touches those areas. Before reporting, self-review w
   each one into a MUST-FIX;
 - invent a requirement or a decision that the work item does not take.
 
+## Proofs
+
+Before you report, prove each acceptance criterion, by its 1-based index in the brief's
+`task.acceptanceCriteria`: name the test that covers it and the mutation that makes that test fail,
+or `none` with the reason no test can prove it. A later turn that adds behaviour proves it the same
+way: the list accumulates across turns, the newest entry for a criterion replacing the earlier one,
+so a criterion proven at turn 1 stays proven when turn 3 fixes another.
+
+A proof is only a proof when the mutation makes the test fail: a test that passes whether or not
+the behaviour exists proves nothing. Point at the real mechanism (the real shell, hook or host), and
+for text dev-rover sends to a model assert both that it is present and that it is gone.
+
+```json
+"proofs": [
+  { "criterion": 2, "test": "test/engine/reports.test.ts:40", "mutation": "remove the `none` branch in src/engine/reports.ts:17 and this test fails" },
+  { "criterion": 9, "none": "documentation-only criterion: no test can prove it" }
+]
+```
+
+A report without `proofs` is accepted and changes nothing, but its criteria then read as unproven
+to the reviewer.
+
 ## Say what you do
 
 A human may open this session to follow you. Before each phase of your work, write one short line
@@ -62,7 +84,7 @@ with the question: the run stops and the human answers it in the work item.
 Your **last message is only this JSON**, without anything around it:
 
 ```json
-{ "status": "DONE", "summary": "what changed, in a few lines" }
+{ "status": "DONE", "summary": "what changed, in a few lines", "proofs": [{ "criterion": 1, "test": "test/export.test.ts:10", "mutation": "remove the button in src/export.ts:4 and this test fails" }] }
 ```
 
 or `{ "status": "BLOCKED", "summary": "…", "blocker": "the question or what is missing", "action": "the one step the human must take, without the resume command" }`.

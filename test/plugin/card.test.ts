@@ -54,6 +54,26 @@ describe("run card", () => {
     assert.match(runCard(state({ stopReason: "CI failed on main", mainRed: true }), "halt"), /^🟥 \*\*RED MAIN\*\*/)
   })
 
+  it("resumes a spent development budget only with the next value", () => {
+    const card = runCard(state({
+      stopReason: "the review still requires changes after 2 development turns: the development budget is spent: continue with `/dev-rover resume ABC-1 --max-dev-turns=3`",
+      devBudgetSpent: 2,
+    }), "halt")
+
+    assert.match(card, /\*\*BUDGET\*\*/)
+    assert.match(card, /resume with `\/dev-rover resume ABC-1 --max-dev-turns=3`, which raises the budget\.$/)
+    assert.doesNotMatch(card, /Then `\/dev-rover resume ABC-1`\./)
+  })
+
+  it("names the limit when it forbids the next development budget", () => {
+    const card = runCard(state({
+      stopReason: "the review still requires changes after 2 development turns: the development budget is spent, and the project limit limits[\"run.max_dev_turns\"] forbids 3 (must be at most 2): raise that limit, then resume",
+      devBudgetSpent: 2,
+    }), "halt")
+
+    assert.match(card, /raise `limits\["run\.max_dev_turns"\]` in the project configuration, then `\/dev-rover resume ABC-1 --max-dev-turns=3`\.$/)
+  })
+
   it("shows the running turn when it runs ahead of the charged budget", () => {
     const card = runCard(state({ devTurn: 1, turnNo: 3, stopReason: "merge not approved by the human" }), "halt")
     assert.match(card, /^\*\*Where\*\* — merge, dev turn 3\.$/m)

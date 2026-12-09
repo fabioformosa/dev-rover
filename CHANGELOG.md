@@ -87,6 +87,23 @@ release replaces the marker with its version and date.
   published — instead of only saying that stages must be marked `[release]`. A task confined to one
   repository still just merges its code, and how releases run is unchanged.
 
+### Changed
+
+- **A review turn asks for proofs and drops fewer findings no development turn can fix**: the
+  developer now declares one proof per acceptance criterion in its report (`proofs`, with the test
+  and the mutation that makes it fail, or `none` with a reason). The engine keeps the newest entry
+  per criterion across turns and shows one entry per criterion to every reviewer, marking a
+  criterion no turn declared as `missing`; a reviewer opens each declared test and treats a missing
+  or false proof as a MUST-FIX under its criterion. A finding that names a check no
+  `.dev-rover/repo.jsonc` of its repository declares (`needsCheck`) stops the run at that review,
+  before the coordinator and without charging a development turn, and its action names the check and
+  the repository. The coordinator can drop a reviewer's MUST-FIX only through a `dropped` ledger
+  with a role, a title and a reason; the engine restores anything not listed, and the listed drops
+  and reasons appear in the Review report comment. An accepted note re-raised as a MUST-FIX is now
+  demoted unless the delta changed a line covering the note's line. A run stopped with its
+  `run.max_dev_turns` budget spent names the resume command with the next value (or the limit that
+  forbids it), and a resume that does not raise the budget is refused before any worker turn.
+
 ### Fixed
 
 - **GitHub Issues containers are recognised, and a container means a type with children**: the

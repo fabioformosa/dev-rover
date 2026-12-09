@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { changedPaths, integrityFindings } from "../../src/engine/integrity.ts"
+import { changedLineRanges, changedPaths, integrityFindings } from "../../src/engine/integrity.ts"
 
 const fileDiff = (file: string, lines: string[]) =>
   [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1,3 +1,3 @@", ...lines].join("\n")
@@ -144,5 +144,56 @@ describe("changedPaths", () => {
 
   it("reads an empty diff as touching nothing", () => {
     assert.deepEqual(changedPaths(""), [])
+  })
+})
+
+describe("changedLineRanges", () => {
+  const hunk = (file: string, ranges: string[]) => [
+    `diff --git a/${file} b/${file}`,
+    `--- a/${file}`,
+    `+++ b/${file}`,
+    ...ranges,
+  ].join("\n")
+
+  it("reads the old side of every hunk, where the finding's location points", () => {
+    const diff = hunk("src/export.ts", ["@@ -12,3 +12,4 @@", " context", "+added", "@@ -40 +41 @@", "-old", "+new"])
+
+    assert.deepEqual([...changedLineRanges(diff)!.get("src/export.ts")!], [[12, 14], [40, 40]])
+  })
+
+  it("reads the old side of a deletion and treats a pure insertion as covering no line", () => {
+    const diff = hunk("src/export.ts", ["@@ -5,2 +5,0 @@", "-gone", "-gone too", "@@ -10,0 +9,2 @@", "+new line"])
+
+    assert.deepEqual([...changedLineRanges(diff)!.get("src/export.ts")!], [[5, 6]])
+  })
+
+  it("keeps every file of a multi-file diff apart", () => {
+    const diff = [hunk("src/a.ts", ["@@ -1,2 +1,2 @@"]), hunk("README.md", ["@@ -20 +20,2 @@"])].join("\n")
+    const ranges = changedLineRanges(diff)!
+
+    assert.deepEqual([...ranges.get("src/a.ts")!], [[1, 2]])
+    assert.deepEqual([...ranges.get("README.md")!], [[20, 20]])
+  })
+
+  it("gives a mode-only change no line range", () => {
+    const diff = ['diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"', "old mode 100644", "new mode 100755"].join("\n")
+
+    assert.deepEqual([...(changedLineRanges(diff)!.get("src/café.ts") ?? [])], [])
+  })
+
+  it("refuses the whole diff when a file header cannot be read", () => {
+    const diff = ["diff --git a/src/export.ts b/src/export.ts", "old mode 100644", "new mode 100755"].join("\n")
+
+    assert.equal(changedLineRanges(diff), undefined)
+  })
+
+  it("refuses the whole diff when a hunk header cannot be read", () => {
+    const diff = hunk("src/export.ts", ["@@ not a hunk @@", "+x"])
+
+    assert.equal(changedLineRanges(diff), undefined)
+  })
+
+  it("reads an empty diff as changing no line", () => {
+    assert.deepEqual([...changedLineRanges("")!.keys()], [])
   })
 })
