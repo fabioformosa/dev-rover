@@ -147,6 +147,7 @@ export type PublishSelection =
 /** A rewrite may open after a number, a comma or a space; further rewrites start on their own line. */
 const FIRST_REWRITE = /(?:^|[\s,])(\d+)[ \t]*:[ \t]?/
 const NEXT_REWRITE = /^[ \t]*(\d+)[ \t]*:[ \t]?/gm
+const SUMMARY_ONLY = /^summary\s+only$/i
 
 /**
  * The answer: the numbers to publish, in any order, each optionally replaced by `<n>: <text>`, or
@@ -155,49 +156,64 @@ const NEXT_REWRITE = /^[ \t]*(\d+)[ \t]*:[ \t]?/gm
 export function parseSelection(answer: string, count: number): PublishSelection {
   const trimmed = answer.trim()
   if (trimmed.length === 0) return { kind: "error", message: "No finding was named: answer with the numbers to publish, or `summary only`." }
-  if (/^summary\s+only$/i.test(trimmed)) {
+  if (SUMMARY_ONLY.test(trimmed)) {
     return { kind: "selected", numbers: Array.from({ length: count }, (_, index) => index + 1), rewrites: new Map(), summaryOnly: true }
   }
-  const numbers: number[] = []
-  const add = (value: number): string | undefined => {
-    if (!Number.isSafeInteger(value) || value < 1 || value > count) return `Finding ${value} does not exist: the review kept ${count}.`
-    if (!numbers.includes(value)) numbers.push(value)
-    return undefined
-  }
   const first = FIRST_REWRITE.exec(trimmed)
-  const head = first ? trimmed.slice(0, first.index) : trimmed
-  for (const token of head.split(/[\s,]+/).filter(Boolean)) {
-    if (!/^\d+$/.test(token)) return { kind: "error", message: `"${token}" is not a finding number: answer with numbers such as 1,2, or \`summary only\`.` }
-    const problem = add(Number(token))
-    if (problem) return { kind: "error", message: problem }
-  }
-  const rewrites = new Map<number, string>()
-  if (first) {
-    const textStart = first.index + first[0].length
-    const section = trimmed.slice(textStart)
-    const markers = [...section.matchAll(NEXT_REWRITE)].map((match) => ({
-      number: Number(match[1]),
-      index: match.index!,
-      length: match[0].length,
-    }))
-    const segments = [{ number: Number(first[1]), start: 0, end: section.length }, ...markers.map((marker, index) => ({
-      number: marker.number,
-      start: marker.index + marker.length,
-      end: markers[index + 1]?.index ?? section.length,
-    }))]
-    // The first segment is the text of the first rewrite; a marker at the very start belongs to it.
-    for (const segment of [segments[0]!, ...segments.slice(1)]) {
-      const problem = add(segment.number)
-      if (problem) return { kind: "error", message: problem }
-      if (rewrites.has(segment.number)) return { kind: "error", message: `Finding ${segment.number} is replaced twice: keep one text.` }
-      const text = section.slice(segment.start, segment.end).replace(/\n$/, "")
-      if (text.trim().length === 0) return { kind: "error", message: `The replacement for finding ${segment.number} is empty: give it a text, or leave the finding out.` }
-      rewrites.set(segment.number, text)
-    }
+  const numbers: number[] = []
+  const problem = collectNumbers(first ? trimmed.slice(0, first.index) : trimmed, count, numbers)
+  if (problem !== undefined) return { kind: "error", message: problem }
+  let rewrites = new Map<number, string>()
+  if (first !== null) {
+    const parsed = collectRewrites(trimmed.slice(first.index + first[0].length), Number(first[1]), count, numbers)
+    if (!("rewrites" in parsed)) return { kind: "error", message: parsed.message }
+    rewrites = parsed.rewrites
   }
   if (numbers.length === 0) return { kind: "error", message: "No finding was selected: answer with the numbers to publish, or `summary only`." }
   numbers.sort((a, b) => a - b)
   return { kind: "selected", numbers, rewrites, summaryOnly: false }
+}
+
+/** The numbers an answer's head names, added in order; the first one that names no finding stops it. */
+function collectNumbers(head: string, count: number, numbers: number[]): string | undefined {
+  for (const token of head.split(/[\s,]+/).filter(Boolean)) {
+    if (!/^\d+$/.test(token)) return `"${token}" is not a finding number: answer with numbers such as 1,2, or \`summary only\`.`
+    const problem = addNumber(numbers, Number(token), count)
+    if (problem !== undefined) return problem
+  }
+  return undefined
+}
+
+/** One number's place in the selection, or why it has none. */
+function addNumber(numbers: number[], value: number, count: number): string | undefined {
+  if (!Number.isSafeInteger(value) || value < 1 || value > count) return `Finding ${value} does not exist: the review kept ${count}.`
+  if (!numbers.includes(value)) numbers.push(value)
+  return undefined
+}
+
+/** The `<n>: <text>` rewrites of an answer, each selecting its finding; the first problem stops it. */
+function collectRewrites(section: string, first: number, count: number, numbers: number[]): { rewrites: Map<number, string> } | { message: string } {
+  const markers = [...section.matchAll(NEXT_REWRITE)].map((match) => ({
+    number: Number(match[1]),
+    index: match.index!,
+    length: match[0].length,
+  }))
+  // The first segment is the text of the first rewrite; a marker at the very start belongs to it.
+  const segments = [{ number: first, start: 0, end: section.length }, ...markers.map((marker, index) => ({
+    number: marker.number,
+    start: marker.index + marker.length,
+    end: markers[index + 1]?.index ?? section.length,
+  }))]
+  const rewrites = new Map<number, string>()
+  for (const segment of segments) {
+    const problem = addNumber(numbers, segment.number, count)
+    if (problem !== undefined) return { message: problem }
+    if (rewrites.has(segment.number)) return { message: `Finding ${segment.number} is replaced twice: keep one text.` }
+    const text = section.slice(segment.start, segment.end).replace(/\n$/, "")
+    if (text.trim().length === 0) return { message: `The replacement for finding ${segment.number} is empty: give it a text, or leave the finding out.` }
+    rewrites.set(segment.number, text)
+  }
+  return { rewrites }
 }
 
 /** The fixed prose of a publication, in the language `pr.language` names. */
@@ -230,7 +246,7 @@ const ENGLISH: PublishTexts = {
   offerTitle: "**Publish the findings**",
   offerIntro: (head) => `The review of head \`${head}\` kept these MUST-FIX findings. Each is numbered with the exact text that would be published, and where it would go.`,
   offerInline: (path, line) => `**inline** \`${path}:${line}\``,
-  offerSummary: (location) => `**in the review body**${location === undefined ? "" : ` \`${safe(location)}\``}`,
+  offerSummary: (location) => `**in the review body**${locationSuffix(location)}`,
   offerInstructions: (number) =>
     `Answer with \`/dev-rover pr ${number} publish <numbers>\` — for example \`1,3\` — and add \`<n>: <text>\` to replace that finding with your own words. \`summary only\` puts every finding in the review body. Nothing is published until you confirm the final texts.`,
   confirmationTitle: (number) => `**Publish the review on pull request #${number}**`,
@@ -258,7 +274,7 @@ const ITALIAN: PublishTexts = {
   offerTitle: "**Pubblica le segnalazioni**",
   offerIntro: (head) => `La review dell'head \`${head}\` ha mantenuto queste segnalazioni MUST-FIX. Ognuna è numerata con il testo esatto che sarebbe pubblicato e con il punto in cui finirebbe.`,
   offerInline: (path, line) => `**inline** \`${path}:${line}\``,
-  offerSummary: (location) => `**nel corpo della review**${location === undefined ? "" : ` \`${safe(location)}\``}`,
+  offerSummary: (location) => `**nel corpo della review**${locationSuffix(location)}`,
   offerInstructions: (number) =>
     `Rispondi con \`/dev-rover pr ${number} publish <numeri>\` — per esempio \`1,3\` — e aggiungi \`<n>: <testo>\` per sostituire quella segnalazione con parole tue. \`summary only\` mette ogni segnalazione nel corpo della review. Nulla viene pubblicato finché non confermi i testi finali.`,
   confirmationTitle: (number) => `**Pubblica la review sulla pull request #${number}**`,
@@ -329,23 +345,47 @@ export interface PullPublishResult {
 }
 
 /**
- * Publishes the agreed findings as one review on the live head. Every stop before the post writes
- * nothing; the record is written once, only after the forge returned the review, and never retried.
+ * Every stop before the offer: a pull request that is closed or merged, a head whose findings are
+ * already published, and a record whose review is not of the live head.
  */
-export async function publishFindings(deps: PullPublishDeps, { pull, record, answer }: PullPublishInput): Promise<PullPublishResult> {
-  const texts = publishTexts(deps.config.pr.language)
+function publishStop(texts: PublishTexts, pull: PullPublishInput["pull"], record: PullRecord): PullPublishResult | undefined {
   if (pull.merged || pull.state === "closed") {
     return { text: texts.closed(pull.number, pull.merged ? "merged" : "closed"), wrote: false }
   }
   if (record.postedReviewId !== undefined && record.postedHead === pull.headSha) {
     return { text: texts.alreadyPublished(record.postedReviewId, shortSha(pull.headSha)), wrote: false }
   }
-  const review = record.review
-  if (record.headSha !== pull.headSha || review === undefined || record.lastReviewedHead !== pull.headSha || review.headSha !== pull.headSha) {
-    const reviewed = review?.headSha ?? record.lastReviewedHead
-    return { text: reviewed === undefined ? texts.noReview : texts.staleReview(shortSha(reviewed), shortSha(pull.headSha)), wrote: false }
-  }
-  const mustFix = review.findings.filter((finding) => finding.severity === "MUST-FIX")
+  if (record.review !== undefined && record.headSha === pull.headSha && record.lastReviewedHead === pull.headSha && record.review.headSha === pull.headSha) return undefined
+  const reviewed = record.review?.headSha ?? record.lastReviewedHead
+  return { text: reviewed === undefined ? texts.noReview : texts.staleReview(shortSha(reviewed), shortSha(pull.headSha)), wrote: false }
+}
+
+/** The selected findings, in report order, with their exact text and where each goes. */
+function agreedEntries(
+  files: readonly ForgeFile[],
+  mustFix: readonly Finding[],
+  selection: Extract<PublishSelection, { kind: "selected" }>,
+): Array<{ finding: Finding; target: FindingTarget; text: string }> {
+  return selection.numbers.map((number) => {
+    const finding = mustFix[number - 1]!
+    return {
+      finding,
+      // `summary only` overrides every anchor: the human asked for one body and no inline comment.
+      target: selection.summaryOnly ? summaryTarget(finding) : anchorOf(files, finding),
+      text: findingText(finding, selection.rewrites.get(number)),
+    }
+  })
+}
+
+/**
+ * Publishes the agreed findings as one review on the live head. Every stop before the post writes
+ * nothing; the record is written once, only after the forge returned the review, and never retried.
+ */
+export async function publishFindings(deps: PullPublishDeps, { pull, record, answer }: PullPublishInput): Promise<PullPublishResult> {
+  const texts = publishTexts(deps.config.pr.language)
+  const stop = publishStop(texts, pull, record)
+  if (stop !== undefined) return stop
+  const mustFix = record.review!.findings.filter((finding) => finding.severity === "MUST-FIX")
   if (mustFix.length === 0) return { text: texts.noMustFix, wrote: false }
   if (answer.trim().length === 0) {
     return {
@@ -355,15 +395,7 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
   }
   const selection = parseSelection(answer, mustFix.length)
   if (selection.kind === "error") return { text: selection.message, wrote: false }
-  const entries = selection.numbers.map((number) => {
-    const finding = mustFix[number - 1]!
-    return {
-      finding,
-      // `summary only` overrides every anchor: the human asked for one body and no inline comment.
-      target: selection.summaryOnly ? summaryTarget(finding) : anchorOf(pull.files, finding),
-      text: findingText(finding, selection.rewrites.get(number)),
-    }
-  })
+  const entries = agreedEntries(pull.files, mustFix, selection)
   const inline = entries.flatMap((entry) => entry.target.kind === "inline"
     ? [{ path: entry.target.path, line: entry.target.line, body: entry.text }]
     : [])
@@ -389,9 +421,7 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
     published = await forge.publishReview({ number: pull.number, headSha: pull.headSha, body, comments: inline })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    if (/\b422\b/.test(message) && inline.length > 0) {
-      return { text: `${texts.refusedInline(inline.map((comment) => `\`${comment.path}:${comment.line}\``).join(", "))}\n\n${message}`, wrote: false }
-    }
+    if (/\b422\b/.test(message) && inline.length > 0) return { text: `${texts.refusedInline(anchorsOf(inline))}\n\n${message}`, wrote: false }
     return { text: texts.failed(message), wrote: false }
   }
   const agreed: PullAgreement = {
@@ -424,4 +454,19 @@ function count(n: number, one: string, many = `${one}s`): string {
 /** Forge-controlled text inside a code span: one line, no backtick can close the span. */
 function safe(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replaceAll("`", "'")
+}
+
+/** A code span around forge-controlled text, safe to place inside a rendered line. */
+function codeSpan(text: string): string {
+  return `\`${safe(text)}\``
+}
+
+/** The location a summary target names, as a code span, or nothing when it names none. */
+function locationSuffix(location?: string): string {
+  return location === undefined ? "" : ` ${codeSpan(location)}`
+}
+
+/** The anchors of the inline comments, as the refusal names them. */
+function anchorsOf(comments: ReadonlyArray<{ path: string; line: number }>): string {
+  return comments.map((comment) => codeSpan(`${comment.path}:${comment.line}`)).join(", ")
 }

@@ -225,14 +225,10 @@ export class DevRover {
     if (!forge) {
       return reply('No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.', true)
     }
-    const origin = originOf(project.repoDir(DEFAULT_REPO))
-    const owner = origin ? ownerOf(origin) : undefined
-    const repo = origin ? slugOf(origin) : undefined
-    if (!owner || !repo) {
-      return reply("This project has no origin naming a repository: add one with `git remote add origin https://github.com/<owner>/<repo>.git`, then run the command again.", true)
-    }
+    const target = repositoryOf(project)
+    if ("error" in target) return reply(target.error, true)
     // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
-    const repository = `${owner}/${repo}`
+    const repository = target.repository
     if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
       return reply(`Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.`, true)
     }
