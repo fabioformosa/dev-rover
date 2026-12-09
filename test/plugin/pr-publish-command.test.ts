@@ -325,6 +325,26 @@ describe("/dev-rover pr publish — the approval", () => {
     assert.match(h.replies.at(-1)!, /^\*\*Pubblicata\*\*/m)
   })
 
+  it("stops with one actionable line when no forge is configured, writing nothing", async () => {
+    const h = harness({ config: { forge: { adapter: "none", options: {} } } })
+    await h.command("pr 7 publish 1")
+
+    assert.match(h.replies.at(-1)!, /No forge is configured for this project/)
+    assert.deepEqual(h.publishCalls(), [])
+    assert.equal(h.disk.values.size, 0, "no record was written")
+  })
+
+  it("stops when the pull request is closed or merged, posting nothing", async () => {
+    for (const state of [{ state: "closed" as const }, { state: "closed" as const, merged: true }]) {
+      const h = harness({ answers: { pull: pull(state) } })
+      await h.reviewed()
+      await h.command("pr 7 publish 1")
+      assert.match(h.replies.at(-1)!, /nothing to publish/)
+      assert.deepEqual(h.publishCalls(), [])
+      assert.equal(h.stored().postedReviewId, undefined)
+    }
+  })
+
   it("offers the numbered texts on a re-read of a reviewed head, before any publication", async () => {
     const h = harness()
     await h.reviewed()
