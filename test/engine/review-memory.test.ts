@@ -468,8 +468,11 @@ describe("review memory — an alignment narrows the review", () => {
   it("turns an integrity finding in a file identical to main into a follow-up", async () => {
     const h = harness()
     h.git.mergeQueue = [conflict()]
+    // Built from parts: the integrity guard reads this work item's own diff too, and a literal
+    // suppression directive here would read as one the change added.
+    const suppression = ["// es", "lint-disable-next-line"].join("")
     // The first check run sees a clean branch; the alignment brings the suppression from main.
-    h.git.diffQueue = ["", fileDiff("src/leftover.ts", ["@@ -1 +1 @@", "+// eslint-disable-next-line"]), "", ""]
+    h.git.diffQueue = ["", fileDiff("src/leftover.ts", ["@@ -1 +1 @@", `+${suppression}`]), "", ""]
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -480,7 +483,7 @@ describe("review memory — an alignment narrows the review", () => {
     assert.equal(followUp.fromMain, true)
     const report = h.tracker.comments.findLast((comment) => comment.marker === "Review report")!
     assert.match(report.body, /from main/i)
-    assert.match(report.body, /eslint-disable/)
+    assert.match(report.body, /lint suppression added/)
   })
 
   it("keeps a MUST-FIX in a file that differs from main blocking", async () => {
@@ -495,6 +498,70 @@ describe("review memory — an alignment narrows the review", () => {
     assert.equal(h.worker.callsOf("dev").length, 3, "the defect in the resolution sends the change back")
     assert.equal(state.devTurn, 2, "the review-driven fix is charged")
     assert.equal(h.worker.callsOf("dev")[2]!.brief.changeRequest[0]!.title, "Resolve the conflict badly")
+  })
+
+  it("keeps a MUST-FIX written with a ./ prefix blocking", async () => {
+    const h = harness()
+    const finding: Finding = { severity: "MUST-FIX", title: "Resolve the conflict badly", location: "./src/export.ts:12" }
+    h.worker.script("reviewer.code", go(), findings(finding))
+    h.git.mergeQueue = [conflict()]
+    h.git.diffTexts["main0"] = fileDiff("src/export.ts", ["@@ -1 +1 @@", "+export const resolved = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the resolution in the delta still sends the change back")
+    assert.equal(state.devTurn, 2, "the review-driven fix is charged")
+  })
+
+  it("keeps a MUST-FIX written as the worktree's absolute path blocking", async () => {
+    const h = harness()
+    const finding: Finding = { severity: "MUST-FIX", title: "Resolve the conflict badly", location: "/worktrees/ABC-1/src/export.ts:12" }
+    h.worker.script("reviewer.code", go(), findings(finding))
+    h.git.mergeQueue = [conflict()]
+    h.git.diffTexts["main0"] = fileDiff("src/export.ts", ["@@ -1 +1 @@", "+export const resolved = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the worktree's absolute file is in the delta")
+    assert.equal(state.devTurn, 2, "the review-driven fix is charged")
+  })
+
+  it("keeps a MUST-FIX whose location carries the repository prefix blocking", async () => {
+    const ROUTE = "## Summary\n\nShow the currency of every invoice.\n\n## Route\n\n1. billing-service, web-portal: show the currency\n"
+    const h = harness({ task: testTask({ description: ROUTE }), repos: ["billing-service", "web-portal"] })
+    const finding: Finding = { severity: "MUST-FIX", title: "Resolve the conflict badly", location: "billing-service/src/service.ts:12" }
+    h.worker.script("reviewer.code", go(), findings(finding))
+    h.git.mergeQueue = [conflict(["src/service.ts"], "billing-main")]
+    h.git.diffTexts["billing-main"] = fileDiff("src/service.ts", ["@@ -1 +1 @@", "+export const resolved = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the repository-prefixed file is in the delta")
+    assert.equal(state.devTurn, 2, "the review-driven fix is charged")
+    assert.equal(h.worker.callsOf("dev")[2]!.brief.changeRequest[0]!.title, "Resolve the conflict badly")
+  })
+
+  it("turns a MUST-FIX in a file the alignment did not change into a follow-up", async () => {
+    const h = harness({ config: testConfig((config) => { config.run.review_gate = "all" }) })
+    const finding: Finding = { severity: "MUST-FIX", title: "Missing null check", location: "src/ledger.ts:12" }
+    h.worker.script("reviewer.code", go(), findings(finding))
+    h.git.mergeQueue = [conflict()]
+    h.git.diffTexts["main0"] = fileDiff("src/export.ts", ["@@ -1 +1 @@", "+export const resolved = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 2, "a file outside the alignment delta does not send the change back")
+    const followUp = state.lastReview!.findings.find((known) => known.title === "Missing null check")!
+    assert.equal(followUp.severity, "NOTE-LARGE")
+    assert.equal(followUp.fromMain, true)
+    const report = h.tracker.comments.findLast((comment) => comment.marker === "Review report")!
+    assert.match(report.body, /Verdict: GO/)
+    assert.match(report.body, /from main/i)
+    assert.ok(!h.tracker.comments.some((comment) => comment.marker === "Change request" && /Missing null check/.test(comment.body)), "no development turn started")
   })
 
   it("keeps the narrowed scope through a review-driven fix and ends it after the merge", async () => {

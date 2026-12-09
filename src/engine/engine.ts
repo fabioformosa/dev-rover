@@ -1154,8 +1154,9 @@ class Run {
 
   /**
    * A finding whose file does not differ from main under an open alignment. A finding that names no
-   * repository in a multi-repository run, one whose repository is not aligned, and one whose delta
-   * could not be read are all kept: the engine never demotes what it cannot attribute.
+   * repository in a multi-repository run, one whose repository is not aligned, one whose delta could
+   * not be read, and one whose location cannot be resolved to a repository-relative path are all
+   * kept: the engine never demotes what it cannot attribute.
    */
   private pointsAtContentFromMain(finding: Finding, scope: AlignmentScope): boolean {
     if (finding.fromMain) return true
@@ -1164,8 +1165,28 @@ class Run {
     if (repo === undefined) return false
     const files = scope.get(repo)
     if (files === undefined) return false
-    const path = findingPath(finding.location)
+    const path = this.repoRelativePath(finding.location, repo)
     return path !== undefined && !files.has(path)
+  }
+
+  /**
+   * The repository-relative file a finding names, whatever form the reviewer wrote: a diff path, a
+   * leading `./`, the absolute path of the brief's worktree, or the `<repo>/` prefix `namesRepo`
+   * accepts. Undefined when the location stays absolute or empty: the caller keeps the finding.
+   */
+  private repoRelativePath(location: string | undefined, repo: string): string | undefined {
+    const raw = findingPath(location)
+    if (raw === undefined) return undefined
+    let path = raw.replaceAll("\\", "/")
+    let root = this.workspace(repo).path.replaceAll("\\", "/")
+    while (root.endsWith("/")) root = root.slice(0, -1)
+    if (root && path.toLowerCase().startsWith(`${root.toLowerCase()}/`)) path = path.slice(root.length + 1)
+    path = path.replace(/^\.\/+/, "")
+    if (repo !== DEFAULT_REPO && path.startsWith(`${repo}/`)) path = path.slice(repo.length + 1)
+    path = path.replace(/^\.\/+/, "")
+    // A path that is still absolute names no repository-relative file: it cannot be attributed.
+    if (path === "" || path.startsWith("/") || /^[a-z]:\//i.test(path)) return undefined
+    return path
   }
 
   /** The findings outside the alignment surface, as non-blocking NOTE-LARGE follow-ups. */

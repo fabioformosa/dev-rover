@@ -73,6 +73,7 @@ describe("playbooks — an alignment narrows the review", () => {
     it(`${role} reads the alignment's main commit as the review base`, () => {
       assert.match(text, /git diff <alignment\.main>/)
       assert.match(text, /conflict files|conflict resolutions/)
+      assert.match(text, /files\s+(the developer\s+)?changed beyond\s+the automatic merge/)
       assert.match(text, /content identical to main is context/)
       assert.match(text, /never a MUST-FIX/)
     })
