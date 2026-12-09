@@ -227,7 +227,8 @@ issue description in Jira or GitHub, or the description in the work item’s Mar
 ### `run`
 
 Use `run` to implement, check, and review a planned work item or to run eligible work items from
-a container. Pass the work item or container ID, followed by any overrides for this run.
+a container. Pass the work item or container ID, followed by any overrides for this run. When the
+ID is a container, the flags apply to each work item it starts or resumes.
 
 `run` accepts only a work item whose plan was submitted: its tracker carries the
 `[dev-rover] Planned` comment that `plan` writes. An interview that ended before submitting leaves
@@ -309,6 +310,11 @@ only the parameters they name, and from then on the run keeps the new values. `r
 progress and approvals stay on the tool card, the run log keeps the durable copy, and the session
 title carries the current stage. New workers are children of the chat that issued `resume`; earlier
 workers remain under the chat that started them.
+
+When `<ID>` is a container, these flags apply to every work item the resume continues, exactly as if
+each had been resumed on its own. A work item stopped because its development budget was spent goes
+on with the `--max-dev-turns` this resume names, so one container resume continues the children that
+stopped.
 
 A run stopped because its development budget was spent refuses to resume until
 `run.max_dev_turns` is above the spent value: pass `--max-dev-turns=<spent + 1>` (or a higher value),

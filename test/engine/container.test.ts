@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { planContainer, runContainer, type ContainerEvent } from "../../src/engine/container.ts"
 import type { WorkerInput } from "../../src/engine/types.ts"
-import { done, FakeTracker, findings, harness, mustFix, testConfig, testTask } from "../support/fakes.ts"
+import { done, FakeTracker, findings, go, harness, mustFix, testConfig, testTask } from "../support/fakes.ts"
 
 /** An epic with A and B independent, and C blocked by both. */
 function epic(parallel: number, edit: (tracker: FakeTracker) => void = () => {}, config = testConfig((c) => { c.run.parallel.work_items = parallel })) {
@@ -139,6 +139,59 @@ describe("container — work items in parallel", () => {
 
     assert.deepEqual(plan.done, ["A", "B", "C"])
     assert.deepEqual(plan.runnable, [])
+  })
+})
+
+describe("container — resume flags reach the work items", () => {
+  /** A container whose child A spent its only development turn, stopped by the review that asks for changes. */
+  async function spentOnA() {
+    const first = epic(1, () => {}, testConfig((c) => { c.run.max_dev_turns = 1 }))
+    first.h.worker.run = async (input: WorkerInput) => {
+      first.h.worker.calls.push(structuredClone({ ...input, ledger: undefined }))
+      if (input.role === "coordinator" && input.brief.task.id === "A") return findings(mustFix("Missing header row"))
+      if (input.role === "coordinator" || input.role.startsWith("reviewer")) return go()
+      return done()
+    }
+    const outcome = await runContainer(first.deps, await planContainer(first.deps, "EPIC"))
+    assert.deepEqual(outcome.stopped.map((item) => item.id), ["A"])
+    assert.match(outcome.stopped[0]!.reason, /the development budget is spent/)
+    assert.equal((await first.h.store.load("A"))!.status, "stopped")
+    return first
+  }
+
+  it("continues a child stopped on its development budget when the resume raises it", async () => {
+    const first = await spentOnA()
+
+    // The second launch resumes the container with the higher budget: the flag must reach each child.
+    const second = harness({ tracker: first.tracker, store: first.h.store, config: testConfig((c) => { c.run.max_dev_turns = 2 }), sessionId: "ses_b" })
+    const deps = {
+      config: second.config, tracker: second.tracker, store: second.store, depsFor: () => second.deps,
+      overrides: [{ path: "run.max_dev_turns", value: 2, source: "flag --max-dev-turns" }],
+    }
+    const plan = await planContainer(deps, "EPIC")
+    assert.deepEqual(plan.runnable.map(({ task, resume }) => [task.id, resume]), [["A", true], ["B", false], ["C", false]])
+
+    const outcome = await runContainer(deps, plan)
+
+    assert.deepEqual(outcome.stopped, [], "no child stops again")
+    assert.deepEqual(outcome.done.toSorted((a, b) => a.localeCompare(b)), ["A", "B", "C"])
+    assert.equal((await second.tracker.fetch("A")).status, "Done")
+  })
+
+  it("keeps a child stopped, with the existing message, when the override is still insufficient", async () => {
+    const first = await spentOnA()
+
+    const second = harness({ tracker: first.tracker, store: first.h.store, config: testConfig((c) => { c.run.max_dev_turns = 1 }), sessionId: "ses_b" })
+    const deps = {
+      config: second.config, tracker: second.tracker, store: second.store, depsFor: () => second.deps,
+      overrides: [{ path: "run.max_dev_turns", value: 1, source: "flag --max-dev-turns" }],
+    }
+
+    const outcome = await runContainer(deps, await planContainer(deps, "EPIC"))
+
+    assert.deepEqual(outcome.stopped.map((item) => item.id), ["A"])
+    assert.match(outcome.stopped[0]!.reason, /stopped with its development budget spent/)
+    assert.deepEqual(outcome.left.map((item) => item.id), ["B", "C"], "the container halts, recording what is left")
   })
 })
 

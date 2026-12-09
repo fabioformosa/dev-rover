@@ -964,6 +964,7 @@ export class DevRover {
         }
         const outcome = await runContainer({
           config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal, observe,
+          overrides: options.overrides,
         }, plan)
         return await containerReport(id, plan, outcome, startedAt, controller.signal.aborted, notifier)
       } catch (error) {

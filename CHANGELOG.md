@@ -106,6 +106,15 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **Resuming a container forwards its flags to the work items it continues**: a work item that had
+  stopped because its `run.max_dev_turns` budget was spent read the value frozen at its own launch,
+  so `/dev-rover resume <container> --max-dev-turns=<higher>` raised the budget of the container only
+  and the child stopped again with "the development budget is spent". The resume now passes every
+  override to each work item it resumes, exactly as `/dev-rover resume <child> <same flags>` would,
+  so one container resume continues the children that stopped; a child the same launch starts keeps
+  taking the flags from `project.config`, and an override still insufficient for a child leaves that
+  child stopped with the existing message and halts the container.
+
 - **GitHub Issues containers are recognised, and a container means a type with children**: the
   GitHub adapter read the issue type from a field the server does not send, so every GitHub issue
   looked untyped — `/dev-rover run` on a Feature full of planned work items started a normal run and
