@@ -634,6 +634,19 @@ and the action names the check and the repository to declare it in. A declared c
 before: it runs with the next turn, and a missing green stays a MUST-FIX. In a run of several
 repositories a finding that names none is ambiguous, and stays an ordinary MUST-FIX.
 
+After a merge conflict with main, the run records the main commit the failed merge was prepared on
+and, while that alignment is open, the reviewer and coordinator briefs carry
+`repos[].alignment = { main, files }`. That review reads `git diff <alignment.main>`: its surface is
+the conflict files' resolutions and the files the developer changed beyond the automatic merge;
+content identical to main is context, and automated checks still run on the realigned content. A
+MUST-FIX from a reviewer, the coordinator or the integrity guard whose file does not appear in that
+diff is kept as a `NOTE-LARGE` follow-up with a `fromMain` marker: never actionable, whatever
+`run.review_gate` says, listed under a section of the Review report that says it comes from main, and
+a `needsCheck` on such a finding does not stop the run. A MUST-FIX in a file that differs from main
+keeps blocking, a resolution included. When `alignment.main` is unknown or the diff cannot be read,
+nothing is demoted and the run warns, naming the repository. The alignment, and so the narrowed
+review, lasts until a merge or push succeeds; a checkpoint taken mid-alignment restores it.
+
 The coordinator may drop a reviewer's MUST-FIX only through its `dropped` ledger:
 `[{ "role": "reviewer.test", "title": "…", "reason": "the code contradicts it: …" }]`. A reviewer
 MUST-FIX is kept when the coordinator's findings hold a MUST-FIX at the same file and line, or when

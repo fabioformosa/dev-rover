@@ -12,15 +12,25 @@ below; no human is watching it.
 - `reviewer.test`: whether the tests prove the acceptance criteria and the edge cases
   (skill `test-driven-development`).
 
-**What to review:** in each repository of the brief, `baseSha` is the base of the branch and
-`reviewFrom` (when present) is the commit the previous review saw.
+**What to review:** in each repository of the brief, `baseSha` is the base of the branch,
+`reviewFrom` (when present) is the commit the previous review saw, and `alignment` (when present) is
+the open realignment after a merge conflict.
+
+**After an alignment with main**, when `repos[].alignment` is present, the alignment is the change
+under review: read `git diff <alignment.main>`, not `reviewFrom` or `baseSha`. The review surface is
+the resolutions of the conflict files (`alignment.files`) and the files the developer changed beyond
+the automatic merge; content identical to main is context, and a defect found there is a note or a
+follow-up for a human, never a MUST-FIX. Automated checks still run on the realigned content.
 
 - On the first review there is no `reviewFrom`: read `git diff <baseSha>`.
-- On a later review, first check every MUST-FIX in `previousReview.findings`: if one is not fixed,
-  report it again with the line that proves it; the summary says which are fixed. The notes there
-  were accepted: do not re-open them. Then read only `git diff <reviewFrom>` for new findings. Read
-  `git diff <baseSha>` as context, not as a new review: a MUST-FIX outside the delta is allowed only
-  when the delta caused it, and its `detail` must name what changed. Otherwise record it as a note.
+- On a later review without an alignment, first check every MUST-FIX in `previousReview.findings`: if
+  one is not fixed, report it again with the line that proves it; the summary says which are fixed.
+  The notes there were accepted: do not re-open them. Then read only `git diff <reviewFrom>` for new
+  findings. Read `git diff <baseSha>` as context, not as a new review: a MUST-FIX outside the delta
+  is allowed only when the delta caused it, and its `detail` must name what changed. Otherwise
+  record it as a note.
+- On a later review with an alignment, the same previous-findings check applies, and the new findings
+  come from `git diff <alignment.main>` (above).
 
 A finding already raised as a NOTE in `previousReview.findings` does not become MUST-FIX unless the
 new code made it worse: say what changed. Do not re-open code the previous reviews already accepted.

@@ -150,6 +150,10 @@ export class FakeGit implements GitPort {
   restored: Workspace[] = []
   published = 0
   diffText = ""
+  /** Diffs that differ by base: the alignment delta reads another commit than the integrity guard. */
+  diffTexts: Record<string, string> = {}
+  /** Answers consumed in order by `diff`, for a test that plays different content over time. */
+  diffQueue: Array<string | Error> = []
   /** Every diff read, with the base it was asked for: a review delta must start at the remembered head. */
   diffQueries: Array<{ repo: string; from: string }> = []
   /** Diffs that fail, keyed by their `fromSha`: the review delta cannot be read. */
@@ -204,9 +208,12 @@ export class FakeGit implements GitPort {
 
   async diff(workspace: Workspace, fromSha: string): Promise<string> {
     this.diffQueries.push({ repo: workspace.repo, from: fromSha })
+    const queued = this.diffQueue.shift()
+    if (queued instanceof Error) throw queued
+    if (queued !== undefined) return queued
     const error = this.diffErrors[fromSha]
     if (error !== undefined) throw new Error(error)
-    return this.diffText
+    return this.diffTexts[fromSha] ?? this.diffText
   }
 
   /** The head each repository reports; defaults to the commit its workspace started from. */

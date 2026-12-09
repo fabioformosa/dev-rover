@@ -1868,7 +1868,12 @@ the original machine holds the unpublished task branch and is required for resum
   since those heads; the whole branch remains context, not a second first review. A GO keeps the
   memory too: a later merge conflict or red CI re-anchors it instead of forgetting it, so the next
   review reads the delta from the approved head (after the merge, from `pushedSha`) and does not
-  re-open notes already accepted. It is written before the review markers, so every checkpoint
+  re-open notes already accepted. While an alignment with main is open after a merge conflict, the
+  review reads the delta from the main commit of the failed merge (`repos[].alignment.main`) instead
+  of `reviewFrom`: the conflict resolutions and the files changed beyond the automatic merge are the
+  surface, and a finding in a file identical to main is kept as a non-blocking follow-up marked
+  `fromMain`. A missing main commit or an unreadable delta demotes nothing and warns; the alignment
+  lives until a merge or push succeeds. It is written before the review markers, so every checkpoint
   carries it, and a resumed run (tracker or local) verifies the same findings. Only a leg boundary
   or a plan amendment clears it.
 - **A reviewer's MUST-FIX is never lowered.** The coordinator may merge or add findings and may drop

@@ -114,7 +114,8 @@ export interface Workspace {
 export type MergeResult =
   /** `base`: the target branch on the remote when the merge was prepared; what the push lands on top of. */
   | { kind: "fast-forward" | "merge-commit"; sha: string; base?: string }
-  | { kind: "conflict"; files: string[] }
+  /** `base`: the remote main the failed merge was prepared on, the diff base of the narrowed review. */
+  | { kind: "conflict"; files: string[]; base?: string }
 
 /** A commit the run landed on the target branch. */
 export interface Commit {
@@ -390,6 +391,11 @@ export interface Finding {
   /** Who raised it: a reviewer role, "integrity-guard", "merge", "ci". */
   source?: string
   /**
+   * The finding points at content identical to main after a realignment: kept as a non-blocking
+   * follow-up for a human, never as a defect of this work item.
+   */
+  fromMain?: true
+  /**
    * The id or the command line of the check this finding needs, as `.dev-rover/repo.jsonc`
    * writes it. A check the repository does not declare stops the run at the review, before the
    * coordinator turn: no development turn can produce evidence no declared check runs.
@@ -462,7 +468,15 @@ export interface Brief {
   /** The review that opened this turn, for the next review: what to verify and what changed since. */
   previousReview?: LastReview
   /** The repositories this turn works in, each with the commit its diff starts from. */
-  repos: Array<{ repo: string; path: string; branch: string; baseSha: string; reviewFrom?: string }>
+  repos: Array<{
+    repo: string
+    path: string
+    branch: string
+    baseSha: string
+    reviewFrom?: string
+    /** The open realignment after a merge conflict: the review reads `git diff <main>` from it. */
+    alignment?: { main: string; files: string[] }
+  }>
   /** On a route of several legs: the leg of this turn. The other legs are not its work. */
   leg?: { number: number; of: number; summary: string; release: boolean }
   /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
@@ -624,6 +638,11 @@ export interface AlignmentProgress {
   head?: string
   /** The files that conflicted last time. */
   files: string[]
+  /**
+   * The main commit of the failed merge: the diff base of the narrowed review. Absent on a
+   * checkpoint written before it was carried, or when the adapter cannot tell.
+   */
+  main?: string
 }
 
 export interface LegProgress {

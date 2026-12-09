@@ -153,6 +153,27 @@ describe("resume — the review", () => {
     assert.equal(b.worker.callsOf("dev")[0]!.brief.previousReview, undefined)
   })
 
+  it("restores an open alignment from the checkpoint and resumes the narrowed review", async () => {
+    const a = harness({ sessionId: "ses_a" })
+    a.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"], base: "main0" }]
+    a.worker.script("dev", done(), { status: "BLOCKED", summary: "need a decision", blocker: "Which resolution?", action: "Answer on the work item" })
+    const stopped = await startRun(a.deps, "ABC-1")
+    assert.equal(stopped.status, "stopped")
+    assert.deepEqual(stopped.legs[0]!.repos["."]!.alignment, { stalled: 1, head: "base0", files: ["src/export.ts"], main: "main0" })
+
+    const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
+    b.git.diffText = ""
+    b.worker.script("dev", () => ((b.git.trees["."] = "realigned"), done()))
+    b.worker.script("reviewer.code", findings(mustFix("Missing null check")))
+
+    const state = await resumeRun(b.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(b.worker.callsOf("reviewer.code")[0]!.brief.repos[0]!.alignment, { main: "main0", files: ["src/export.ts"] })
+    assert.equal(b.worker.callsOf("dev").length, 1, "the resumed alignment is still the only development turn")
+    assert.equal(state.lastReview!.findings.find((finding) => finding.title === "Missing null check")!.severity, "NOTE-LARGE")
+  })
+
   it("refuses, before any worker turn, a resume after the last development turn allowed", async () => {
     const a = harness({ sessionId: "ses_a" })
     a.worker.script("dev", () => ((a.git.trees["."] = "edit1"), done()), () => ((a.git.trees["."] = "edit2"), done()), () => ((a.git.trees["."] = "edit3"), done()))

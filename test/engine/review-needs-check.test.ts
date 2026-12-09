@@ -117,3 +117,39 @@ describe("review — a finding that needs an undeclared check", () => {
     assert.equal(state.devTurn, 1)
   })
 })
+
+describe("review — a needsCheck finding from main content", () => {
+  const conflict = { kind: "conflict" as const, files: ["src/export.ts"], base: "main0" }
+
+  it("does not stop the run when the finding is a follow-up from content identical to main", async () => {
+    const h = harness()
+    h.worker.script("reviewer.test", go(), findings(needs("npm run e2e")))
+    h.git.mergeQueue = [conflict]
+    h.git.diffText = ""
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("coordinator").length, 2, "the coordinator still gives the verdict")
+    assert.equal(h.worker.callsOf("dev").length, 2, "no development turn started")
+  })
+
+  it("stops the run when the same finding names the work item's own change", async () => {
+    const h = harness()
+    h.worker.script("reviewer.test", go(), findings(needs("npm run e2e")))
+    h.git.mergeQueue = [conflict]
+    h.git.diffText = [
+      "diff --git a/src/export.ts b/src/export.ts",
+      "--- a/src/export.ts",
+      "+++ b/src/export.ts",
+      "@@ -10,6 +10,6 @@",
+      "+export const resolved = true",
+    ].join("\n")
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /npm run e2e/)
+    assert.equal(h.worker.callsOf("coordinator").length, 1, "the coordinator never saw the second round")
+  })
+})
