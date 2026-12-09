@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
-import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
+import type { WorkerInput, WorkerPort, WorkerRole, Workspace } from "../engine/types.ts"
 import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
 import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
@@ -97,11 +97,36 @@ function shellWords(segment: string): string[] {
   return segment.trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/['"]/g, ""))
 }
 
-export function permissionsFor(role: WorkerRole): Rule[] {
+export function permissionsFor(role: WorkerRole, workspaces: readonly Workspace[] = []): Rule[] {
   if (role === "recon") return [...UNATTENDED, ...READ_ONLY, ...OFFLINE]
-  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY]
+  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY, ...reviewedCheckouts(workspaces)]
   if (role === "check-fixer") return [...UNATTENDED, ...OFFLINE]
   return UNATTENDED
+}
+
+/**
+ * A review reads only the checkouts the engine handed it. A run's review sits in its worktree
+ * already, so the closed boundary only ever fires for a directory the turn was not given; a review
+ * of an inbound pull request runs in the trusted project and needs the throw-away head checkout
+ * opened, with one scoped allow per worktree. OpenCode's default agent allows every action, so the
+ * boundary has to be stated here or the review could read any directory on the machine.
+ */
+function reviewedCheckouts(workspaces: readonly Workspace[]): Rule[] {
+  return [
+    { action: "external_directory", resource: "*", effect: "deny" },
+    ...workspaces.map((workspace) => ({
+      action: "external_directory",
+      resource: `${slashPath(workspace.path)}/*`,
+      effect: "allow" as const,
+    })),
+  ]
+}
+
+/** The directory as OpenCode matches it: forward slashes, no trailing separator. */
+function slashPath(directory: string): string {
+  let end = directory.length
+  while (end > 0 && (directory[end - 1] === "/" || directory[end - 1] === "\\")) end--
+  return directory.slice(0, end).replaceAll("\\", "/")
 }
 
 /**
@@ -222,7 +247,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       directory: input.directory ?? workspaces[0]!.path,
       model: input.model,
       metadata: { task: brief.task.id, role, turn: brief.turn, phase: brief.phase },
-      permissions: permissionsFor(role),
+      permissions: permissionsFor(role, workspaces),
       skills: ROLE_SKILLS[role],
       context: (skills) => workerContext(role, brief, workspaces, skills),
       kickoff: workerKickoff(role, brief),
