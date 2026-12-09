@@ -682,6 +682,15 @@ checks by reading that its mutation would make it fail; a missing or false proof
 proof MUST-FIX names its mutation and requires the real mechanism, and for text dev-rover sends to
 a model it requires a positive and a negative assertion.
 
+A declared proof is part of what a review round is keyed on. Beside the content fingerprint the round
+keeps a stable serialization of the ledger, ordered by criterion: a development turn that adds or
+replaces a proof reopens the round even when no commit moved the fingerprint, so every reviewer is
+asked again with the new ledger. A turn that reports no proofs, or the same proofs again, leaves the
+round as it was, and a new commit still opens a new round on its own. The coordinator's brief carries
+the same `proofs` list as the reviewers': a MUST-FIX on a missing proof is judged on the ledger, not
+on a diff that a declaration could not change. A checkpoint written before the ledger was carried is
+rebuilt once on its first round, with no state migration.
+
 A finding may name the check it needs in `needsCheck`, as `.dev-rover/repo.jsonc` writes its id or
 command line. The engine compares it, whitespace-normalized, with the declared checks of the
 finding's repository — named by its `location` (`repo: path:line`) or its title. When none matches,

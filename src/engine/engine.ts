@@ -1191,12 +1191,14 @@ class Run {
   }
 
   /**
-   * The review of the content the reviewers have in front of them: a new content starts a new round.
-   * The round also keeps, per repository, the fingerprint the checks are keyed on and the head seen
-   * here: the brief's `verified` reads the former, the next review's delta starts from the latter.
+   * The review of the content the reviewers have in front of them: a new content or a new declared
+   * proof starts a new round. The round also keeps, per repository, the fingerprint the checks are
+   * keyed on and the head seen here: the brief's `verified` reads the former, the next review's delta
+   * starts from the latter.
    */
   private async reviewRound(): Promise<ReviewRound> {
     const repos = this.developmentRepos()
+    const ledger = this.proofLedger()
     // Without a fingerprint there is no way to tell one content from another: nothing is reused.
     const evidence: Record<string, { fingerprint: string; head?: string }> = {}
     const parts: string[] = []
@@ -1204,14 +1206,14 @@ class Run {
       const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
       if (!fingerprint) {
         delete this.s.reviews
-        return { content: "unknown", reports: [] }
+        return { content: "unknown", ledger, reports: [] }
       }
       parts.push(`${repo}:${fingerprint}`)
       const head = await this.headOf(repo)
       evidence[repo] = { fingerprint, ...(head ? { head } : {}) }
     }
     const content = parts.length === 0 ? "none" : parts.join("|")
-    if (this.s.reviews?.content !== content) this.s.reviews = { content, reports: [], repos: evidence }
+    if (this.s.reviews?.content !== content || this.s.reviews?.ledger !== ledger) this.s.reviews = { content, ledger, reports: [], repos: evidence }
     // A round written before the brief carried the evidence recomputes it: same entries on resume.
     else this.s.reviews.repos = evidence
     return this.s.reviews
@@ -2012,6 +2014,15 @@ class Run {
   }
 
   /**
+   * The declared proofs as the review round keys on them: a stable serialization, ordered by
+   * criterion, so two turns that declare the same proofs never open a new round and any addition or
+   * replacement does.
+   */
+  private proofLedger(): string {
+    return JSON.stringify((this.s.proofs ?? []).toSorted((left, right) => left.criterion - right.criterion))
+  }
+
+  /**
    * The proofs as a reviewer reads them: one entry per acceptance criterion, in order, the declared
    * proof or `{ criterion: n, missing: true }` for a criterion no turn declared.
    */
@@ -2050,8 +2061,8 @@ class Run {
     }
     // A review reads the checks already green on the content: it does not run them again.
     if (reviewing) brief.verified = this.verifiedChecks()
-    // Only a reviewer reads the proofs: the coordinator judges findings, not criteria one by one.
-    if (role.startsWith("reviewer.")) brief.proofs = this.proofsForReview()
+    // A review judges the proofs too: a MUST-FIX on a missing proof is read from the ledger, not a diff.
+    if (reviewing) brief.proofs = this.proofsForReview()
     if (this.multiLeg) {
       brief.leg = { number: this.at + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
       const upstream = this.upstream()

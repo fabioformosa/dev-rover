@@ -135,6 +135,16 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **A declared proof reopens the review it answers**: a review round was keyed only on the content
+  fingerprint, so a development turn that declared a proof without committing anything — the only
+  fix some criteria allow — kept the saved reviewer reports: the reviewers were never asked again,
+  the coordinator never received the `proofs` list, and it repeated the same "no declared proof"
+  MUST-FIX until the development budget ran out. The round is now keyed on the content **and** on a
+  stable ledger of the declared proofs: adding or replacing a proof reopens it even when the
+  fingerprint did not move, the coordinator's brief carries the same `proofs` as the reviewers', and
+  a turn that reports no proofs or the same proofs again leaves the round untouched. A checkpoint
+  written before the change is rebuilt once on its first round, with no state migration.
+
 - **Resuming a container forwards its flags to the work items it continues**: a work item that had
   stopped because its `run.max_dev_turns` budget was spent read the value frozen at its own launch,
   so `/dev-rover resume <container> --max-dev-turns=<higher>` raised the budget of the container only

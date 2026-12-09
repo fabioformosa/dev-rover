@@ -24,7 +24,12 @@ installed).
    The engine restores any reviewer MUST-FIX you neither keep at the same location nor list as
    dropped.
 4. Add what everyone missed, in particular acceptance criteria not met.
-5. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
+5. Judge a finding about the declared proofs from the brief's `proofs`, not from the diff: it holds
+   one entry per acceptance criterion, the declared proof or `{ criterion: n, missing: true }`. A
+   criterion whose proof is missing, or whose declared test and mutation do not prove it, is a
+   MUST-FIX saying what to declare: a later turn can answer it by declaring the proof even when it
+   changes no file.
+6. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
 
 A previous NOTE becomes MUST-FIX only when the new code made it worse: say what changed.
 

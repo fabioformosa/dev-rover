@@ -514,7 +514,8 @@ export interface Brief {
   verified?: VerifiedCheck[]
   /**
    * One entry per acceptance criterion, in order: the developer's declared proof, or
-   * `{ criterion: n, missing: true }` meaning no proof was declared. Reviewer.* briefs only.
+   * `{ criterion: n, missing: true }` meaning no proof was declared. Reviewer.* and coordinator
+   * briefs only: the coordinator judges a proof finding on the same ledger the reviewers saw.
    */
   proofs?: Array<Proof | MissingProof>
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
@@ -731,14 +732,22 @@ export interface LegRun {
 }
 
 /**
- * The independent reviewers' reports on one content, keyed by that content. Kept in the run state
- * (and so in every checkpoint) from the moment each reviewer answers, so a run stopped or resumed
- * never asks a reviewer again what it has already reviewed. The coordinator is never reused: on the
- * same reviews it can still change its verdict, and its turn is the cheap one.
+ * The independent reviewers' reports on one content, keyed by that content and by the declared
+ * proofs. Kept in the run state (and so in every checkpoint) from the moment each reviewer answers,
+ * so a run stopped or resumed never asks a reviewer again what it has already reviewed. A new commit
+ * changes the content, and a declared proof changes the ledger: either one starts a new round. The
+ * coordinator is never reused: on the same reviews it can still change its verdict, and its turn is
+ * the cheap one.
  */
 export interface ReviewRound {
   /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
   content: string
+  /**
+   * The declared proofs the reviewers judged, as a stable serialization ordered by criterion: a
+   * development turn that adds or replaces a proof reopens the round even with the content unchanged.
+   * Absent on a checkpoint written before it was carried: that round is rebuilt once.
+   */
+  ledger?: string
   reports: Array<{ role: WorkerRole; report: ReviewReport }>
   /**
    * The evidence under review, per repository: the fingerprint the ledger keys on and the head the
