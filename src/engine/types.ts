@@ -304,6 +304,31 @@ export interface ForgeVerdictInput {
   mergeMethod?: MergeMethod
 }
 
+/** One inline comment of a review: a single line of the reviewed head, never a range. */
+export interface ForgeReviewComment {
+  /** A file of the change, exactly as the forge names it. */
+  path: string
+  /** The line on the reviewed head's right side: GitHub refuses one outside the diff. */
+  line: number
+  body: string
+}
+
+/** One review to publish: the head it addresses, its summary body and its inline comments. */
+export interface ForgeReviewInput {
+  number: number
+  /** The confirmed head: `commit_id`, so the review never lands on a later one. */
+  headSha: string
+  body: string
+  comments: ForgeReviewComment[]
+}
+
+/** The review the forge created, with the ids of the comments it holds. */
+export interface ForgeReview {
+  reviewId: number
+  commentIds: number[]
+  url?: string
+}
+
 export interface ForgePort {
   /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
   actions(): Promise<readonly VerdictAction[]>
@@ -319,6 +344,11 @@ export interface ForgePort {
   pull?(input: { number: number }): Promise<ForgePull>
   /** Performs exactly the one confirmed verdict. One call: a failure is reported, never retried. */
   verdict(input: ForgeVerdictInput): Promise<{ url?: string }>
+  /**
+   * Publishes one review on `headSha` and returns its id with the ids of the comments it created.
+   * Absent on a forge that cannot publish reviews.
+   */
+  publishReview?(input: ForgeReviewInput): Promise<ForgeReview>
 }
 
 /**
@@ -347,12 +377,34 @@ export interface PullRecord {
   lastReviewedHead?: string
   /** What the last completed review of this pull request left: written once, on success only. */
   review?: PullReview
-  /** The findings the human agreed: the agreeing slice owns its shape, its presence is the evidence. */
-  agreed?: unknown
+  /** The findings the human agreed and published, with the head they were agreed for. */
+  agreed?: PullAgreement
   /** The id of the review the publishing slice posted. */
   postedReviewId?: string | number
+  /** The ids of the inline comments of that review, read back from the forge. */
+  postedCommentIds?: number[]
+  /** The head the publication belongs to: the `published` stage holds only while it is the live one. */
+  postedHead?: string
   /** The decision the human confirmed, with the head it answered. */
   verdict?: VerdictRecord
+}
+
+/** One finding as it was published: its final text and the anchor it went to. */
+export interface AgreedFinding {
+  severity: Finding["severity"]
+  title: string
+  detail?: string
+  location?: string
+  /** The exact text published, marker and header included. */
+  text: string
+  /** `inline <path>:<line>`, or `summary` for a finding the review body carries. */
+  anchor: string
+}
+
+/** What a publication left in the record, on the head it was agreed for. */
+export interface PullAgreement {
+  headSha?: string
+  findings: AgreedFinding[]
 }
 
 /** The four next actions the explanation offers; `review` is the one this slice executes. */

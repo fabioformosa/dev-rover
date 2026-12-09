@@ -65,17 +65,31 @@ describe("pull stage", () => {
   })
 
   it("let every later-slice field raise the stage along the fixed order", () => {
-    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: sha, agreed: { findings: [] } })), "findings agreed")
+    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: sha, agreed: { headSha: sha, findings: [] } })), "findings agreed")
     assert.equal(pullNextStep("findings agreed"), "published")
-    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12 })), "published")
+    assert.equal(pullStage(record({ agreed: { headSha: sha, findings: [] }, postedReviewId: 12, postedHead: sha })), "published")
     assert.equal(pullNextStep("published"), "decided")
-    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12, verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
+    assert.equal(pullStage(record({ agreed: { headSha: sha, findings: [] }, postedReviewId: 12, postedHead: sha, verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
     assert.equal(pullNextStep("decided"), "nothing left")
   })
 
   it("keeps the highest stage whose evidence holds", () => {
     assert.equal(pullStage(record({ verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
-    assert.equal(pullStage(record({ postedReviewId: 3 })), "published")
+    assert.equal(pullStage(record({ postedReviewId: 3, postedHead: sha })), "published")
+  })
+
+  it("holds a publication and an agreement only on the head they were made for", () => {
+    assert.equal(pullStage(record({ postedReviewId: 3, postedHead: next })), "identified")
+    assert.equal(pullStage(record({ agreed: { headSha: next, findings: [] } })), "identified")
+    // After a force-push and a new review the old evidence no longer describes this content.
+    assert.equal(pullStage(record({
+      headSha: next,
+      lastReviewedHead: next,
+      review: { headSha: next, at: "2026-01-02T00:00:00.000Z", verdict: "NO-GO", roles: [], findings: [] },
+      agreed: { headSha: sha, findings: [] },
+      postedReviewId: 3,
+      postedHead: sha,
+    })), "reviewed")
   })
 
   it("does not count a verdict on an earlier head as a decision on this one", () => {

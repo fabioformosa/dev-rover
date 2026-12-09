@@ -2,7 +2,7 @@ import { exec } from "../../src/adapters/exec.ts"
 import type { ScriptContext } from "../../src/adapters/registry.ts"
 import { isPlainObject } from "../../src/config/jsonc.ts"
 import { mergeMethodOf } from "../../src/engine/verdict.ts"
-import type { ForgeCommit, ForgeFile, ForgePort, ForgePull, MergeMethod, PullRequest, VerdictAction } from "../../src/engine/types.ts"
+import type { ForgeCommit, ForgeFile, ForgePort, ForgePull, ForgeReview, ForgeReviewInput, MergeMethod, PullRequest, VerdictAction } from "../../src/engine/types.ts"
 
 const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([a-z0-9-]+)\/([a-z0-9_.-]+?)\/?$/i
 const SHA = /^[0-9a-f]{40}$/i
@@ -160,6 +160,37 @@ export function githubForge(
           return urlOf(await api([`${endpoint}/${number}`, "--method", "PATCH", "--input", "-"], JSON.stringify({ state: "closed" })))
       }
     },
+    async publishReview(input) {
+      const review = await publish(input)
+      // The inline ids live on the review's own comment list: the creation answer does not carry them.
+      const commentIds = input.comments.length === 0 ? [] : (await pages(`${endpoint}/${input.number}/reviews/${review.reviewId}/comments`, input.number))
+        .map((comment) => idOf(comment, repository, input.number))
+      return { ...review, commentIds }
+    },
+  }
+
+  /**
+   * One `POST /pulls/<n>/reviews` with `COMMENT`, pinned to the confirmed head: the verdict is never
+   * moved by publishing findings, and a review on one head cannot land on another.
+   */
+  async function publish(input: ForgeReviewInput): Promise<ForgeReview> {
+    if (!Number.isSafeInteger(input.number) || input.number < 1) throw new Error("invalid pull request number")
+    if (!SHA.test(input.headSha)) throw new Error("the review must name the confirmed head SHA")
+    if (!hasText(input.body)) throw new Error("the review needs its summary body")
+    for (const comment of input.comments) {
+      if (!hasText(comment.path) || !Number.isSafeInteger(comment.line) || comment.line < 1 || !hasText(comment.body)) {
+        throw new Error("every inline comment needs a path, a positive line and a body")
+      }
+    }
+    const body: Record<string, unknown> = { commit_id: input.headSha, event: "COMMENT", body: input.body }
+    if (input.comments.length > 0) {
+      body.comments = input.comments.map((comment) => ({ path: comment.path, line: comment.line, side: "RIGHT", body: comment.body }))
+    }
+    const raw = await api([`${endpoint}/${input.number}/reviews`, "--method", "POST", "--input", "-"], JSON.stringify(body))
+    if (!isPlainObject(raw) || typeof raw.id !== "number" || !Number.isSafeInteger(raw.id) || raw.id < 1) {
+      throw new Error(shapeError(repository, input.number))
+    }
+    return { reviewId: raw.id, commentIds: [], ...(typeof raw.html_url === "string" ? { url: raw.html_url } : {}) }
   }
 
   /** The pull request itself, a missing one named as such instead of as a raw CLI failure. */

@@ -139,8 +139,19 @@ export type DriveModeConfig = {
   default: Drive
 } & Partial<Record<DriveLayer, string>>
 
+/**
+ * What dev-rover writes on someone's pull request. `language` governs the sentences dev-rover
+ * composes itself — the summary's opening line, the unanchored list and the confirmation — never the
+ * findings, which keep the words of the reviewer or of the human who rewrote them.
+ */
+export interface PrConfig {
+  /** The language of dev-rover's own prose on a pull request: "en" by default, "it" supported. */
+  language: string
+}
+
 export interface DevRoverConfig {
   tracker: TrackerConfig
+  pr: PrConfig
   forge: PortConfig
   ci: PortConfig
   release: ReleaseConfig

@@ -57,6 +57,22 @@ describe("loadConfig — layers", () => {
     assert.equal(sources["tracker.adapter"], ".dev-rover/config.jsonc")
   })
 
+  it("writes the pull request prose in English by default and in the language the project sets", () => {
+    const english = workspace()
+    english.project(minimalProject)
+    assert.equal(loadConfig({ projectDir: english.projectDir, userConfigPath: english.userConfigPath }).config.pr.language, "en")
+
+    const italian = workspace()
+    italian.project({ ...minimalProject, pr: { language: "it" } })
+    const loaded = loadConfig({ projectDir: italian.projectDir, userConfigPath: italian.userConfigPath })
+    assert.equal(loaded.config.pr.language, "it")
+    assert.equal(loaded.sources["pr.language"], ".dev-rover/config.jsonc")
+
+    const blank = workspace()
+    blank.project({ ...minimalProject, pr: { language: "" } })
+    expectConfigError(() => loadConfig({ projectDir: blank.projectDir, userConfigPath: blank.userConfigPath }), "pr.language", "fewer than 2")
+  })
+
   it("lets the project override the user layer", () => {
     const ws = workspace()
     ws.user({ drive_mode: { default: "cruise", eco: "fake/fast#low", cruise: "fake/strong#medium" } })

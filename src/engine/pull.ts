@@ -31,8 +31,10 @@ export function pullNextStep(stage: PullStage): PullStage | "nothing left" {
  */
 export function pullStage(record: PullRecord): PullStage {
   if (record.verdict !== undefined && record.verdict.headSha === record.headSha) return "decided"
-  if (record.postedReviewId !== undefined) return "published"
-  if (record.agreed !== undefined) return "findings agreed"
+  // A publication and an agreement speak about the head they were made on: after a force-push the
+  // record falls back to the evidence that still holds, never to a claim about another content.
+  if (record.postedReviewId !== undefined && record.postedHead === record.headSha) return "published"
+  if (record.agreed !== undefined && record.agreed.headSha === record.headSha) return "findings agreed"
   if (record.lastReviewedHead !== undefined && record.lastReviewedHead === record.headSha) return "reviewed"
   if (record.lastExplainedHead !== undefined && record.lastExplainedHead === record.headSha) return "explained"
   return "identified"

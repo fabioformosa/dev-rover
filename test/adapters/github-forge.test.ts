@@ -240,6 +240,73 @@ it("reports a refused merge after one call, with the forge's own message", async
   }
 })
 
+/** One published review: the two calls it makes and the answers they receive. */
+function reviewApi(answers: { review?: unknown; comments?: unknown[] } = {}) {
+  const calls: Array<{ args: string[]; body?: unknown }> = []
+  const api = async (args: string[], stdin?: string): Promise<unknown> => {
+    calls.push({ args, ...(stdin !== undefined ? { body: JSON.parse(stdin) } : {}) })
+    if (args[0] === "repos/acme/app/pulls/7/reviews/42/comments") return answers.comments ?? []
+    return answers.review ?? { id: 42, html_url: `${url}#pullrequestreview-42` }
+  }
+  return { calls, api }
+}
+
+it("posts one review on the head with its inline comments and reads their ids back", async () => {
+  const { calls, api } = reviewApi({ comments: [[{ id: 11 }, { id: 12 }]] })
+  const review = await githubForge("acme/app", api).publishReview!({
+    number: 7,
+    headSha: sha,
+    body: "<!-- dev-rover:review -->\nthe summary",
+    comments: [
+      { path: "src/export.ts", line: 12, body: "<!-- dev-rover:review -->\none" },
+      { path: "src/export.ts", line: 20, body: "<!-- dev-rover:review -->\ntwo" },
+    ],
+  })
+  assert.deepEqual(review, { reviewId: 42, commentIds: [11, 12], url: `${url}#pullrequestreview-42` })
+  assert.deepEqual(calls[0], {
+    args: ["repos/acme/app/pulls/7/reviews", "--method", "POST", "--input", "-"],
+    body: {
+      commit_id: sha,
+      event: "COMMENT",
+      body: "<!-- dev-rover:review -->\nthe summary",
+      comments: [
+        { path: "src/export.ts", line: 12, side: "RIGHT", body: "<!-- dev-rover:review -->\none" },
+        { path: "src/export.ts", line: 20, side: "RIGHT", body: "<!-- dev-rover:review -->\ntwo" },
+      ],
+    },
+  })
+  assert.deepEqual(calls[1]?.args.slice(0, 4), ["repos/acme/app/pulls/7/reviews/42/comments", "--method", "GET", "--paginate"])
+})
+
+it("posts a review with no inline comment in one call, without a comments member", async () => {
+  const { calls, api } = reviewApi()
+  const review = await githubForge("acme/app", api).publishReview!({ number: 7, headSha: sha, body: "the summary", comments: [] })
+  assert.deepEqual(review, { reviewId: 42, commentIds: [], url: `${url}#pullrequestreview-42` })
+  assert.equal(calls.length, 1, "no comment list is read when none was posted")
+  assert.deepEqual(calls[0]?.body, { commit_id: sha, event: "COMMENT", body: "the summary" })
+})
+
+it("reports a failed review after one call, with the forge's own message", async () => {
+  let calls = 0
+  const api = async (): Promise<unknown> => {
+    calls++
+    throw new Error("GitHub CLI request failed: gh: Unprocessable Entity (HTTP 422)")
+  }
+  await assert.rejects(
+    githubForge("acme/app", api).publishReview!({ number: 7, headSha: sha, body: "the summary", comments: [] }),
+    /HTTP 422/,
+  )
+  assert.equal(calls, 1, "a refused review is not retried")
+})
+
+it("reports an unexpected review answer instead of recording a guessed id", async () => {
+  const { api } = reviewApi({ review: { html_url: url } })
+  await assert.rejects(
+    githubForge("acme/app", api).publishReview!({ number: 7, headSha: sha, body: "the summary", comments: [] }),
+    /unexpected answer for pull request #7/,
+  )
+})
+
 it("refuses to create the adapter with a merge method GitHub does not perform", async () => {
   await assert.rejects(
     createGithub({ merge_method: "fast-forward" }, { projectDir: ".", templates: {} as never, shell: (() => {}) as never }),
