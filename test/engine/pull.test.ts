@@ -280,6 +280,21 @@ describe("pull review report", () => {
     assert.doesNotMatch(report, /\/dev-rover/, "the next step is a label, not a command")
   })
 
+  it("prints the check a finding needs, even when its detail does not mention it", () => {
+    const report = pullReviewReport({
+      pull: pull(),
+      verdicts: [{ role: "reviewer.test", verdict: "NO-GO", mustFix: 1, notes: 0 }],
+      findings: [
+        { severity: "MUST-FIX", title: "Prove the cancel path", location: "src/export.ts:12", detail: "The behaviour is unproven.", needsCheck: "npm run e2e" },
+      ],
+      summary: "Prove the cancel path.",
+      verdict: "NO-GO",
+    })
+
+    assert.match(report, /^ {3}The behaviour is unproven\.$/m, "the detail is printed as it is")
+    assert.match(report, /^ {3}check: npm run e2e$/m, "the check the finding needs is printed")
+  })
+
   it("says a force-push made it a full review, and prints none as an empty list", () => {
     const report = pullReviewReport({
       pull: pull(),

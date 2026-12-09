@@ -113,5 +113,6 @@ export function describeTally(tally: ReviewTally): string {
 export function describeFinding(finding: Finding): string {
   const where = finding.location ? ` — ${finding.location}` : ""
   const detail = finding.detail ? `\n   ${finding.detail}` : ""
-  return `[${finding.severity}] ${finding.title}${where}${detail}`
+  const check = finding.needsCheck?.trim() ? `\n   check: ${finding.needsCheck.trim()}` : ""
+  return `[${finding.severity}] ${finding.title}${where}${detail}${check}`
 }

@@ -27,7 +27,8 @@ release replaces the marker with its version and date.
 - **`/dev-rover pr <number|url>` reviews the head once you chose the reviewers**: after the report,
   dev-rover fetches `pull/<number>/head` and the base branch into a throw-away worktree, runs the
   roles of `run.reviewers` in parallel and the coordinator on their reports, and shows the verdicts
-  with their counts, the MUST-FIX list and the notes — each with severity, location and detail — the
+  with their counts, the MUST-FIX list and the notes — each with severity, location, detail and,
+  when it needs one, the check it names — the
   coordinator's summary, a line saying no local check ran on this content, and the finding to agree
   next. The worktree is removed on every path, the record keeps the head, the verdicts, the findings
   and the time, and nothing is written to the pull request or the tracker. Asking again on a head
