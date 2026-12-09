@@ -544,6 +544,25 @@ describe("review memory — an alignment narrows the review", () => {
     assert.equal(h.worker.callsOf("dev")[2]!.brief.changeRequest[0]!.title, "Resolve the conflict badly")
   })
 
+  it("keeps a MUST-FIX whose location carries the repository colon prefix blocking", async () => {
+    const ROUTE = "## Summary\n\nShow the currency of every invoice.\n\n## Route\n\n1. billing-service, web-portal: show the currency\n"
+    const h = harness({ task: testTask({ description: ROUTE }), repos: ["billing-service", "web-portal"] })
+    const blocking: Finding = { severity: "MUST-FIX", title: "Resolve the conflict badly", location: "billing-service:src/service.ts:12" }
+    const background: Finding = { severity: "MUST-FIX", title: "Missing null check", location: "billing-service:src/ledger.ts:12" }
+    h.worker.script("reviewer.code", go(), findings(blocking, background), go())
+    h.git.mergeQueue = [conflict(["src/service.ts"], "billing-main")]
+    h.git.diffTexts["billing-main"] = fileDiff("src/service.ts", ["@@ -1 +1 @@", "+export const resolved = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the colon-prefixed file in the delta sends the change back")
+    assert.equal(state.devTurn, 2, "the review-driven fix is charged")
+    assert.deepEqual(h.worker.callsOf("dev")[2]!.brief.changeRequest.map((finding) => finding.title), ["Resolve the conflict badly"], "the companion outside the delta is demoted")
+    const report = h.tracker.comments.filter((comment) => comment.marker === "Review report").find((comment) => /Missing null check/.test(comment.body))!
+    assert.match(report.body, /From main, not this work item's change/)
+  })
+
   it("turns a MUST-FIX in a file the alignment did not change into a follow-up", async () => {
     const h = harness({ config: testConfig((config) => { config.run.review_gate = "all" }) })
     const finding: Finding = { severity: "MUST-FIX", title: "Missing null check", location: "src/ledger.ts:12" }

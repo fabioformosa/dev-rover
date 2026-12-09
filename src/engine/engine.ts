@@ -1171,8 +1171,9 @@ class Run {
 
   /**
    * The repository-relative file a finding names, whatever form the reviewer wrote: a diff path, a
-   * leading `./`, the absolute path of the brief's worktree, or the `<repo>/` prefix `namesRepo`
-   * accepts. Undefined when the location stays absolute or empty: the caller keeps the finding.
+   * leading `./`, the absolute path of the brief's worktree, or the `<repo>/` or `<repo>:` prefix
+   * `namesRepo` accepts (with or without a following space after the colon). Undefined when the
+   * location stays absolute or empty: the caller keeps the finding.
    */
   private repoRelativePath(location: string | undefined, repo: string): string | undefined {
     const raw = findingPath(location)
@@ -1182,7 +1183,10 @@ class Run {
     while (root.endsWith("/")) root = root.slice(0, -1)
     if (root && path.toLowerCase().startsWith(`${root.toLowerCase()}/`)) path = path.slice(root.length + 1)
     path = path.replace(/^\.\/+/, "")
-    if (repo !== DEFAULT_REPO && path.startsWith(`${repo}/`)) path = path.slice(repo.length + 1)
+    if (repo !== DEFAULT_REPO) {
+      if (path.startsWith(`${repo}:`)) path = path.slice(repo.length + 1).trimStart()
+      else if (path.startsWith(`${repo}/`)) path = path.slice(repo.length + 1)
+    }
     path = path.replace(/^\.\/+/, "")
     // A path that is still absolute names no repository-relative file: it cannot be attributed.
     if (path === "" || path.startsWith("/") || /^[a-z]:\//i.test(path)) return undefined
