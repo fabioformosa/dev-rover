@@ -60,6 +60,10 @@ describe("progress events — what the card is told", () => {
   it("gives each reviewer's verdict on its own worker line, and names every turn", async () => {
     const h = harness()
     h.worker.script("reviewer.security", findings(mustFix("SQL injection")))
+    h.worker.script("coordinator", {
+      status: "DONE", summary: "looks good", verdict: "GO", findings: [],
+      dropped: [{ role: "reviewer.security", title: "SQL injection", reason: "the query is parameterized at src/db.ts:40" }],
+    })
 
     await startRun(h.deps, "ABC-1")
 

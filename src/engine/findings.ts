@@ -1,4 +1,5 @@
-import type { Finding, ReviewReport, ReviewTally, WorkerRole } from "./types.ts"
+import type { LineRange } from "./integrity.ts"
+import type { DroppedFinding, Finding, ReviewReport, ReviewTally, WorkerRole } from "./types.ts"
 
 /**
  * The finding rules the run and the pull-request review share: what a coordinator may do with a
@@ -7,39 +8,53 @@ import type { Finding, ReviewReport, ReviewTally, WorkerRole } from "./types.ts"
  */
 
 /**
- * The coordinator may merge or add findings, but it cannot lower a reviewer's MUST-FIX: when it
- * keeps a finding in the same file with a lower severity, the engine keeps the reviewer's. A
- * finding the coordinator drops entirely stays dropped: it judged it contradicted by the code.
+ * The coordinator may merge or add findings, but it cannot lower or silently drop a reviewer's
+ * MUST-FIX: it stands when the coordinator keeps a MUST-FIX at the same location (same file and
+ * line), or when its `dropped` ledger lists it with a role, a title and a reason. Anything else is
+ * restored, with its reviewer as `source`: a dropped MUST-FIX never disappears untraced.
  */
-export function keepReviewerMustFix(findings: Finding[], reviews: Array<{ role: WorkerRole; report: ReviewReport }>): Finding[] {
+export function mergeReviewFindings(
+  findings: Finding[],
+  reviews: Array<{ role: WorkerRole; report: ReviewReport }>,
+  dropped: DroppedFinding[],
+): { findings: Finding[]; drops: DroppedFinding[] } {
   const merged = [...findings]
-  for (const { report } of reviews) {
+  for (const { role, report } of reviews) {
     for (const finding of report.findings) {
       if (finding.severity !== "MUST-FIX") continue
-      const same = merged.filter((kept) => sameFile(kept.location, finding.location))
-      if (same.some((kept) => kept.severity === "MUST-FIX" && sameLocation(kept.location, finding.location))) continue
-      if (same.length > 0) merged.push(finding)
+      if (merged.some((kept) => kept.severity === "MUST-FIX" && sameLocation(kept.location, finding.location))) continue
+      if (dropped.some((drop) => sameDrop(drop, role, finding))) continue
+      merged.push({ ...finding, source: finding.source ?? role })
     }
   }
-  return merged
+  return { findings: merged, drops: dropped }
+}
+
+/** The coordinator's entry names this reviewer's finding: same role, same title as a reviewer rewrites it. */
+function sameDrop(drop: DroppedFinding, role: WorkerRole, finding: Finding): boolean {
+  return drop.role.trim().toLowerCase() === role.toLowerCase() && normalizedTitle(drop.title) === normalizedTitle(finding.title)
 }
 
 /**
- * A MUST-FIX the reviewer re-opened on an accepted note, on a file the delta did not touch: the
- * note's severity stands. A file the delta touched keeps the reviewer's MUST-FIX, and a delta that
- * could not be read (`touched` undefined) demotes nothing: the reviewer's word stands.
+ * A MUST-FIX the reviewer re-opened on an accepted note is demoted when no changed line range of
+ * the delta since the remembered review, on the previous head's side, covers the note's line: its
+ * severity then stands. A range that covers it, a location with no line, an unreadable diff or an
+ * unknown head keeps the reviewer's MUST-FIX: the reviewer's word stands.
  */
-export function demoteReopenedNotes(findings: Finding[], previous: Finding[] | undefined, touched: ReadonlySet<string> | undefined): { findings: Finding[]; demoted: Finding[] } {
-  if (!previous || !touched) return { findings, demoted: [] }
+export function demoteReopenedNotes(findings: Finding[], previous: Finding[] | undefined, ranges: ReadonlyMap<string, LineRange[]> | undefined): { findings: Finding[]; demoted: Finding[] } {
+  if (!previous || !ranges) return { findings, demoted: [] }
   const demoted: Finding[] = []
   const output = findings.map((finding) => {
     if (finding.severity !== "MUST-FIX") return finding
-    const path = findingPath(finding.location)
-    if (!path || touched.has(path)) return finding
     const note = previous.find((known) => known.severity !== "MUST-FIX"
       && sameFile(known.location, finding.location)
       && normalizedTitle(known.title) === normalizedTitle(finding.title))
     if (!note) return finding
+    const path = findingPath(note.location)
+    const line = findingLine(note.location)
+    // A note without a line names no line the delta could cover: the reviewer's MUST-FIX stands.
+    if (!path || line === undefined) return finding
+    if ((ranges.get(path) ?? []).some(([start, end]) => line >= start && line <= end)) return finding
     const back = { ...finding, severity: note.severity }
     demoted.push(back)
     return back
@@ -60,6 +75,12 @@ export function locationPath(location: string | undefined): string | undefined {
 /** The file a finding points at, without its line. */
 export function findingPath(location: string | undefined): string | undefined {
   return locationPath(location)?.replace(/:\d+(?::\d+)?$/, "").trim()
+}
+
+/** The line a finding points at, when its location names one. */
+export function findingLine(location: string | undefined): number | undefined {
+  const match = /:(\d+)(?::\d+)?$/.exec(locationPath(location) ?? "")
+  return match ? Number(match[1]) : undefined
 }
 
 /** Two findings point at the same file. */

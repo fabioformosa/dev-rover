@@ -1,6 +1,6 @@
 import { allowedLayers, duration, layerModel, type DevRoverConfig, type ModelRef } from "../config/index.ts"
-import { keepReviewerMustFix, demoteReopenedNotes, tallyOf } from "./findings.ts"
-import { changedPaths } from "./integrity.ts"
+import { demoteReopenedNotes, mergeReviewFindings, tallyOf } from "./findings.ts"
+import { changedLineRanges, type LineRange } from "./integrity.ts"
 import { blockedReviewLine, closedPullLine, failedReviewLine, noReviewersLine, pullReviewReport, shortSha, skippedReviewLine } from "./pull.ts"
 import { MalformedReportError, parseReviewReport } from "./reports.ts"
 import type {
@@ -126,8 +126,8 @@ async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput
   }
   if (coordinator.status === "BLOCKED") return blockerOf(coordinator)
 
-  const merged = keepReviewerMustFix(coordinator.findings, answered)
-  const findings = await demoteNotes(deps, workspace, reviewFrom ?? workspace.baseSha, merged, previous?.findings)
+  const merged = mergeReviewFindings(coordinator.findings, answered, coordinator.dropped ?? [])
+  const findings = await demoteNotes(deps, workspace, reviewFrom ?? workspace.baseSha, merged.findings, previous?.findings)
   // The engine computes the verdict: GO only when no MUST-FIX survived the coordinator.
   const verdict = tallyOf(findings).verdict
   const verdicts = answered.map(({ role, report }): PullRoleVerdict => ({ role, ...tallyOf(report.findings, report.verdict) }))
@@ -147,17 +147,16 @@ function previousReviewOf(record: PullRecord): LastReview | undefined {
   return { heads: { [DEFAULT_REPO]: head }, findings: record.review.findings }
 }
 
-/** A re-opened note stays a note when the delta did not touch its file; an unreadable delta demotes nothing. */
+/** A re-opened note stays a note when the delta did not cover its line; an unreadable delta demotes nothing. */
 async function demoteNotes(deps: PullReviewDeps, workspace: Workspace, from: string, findings: Finding[], previous: Finding[] | undefined): Promise<Finding[]> {
   if (!previous) return findings
-  let touched: Set<string> | undefined
+  let ranges: Map<string, LineRange[]> | undefined
   try {
-    const delta = changedPaths(await deps.git.diff(workspace, from))
-    touched = delta === undefined ? undefined : new Set(delta)
+    ranges = changedLineRanges(await deps.git.diff(workspace, from))
   } catch {
-    touched = undefined
+    ranges = undefined
   }
-  return demoteReopenedNotes(findings, previous, touched).findings
+  return demoteReopenedNotes(findings, previous, ranges).findings
 }
 
 /** The model of a review: the highest layer the drive mode allows, as for a run, without a router or escalation. */

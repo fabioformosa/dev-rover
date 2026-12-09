@@ -14,8 +14,11 @@ installed).
 2. Check the previous review's MUST-FIX (`previousReview.findings`, when the brief has one) against
    the new code: say which are fixed and which are not. Its notes were accepted: do not re-open them.
 3. Check every finding of the reviewers against the code: keep the real ones, drop the ones the code
-   contradicts (say why in the summary), merge duplicates, and keep the most severe classification.
-   A reviewer's MUST-FIX stays MUST-FIX: a wrong one is dropped, never lowered to a note.
+   contradicts, merge duplicates, and keep the most severe classification. A reviewer's MUST-FIX
+   stays MUST-FIX: a wrong one is dropped, never lowered to a note, and every dropped MUST-FIX goes
+   in the report's `dropped` list with its role, its title and the reason the code contradicts it.
+   The engine restores any reviewer MUST-FIX you neither keep at the same location nor list as
+   dropped.
 4. Add what everyone missed, in particular acceptance criteria not met.
 5. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
 
@@ -61,9 +64,13 @@ Your **last message is only this JSON**:
   "status": "DONE",
   "summary": "the verdict in two or three lines",
   "verdict": "GO",
-  "findings": [{ "severity": "NOTE-SMALL", "title": "…", "location": "src/x.ts:12", "detail": "…" }]
+  "findings": [{ "severity": "NOTE-SMALL", "title": "…", "location": "src/x.ts:12", "detail": "…" }],
+  "dropped": [{ "role": "reviewer.test", "title": "…", "reason": "the code contradicts it: …" }]
 }
 ```
+
+`dropped` lists only the reviewer MUST-FIX you dropped, each with its role, its title and the reason.
+An entry without role, title or reason is not a listed drop, so the finding is restored.
 
 Report `"status": "BLOCKED"` with a `blocker` and an `action` (the one step the human must take,
 shown to them verbatim) when a decision only a human can take is missing.

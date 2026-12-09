@@ -21,7 +21,11 @@ import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engin
 import { nextPullRecord, pullReport } from "../engine/pull.ts"
 import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task } from "../engine/types.ts"
+import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task, type VerdictAction } from "../engine/types.ts"
+import {
+  executeVerdict, fencedText, hasReviewOn, mergeMethodOf, refinePrompt, requiresText, takesText,
+  VERDICT_ACTIONS, verdictLines, verdictStep, type ExecuteVerdictResult,
+} from "../engine/verdict.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { routeOf, templateFor } from "../template/index.ts"
@@ -34,7 +38,7 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, RUN_REQUEST_KEY } from "./prompts.ts"
+import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
@@ -100,10 +104,10 @@ export class DevRover {
     let subject: string | undefined
     let ack: Acknowledgement | undefined
     const substitutions = new Set<string>()
-    const reply = (report: string, failed = false, signal?: AbortSignal) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
+    const reply = (report: string, failed = false, signal?: AbortSignal, ensureVisible = false) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: sessionTitle(kind, subject, failed),
       summarize: kind === "init",
-      ensureVisible: kind === "setup" || kind === "setup-answer" || kind === "init" || kind === "capture",
+      ensureVisible: ensureVisible || kind === "setup" || kind === "setup-answer" || kind === "init" || kind === "capture",
       ...(delivery ? { delivery } : {}),
       ...(signal ? { signal } : {}),
     })
@@ -205,9 +209,11 @@ export class DevRover {
    * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
    * head branch lives — remember the evidence, and report where the work stands. After the report, a
    * record that says the live head was explained and the human chose the reviewers runs them on the
-   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker. Every
-   * failure is one actionable line and writes nothing beyond the read, so a stored record survives a
-   * forge that cannot be read exactly as it was.
+   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker. The
+   * read is deterministic; when no review runs and the pull request is open, the decision is asked
+   * in a model turn, because only the model can open the native questions. Every failure is one
+   * actionable line and writes nothing beyond the read, so a stored record survives a forge that
+   * cannot be read exactly as it was.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     await ack.step("resolving the project")
@@ -243,14 +249,65 @@ export class DevRover {
     const record = nextPullRecord(previous, live, repository, new Date().toISOString())
     // The record is written only after a successful read: a failed one leaves the previous one alone.
     await store.savePull(record)
-    await reply(pullReport({ pull: live, record, ...(previous ? { previous } : {}) }))
+    const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
-    if (record.lastExplainedHead !== live.headSha || record.nextAction !== "review") return
-    await ack.step("reviewing the pull request")
-    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
-    const outcome = await reviewPull({ config: project.config, git: project.git, worker, store, directory: project.dir }, { pull: live, record })
-    return reply(outcome.text)
+    if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
+      await reply(readReport)
+      await ack.step("reviewing the pull request")
+      const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+      const outcome = await reviewPull({ config: project.config, git: project.git, worker, store, directory: project.dir }, { pull: live, record })
+      await reply(outcome.text)
+      // The findings are read and agreed before any verdict: this invocation stops at the review,
+      // and the next read starts from the reviewed stage and runs no reviewer.
+      return
+    }
+    // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
+    let actions: readonly VerdictAction[] = []
+    let unavailable: string | undefined
+    try {
+      actions = await forge.actions()
+    } catch (error) {
+      unavailable = describeError(error)
+    }
+    const step = verdictStep({
+      state: live.state, merged: live.merged, headSha: live.headSha,
+      ...(record.verdict ? { verdict: record.verdict } : {}), actions, decide: command.decide === true,
+    })
+    const lines = verdictLines(step, { number: command.number, headSha: live.headSha })
+    if (unavailable !== undefined) lines.push("", `**Verdict** unavailable: ${unavailable}`)
+    const report = `${readReport}\n${lines.join("\n")}`
+    // When the actions follow, the report has to be visible before the decision turn starts.
+    await reply(report, false, undefined, step.kind === "offer")
+    if (step.kind !== "offer") return
+    // The questions are native, so only the model can open them: this turn asks the action, the text
+    // where the action takes one, and verbatim or refine; the tool asks the one confirmation and acts.
+    await this.startVerdict(sessionID, {
+      number: command.number,
+      headSha: live.headSha,
+      actions: step.actions,
+      mergeMethod: mergeMethodOf(project.config.forge.options),
+      warnNoReview: !hasReviewOn(record, live.headSha),
+      report,
+    })
+  }
+
+  /** The decision turn: the model asks the native questions and calls `dev_rover_pr`. */
+  private async startVerdict(sessionID: string, decision: PrDecision): Promise<void> {
+    await this.ctx.session.prompt({
+      sessionID,
+      text: `/dev-rover pr ${decision.number} · verdict`,
+      metadata: {
+        [PR_DECISION_KEY]: {
+          number: decision.number,
+          headSha: decision.headSha,
+          actions: [...decision.actions],
+          mergeMethod: decision.mergeMethod,
+          warnNoReview: decision.warnNoReview,
+          report: decision.report,
+        },
+      },
+    })
   }
 
   /** The capture command: an agent turn, or the answers a typed description already holds. */
@@ -607,6 +664,71 @@ export class DevRover {
     }
   }
 
+  /**
+   * The dev_rover_pr tool: the one confirmation and the one forge call of a verdict. The refinement
+   * is its own call and sends nothing: the human sees the rewritten text and chooses before it is
+   * published. A failure is reported, the record stays untouched and nothing is retried.
+   */
+  async prTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+    try {
+      const parsed = prToolInput(input)
+      if ("error" in parsed) return parsed.error
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_pr cannot run in a dev-rover worker session: nobody is there to confirm a verdict."
+      }
+      const project = await this.project(call.sessionID)
+      const forge = project.forgeFor(DEFAULT_REPO)
+      if (!forge) {
+        return 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.'
+      }
+      const place = repositoryOf(project)
+      if ("error" in place) return place.error
+      const store = this.store(project)
+      const record = await store.loadPull(place.repository, parsed.number)
+      if (!record) {
+        return `Pull request #${parsed.number} has not been read in this project: run \`/dev-rover pr ${parsed.number}\` first, then decide.`
+      }
+      const actions = await forge.actions()
+      if (!actions.includes(parsed.action)) {
+        return `The configured forge performs ${actions.join(", ") || "no verdict action"}, not "${parsed.action}".`
+      }
+      const problem = textProblem(parsed.action, parsed.text)
+      if (problem !== undefined) return problem
+      if (parsed.refine) {
+        return parsed.text === undefined ? "Refining needs the human's text." : this.refineText(call.sessionID, parsed.text)
+      }
+      const result = await executeVerdict({
+        forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }), store, record,
+        action: parsed.action, mergeMethod: mergeMethodOf(project.config.forge.options),
+        ...(parsed.text !== undefined ? { text: parsed.text } : {}),
+        warnNoReview: !hasReviewOn(record, record.headSha),
+        at: new Date().toISOString(),
+      })
+      return describeVerdict(result, parsed.number)
+    } catch (error) {
+      return describeError(error)
+    }
+  }
+
+  /** One refinement pass: it returns the text for the human to accept, and sends nothing. */
+  private async refineText(sessionID: string, text: string): Promise<string> {
+    try {
+      const { text: rewritten } = await this.ctx.session.generate({ sessionID, prompt: refinePrompt(text) })
+      const refined = rewritten.trim()
+      if (!refined) return "The refinement returned no text. Nothing was sent: report the failure and offer the original text verbatim."
+      return [
+        "**Refined text**",
+        "",
+        fencedText(refined),
+        "",
+        "Show this exactly and ask the human to choose: \"publish refined\", \"keep my text\" or cancel.",
+        "Nothing has been sent. To publish it, call dev_rover_pr again with this refined text and delivery \"verbatim\"; to keep the original, call it with the original text; to cancel, send nothing.",
+      ].join("\n")
+    } catch (error) {
+      return `The refinement failed: ${describeError(error)}. Nothing was sent: report the failure and offer the original text verbatim.`
+    }
+  }
+
   private planDeps(project: Project, sessionID: string, source?: ToolSource): PlanDeps {
     return {
       config: project.config, templates: project.templates, tracker: project.tracker, store: this.store(project), sessionId: sessionID,
@@ -859,6 +981,7 @@ export class DevRover {
         }
         const outcome = await runContainer({
           config: project.config, tracker: project.tracker, store, depsFor, signal: controller.signal, observe,
+          overrides: options.overrides,
         }, plan)
         return await containerReport(id, plan, outcome, startedAt, controller.signal.aborted, notifier)
       } catch (error) {
@@ -1051,7 +1174,7 @@ export class DevRover {
   }
 }
 
-type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal) => Promise<void>
+type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean) => Promise<void>
 type RunPreview = (lines: string[]) => string
 
 interface RunRequest {
@@ -1409,6 +1532,66 @@ function describeExplore(outcome: ExploreOutcome): string {
       const root = outcome.root ? `: container ${outcome.root}` : ""
       const items = outcome.items.map((i) => `${i.key} → ${i.id}`).join(", ") || "none"
       return `Written${root}; work items: ${items}. Next: plan each work item with \`/dev-rover plan <ID>\`, each in a new session.`
+    }
+  }
+}
+
+type PrToolInput =
+  | { number: number; action: VerdictAction; text?: string; refine: boolean }
+  | { error: string }
+
+/** The tool's input, read once: every refusal is one actionable line for the model. */
+function prToolInput(input: unknown): PrToolInput {
+  const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
+  const number = value.number
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return { error: "dev_rover_pr needs the pull request number." }
+  if (!VERDICT_ACTIONS.includes(value.action as VerdictAction)) {
+    return { error: `dev_rover_pr needs one of these actions: ${VERDICT_ACTIONS.join(", ")}.` }
+  }
+  const text = typeof value.text === "string" && value.text.trim().length > 0 ? value.text : undefined
+  return { number, action: value.action as VerdictAction, ...(text !== undefined ? { text } : {}), refine: value.delivery === "refine" }
+}
+
+/** The text an action needs, refuses, or simply does not take. */
+function textProblem(action: VerdictAction, text: string | undefined): string | undefined {
+  if (requiresText(action) && text === undefined) return `${action} needs the human's text: ask for it, then call dev_rover_pr again.`
+  if (!takesText(action) && text !== undefined) return `${action} takes no text: ask for the action again without one.`
+  return undefined
+}
+
+/** The repository the configured origin names, or the one step that fixes the absence. */
+function repositoryOf(project: Project): { repository: string } | { error: string } {
+  const origin = originOf(project.repoDir(DEFAULT_REPO))
+  const owner = origin ? ownerOf(origin) : undefined
+  const repo = origin ? slugOf(origin) : undefined
+  if (!owner || !repo) {
+    return { error: "This project has no origin naming a repository: add one with `git remote add origin https://github.com/<owner>/<repo>.git`, then run the command again." }
+  }
+  return { repository: `${owner}/${repo}` }
+}
+
+/** What the model reads after a verdict: refused, failed, or sent and remembered. */
+function describeVerdict(result: ExecuteVerdictResult, number: number): string {
+  switch (result.kind) {
+    case "refused":
+      return "The human did not confirm the verdict: nothing was sent and the pull request's record is unchanged."
+    case "failed":
+      return [
+        "**The verdict was not sent.**",
+        "",
+        result.message,
+        "",
+        "Nothing was recorded and the call was not retried: a new attempt needs a new confirmation.",
+      ].join("\n")
+    case "sent": {
+      const verdict = result.record.verdict
+      if (!verdict) return "The verdict was sent."
+      const url = verdict.url ? ` — ${verdict.url}` : ""
+      return [
+        `**Verdict sent** — ${verdict.action} on \`${verdict.headSha.slice(0, 7)}\`${url}.`,
+        "",
+        `The record remembers it for this head: \`/dev-rover pr ${number}\` reports it and does not ask again.`,
+      ].join("\n")
     }
   }
 }

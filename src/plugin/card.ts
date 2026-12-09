@@ -153,6 +153,13 @@ function nextStep(state: RunState, reason: string): { kind: string; label: strin
   // The worker that stopped knows what it needs: its words beat any guess of ours.
   const own = state.stopAction?.trim()
   if (own) return { kind: "ACTION", label: "Unblock the run", icon: "run", action: `${withoutTrailingDot(own)}. Then ${resume}.` }
+  // A spent development budget resumes only with a higher value, never with the bare resume.
+  const raised = /--max-dev-turns=(\d+)/.exec(reason)
+  if (raised) return { kind: "BUDGET", label: "Raise the development budget", icon: "run", action: `resume with \`/dev-rover resume ${state.taskId} --max-dev-turns=${raised[1]}\`, which raises the budget.` }
+  if (/limits\["run\.max_dev_turns"\]/.test(reason)) {
+    const next = (state.devBudgetSpent ?? 0) + 1
+    return { kind: "BUDGET", label: "Raise the development budget", icon: "run", action: `raise \`limits["run.max_dev_turns"]\` in the project configuration, then \`/dev-rover resume ${state.taskId} --max-dev-turns=${next}\`.` }
+  }
   if (state.mainRed) return { kind: "RED MAIN", label: "Fix main", icon: "status", action: `main is red after the merge: fix it first (this run's change or a fix on top), then ${resume}.` }
   if (/manual pull request merge/.test(reason)) return { kind: "ACTION", label: "Merge the pull request", icon: "merge", action: `merge the pull request on the forge, then ${resume}.` }
   if (/not approved by the human/.test(reason)) return { kind: "DECISION", label: "Decide the next step", icon: "resume", action: `${resume} to be asked again; to change the work item first, \`/dev-rover plan ${state.taskId}\` in a new session.` }

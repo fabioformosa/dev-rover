@@ -274,8 +274,39 @@ export interface ForgePull {
   comments: string[]
 }
 
+/** A decision a human can take on a pull request. The adapter declares which of them it performs. */
+export type VerdictAction = "approve" | "request-changes" | "comment" | "merge" | "close"
+
+/** How a forge records a merge when it performs one. */
+export type MergeMethod = "merge" | "squash" | "rebase"
+
+/** The decision a human confirmed on one head of a pull request. */
+export interface VerdictRecord {
+  action: VerdictAction
+  /** The head the human confirmed: a verdict on one content is not a verdict on another. */
+  headSha: string
+  /** When the forge accepted it, ISO 8601. */
+  at: string
+  /** Where the verdict landed, when the forge reports a link. */
+  url?: string
+}
+
+/** One confirmed verdict, exactly as the adapter performs it. */
+export interface ForgeVerdictInput {
+  number: number
+  action: VerdictAction
+  /** The confirmed head, which a merge is pinned to. */
+  headSha: string
+  /** The human's own words: required for comment and request changes, optional for approve. */
+  text?: string
+  /** The merge method, for merge alone. */
+  mergeMethod?: MergeMethod
+}
+
 export interface ForgePort {
-  /** Opens or recovers a PR for this branch, base, and reviewed SHA. No merge operation. */
+  /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
+  actions(): Promise<readonly VerdictAction[]>
+  /** Opens or recovers a PR for this branch, base, and reviewed SHA. */
   open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
   read(input: { number: number; url: string; head: string; base: string }): Promise<
     { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string }
@@ -285,6 +316,8 @@ export interface ForgePort {
    * lives. Absent on a forge that cannot read them.
    */
   pull?(input: { number: number }): Promise<ForgePull>
+  /** Performs exactly the one confirmed verdict. One call: a failure is reported, never retried. */
+  verdict(input: ForgeVerdictInput): Promise<{ url?: string }>
 }
 
 /**
@@ -317,8 +350,8 @@ export interface PullRecord {
   agreed?: unknown
   /** The id of the review the publishing slice posted. */
   postedReviewId?: string | number
-  /** The verdict the deciding slice recorded. */
-  verdict?: "GO" | "NO-GO"
+  /** The decision the human confirmed, with the head it answered. */
+  verdict?: VerdictRecord
 }
 
 /** The four next actions the explanation offers; `review` is the one this slice executes. */
@@ -410,6 +443,33 @@ export interface Finding {
   location?: string
   /** Who raised it: a reviewer role, "integrity-guard", "merge", "ci". */
   source?: string
+  /**
+   * The id or the command line of the check this finding needs, as `.dev-rover/repo.jsonc`
+   * writes it. A check the repository does not declare stops the run at the review, before the
+   * coordinator turn: no development turn can produce evidence no declared check runs.
+   */
+  needsCheck?: string
+}
+
+/**
+ * What proves one acceptance criterion: the test and the mutation that makes it fail, or `none`
+ * with the reason no test can prove it. Indexed by the criterion's 1-based position.
+ */
+export type Proof =
+  | { criterion: number; test: string; mutation: string }
+  | { criterion: number; none: string }
+
+/** A criterion the developer declared no proof for, as every reviewer brief reads it. */
+export interface MissingProof {
+  criterion: number
+  missing: true
+}
+
+/** One entry of the coordinator's ledger: a reviewer MUST-FIX it dropped, and why. */
+export interface DroppedFinding {
+  role: string
+  title: string
+  reason: string
 }
 
 /**
@@ -446,6 +506,11 @@ export interface Brief {
    * only. Empty when no declared check has run on this content.
    */
   verified?: VerifiedCheck[]
+  /**
+   * One entry per acceptance criterion, in order: the developer's declared proof, or
+   * `{ criterion: n, missing: true }` meaning no proof was declared. Reviewer.* briefs only.
+   */
+  proofs?: Array<Proof | MissingProof>
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
   /** The review that opened this turn, for the next review: what to verify and what changed since. */
@@ -518,7 +583,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "capture" | "explore" | "plan" | "run" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */
@@ -573,11 +638,18 @@ export interface WorkReport {
   action?: string
   /** The `recon` role's answer: the repositories the work item must modify. */
   repos?: string[]
+  /**
+   * One proof per acceptance criterion the developer declared: the test and the mutation that makes
+   * it fail, or `none` with a reason. Absent changes nothing: a report without proofs is accepted.
+   */
+  proofs?: Proof[]
 }
 
 export interface ReviewReport extends WorkReport {
   verdict?: "GO" | "NO-GO"
   findings: Finding[]
+  /** The coordinator's ledger: the reviewer MUST-FIX it dropped, each with the reason it dropped it. */
+  dropped?: DroppedFinding[]
 }
 
 /** Progress of one repository within its leg. */
@@ -631,6 +703,8 @@ export interface LegRun {
   hookFixes?: number
   changeRequest: Finding[]
   integrity: Finding[]
+  /** What the developer declared per acceptance criterion: the newest entry per criterion. */
+  proofs?: Proof[]
   /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
   reviews?: ReviewRound
   /** The review that opened this turn: the next one verifies it and reads only the delta since. */
@@ -704,6 +778,8 @@ export interface RunState {
   check_timeout_flag?: string
   changeRequest: Finding[]
   integrity: Finding[]
+  /** What the developer declared per acceptance criterion: the newest entry per criterion. */
+  proofs?: Proof[]
   /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
   reviews?: ReviewRound
   /** The review that opened the current development turn: verified by the next one, with its delta base. */
@@ -711,6 +787,8 @@ export interface RunState {
   stopReason?: string
   /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
   stopAction?: string
+  /** Each charged development turn used when the stop said the `run.max_dev_turns` budget was spent. */
+  devBudgetSpent?: number
   invalidatedPullRequests?: true
   /** True when the run stopped with main red: the one stop that leaves something broken. */
   mainRed?: boolean

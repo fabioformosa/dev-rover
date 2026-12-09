@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { githubForge, githubRepository, ghFailure } from "../../presets/github/forge.ts"
+import createGithub, { githubForge, githubRepository, ghFailure } from "../../presets/github/forge.ts"
 import { git, gitFixture } from "../support/git.ts"
 
 const head = "dev-rover/ABC-1"
@@ -155,4 +155,99 @@ it("requires one GitHub repository for both fetching and pushing", async () => {
   assert.equal(await githubRepository(project), "acme/app")
   git(project, "remote", "set-url", "--push", "origin", "https://github.com/acme/other.git")
   await assert.rejects(githubRepository(project), /same origin repository/)
+})
+
+/** One verdict call: the arguments it was made with, and its answer. */
+function verdictApi(answer: unknown = { html_url: "https://github.com/acme/app/pull/7#pullrequestreview-1" }) {
+  const calls: Array<{ args: string[]; body?: unknown }> = []
+  const api = async (args: string[], stdin?: string): Promise<unknown> => {
+    calls.push({ args, ...(stdin !== undefined ? { body: JSON.parse(stdin) } : {}) })
+    return answer
+  }
+  return { calls, api }
+}
+
+it("declares the five verdict actions in presentation order", async () => {
+  const forge = githubForge("acme/app", async () => ({}))
+  assert.deepEqual(await forge.actions(), ["approve", "request-changes", "comment", "merge", "close"])
+})
+
+it("approves with a review event, sending the body only when there is text", async () => {
+  const bare = verdictApi()
+  await githubForge("acme/app", bare.api).verdict({ number: 7, action: "approve", headSha: sha })
+  assert.deepEqual(bare.calls, [{ args: ["repos/acme/app/pulls/7/reviews", "--method", "POST", "--input", "-"], body: { event: "APPROVE" } }])
+
+  const withText = verdictApi()
+  await githubForge("acme/app", withText.api).verdict({ number: 7, action: "approve", headSha: sha, text: "Looks good" })
+  assert.deepEqual(withText.calls[0]?.body, { event: "APPROVE", body: "Looks good" })
+})
+
+it("requests changes with a review event and the human's text", async () => {
+  const { calls, api } = verdictApi()
+  await githubForge("acme/app", api).verdict({ number: 7, action: "request-changes", headSha: sha, text: "Name it differently" })
+  assert.deepEqual(calls, [{
+    args: ["repos/acme/app/pulls/7/reviews", "--method", "POST", "--input", "-"],
+    body: { event: "REQUEST_CHANGES", body: "Name it differently" },
+  }])
+})
+
+it("comments on the conversation, not as a review", async () => {
+  const { calls, api } = verdictApi({ html_url: "https://github.com/acme/app/pull/7#issuecomment-1" })
+  assert.deepEqual(await githubForge("acme/app", api).verdict({ number: 7, action: "comment", headSha: sha, text: "A note" }), {
+    url: "https://github.com/acme/app/pull/7#issuecomment-1",
+  })
+  assert.deepEqual(calls, [{
+    args: ["repos/acme/app/issues/7/comments", "--method", "POST", "--input", "-"],
+    body: { body: "A note" },
+  }])
+})
+
+it("merges with the project's method, pinned to the confirmed head", async () => {
+  const { calls, api } = verdictApi({ sha: mergeSha, merged: true })
+  await githubForge("acme/app", api, { mergeMethod: "squash" }).verdict({ number: 7, action: "merge", headSha: sha, mergeMethod: "squash" })
+  assert.deepEqual(calls, [{
+    args: ["repos/acme/app/pulls/7/merge", "--method", "PUT", "--input", "-"],
+    body: { merge_method: "squash", sha },
+  }])
+})
+
+it("closes the pull request with a PATCH of its state", async () => {
+  const { calls, api } = verdictApi({ html_url: url })
+  await githubForge("acme/app", api).verdict({ number: 7, action: "close", headSha: sha })
+  assert.deepEqual(calls, [{
+    args: ["repos/acme/app/pulls/7", "--method", "PATCH", "--input", "-"],
+    body: { state: "closed" },
+  }])
+})
+
+it("reports a refused merge after one call, with the forge's own message", async () => {
+  for (const [status, reason] of [["405", "not mergeable"], ["409", "head branch was modified"]] as const) {
+    let calls = 0
+    const api = async (): Promise<unknown> => {
+      calls++
+      throw new Error(`GitHub CLI request failed: gh: Pull Request is ${reason} (HTTP ${status})`)
+    }
+    await assert.rejects(
+      githubForge("acme/app", api).verdict({ number: 7, action: "merge", headSha: sha }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.match(error.message, new RegExp(`HTTP ${status}`))
+        assert.match(error.message, new RegExp(reason))
+        return true
+      },
+    )
+    assert.equal(calls, 1, `a ${status} is not retried`)
+  }
+})
+
+it("refuses to create the adapter with a merge method GitHub does not perform", async () => {
+  await assert.rejects(
+    createGithub({ merge_method: "fast-forward" }, { projectDir: ".", templates: {} as never, shell: (() => {}) as never }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /forge\.options\.merge_method/)
+      assert.match(error.message, /"merge", "squash" or "rebase"/)
+      return true
+    },
+  )
 })

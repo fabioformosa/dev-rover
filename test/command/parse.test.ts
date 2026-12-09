@@ -198,13 +198,19 @@ describe("parseCommand — pr", () => {
     assert.throws(() => parseCommand("pr 0"), /pr needs/)
   })
 
+  it("accepts the explicit decide request, on a number or a url", () => {
+    assert.deepEqual(parseCommand("pr 7 decide"), { kind: "pr", number: 7, decide: true })
+    assert.deepEqual(parseCommand("pr https://github.com/acme/app/pull/7 decide"), { kind: "pr", number: 7, repository: "acme/app", decide: true })
+  })
+
   it("refuses flags and a second argument", () => {
     assert.throws(() => parseCommand("pr 7 --wait"), /pr takes no flags/)
     assert.throws(() => parseCommand("pr 7 8"), /pr takes/)
+    assert.throws(() => parseCommand("pr 7 decide 8"), /pr takes/)
   })
 
   it("lists pr in the usage text", () => {
-    assert.match(USAGE, /\/dev-rover pr <number\|url>\s+read a pull request and name its stage/)
+    assert.match(USAGE, /\/dev-rover pr <number\|url> \[decide\]\s+read a pull request, name its stage, give a verdict/)
   })
 })
 

@@ -1,4 +1,4 @@
-import type { DevRoverConfig } from "../config/index.ts"
+import type { ConfigOverride, DevRoverConfig } from "../config/index.ts"
 import { runStatus } from "./checkpoint.ts"
 import { resumeRun, startRun, type EngineDeps } from "./engine.ts"
 import type { RunState, StorePort, Task, TrackerPort } from "./types.ts"
@@ -10,6 +10,8 @@ export interface ContainerDeps {
   store: StorePort
   /** The engine dependencies of the run of one work item: its own observer, gate and stop signal. */
   depsFor(taskId: string): EngineDeps
+  /** The flags of this container `resume`: a child's run takes them exactly as a single resume would. */
+  overrides?: readonly ConfigOverride[]
   /** Aborted by `/dev-rover stop <container>`: no new run starts, the ones going stop at their next step. */
   signal?: AbortSignal
   observe?: (event: ContainerEvent) => void
@@ -126,7 +128,7 @@ export async function runContainer(deps: ContainerDeps, plan: ContainerPlan): Pr
     const run = (async () => {
       try {
         const engine = deps.depsFor(task.id)
-        const state = resume ? await resumeRun(engine, task.id) : await startRun(engine, task.id)
+        const state = resume ? await resumeRun(engine, task.id, deps.overrides ?? []) : await startRun(engine, task.id)
         if (state.status === "done") {
           done.add(task.id)
           outcome.done.push(task.id)

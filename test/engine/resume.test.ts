@@ -153,23 +153,21 @@ describe("resume — the review", () => {
     assert.equal(b.worker.callsOf("dev")[0]!.brief.previousReview, undefined)
   })
 
-  it("does not ask the reviewers again after a NO-GO on the last development turn allowed", async () => {
+  it("refuses, before any worker turn, a resume after the last development turn allowed", async () => {
     const a = harness({ sessionId: "ses_a" })
     a.worker.script("dev", () => ((a.git.trees["."] = "edit1"), done()), () => ((a.git.trees["."] = "edit2"), done()), () => ((a.git.trees["."] = "edit3"), done()))
     a.worker.script("coordinator", findings(mustFix("a")), findings(mustFix("b")), findings(mustFix("c")))
     const stopped = await startRun(a.deps, "ABC-1")
     assert.equal(stopped.status, "stopped")
     assert.match(stopped.stopReason!, /3 development turns/)
+    assert.equal(stopped.devBudgetSpent, 3)
 
     const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
     b.git.trees["."] = "edit3"
     b.worker.script("coordinator", findings(mustFix("d")))
 
-    const state = await resumeRun(b.deps, "ABC-1")
-
-    assert.equal(state.status, "stopped")
-    assert.match(state.stopReason!, /3 development turns/)
-    assert.deepEqual(b.worker.roles(), ["coordinator"], "the reviewers of the last turn are not asked again")
+    await assert.rejects(resumeRun(b.deps, "ABC-1"), /--max-dev-turns=4/)
+    assert.deepEqual(b.worker.roles(), [], "no worker turn ran, the reviewers and the coordinator included")
   })
 })
 

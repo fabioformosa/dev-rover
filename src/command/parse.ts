@@ -9,7 +9,7 @@ export type Command =
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
-  | { kind: "pr"; number: number; repository?: string }
+  | { kind: "pr"; number: number; repository?: string; decide?: true }
   | { kind: "init"; repo?: string }
   | { kind: "setup"; mode?: "chat" | "cancel" }
   | { kind: "setup-answer"; answer: string }
@@ -36,7 +36,7 @@ export const USAGE = `Usage:
   /dev-rover resume <TASK-ID> [flags]   resume a stopped run, from any machine
   /dev-rover status [<TASK-ID>]         show the status board
   /dev-rover stop <TASK-ID>             stop a run cleanly
-  /dev-rover pr <number|url>            read a pull request and name its stage
+  /dev-rover pr <number|url> [decide]   read a pull request, name its stage, give a verdict
   /dev-rover setup                      create or revise configuration interactively
   /dev-rover setup chat                 repeat the current setup question in chat
   /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
@@ -115,22 +115,32 @@ function parseStop(rest: string[]): Command {
 /** `https://github.com/<owner>/<repo>/pull/<number>`, with an optional trailing slash. */
 const PULL_URL = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/pull\/(\d+)\/?$/i
 
-/** One pull request every invocation names: its number, or its url when the human pastes one. */
+/**
+ * One pull request every invocation names: its number, or its url when the human pastes one. An
+ * optional `decide` asks for the verdict actions again after a head that moved past a verdict.
+ */
 function parsePr(rest: string[]): Command {
   const both = "/dev-rover pr <number> or /dev-rover pr https://github.com/<owner>/<repo>/pull/<number>"
-  const [target, ...extra] = rest
+  const [target, ...words] = rest
   if (target === undefined) throw new CommandError(`pr needs a pull request: ${both}`)
   if (rest.some((word) => word.startsWith("--"))) throw new CommandError(`pr takes no flags: ${both}`)
-  if (extra.length > 0) throw new CommandError(`pr takes one pull request, not "${rest.join(" ")}": ${both}`)
+  const decide = words[0] === "decide"
+  if (words.length > (decide ? 1 : 0)) throw new CommandError(`pr takes one pull request${decide ? " and the word decide" : ""}, not "${rest.join(" ")}": ${both}`)
+  const { number, repository } = prTarget(target, both)
+  return { kind: "pr", number, ...(repository ? { repository } : {}), ...(decide ? { decide: true } : {}) }
+}
+
+/** The number and, from a url, the repository a pull request target names. */
+function prTarget(target: string, both: string): { number: number; repository?: string } {
   const url = PULL_URL.exec(target)
   if (url) {
     const number = Number(url[3])
     if (!Number.isSafeInteger(number) || number < 1) throw new CommandError(`pr needs a pull request number greater than zero: ${both}`)
-    return { kind: "pr", number, repository: `${url[1]}/${url[2]}` }
+    return { number, repository: `${url[1]}/${url[2]}` }
   }
   if (/^\d+$/.test(target)) {
     const number = Number(target)
-    if (Number.isSafeInteger(number) && number > 0) return { kind: "pr", number }
+    if (Number.isSafeInteger(number) && number > 0) return { number }
   }
   throw new CommandError(`pr needs a pull request number or the url of a GitHub pull request: ${both}`)
 }

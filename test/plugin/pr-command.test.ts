@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
+import { refinePrompt } from "../../src/engine/verdict.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -41,18 +42,31 @@ function pull(edit: Partial<ForgePull> = {}): ForgePull {
   }
 }
 
-/** The forge module the project configures: `pull` answers from `pull.json`, keyed by number. */
-function fakeForge(answersFile: string): string {
+/**
+ * The forge module the project configures: `pull` answers from `pull.json`, keyed by number; a
+ * verdict is appended to `verdicts.json` and answers from the same file's `verdict` entry.
+ */
+function fakeForge(answersFile: string, actions: readonly string[] = ["approve", "request-changes", "comment", "merge", "close"]): string {
+  const log = path.join(path.dirname(answersFile), "verdicts.json")
   return `
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 
 export default function create() {
   return {
+    async actions() { return ${JSON.stringify(actions)} },
     async pull({ number }) {
       const answers = JSON.parse(readFileSync(${JSON.stringify(answersFile)}, "utf8"))
       const answer = answers[String(number)] ?? answers.default
       if (answer?.error) throw new Error(answer.error)
       return answer
+    },
+    async verdict(input) {
+      const answers = JSON.parse(readFileSync(${JSON.stringify(answersFile)}, "utf8"))
+      const calls = existsSync(${JSON.stringify(log)}) ? JSON.parse(readFileSync(${JSON.stringify(log)}, "utf8")) : []
+      calls.push(input)
+      writeFileSync(${JSON.stringify(log)}, JSON.stringify(calls))
+      if (answers.verdict?.error) throw new Error(answers.verdict.error)
+      return answers.verdict?.url ? { url: answers.verdict.url } : { url: "https://github.com/acme/app/pull/7#pullrequestreview-1" }
     },
     async open() { throw new Error("the fake forge opens nothing") },
     async read() { throw new Error("the fake forge reads no status") },
@@ -77,13 +91,13 @@ function storage(): KeyValue & { values: Map<string, unknown> } {
   }
 }
 
-function harness(options: { config?: Record<string, unknown>; answers?: Record<string, unknown>; forge?: string } = {}) {
+function harness(options: { config?: Record<string, unknown>; answers?: Record<string, unknown>; forge?: string; actions?: readonly string[] } = {}) {
   const fx = gitFixture("app")
   git(fx.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answers = path.join(roverDir, "pull.json")
-  writeFileSync(path.join(fx.project, "fake-forge.mjs"), options.forge ?? fakeForge(answers))
+  writeFileSync(path.join(fx.project, "fake-forge.mjs"), options.forge ?? fakeForge(answers, options.actions))
   writeFileSync(answers, JSON.stringify(options.answers ?? {}))
   writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md" },
@@ -96,6 +110,11 @@ function projectHarness(directory: string) {
   const disk = storage()
   const replies: Array<{ invocation: string; report: string }> = []
   const notices: string[] = []
+  const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string }> = []
+  const gates: Array<{ action: string; summary: string; taskId?: string }> = []
+  const gateAnswers: boolean[] = []
+  const generated: string[] = []
+  let generateAnswer: () => string = () => "A clearer text."
   const ctx = {
     session: {
       async get() {
@@ -111,19 +130,40 @@ function projectHarness(directory: string) {
       async prompt(input: { text: string; metadata?: Record<string, unknown> }) {
         const reply = input.metadata?.[COMMAND_REPORT_KEY] as { report?: unknown } | undefined
         if (typeof reply?.report === "string") replies.push({ invocation: input.text, report: reply.report })
+        const decision = input.metadata?.[PR_DECISION_KEY] as (typeof decisions)[number] | undefined
+        if (decision) decisions.push(decision)
         return { id: "msg_pr" }
       },
+      async generate(input: { prompt?: string }) {
+        generated.push(input.prompt ?? "")
+        return { text: generateAnswer() }
+      },
       async wait() {},
+    },
+    permission: {
+      async assert(input: { action: string; resources?: string[]; metadata?: { summary?: string } }) {
+        gates.push({ action: input.action, summary: String(input.metadata?.summary ?? "") })
+        // A denial is a rejected permission, not a false answer: that is how the human's no arrives.
+        if (gateAnswers.shift() === false) throw new Error("the human denied the permission")
+      },
     },
     storage: disk,
     location: { directory, project: { directory } },
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
+  const tool = (input: Record<string, unknown>) => rover.prTool(input, { sessionID: "ses_pr", messageID: "msg_pr", id: "call_pr" })
   const answer = (answers: Record<string, unknown>) => writeFileSync(path.join(directory, ".dev-rover", "pull.json"), JSON.stringify(answers))
   const pullKeys = () => [...disk.values.keys()].filter((key) => key.includes("/prs/")).sort((a, b) => a.localeCompare(b))
   const stored = (key: string) => disk.values.get(key) as PullRecord
-  return { command, replies, notices, disk, answer, pullKeys, stored }
+  const verdictCalls = () => {
+    const file = path.join(directory, ".dev-rover", "verdicts.json")
+    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Array<Record<string, unknown>> : []
+  }
+  return {
+    command, tool, replies, notices, decisions, gates, gateAnswers, generated, verdictCalls, disk, answer, pullKeys, stored,
+    script: (answer: () => string) => { generateAnswer = answer },
+  }
 }
 
 describe("/dev-rover pr", () => {
@@ -239,5 +279,239 @@ describe("/dev-rover pr", () => {
     assert.match(h.replies[1]!.report, /the GitHub CLI is not authenticated/)
     assert.equal(JSON.stringify(h.stored(key)), before)
     assert.equal(h.pullKeys().length, 1)
+  })
+})
+
+describe("/dev-rover pr verdict", () => {
+  it("offers exactly the adapter's actions and starts the decision turn", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    assert.match(h.replies[0]!.report, /^\*\*Verdict\*\* approve · request changes · comment · merge · close$/m)
+    assert.equal(h.decisions.length, 1)
+    assert.deepEqual(h.decisions[0]!.actions, ["approve", "request-changes", "comment", "merge", "close"])
+    assert.equal(h.decisions[0]!.number, 7)
+    assert.equal(h.decisions[0]!.headSha, head)
+    assert.equal(h.decisions[0]!.mergeMethod, "merge")
+    assert.equal(h.decisions[0]!.warnNoReview, true)
+    assert.match(h.decisions[0]!.report, /^\*\*Pull request #7\*\*/m)
+  })
+
+  it("offers only the four actions a stub adapter declares, never merge", async () => {
+    const h = harness({ answers: { "7": pull() }, actions: ["approve", "request-changes", "comment", "close"] })
+    await h.command("pr 7")
+    assert.match(h.replies[0]!.report, /^\*\*Verdict\*\* approve · request changes · comment · close$/m)
+    assert.doesNotMatch(h.replies[0]!.report, /merge/)
+    assert.deepEqual(h.decisions[0]!.actions, ["approve", "request-changes", "comment", "close"])
+  })
+
+  it("reports a merged or a closed pull request with no actions and no question", async () => {
+    for (const state of [{ state: "closed" as const }, { state: "closed" as const, merged: true }]) {
+      const h = harness({ answers: { "7": pull(state) } })
+      await h.command("pr 7")
+      assert.match(h.replies[0]!.report, /nothing left to decide/)
+      assert.doesNotMatch(h.replies[0]!.report, /^\*\*Verdict\*\* approve/m)
+      assert.deepEqual(h.decisions, [])
+    }
+  })
+
+  it("writes the verdict after one confirmed call and reports it on the same head without asking again", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const sent = await h.tool({ number: 7, action: "approve", text: "Looks good", delivery: "verbatim" })
+    assert.match(sent, /Verdict sent/)
+    const calls = h.verdictCalls()
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], { number: 7, action: "approve", headSha: head, text: "Looks good" })
+    const verdict = h.stored(key).verdict
+    assert.equal(verdict?.action, "approve")
+    assert.equal(verdict?.headSha, head)
+    assert.equal(verdict?.url, "https://github.com/acme/app/pull/7#pullrequestreview-1")
+    assert.ok(!Number.isNaN(Date.parse(verdict?.at ?? "")))
+
+    h.decisions.length = 0
+    h.gates.length = 0
+    await h.command("pr 7")
+    assert.match(h.replies[1]!.report, /^\*\*Verdict\*\* approve on `aaaaaaa` .* nothing left\.$/m)
+    assert.deepEqual(h.decisions, [])
+    assert.deepEqual(h.gates, [], "a verdict already given asks no gate")
+  })
+
+  it("reports an expired verdict on a changed head and offers the actions only on decide", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, action: "approve", delivery: "verbatim" })
+    const moved = "b".repeat(40)
+    h.answer({
+      "7": pull({
+        headSha: moved,
+        commits: [
+          { sha: "1".repeat(40), subject: "Add the export endpoint", author: "octocat" },
+          { sha: head, subject: "Add the button", author: "octocat" },
+          { sha: moved, subject: "Rework the export", author: "octocat" },
+        ],
+      }),
+    })
+    h.decisions.length = 0
+    h.gates.length = 0
+    await h.command("pr 7")
+    const expired = h.replies[1]!.report
+    assert.match(expired, /approve on `aaaaaaa` — \*\*expired\*\*: this head is `bbbbbbb`/)
+    assert.match(expired, /`\/dev-rover pr 7 decide`/)
+    assert.equal(h.decisions.length, 0, "an expired verdict is not offered on its own")
+    assert.deepEqual(h.gates, [], "reporting an expired verdict asks no gate")
+
+    await h.command("pr 7 decide")
+    assert.match(h.replies[2]!.report, /^\*\*Verdict\*\* approve · request changes · comment · merge · close$/m)
+    assert.equal(h.decisions.length, 1)
+    assert.equal(h.decisions[0]!.headSha, moved)
+  })
+
+  it("asks dev-rover.merge for a merge and dev-rover.pr for every other verdict", async () => {
+    for (const [action, text] of [["approve", undefined], ["request-changes", "change it"], ["comment", "a note"], ["merge", undefined], ["close", undefined]] as const) {
+      const h = harness({ answers: { "7": pull() } })
+      await h.command("pr 7")
+      await h.tool({ number: 7, action, ...(text ? { text } : {}), delivery: "verbatim" })
+      assert.equal(h.gates[0]?.action, action === "merge" ? "dev-rover.merge" : "dev-rover.pr")
+    }
+  })
+
+  it("builds a confirmation with the pull request, the short head, the action, the method, the exact text and the warning", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, action: "merge", delivery: "verbatim" })
+    const merge = h.gates[0]!.summary
+    assert.match(merge, /pull request #7/)
+    assert.match(merge, /- \*\*Head\*\* `aaaaaaa`/)
+    assert.match(merge, /- \*\*Action\*\* merge/)
+    assert.match(merge, /- \*\*Merge method\*\* merge/)
+    assert.match(merge, /no review on this head/)
+
+    const approve = harness({ answers: { "7": pull() } })
+    await approve.command("pr 7")
+    await approve.tool({ number: 7, action: "approve", text: "Line one\nline two", delivery: "verbatim" })
+    const summary = approve.gates[0]!.summary
+    assert.match(summary, /- \*\*Action\*\* approve/)
+    assert.match(summary, /Line one\nline two/)
+    assert.doesNotMatch(summary, /Merge method/)
+  })
+
+  it("reads a denial as no, sending nothing and leaving the record unchanged", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    h.gateAnswers.push(false)
+    const result = await h.tool({ number: 7, action: "approve", delivery: "verbatim" })
+    assert.match(result, /did not confirm/)
+    assert.deepEqual(h.verdictCalls(), [])
+    assert.equal(h.stored(key).verdict, undefined)
+    assert.equal(h.gates.length, 1)
+  })
+
+  it("reports the forge's message after one failed call, writing no record and retrying nothing", async () => {
+    const h = harness({ answers: { "7": pull(), verdict: { error: "GitHub refused the merge: the pull request is not mergeable (HTTP 405)" } } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    h.gateAnswers.push(true)
+    const result = await h.tool({ number: 7, action: "merge", delivery: "verbatim" })
+    assert.match(result, /The verdict was not sent/)
+    assert.match(result, /HTTP 405/)
+    assert.match(result, /not retried/)
+    assert.equal(h.verdictCalls().length, 1)
+    assert.equal(h.stored(key).verdict, undefined)
+  })
+
+  it("sends the human's text unchanged when verbatim is chosen", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const text = "Line one\nwith `backticks` and  two spaces"
+    await h.tool({ number: 7, action: "comment", text, delivery: "verbatim" })
+    assert.equal(h.verdictCalls()[0]?.text, text)
+  })
+
+  it("shows a refined text and sends nothing until its own confirmation", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    h.script(() => "A clearer text.")
+    const refined = await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "refine" })
+    assert.match(refined, /Refined text/)
+    assert.match(refined, /A clearer text\./)
+    assert.match(refined, /Nothing has been sent/)
+    assert.deepEqual(h.verdictCalls(), [])
+    assert.equal(h.stored(key).verdict, undefined)
+
+    // Keeping the original publishes it verbatim.
+    await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "verbatim" })
+    assert.equal(h.verdictCalls()[0]?.text, "My own words")
+  })
+
+  it("publishes the refined text only after its own confirmation, sending the human's text to the model", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    h.script(() => "A clearer text.")
+    await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "refine" })
+    assert.ok(h.generated[0]?.includes(refinePrompt("My own words")), "the refinement is the human's own text")
+    assert.deepEqual(h.verdictCalls(), [], "the refinement alone sends nothing")
+
+    // Publishing the refined text: one confirmation naming it, one call carrying it, no second refinement.
+    h.gateAnswers.push(true)
+    const published = await h.tool({ number: 7, action: "comment", text: "A clearer text.", delivery: "verbatim" })
+    assert.match(published, /Verdict sent/)
+    assert.equal(h.gates.length, 1)
+    assert.match(h.gates[0]!.summary, /A clearer text\./)
+    assert.equal(h.verdictCalls().length, 1)
+    assert.equal(h.verdictCalls()[0]?.text, "A clearer text.")
+    assert.equal(h.generated.length, 1, "publishing the refined text refines nothing")
+    const verdict = h.stored(key).verdict
+    assert.equal(verdict?.action, "comment")
+    assert.equal(verdict?.headSha, head)
+  })
+
+  it("sends nothing when the human cancels after seeing the refined text", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.script(() => "A clearer text.")
+    await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "refine" })
+    // Cancelling is the human answering nothing: no confirmation is asked and no verdict goes out.
+    assert.deepEqual(h.gates, [])
+    assert.deepEqual(h.verdictCalls(), [])
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("reports a failed refinement and offers the original text again, making no forge call", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    h.script(() => { throw new Error("the model is unreachable") })
+    const result = await h.tool({ number: 7, action: "comment", text: "My own words", delivery: "refine" })
+    assert.match(result, /refinement failed: the model is unreachable/)
+    assert.match(result, /offer the original text verbatim/)
+    assert.deepEqual(h.verdictCalls(), [])
+    assert.deepEqual(h.gates, [], "no confirmation is asked for a refinement that failed")
+  })
+
+  it("asks for the text only where the action takes one, and never for merge or close", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const missing = await h.tool({ number: 7, action: "comment", delivery: "verbatim" })
+    assert.match(missing, /comment needs the human's text/)
+    const extra = await h.tool({ number: 7, action: "close", text: "one more thing", delivery: "verbatim" })
+    assert.match(extra, /close takes no text/)
+    assert.deepEqual(h.verdictCalls(), [])
+    assert.deepEqual(h.gates, [])
+
+    // Approve accepts no text at all.
+    await h.tool({ number: 7, action: "approve", delivery: "verbatim" })
+    assert.equal(h.verdictCalls()[0]?.text, undefined)
+  })
+
+  it("does not touch a pull request that was never read", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    const result = await h.tool({ number: 7, action: "approve", delivery: "verbatim" })
+    assert.match(result, /has not been read in this project/)
+    assert.deepEqual(h.verdictCalls(), [])
   })
 })

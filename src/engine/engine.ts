@@ -4,15 +4,16 @@ import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatus, toCheckpoint } from "./checkpoint.ts"
-import { describeFinding, describeTally, demoteReopenedNotes, keepReviewerMustFix, tallyOf } from "./findings.ts"
-import { changedPaths, integrityFindings } from "./integrity.ts"
+import { demoteReopenedNotes, describeFinding, describeTally, mergeReviewFindings, tallyOf } from "./findings.ts"
+import { changedLineRanges, integrityFindings, type LineRange } from "./integrity.ts"
 import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
-  type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
-  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type RouterPort,
+  type Brief, type CheckResult, type ChecksPort, type CiPort, type DroppedFinding, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
+  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type MissingProof, type Proof,
+  type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -80,6 +81,20 @@ export const TURN_INTERRUPTED = "the turn was interrupted"
 
 /** Why development goes again: only an alignment is exempt from the charged development turns. */
 type ReworkCause = "review" | "branch-ci" | "alignment"
+
+/**
+ * The words of a stop for an exhausted `run.max_dev_turns`, and of the refusal to resume it: the
+ * next value to pass, or the project limit that forbids it.
+ */
+function devBudgetMessage(taskId: string, spent: number, limits: DevRoverConfig["limits"]): string {
+  const next = spent + 1
+  const rule = limits["run.max_dev_turns"]
+  const violation = rule ? limitViolation(next, rule) : undefined
+  if (violation) {
+    return `the development budget is spent, and the project limit limits["run.max_dev_turns"] forbids ${next} (${violation}): raise that limit, then resume`
+  }
+  return `the development budget is spent: continue with \`/dev-rover resume ${taskId} --max-dev-turns=${next}\``
+}
 
 /**
  * The reason recorded when the run's signal aborted. Whoever aborts carries the reason (a `/dev-rover
@@ -169,6 +184,7 @@ export async function resumeRun(deps: EngineDeps, taskId: string, overrides: rea
   requireCheckTimeout(state.check_timeout_flag, config)
   if (state.status === "done") return state
   if (state.invalidatedPullRequests) throw new Error(`the plan of ${taskId} changed after a pull request was prepared: do not merge the old plan; handle the amendment manually`)
+  refuseSpentDevBudget(config, state)
   const resumedDeps = { ...deps, config }
   await prepareResumedRoute(resumedDeps, state)
   if (!sameCheckpoint(local, latest)) await restoreWorkspaces(resumedDeps, state)
@@ -192,6 +208,21 @@ function requireDriveMode(config: DevRoverConfig, taskId: string): void {
   if (!driveModeProblem(config.drive_mode)) return
   const drive = config.drive_mode.default
   throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
+}
+
+/**
+ * A run stopped because its `run.max_dev_turns` budget was spent cannot resume on the same budget:
+ * the next review would stop it again before a worker turn. Only a higher value continues, and it
+ * clears the marker; a resume that gives none keeps the frozen value the stop used, and refuses.
+ */
+function refuseSpentDevBudget(config: DevRoverConfig, state: RunState): void {
+  const spent = state.devBudgetSpent
+  if (spent === undefined) return
+  if (config.run.max_dev_turns > spent) {
+    delete state.devBudgetSpent
+    return
+  }
+  throw new Error(`${state.taskId} stopped with its development budget spent: ${devBudgetMessage(state.taskId, spent, config.limits)}`)
 }
 
 /** A flag or a frozen ceiling above the team limit is refused, never clamped: the value and the limit are named. */
@@ -692,6 +723,7 @@ class Run {
     // The requirement changed: what the reviewers said of the old one no longer stands.
     delete run.reviews
     delete run.lastReview
+    delete run.proofs
     for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
     this.emit({ type: "rework", name: `dev #${run.turnNo}`, turn: run.turnNo, why: "the plan changed while the run was stopped" })
   }
@@ -926,6 +958,7 @@ class Run {
     const report = await this.work(role, this.brief(role))
     if (!report) return
     if (report.status === "BLOCKED") return this.stop(`${role} is blocked: ${report.blocker ?? report.summary}`, false, report.action)
+    this.recordProofs(report)
     this.s.changeRequest = []
     this.mergeApproved = false
     this.s.step = "checks"
@@ -949,6 +982,7 @@ class Run {
       brief.repos = brief.repos.filter((r) => r.repo === repo)
       const report = await this.work("dev", brief, "work", [repo], `dev #${brief.turn}${this.where(repo)}`)
       if (report?.status === "BLOCKED") blocked.push({ reason: `dev in ${repo} is blocked: ${report.blocker ?? report.summary}`, ...(report.action ? { action: report.action } : {}) })
+      else if (report) this.recordProofs(report)
     }
     await Promise.all(Array.from({ length: Math.min(width, queue.length) }, async () => {
       for (let repo = queue.shift(); repo !== undefined && this.state.status === "active"; repo = queue.shift()) await one(repo)
@@ -986,15 +1020,18 @@ class Run {
     // The reviewers' own verdicts go on the work item before the coordinator merges them, so a
     // resume finds them there, whatever stopped the run next.
     if (round.reports.length > known) await this.comment("Reviews", reviewersReport(reviews), "the reviewers reported")
+    // A check the repository does not declare cannot come from any development turn: stop before
+    // the coordinator asks for one, and charge nothing.
+    if (await this.undeclaredCheckStop(reviews)) return
     const verdict = (await this.work("coordinator", { ...this.brief("coordinator"), reviews }, "review")) as ReviewReport | undefined
     if (!verdict) return
     const blocked = [...reviews.map((r) => r.report), verdict].find((report) => report.status === "BLOCKED")
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`, false, blocked.action)
 
-    const merged = keepReviewerMustFix(verdict.findings, reviews)
-    const kept = await this.demoteNotes(merged)
+    const merged = mergeReviewFindings(verdict.findings, reviews, verdict.dropped ?? [])
+    const kept = await this.demoteNotes(merged.findings)
     const actionable = [...selectActionable(kept.findings, this.config.run.review_gate), ...this.s.integrity]
-    const report = reviewReport(verdict, kept.findings, this.s.integrity, actionable, kept.demoted)
+    const report = reviewReport(verdict, kept.findings, this.s.integrity, actionable, kept.demoted, merged.drops)
     const tally = tallyOf([...kept.findings, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
     this.emit({ type: "review", ...tally, actionable: actionable.length })
     // Every round leaves the review that opened the next turn, a GO included: a later merge conflict
@@ -1010,14 +1047,15 @@ class Run {
   }
 
   /**
-   * A MUST-FIX the reviewer re-opened on an accepted note, on a file no repository's delta since the
-   * remembered review touched: the note's severity stands. A file the delta touched keeps the
-   * reviewer's MUST-FIX, and a delta git cannot read demotes nothing: the reviewer's word stands.
+   * A MUST-FIX the reviewer re-opened on an accepted note is demoted when no changed line range of
+   * the delta since the remembered review, on the previous head's side, covers the note's line: its
+   * severity then stands. A range that covers it, a location with no line, an unreadable diff or an
+   * unknown head keeps the reviewer's MUST-FIX: the reviewer's word stands.
    */
   private async demoteNotes(findings: Finding[]): Promise<{ findings: Finding[]; demoted: Finding[] }> {
     const previous = this.s.lastReview
     if (!previous) return { findings, demoted: [] }
-    const touched = new Set<string>()
+    const ranges = new Map<string, LineRange[]>()
     for (const repo of this.developmentRepos()) {
       const from = previous.heads[repo]
       if (!from) {
@@ -1025,18 +1063,18 @@ class Run {
         return { findings, demoted: [] }
       }
       try {
-        const delta = changedPaths(await this.deps.git.diff(this.workspace(repo), from))
+        const delta = changedLineRanges(await this.deps.git.diff(this.workspace(repo), from))
         if (delta === undefined) {
-          this.emit({ type: "warning", message: `could not read the changed files in the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted` })
+          this.emit({ type: "warning", message: `could not read the changed lines in the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted` })
           return { findings, demoted: [] }
         }
-        for (const path of delta) touched.add(path)
+        for (const [path, spans] of delta) ranges.set(path, [...(ranges.get(path) ?? []), ...spans])
       } catch (error) {
         this.emit({ type: "warning", message: `could not read the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted (${error instanceof Error ? error.message : String(error)})` })
         return { findings, demoted: [] }
       }
     }
-    return demoteReopenedNotes(findings, previous.findings, touched)
+    return demoteReopenedNotes(findings, previous.findings, ranges)
   }
 
   /**
@@ -1470,6 +1508,7 @@ class Run {
     this.s.mergeAttempts = 0
     this.s.changeRequest = []
     this.s.integrity = []
+    delete this.s.proofs
     delete this.s.reviews
     delete this.s.lastReview
     this.s.step = "setup"
@@ -1703,7 +1742,8 @@ class Run {
     }
     if (this.s.devTurn >= this.config.run.max_dev_turns) {
       await before?.()
-      await this.stop(`${reason} after ${this.s.devTurn} development turns`)
+      this.state.devBudgetSpent = this.s.devTurn
+      await this.stop(`${reason} after ${this.s.devTurn} development turns: ${devBudgetMessage(this.state.taskId, this.s.devTurn, this.config.limits)}`)
       return false
     }
     this.s.devTurn++
@@ -1791,6 +1831,76 @@ class Run {
     }
   }
 
+  /**
+   * A reviewer finding may name the check it needs (`needsCheck`). No development turn can produce
+   * evidence from a check the repository does not declare: when neither an id nor a command line of
+   * the finding's repository matches, the run stops at this review, before the coordinator turn and
+   * without charging a development turn. A run of several repositories where the finding names none
+   * is ambiguous, and stays an ordinary MUST-FIX.
+   */
+  private async undeclaredCheckStop(reviews: Array<{ role: WorkerRole; report: ReviewReport }>): Promise<boolean> {
+    const repos = this.developmentRepos()
+    for (const { role, report } of reviews) {
+      for (const finding of report.findings) {
+        const wanted = finding.needsCheck?.trim()
+        if (!wanted) continue
+        const repo = this.findingRepo(finding, repos)
+        if (repo === undefined) continue
+        if (this.declaresCheck(repo, wanted)) continue
+        const where = repo === DEFAULT_REPO ? "the project" : repo
+        await this.stop(
+          `${role} needs a check no declared check of ${where} matches: "${wanted}". No development turn can produce that evidence`,
+          false,
+          `Declare the check "${wanted}" in ${where}'s .dev-rover/repo.jsonc`,
+        )
+        return true
+      }
+    }
+    return false
+  }
+
+  /** The repository a finding names, or the only one of the turn; undefined when it names none. */
+  private findingRepo(finding: Finding, repos: string[]): string | undefined {
+    const named = repos.filter((repo) => repo !== DEFAULT_REPO && namesRepo(finding, repo))
+    if (named.length === 1) return named[0]
+    if (named.length > 1) return undefined
+    return repos.length === 1 ? repos[0] : undefined
+  }
+
+  /** Whether the repository declares this check, by its id or its command line. */
+  private declaresCheck(repo: string, wanted: string): boolean {
+    const text = squashSpaces(wanted)
+    return this.repoConfig(repo).checks.some((check) => squashSpaces(check.id) === text || squashSpaces(check.run) === text)
+  }
+
+  /**
+   * Keeps what the developer declared, the newest entry per acceptance criterion: a proof given at
+   * turn 1 stays proven when a later turn fixes another criterion. A report without proofs changes
+   * nothing.
+   */
+  private recordProofs(report: WorkReport): void {
+    if (!report.proofs || report.proofs.length === 0) return
+    const proofs = [...(this.s.proofs ?? [])]
+    for (const proof of report.proofs) {
+      const at = proofs.findIndex((known) => known.criterion === proof.criterion)
+      if (at >= 0) proofs[at] = proof
+      else proofs.push(proof)
+    }
+    this.s.proofs = proofs.toSorted((left, right) => left.criterion - right.criterion)
+  }
+
+  /**
+   * The proofs as a reviewer reads them: one entry per acceptance criterion, in order, the declared
+   * proof or `{ criterion: n, missing: true }` for a criterion no turn declared.
+   */
+  private proofsForReview(): Array<Proof | MissingProof> {
+    const known = new Map((this.s.proofs ?? []).map((proof) => [proof.criterion, proof]))
+    return this.state.task.acceptanceCriteria.map((_, index) => {
+      const criterion = index + 1
+      return known.get(criterion) ?? { criterion, missing: true as const }
+    })
+  }
+
   private brief(role: WorkerRole): Brief {
     const { id, title, description, acceptanceCriteria } = this.state.task
     // Only a review sees the review before it: the developer addresses the change request, not the history.
@@ -1811,6 +1921,8 @@ class Run {
     }
     // A review reads the checks already green on the content: it does not run them again.
     if (reviewing) brief.verified = this.verifiedChecks()
+    // Only a reviewer reads the proofs: the coordinator judges findings, not criteria one by one.
+    if (role.startsWith("reviewer.")) brief.proofs = this.proofsForReview()
     if (this.multiLeg) {
       brief.leg = { number: this.at + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
       const upstream = this.upstream()
@@ -2020,6 +2132,11 @@ function namesRepo(finding: Finding, repo: string): boolean {
     || new RegExp(String.raw`\bin ${escaped}\b`).test(finding.title)
 }
 
+/** A check id or a command line compared as `.dev-rover/repo.jsonc` writes it: only spacing is free. */
+function squashSpaces(text: string): string {
+  return text.trim().replace(/\s+/g, " ")
+}
+
 /** Two conflict file sets name the same files, in any order. */
 function sameFileSet(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((file) => b.includes(file))
@@ -2082,14 +2199,24 @@ function describeCleanup(what: string, workspace: Workspace): string {
   return what
 }
 
-function reviewReport(verdict: ReviewReport, findings: Finding[], integrity: Finding[], actionable: Finding[], demoted: Finding[] = []): string {
+function reviewReport(
+  verdict: ReviewReport,
+  findings: Finding[],
+  integrity: Finding[],
+  actionable: Finding[],
+  demoted: Finding[] = [],
+  drops: DroppedFinding[] = [],
+): string {
   const all = [...findings, ...integrity]
   const lines = [`Verdict: ${actionable.length === 0 ? "GO" : "changes requested"}`, "", verdict.summary]
   if (findings.length > verdict.findings.length) {
-    lines.push("", "A reviewer's MUST-FIX stands: the coordinator may merge or drop a finding, not lower it.")
+    lines.push("", "A reviewer's MUST-FIX stands: the coordinator may merge it, or drop it in `dropped` with a reason.")
+  }
+  if (drops.length > 0) {
+    lines.push("", "Dropped by the coordinator, with the reason:", ...drops.map((drop) => `- ${drop.role}: ${drop.title} — ${drop.reason}`))
   }
   if (demoted.length > 0) {
-    lines.push("", "A re-opened note stays a note: its file did not change since the review that accepted it.", ...demoted.map((f) => `- ${describeFinding(f)}`))
+    lines.push("", "A re-opened note stays a note: no changed line of its file since the review that accepted it covers its line.", ...demoted.map((f) => `- ${describeFinding(f)}`))
   }
   if (all.length > 0) lines.push("", ...all.map((f) => `- ${describeFinding(f)}`))
   return lines.join("\n")

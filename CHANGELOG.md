@@ -80,14 +80,55 @@ release replaces the marker with its version and date.
   on the card. No line carries a credential or a resolved substitution, and nothing is posted after
   the reply. No new command, flag or setting.
 
-### Changed
-
+- **`/dev-rover pr` ends the review with a verdict on the pull request**: an open pull request now
+  offers exactly the decisions its forge declares — on GitHub `approve`, `request-changes`,
+  `comment`, `merge` and `close` — asks for the text only where the action takes one (required for
+  comment and request changes, optional for approve), and, before sending, offers `verbatim` (the
+  default) or `refine with AI`. Refining is one pass of the session's own model in the text's
+  language, keeping every fact; the rewritten text is shown and published only after its own
+  confirmation (`publish refined`, `keep my text`, or cancel, which sends nothing), and a failed
+  refinement is reported and the original offered again verbatim. The confirmation names the pull
+  request, the short head, the action, the merge method when merging and the exact text, with a
+  `no review on this head` warning; merging asks `dev-rover.merge`, every other verdict asks
+  `dev-rover.pr`. A confirmed verdict makes exactly one forge call; a refused confirmation or a
+  failed call sends nothing and leaves the record unchanged. The verdict is remembered on the head
+  it answered: a later `/dev-rover pr` on an unchanged head reports it without asking, and on a
+  changed head reports it as expired and offers the actions again only with
+  `/dev-rover pr <number|url> decide`. A merged or closed pull request is reported with no actions.
+  `forge.options.merge_method` chooses `merge` (a merge commit, the default), `squash` or `rebase`;
+  the GitHub preset refuses any other value when the adapter is created.
 - **The release question in `/dev-rover setup` says when a release happens**: it names the case — a
   task that changes several repositories, where a later stage builds against the version just
   published — instead of only saying that stages must be marked `[release]`. A task confined to one
   repository still just merges its code, and how releases run is unchanged.
 
+### Changed
+
+- **A review turn asks for proofs and drops fewer findings no development turn can fix**: the
+  developer now declares one proof per acceptance criterion in its report (`proofs`, with the test
+  and the mutation that makes it fail, or `none` with a reason). The engine keeps the newest entry
+  per criterion across turns and shows one entry per criterion to every reviewer, marking a
+  criterion no turn declared as `missing`; a reviewer opens each declared test and treats a missing
+  or false proof as a MUST-FIX under its criterion. A finding that names a check no
+  `.dev-rover/repo.jsonc` of its repository declares (`needsCheck`) stops the run at that review,
+  before the coordinator and without charging a development turn, and its action names the check and
+  the repository. The coordinator can drop a reviewer's MUST-FIX only through a `dropped` ledger
+  with a role, a title and a reason; the engine restores anything not listed, and the listed drops
+  and reasons appear in the Review report comment. An accepted note re-raised as a MUST-FIX is now
+  demoted unless the delta changed a line covering the note's line. A run stopped with its
+  `run.max_dev_turns` budget spent names the resume command with the next value (or the limit that
+  forbids it), and a resume that does not raise the budget is refused before any worker turn.
+
 ### Fixed
+
+- **Resuming a container forwards its flags to the work items it continues**: a work item that had
+  stopped because its `run.max_dev_turns` budget was spent read the value frozen at its own launch,
+  so `/dev-rover resume <container> --max-dev-turns=<higher>` raised the budget of the container only
+  and the child stopped again with "the development budget is spent". The resume now passes every
+  override to each work item it resumes, exactly as `/dev-rover resume <child> <same flags>` would,
+  so one container resume continues the children that stopped; a child the same launch starts keeps
+  taking the flags from `project.config`, and an override still insufficient for a child leaves that
+  child stopped with the existing message and halts the container.
 
 - **GitHub Issues containers are recognised, and a container means a type with children**: the
   GitHub adapter read the issue type from a field the server does not send, so every GitHub issue

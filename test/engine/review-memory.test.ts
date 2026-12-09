@@ -10,6 +10,10 @@ const acceptedNote: Finding = { severity: "NOTE-SMALL", title: "Rename variable"
 /** The same note, re-opened as a MUST-FIX on the same file. */
 const reopened: Finding = { severity: "MUST-FIX", title: "Rename  variable", location: "src/export.ts:12" }
 
+/** A unified diff of one file, with the hunk headers that say which old lines changed. */
+const fileDiff = (file: string, hunks: string[]) =>
+  [`diff --git a/${file} b/${file}`, "index 1234567..89abcde 100644", `--- a/${file}`, `+++ b/${file}`, ...hunks].join("\n")
+
 describe("review memory — an approval survives an alignment", () => {
   it("keeps the GO review in the checkpoint", async () => {
     const h = harness()
@@ -99,24 +103,33 @@ describe("review memory — a re-opened note", () => {
     assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
   })
 
-  it("stays a MUST-FIX when the delta touches its file", async () => {
+  it("stays a MUST-FIX when the delta changes the note's line", async () => {
     const h = harness()
     h.git.heads["."] = "head-go"
     h.worker.script("coordinator", findings(acceptedNote), findings(reopened), go())
     h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
-    h.git.diffText = [
-      "diff --git a/src/export.ts b/src/export.ts",
-      "index 1234567..89abcde 100644",
-      "--- a/src/export.ts",
-      "+++ b/src/export.ts",
-      "@@ -1 +1 @@",
-      "+const exported = true",
-    ].join("\n")
+    h.git.diffText = fileDiff("src/export.ts", ["@@ -18,6 +18,6 @@", "+const exported = true"])
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
     assert.equal(h.worker.callsOf("dev").length, 3, "the re-opened MUST-FIX sends the change back")
+    assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
+    assert.ok(!h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)), "the delta was read")
+  })
+
+  it("demotes the note when the delta changes another line of the same file", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    h.worker.script("coordinator", findings(acceptedNote), findings(reopened), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+    h.git.diffText = fileDiff("src/export.ts", ["@@ -12 +12 @@", "+const exported = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 2, "line 12 changed, the note on line 20 did not")
+    assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && /stays a note/i.test(comment.body)))
     assert.ok(h.git.diffQueries.some((query) => query.from === "head-go"), "the delta starts at the remembered head")
     assert.ok(!h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)), "the delta was read")
   })
@@ -169,17 +182,17 @@ describe("review memory — a re-opened note", () => {
       'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
       '--- "a/src/caf\\303\\251.ts"',
       '+++ "b/src/caf\\303\\251.ts"',
-      "@@ -1 +1 @@",
+      "@@ -18,6 +18,6 @@",
       "+const exported = true",
     ].join("\n")
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
-    assert.equal(h.worker.callsOf("dev").length, 3, "the quoted file was touched, so the MUST-FIX stands")
+    assert.equal(h.worker.callsOf("dev").length, 3, "the quoted file's line 20 changed, so the MUST-FIX stands")
   })
 
-  it("keeps the MUST-FIX blocking when a quoted mode-only change touches its file", async () => {
+  it("demotes a re-opened note when a quoted mode-only change covers no line", async () => {
     const h = harness()
     h.git.heads["."] = "head-go"
     const accepted: Finding = { severity: "NOTE-SMALL", title: "Rename variable", location: "src/café.ts:20" }
@@ -195,8 +208,24 @@ describe("review memory — a re-opened note", () => {
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
-    assert.equal(h.worker.callsOf("dev").length, 3, "the quoted mode-only file was touched, so the MUST-FIX stands")
+    assert.equal(h.worker.callsOf("dev").length, 2, "no changed line covers the note on line 20")
+    assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && /stays a note/i.test(comment.body)))
     assert.ok(!h.events.some((event) => event.type === "warning" && /not demoted/i.test(event.message)), "the quoted header names the file")
+  })
+
+  it("keeps the MUST-FIX when the note names no line", async () => {
+    const h = harness()
+    h.git.heads["."] = "head-go"
+    const accepted: Finding = { severity: "NOTE-SMALL", title: "Rename variable", location: "src/export.ts" }
+    const again: Finding = { severity: "MUST-FIX", title: "Rename variable", location: "src/export.ts:12" }
+    h.worker.script("coordinator", findings(accepted), findings(again), go())
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"] }]
+    h.git.diffText = fileDiff("src/export.ts", ["@@ -1 +1 @@", "+const exported = true"])
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("dev").length, 3, "a location without a line cannot be covered by a range")
   })
 
   it("keeps the MUST-FIX and warns when an unquoted mode-only change cannot be read", async () => {
@@ -224,7 +253,7 @@ describe("review memory — a re-opened note", () => {
       "diff --git a/src/foo b/bar.ts b/src/foo b/bar.ts",
       "--- a/src/foo b/bar.ts\t",
       "+++ b/src/foo b/bar.ts\t",
-      "@@ -1 +1 @@",
+      "@@ -18,6 +18,6 @@",
       "+const exported = true",
     ].join("\n")
 

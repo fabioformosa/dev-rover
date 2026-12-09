@@ -541,14 +541,21 @@ inspect the CI configuration.
 | `branch-ci` | Monitor the pushed task SHA, run fixes on the same branch before merge, and support explicit target-branch-only monitoring. | `task-branch-publication` |
 | `pull-request-workflow` | Use a forge preset to open or reuse a PR from the published task branch and track its merge status. | `task-branch-publication` |
 
-**PR merge is always manual.** The bundled `github` preset uses the GitHub CLI and derives the
-repository from `origin`. The run pauses with a link; after the person merges the PR, `resume`
+**The run never merges a PR by itself.** The bundled `github` preset uses the GitHub CLI and derives
+the repository from `origin`. The run pauses with a link; after the person merges the PR, `resume`
 checks its reviewed head and verifies the resulting commit on the target branch. If target CI
-fails, the run stops instead of bypassing the PR workflow with a direct fix push.
+fails, the run stops instead of bypassing the PR workflow with a direct fix push. A person may close
+the review themselves with `/dev-rover pr`: the decision stage offers the actions the adapter
+declares and performs only the one they confirm.
 
-Custom forge presets extend `script` and implement `ForgePort.open` and `ForgePort.read`; see
-[`src/engine/types.ts`](../src/engine/types.ts). `open` must be idempotent for the source branch,
-target branch, and reviewed SHA. A forge does not receive a merge operation.
+Custom forge presets extend `script` and implement `ForgePort.open` and `ForgePort.read`, and may
+implement `actions` and `verdict`; see [`src/engine/types.ts`](../src/engine/types.ts). `open` must be
+idempotent for the source branch, target branch, and reviewed SHA. A forge declares the verdict
+actions it performs, in presentation order, and the engine offers exactly that list: an engine-side
+enum would lie on the forges where approve and approve & merge differ, or where request changes does
+not exist. One `verdict` operation carries the action and its payload (the text for approve, request
+changes and comment; the merge method for merge); the engine writes the record only after the call
+succeeds. A merge is pinned to the confirmed head and is not retried.
 
 ---
 
@@ -1431,6 +1438,15 @@ Git stays generic (fetch, worktree, merge, push). The forge handles PRs, links t
 protection detection, and remote branch deletion. `gitlab`, `bitbucket`, and `azure` are presets.
 The [PR workflow](#26-branch-ci-and-merge-workflows) requires a forge preset
 that can open or reuse a PR from a published task branch to the configured target branch.
+
+The forge also owns the verdicts a human can give on a pull request. `actions()` declares the ones
+it performs, in presentation order, and the engine offers exactly that list; `verdict(input)` performs
+one of them. On GitHub that is a review with `event: APPROVE` or `REQUEST_CHANGES`, a conversation
+comment (`POST .../issues/{n}/comments`, never a review with `event: COMMENT`), a merge
+(`PUT .../pulls/{n}/merge` with `merge_method` and the confirmed head as `sha`), or a close
+(`PATCH .../pulls/{n}` with `state: closed`). `forge.options.merge_method` is `merge` by default and
+the preset validates it (`merge`, `squash`, `rebase`) when the adapter is created. A verdict is keyed
+to the head it answered: the same head reports it without asking, a moved head reports it expired.
 
 ### 6.4 The `ci` port
 

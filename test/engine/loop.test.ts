@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
-import type { LastReview } from "../../src/engine/types.ts"
+import type { Finding, LastReview } from "../../src/engine/types.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -89,10 +89,67 @@ describe("loop — review and rework", () => {
     assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && comment.body.includes("A reviewer's MUST-FIX stands")))
   })
 
-  it("lets the coordinator drop a reviewer's MUST-FIX the code contradicts", async () => {
+  it("lets the coordinator drop a reviewer's MUST-FIX when it lists it with a reason", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", {
+      ...go() as Record<string, unknown>,
+      dropped: [{ role: "reviewer.code", title: "Missing header row", reason: "the code contradicts it: the header is written at src/export.ts:40" }],
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 1)
+    const report = h.tracker.comments.find((comment) => comment.marker === "Review report")!
+    assert.match(report.body, /Dropped by the coordinator, with the reason:/)
+    assert.match(report.body, /- reviewer\.code: Missing header row — the code contradicts it/)
+  })
+
+  it("restores a reviewer's MUST-FIX the coordinator neither keeps nor lists", async () => {
     const h = harness()
     h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
     h.worker.script("coordinator", go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2, "a dropped MUST-FIX never disappears untraced")
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.changeRequest[0]!.source, "reviewer.code", "the finding carries its reviewer")
+  })
+
+  it("restores a reviewer's MUST-FIX the coordinator lowered at the same location", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", findings({ ...note("Missing header row"), location: "src/export.ts:12" } as Finding), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+  })
+
+  it("keeps one finding when the coordinator holds a MUST-FIX at the same location", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", findings(mustFix("Header row missing from the export")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.changeRequest.length, 1)
+  })
+
+  it("matches a listed drop whatever its case, quotes and spacing", async () => {
+    const h = harness()
+    h.worker.script("reviewer.test", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", {
+      ...go() as Record<string, unknown>,
+      dropped: [{ role: "Reviewer.Test", title: "missing  `Header` row", reason: "the code contradicts it" }],
+    })
 
     const state = await startRun(h.deps, "ABC-1")
 
