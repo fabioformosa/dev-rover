@@ -338,6 +338,19 @@ function explainingPull(request: LlmRequest) {
   return JSON.stringify(request.body.messages ?? []).includes("dev-rover pr #7.")
 }
 
+/** Everything a request carries for the model: its messages and its system prompt, wherever the host renders an entry. */
+function requestText(request: LlmRequest): string {
+  const body = request.body as LlmRequest["body"] & { system?: unknown }
+  return [body.messages ?? [], body.system ?? []].flatMap(textOf).join("\n")
+}
+
+function textOf(value: unknown): string[] {
+  if (typeof value === "string") return [value]
+  if (Array.isArray(value)) return value.flatMap(textOf)
+  if (value && typeof value === "object") return Object.values(value).flatMap(textOf)
+  return []
+}
+
 function toolNames(request: LlmRequest): string[] {
   return (request.body.tools ?? []).map((tool) => tool.function?.name ?? "")
 }
@@ -652,6 +665,15 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     await assistantSays(sessionID, /Spiegazione\./)
     await host.session.wait({ sessionID })
 
+    // The positive half: the brief really enters the turn's own request. Without it the negative below
+    // would pass just as well if the pull request's text had never reached the model at all, and the
+    // filter could be deleted with the suite green.
+    const [turn] = requestsOf(sessionID).filter(explainingPull)
+    assert.ok(turn, "the explanation turn's request reached the model")
+    const turnText = requestText(turn)
+    assert.match(turnText, /(?:<context key="dev-rover\.pr-explain">|&lt;context key="dev-rover\.pr-explain"&gt;)/, "the brief reaches the turn as its instruction entry")
+    assert.match(turnText, new RegExp(PR_DESCRIPTION), "the turn carries the pull request's description")
+
     // The human's own words afterwards are not the turn: the trust the turn lacked must not come back with them.
     script = () => ({ text: "Va bene." })
     await host.session.prompt({ sessionID, text: "Grazie, ci penso io." })
@@ -660,7 +682,7 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     const [after] = requestsOf(sessionID).filter((request) => JSON.stringify(request.body.messages ?? []).includes("Grazie, ci penso io."))
     assert.ok(after, "the human's request reached the model")
     assert.ok(toolNames(after).includes("shell") || toolNames(after).includes("edit"), "the full tool set is back")
-    assert.doesNotMatch(JSON.stringify(after.body.messages), new RegExp(PR_DESCRIPTION), "the pull request's text left the session with the turn")
+    assert.doesNotMatch(requestText(after), new RegExp(PR_DESCRIPTION), "the pull request's text left the session with the turn")
   })
 
   it("keeps a custom session title and leaves follow-up requests unchanged", async () => {
