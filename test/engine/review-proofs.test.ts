@@ -94,6 +94,27 @@ describe("review proofs — what the developer declared", () => {
     assert.deepEqual(h.worker.callsOf("coordinator")[1]!.brief.proofs, [PROOF_1, PROOF_2], "the coordinator judges the finding on the ledger")
   })
 
+  it("reopens the round when a turn replaces a declared proof, even with the content unchanged", async () => {
+    const h = harness()
+    // Both turns leave the tree fingerprint where it was and keep the same criteria: only the proof of criterion 2 moves.
+    h.worker.script("dev",
+      () => ((h.git.trees["."] = "tree0"), doneWith(PROOF_1, PROOF_2)),
+      () => ((h.git.trees["."] = "tree0"), doneWith(PROOF_2_AGAIN)))
+    const missing = findings(mustFix("Criterion 2 has no declared proof"))
+    h.worker.script("reviewer.code", missing, go())
+    h.worker.script("reviewer.security", missing, go())
+    h.worker.script("reviewer.test", missing, go())
+    h.worker.script("coordinator", findings(mustFix("Criterion 2 has no declared proof")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(h.worker.callsOf("reviewer.code").length, 2, "the replaced proof asks every reviewer again")
+    assert.deepEqual(h.worker.callsOf("reviewer.test")[1]!.brief.proofs, [PROOF_1, PROOF_2_AGAIN], "the reviewer reads the replaced proof")
+    assert.equal(h.worker.callsOf("coordinator").length, 2)
+    assert.deepEqual(h.worker.callsOf("coordinator")[1]!.brief.proofs, [PROOF_1, PROOF_2_AGAIN], "the coordinator reads the replaced proof")
+  })
+
   it("opens a new round when the content changes, whatever the ledger says", async () => {
     const h = harness()
     // The harness moves the fingerprint on every development turn: the proof is redeclared unchanged.
