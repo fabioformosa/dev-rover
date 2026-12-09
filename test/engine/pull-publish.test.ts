@@ -111,7 +111,7 @@ describe("publish texts", () => {
     const offer = publishOffer({ number: 7, headSha: sha, files, findings: [finding(), finding({ location: "src/a.ts:99", title: "A second one" })], language: "en" })
     assert.match(offer, /^\*\*Publish the findings\*\*$/m)
     assert.match(offer, /^1\. \*\*inline\*\* `src\/a\.ts:11`$/m)
-    assert.match(offer, /^2\. \*\*in the review body\*\*$/m)
+    assert.match(offer, /^2\. \*\*in the review body\*\* `src\/a\.ts:99`$/m)
     assert.match(offer, /The header row is missing/)
     assert.match(offer, /`\/dev-rover pr 7 publish <numbers>`/)
     assert.match(offer, /`<n>: <text>`/)

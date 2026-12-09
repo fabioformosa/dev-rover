@@ -170,8 +170,8 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "pr",
-    summary: "Read a pull request, name its stage, and give a verdict.",
-    usage: "/dev-rover pr <number|url> [decide]",
+    summary: "Read a pull request, name its stage, publish its review and give a verdict.",
+    usage: "/dev-rover pr <number|url> [decide]  ·  /dev-rover pr <number|url> publish [<selection>]",
     sample: "pr 7",
     positionals: [
       {
@@ -186,9 +186,15 @@ export const COMMANDS: readonly CommandHelp[] = [
         description: "Offer the verdict actions again after the head moved past an earlier verdict.",
         required: false,
       },
+      {
+        index: 2,
+        label: "[publish <selection>]",
+        description: "Approve the texts to publish: the finding numbers, `<n>: <text>` to rewrite one, or `summary only`.",
+        required: false,
+      },
     ],
     flags: [],
-    note: "Pr takes no flags. The pull request must belong to the configured origin. A verdict asks one confirmation and makes one forge call.",
+    note: "Pr takes no flags. The pull request must belong to the configured origin. A publication asks one confirmation and makes one forge call; a verdict asks its own.",
   },
   {
     name: "setup",

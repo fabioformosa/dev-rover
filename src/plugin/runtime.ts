@@ -19,9 +19,10 @@ import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTE
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { nextPullRecord, pullReport } from "../engine/pull.ts"
+import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
 import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type GateAction, type LaunchInput, type RunEvent, type RunState, type Task, type VerdictAction } from "../engine/types.ts"
+import { DEFAULT_REPO, type Finding, type ForgePull, type GateAction, type LaunchInput, type PullRecord, type RunEvent, type RunState, type Task, type VerdictAction } from "../engine/types.ts"
 import {
   executeVerdict, fencedText, hasReviewOn, mergeMethodOf, refinePrompt, requiresText, takesText,
   VERDICT_ACTIONS, verdictLines, verdictStep, type ExecuteVerdictResult,
@@ -152,7 +153,7 @@ export class DevRover {
       case "status":
       case "stop":
       case "pr":
-        return this.dispatchInspect(sessionID, command, ack, reply, trackSubstitution)
+        return this.dispatchInspect(sessionID, command, notifier, ack, reply, trackSubstitution)
       case "capture":
         return this.dispatchCapture(sessionID, command, notifier, ack, reply, trackSubstitution, delivery)
       case "bot":
@@ -175,12 +176,12 @@ export class DevRover {
   }
 
   /** The commands that read the project: config, doctor, status, stop and pr. */
-  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" | "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
+  private async dispatchInspect(sessionID: string, command: Extract<Command, { kind: "config" | "doctor" | "status" | "stop" | "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     switch (command.kind) {
       case "config":
         return reply(configTable(await this.project(sessionID, { onSubstitution: trackSubstitution }), command.key, redactCredentialFields))
       case "pr":
-        return this.dispatchPull(sessionID, command, ack, reply, trackSubstitution)
+        return this.dispatchPull(sessionID, command, notifier, ack, reply, trackSubstitution)
       case "doctor": {
         await ack.step("checking the project")
         let report: DoctorReport
@@ -209,13 +210,15 @@ export class DevRover {
    * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
    * head branch lives — remember the evidence, and report where the work stands. After the report, a
    * record that says the live head was explained and the human chose the reviewers runs them on the
-   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker. The
-   * read is deterministic; when no review runs and the pull request is open, the decision is asked
-   * in a model turn, because only the model can open the native questions. Every failure is one
-   * actionable line and writes nothing beyond the read, so a stored record survives a forge that
-   * cannot be read exactly as it was.
+   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker.
+   * `publish <selection>` approves the exact texts of the reviewed head's must-fix findings and
+   * posts them as one review, behind the `dev-rover.publish` gate: deterministic, one forge call,
+   * and a record written only after it returned. The read is deterministic; when no review runs and
+   * the pull request is open, the decision is asked in a model turn, because only the model can open
+   * the native questions. Every failure is one actionable line and writes nothing beyond the read,
+   * so a stored record survives a forge that cannot be read exactly as it was.
    */
-  private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
+  private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     await ack.step("resolving the project")
     const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
     const forge = project.forgeFor(DEFAULT_REPO)
@@ -250,6 +253,22 @@ export class DevRover {
     // The record is written only after a successful read: a failed one leaves the previous one alone.
     await store.savePull(record)
     const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
+    // The approval of the exact texts: the answer comes with the command, so the invocation is
+    // deterministic. Every stop — a stale head, an already published one, an empty selection, a
+    // declined confirmation — writes nothing, and the one forge call happens after the confirmation.
+    if (command.publish !== undefined) {
+      await reply(readReport)
+      await ack.step("publishing the findings")
+      const outcome = await publishFindings(
+        {
+          config: project.config, forge, store,
+          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        },
+        { pull: live, record, answer: command.publish },
+      )
+      await reply(outcome.text)
+      return
+    }
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
@@ -257,11 +276,15 @@ export class DevRover {
       await ack.step("reviewing the pull request")
       const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
       const outcome = await reviewPull({ config: project.config, git: project.git, worker, store, directory: project.dir }, { pull: live, record })
-      await reply(outcome.text)
+      // The review report, then what the human can do with its findings: the numbered texts to
+      // publish, or the review that already holds them.
+      const updated = await store.loadPull(repository, command.number)
+      await reply(reviewFollowUp(outcome.text, updated, live, project.config.pr.language))
       // The findings are read and agreed before any verdict: this invocation stops at the review,
       // and the next read starts from the reviewed stage and runs no reviewer.
       return
     }
+    const followUp = reviewFollowUp(readReport, record, live, project.config.pr.language)
     // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
     let actions: readonly VerdictAction[] = []
     let unavailable: string | undefined
@@ -276,7 +299,7 @@ export class DevRover {
     })
     const lines = verdictLines(step, { number: command.number, headSha: live.headSha })
     if (unavailable !== undefined) lines.push("", `**Verdict** unavailable: ${unavailable}`)
-    const report = `${readReport}\n${lines.join("\n")}`
+    const report = `${followUp}\n${lines.join("\n")}`
     // When the actions follow, the report has to be visible before the decision turn starts.
     await reply(report, false, undefined, step.kind === "offer")
     if (step.kind !== "offer") return
@@ -1594,6 +1617,26 @@ function describeVerdict(result: ExecuteVerdictResult, number: number): string {
       ].join("\n")
     }
   }
+}
+
+/**
+ * The report of a read or a review, plus what the record's findings leave open on the live head:
+ * the line naming the review that already holds them, or the numbered texts to approve next.
+ */
+function reviewFollowUp(text: string, record: PullRecord | undefined, pull: Pick<ForgePull, "number" | "headSha" | "files">, language: string): string {
+  if (record === undefined) return text
+  const posted = publishedOnLine({ record, headSha: pull.headSha, language })
+  const offer = publishOfferFor({
+    record, number: pull.number, headSha: pull.headSha, files: pull.files,
+    findings: publishableMustFix(record, pull.headSha), language,
+  })
+  return [text, posted, offer].filter((part): part is string => part !== undefined).join("\n\n")
+}
+
+/** The MUST-FIX findings a review of exactly this head kept: nothing older is publishable here. */
+function publishableMustFix(record: PullRecord, headSha: string): Finding[] {
+  if (record.lastReviewedHead !== headSha || record.review?.headSha !== headSha) return []
+  return record.review.findings.filter((finding) => finding.severity === "MUST-FIX")
 }
 
 function describeError(error: unknown): string {

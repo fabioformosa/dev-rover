@@ -209,8 +209,25 @@ describe("parseCommand — pr", () => {
     assert.throws(() => parseCommand("pr 7 decide 8"), /pr takes/)
   })
 
+  it("reads the answer that approves the texts to publish, verbatim", () => {
+    assert.deepEqual(parseCommand("pr 7 publish"), { kind: "pr", number: 7, publish: "" })
+    assert.deepEqual(parseCommand("pr 7 publish 1,3"), { kind: "pr", number: 7, publish: "1,3" })
+    assert.deepEqual(parseCommand("pr 7 publish summary only"), { kind: "pr", number: 7, publish: "summary only" })
+    assert.deepEqual(parseCommand("pr https://github.com/acme/app/pull/7 publish 1"), { kind: "pr", number: 7, repository: "acme/app", publish: "1" })
+    assert.deepEqual(
+      parseCommand("pr 7 publish 1 2: my own `words` -- and flags\nsecond line"),
+      { kind: "pr", number: 7, publish: "1 2: my own `words` -- and flags\nsecond line" },
+      "the answer keeps quotes, backticks, flags and line breaks: it is the human's text",
+    )
+  })
+
+  it("refuses decide and publish together", () => {
+    assert.throws(() => parseCommand("pr 7 decide publish 1"), /pr takes/)
+  })
+
   it("lists pr in the usage text", () => {
     assert.match(USAGE, /\/dev-rover pr <number\|url> \[decide\]\s+read a pull request, name its stage, give a verdict/)
+    assert.match(USAGE, /\/dev-rover pr <number\|url> publish \[<selection>\]\s+approve and publish the review/)
   })
 })
 

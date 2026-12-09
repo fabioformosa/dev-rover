@@ -2,7 +2,7 @@ import type { DevRoverConfig } from "../config/index.ts"
 import { shortSha } from "./pull.ts"
 import { fencedText } from "./verdict.ts"
 import type {
-  AgreedFinding, Finding, ForgeFile, ForgePort, ForgeReview, GatePort, PullAgreement, PullRecord, StorePort,
+  AgreedFinding, Finding, ForgeFile, ForgePort, ForgePull, ForgeReview, GatePort, PullAgreement, PullRecord, StorePort,
 } from "./types.ts"
 
 /** The machine marker work item 51 reads to recognise dev-rover's own comments. Fixed English. */
@@ -112,7 +112,7 @@ export function publishOffer(input: { number: number; headSha: string; files: re
   const lines = [texts.offerTitle, "", texts.offerIntro(shortSha(input.headSha)), ""]
   for (const [index, finding] of input.findings.entries()) {
     const target = anchorOf(input.files, finding)
-    const where = target.kind === "inline" ? texts.offerInline(target.path, target.line) : texts.offerSummary
+    const where = target.kind === "inline" ? texts.offerInline(target.path, target.line) : texts.offerSummary(target.location)
     lines.push(`${index + 1}. ${where}`, "", fencedText(findingText(finding)), "")
   }
   lines.push(texts.offerInstructions(input.number))
@@ -205,7 +205,7 @@ export interface PublishTexts {
   offerTitle: string
   offerIntro: (head: string) => string
   offerInline: (path: string, line: number) => string
-  offerSummary: string
+  offerSummary: (location?: string) => string
   offerInstructions: (number: number) => string
   confirmationTitle: (number: number) => string
   confirmationHead: (head: string) => string
@@ -221,7 +221,6 @@ export interface PublishTexts {
   noReview: string
   noMustFix: string
   closed: (number: number, state: "closed" | "merged") => string
-  emptySelection: string
   failed: (message: string) => string
   refusedInline: (anchors: string) => string
   noPublish: string
@@ -231,7 +230,7 @@ const ENGLISH: PublishTexts = {
   offerTitle: "**Publish the findings**",
   offerIntro: (head) => `The review of head \`${head}\` kept these MUST-FIX findings. Each is numbered with the exact text that would be published, and where it would go.`,
   offerInline: (path, line) => `**inline** \`${path}:${line}\``,
-  offerSummary: "**in the review body**",
+  offerSummary: (location) => `**in the review body**${location === undefined ? "" : ` \`${safe(location)}\``}`,
   offerInstructions: (number) =>
     `Answer with \`/dev-rover pr ${number} publish <numbers>\` — for example \`1,3\` — and add \`<n>: <text>\` to replace that finding with your own words. \`summary only\` puts every finding in the review body. Nothing is published until you confirm the final texts.`,
   confirmationTitle: (number) => `**Publish the review on pull request #${number}**`,
@@ -249,7 +248,6 @@ const ENGLISH: PublishTexts = {
   noReview: "No review of the live head is recorded: review it first, then publish its findings.",
   noMustFix: "The review of the live head kept no MUST-FIX finding: there is nothing to publish.",
   closed: (number, state) => `Pull request #${number} is ${state}: there is nothing to publish.`,
-  emptySelection: "No finding was selected: nothing was posted and the record is unchanged.",
   failed: (message) => `**The review was not posted.** ${message}\n\nNothing was recorded and the call was not retried: a new attempt needs a new confirmation.`,
   refusedInline: (anchors) =>
     `GitHub refused the review on the inline comments (${anchors}): nothing was published. Run the command again with \`summary only\` to put every finding in the review body.`,
@@ -260,7 +258,7 @@ const ITALIAN: PublishTexts = {
   offerTitle: "**Pubblica le segnalazioni**",
   offerIntro: (head) => `La review dell'head \`${head}\` ha mantenuto queste segnalazioni MUST-FIX. Ognuna è numerata con il testo esatto che sarebbe pubblicato e con il punto in cui finirebbe.`,
   offerInline: (path, line) => `**inline** \`${path}:${line}\``,
-  offerSummary: "**nel corpo della review**",
+  offerSummary: (location) => `**nel corpo della review**${location === undefined ? "" : ` \`${safe(location)}\``}`,
   offerInstructions: (number) =>
     `Rispondi con \`/dev-rover pr ${number} publish <numeri>\` — per esempio \`1,3\` — e aggiungi \`<n>: <testo>\` per sostituire quella segnalazione con parole tue. \`summary only\` mette ogni segnalazione nel corpo della review. Nulla viene pubblicato finché non confermi i testi finali.`,
   confirmationTitle: (number) => `**Pubblica la review sulla pull request #${number}**`,
@@ -278,7 +276,6 @@ const ITALIAN: PublishTexts = {
   noReview: "Non è registrata alcuna review dell'head corrente: prima riesaminala, poi pubblica le sue segnalazioni.",
   noMustFix: "La review dell'head corrente non ha mantenuto alcuna segnalazione MUST-FIX: non c'è nulla da pubblicare.",
   closed: (number, state) => `La pull request #${number} è ${state === "merged" ? "unita" : "chiusa"}: non c'è nulla da pubblicare.`,
-  emptySelection: "Nessuna segnalazione è stata selezionata: nulla è stato pubblicato e il record è invariato.",
   failed: (message) => `**La review non è stata pubblicata.** ${message}\n\nNulla è stato registrato e la chiamata non è stata ripetuta: un nuovo tentativo richiede una nuova conferma.`,
   refusedInline: (anchors) =>
     `GitHub ha rifiutato la review sui commenti inline (${anchors}): nulla è stato pubblicato. Esegui di nuovo il comando con \`summary only\` per mettere ogni segnalazione nel corpo della review.`,
@@ -288,6 +285,12 @@ const ITALIAN: PublishTexts = {
 /** The prose catalogue of a `pr.language`; an unknown language falls back to English, never to silence. */
 export function publishTexts(language: string): PublishTexts {
   return language.toLowerCase().startsWith("it") ? ITALIAN : ENGLISH
+}
+
+/** The line a re-read prints on a head whose findings are already published: it names the review. */
+export function publishedOnLine(input: { record: PullRecord; headSha: string; language: string }): string | undefined {
+  if (input.record.postedReviewId === undefined || input.record.postedHead !== input.headSha) return undefined
+  return publishTexts(input.language).alreadyPublished(input.record.postedReviewId, shortSha(input.headSha))
 }
 
 /** The offer a re-read prints when the live head has must-fix findings that are not published yet. */
@@ -309,31 +312,20 @@ export interface PullPublishDeps {
   forge: ForgePort
   gate: GatePort
   store: StorePort
-  /** The clock, for tests. */
-  now?: () => Date
 }
 
 export interface PullPublishInput {
-  pull: ForgePullLike
+  /** The read this slice needs: the pull request's state, head and changed files. */
+  pull: Pick<ForgePull, "number" | "state" | "merged" | "headSha" | "files">
   record: PullRecord
   /** The human's answer after `publish`: the numbers and rewrites, `summary only`, or nothing for the offer. */
   answer: string
 }
 
-/** The read this slice needs: the pull request's state, head and changed files. */
-export interface ForgePullLike {
-  number: number
-  state: "open" | "closed"
-  merged: boolean
-  headSha: string
-  files: readonly ForgeFile[]
-}
-
 export interface PullPublishResult {
   text: string
+  /** True when the review was posted and the record was written. */
   wrote: boolean
-  record?: PullRecord
-  review?: ForgeReview
 }
 
 /**
@@ -363,15 +355,15 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
   }
   const selection = parseSelection(answer, mustFix.length)
   if (selection.kind === "error") return { text: selection.message, wrote: false }
-  if (selection.numbers.length === 0) return { text: texts.emptySelection, wrote: false }
-  const chosen = selection.numbers.map((number) => ({ number, finding: mustFix[number - 1]! }))
-  const entries = chosen.map(({ number, finding }) => ({
-    finding,
-    number,
-    // `summary only` overrides every anchor: the human asked for one body and no inline comment.
-    target: selection.summaryOnly ? summaryTarget(finding) : anchorOf(pull.files, finding),
-    text: findingText(finding, selection.rewrites.get(number)),
-  }))
+  const entries = selection.numbers.map((number) => {
+    const finding = mustFix[number - 1]!
+    return {
+      finding,
+      // `summary only` overrides every anchor: the human asked for one body and no inline comment.
+      target: selection.summaryOnly ? summaryTarget(finding) : anchorOf(pull.files, finding),
+      text: findingText(finding, selection.rewrites.get(number)),
+    }
+  })
   const inline = entries.flatMap((entry) => entry.target.kind === "inline"
     ? [{ path: entry.target.path, line: entry.target.line, body: entry.text }]
     : [])
@@ -421,12 +413,7 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
     postedHead: pull.headSha,
   }
   await deps.store.savePull(saved)
-  return {
-    text: texts.published(published.reviewId, shortSha(pull.headSha), inline.length, summaryEntries.length),
-    wrote: true,
-    record: saved,
-    review: published,
-  }
+  return { text: texts.published(published.reviewId, shortSha(pull.headSha), inline.length, summaryEntries.length), wrote: true }
 }
 
 /** Count with its noun, for English (one word) and Italian (two). */

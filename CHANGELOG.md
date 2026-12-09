@@ -40,6 +40,21 @@ release replaces the marker with its version and date.
   the pull request's; a review opens no directory outside the trusted project except the worktrees it
   was handed. The commit the fetch checks out must be the sha the forge named, or the
   invocation says so and writes nothing.
+- **`/dev-rover pr <number|url> publish <selection>` publishes the approved must-fix findings as one
+  review on the reviewed head**: a reviewed pull request now also offers every MUST-FIX finding,
+  numbered with the exact text that would be published and where it would go. Answer with the
+  numbers to publish (`1,3`), add `<n>: <text>` to replace one with your own words verbatim, or
+  `summary only` to put all of them in the review body. A finding whose `path:line` falls inside a
+  right-side hunk of the change becomes an inline comment; every other one — outside the hunk, on a
+  deleted line, in a file the change does not contain, or a location that does not parse — is named
+  in the review body under a sentence saying it could not be anchored. The confirmation shows the
+  final texts and asks the new `dev-rover.publish` permission; only then dev-rover makes one
+  `COMMENT` review call on the confirmed head, and records the published findings with their texts
+  and anchors, the review id, the inline comment ids and the head. Publishing the same head again
+  names the review and posts nothing; a head that moved requires a new review first. The sentences
+  dev-rover writes itself follow the new `pr.language` key (`"en"` by default, `"it"` supported;
+  `tracker.language` is not reused), while the marker `<!-- dev-rover:review -->` and the header stay
+  fixed English. Set nothing to publish in English on your pull requests.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

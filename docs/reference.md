@@ -59,7 +59,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, and gives one verdict behind a confirmation. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -469,13 +469,15 @@ never stored:
 | `identified` | The record exists: the pull request has been read. | `explained` |
 | `explained` | `lastExplainedHead` is the live head. | `reviewed` |
 | `reviewed` | `lastReviewedHead` is the live head. | `findings agreed` |
-| `findings agreed` | `agreed` is present. | `published` |
-| `published` | `postedReviewId` is present. | `decided` |
+| `findings agreed` | `agreed.headSha` is the live head. | `published` |
+| `published` | `postedReviewId` and `postedHead` are present, and `postedHead` is the live head. | `decided` |
 | `decided` | `verdict.headSha` is the live head. | nothing left |
 
-This slice reads, reviews and decides: the fields between the review and the verdict belong to later
-slices, so a pull request whose explanation has not recorded the human's choice reads `identified`,
-which is the correct stage and not a placeholder. The next step is a label, not a command.
+A stage that speaks about one content — `explained`, `reviewed`, `findings agreed`, `published`,
+`decided` — falls back to the highest evidence that still holds when the head moves: after a
+force-push a publication of the earlier head is expired, not a claim about the new one. A pull request
+whose explanation has not recorded the human's choice reads `identified`, which is the correct stage
+and not a placeholder. The next step is a label, not a command.
 
 #### Reviewing the head
 
@@ -528,6 +530,56 @@ says the live head was explained and the human chose to go on with the reviewers
   line, and the next step label (agreeing the findings) — never a command. The findings stay verbatim
   as the reviewers wrote them. Nothing is written to the forge or the tracker, and the repository is
   not changed.
+
+#### Publishing the agreed findings
+
+A review that kept MUST-FIX findings leaves a numbered offer in the chat. Each entry shows the exact
+text that would be published — the fixed marker `<!-- dev-rover:review -->`, the fixed header
+`**dev-rover** · automated review`, then the finding's title and detail — and where it would go: an
+inline comment on `path:line`, or the review body. Nothing has been written to the forge yet; a review
+is read and published on a later invocation.
+
+Approve with `/dev-rover pr <number|url> publish <answer>`:
+
+| Answer | Effect |
+|---|---|
+| `1,3` | Publishes findings 1 and 3. A finding left out appears nowhere: neither inline nor in the body. |
+| `1 3: <text>` | The same subset, with finding 3's body replaced by `<text>`, applied verbatim with no model turn. A rewrite selects its finding too, so `2: <text>` alone is a valid answer. |
+| `summary only` | Puts every selected finding in the review body and posts no inline comment. |
+| nothing | Renders the numbered offer again and posts nothing. |
+
+The confirmation is the second render: the final texts only, each with the anchor it will use. It is
+the `dev-rover.publish` permission — a team can deny it with a permission rule, and the human answers
+the host's usual prompt. Only after it does dev-rover make one call: `POST
+/repos/<owner>/<repo>/pulls/<n>/reviews` with `event: COMMENT`, `commit_id` the reviewed head, one
+`comments[]` entry per anchored finding and the summary as `body`. `COMMENT` never approves or
+requests changes: publishing findings is not a verdict.
+
+An anchor is resolved against the read, never left to the forge. The `location` parses as
+`path:line` or `path:<first>-<last>` (anchored on the last line; a range is never sent as a range),
+the path must be one of the pull request's changed files, and the line must be on the right side of
+one of that file's hunks: a context or added line. Anything else — outside every hunk, a deleted
+line, a file the change does not contain, a file whose patch GitHub omitted, a location that does not
+parse — goes to the review body, named there with its `path:line`, title and detail under a sentence
+saying it could not be anchored. Nothing is dropped silently.
+
+Every published text starts with the marker and the header. The marker is fixed English because
+dev-rover recognises its own comments by it. The sentences dev-rover writes itself — the summary's
+opening line, the unanchored sentence, the numbered offer, the confirmation and the result lines —
+follow `pr.language`: `"en"` by default, `"it"` supported, an unknown language falling back to
+English. The findings keep their own words, or the human's rewrite.
+
+After a successful post the record holds `agreed` (each published finding with its exact text and
+`inline <path>:<line>` or `summary`), `postedReviewId`, `postedCommentIds` read back from the
+review's comments, and `postedHead`. The write happens once and only after the forge returned: a
+failed post records nothing. The `published` stage holds only while `postedHead` is the live head.
+A second invocation on that head says the findings are already published, names the review and posts
+nothing. The publication is refused before any write — one actionable line each — when the pull
+request is closed or merged, the record has no review of the live head, the live head is not the one
+the review ran on (a new review is required), the review kept no MUST-FIX, or the answer selects
+nothing. If GitHub still refuses the review on an inline comment (422), nothing is published, the
+line names the anchors GitHub saw and offers `summary only` for the next invocation: no automatic
+retry and no silent drop.
 
 #### Verdicts
 
@@ -638,6 +690,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
+| `pr.language` | Language of the sentences dev-rover writes on a pull request — the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
 | `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. Its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`; the preset refuses any other value when the adapter is created. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
