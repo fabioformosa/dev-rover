@@ -105,6 +105,19 @@ release replaces the marker with its version and date.
 
 ### Changed
 
+- **A review after a merge conflict judges only the realignment**: when main moves and integrating
+  it conflicts, the run records the main commit the failed merge was prepared on, and the reviewer
+  and coordinator briefs carry `repos[].alignment = { main, files }` while the alignment is open.
+  That review reads `git diff <alignment.main>` — the conflict resolutions and the files changed
+  beyond the automatic merge — and content identical to main is context. A MUST-FIX from a reviewer,
+  the coordinator or the integrity guard on a file identical to main becomes a `NOTE-LARGE`
+  follow-up marked `fromMain`: it never starts a development turn, even with
+  `run.review_gate: all`, it is listed under a "From main" section of the Review report, and a
+  `needsCheck` on it no longer stops the run. A MUST-FIX in a file that differs from main keeps
+  blocking, conflict resolutions included, and automated checks still run on the realigned content.
+  Without a known main commit or a readable diff the review behaves as before and warns, naming the
+  repository.
+
 - **A review turn asks for proofs and drops fewer findings no development turn can fix**: the
   developer now declares one proof per acceptance criterion in its report (`proofs`, with the test
   and the mutation that makes it fail, or `none` with a reason). The engine keeps the newest entry

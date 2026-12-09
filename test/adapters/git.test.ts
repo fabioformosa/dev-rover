@@ -318,15 +318,15 @@ describe("git adapter — merge and push", { concurrency: true }, () => {
     assert.deepEqual((await cli.log(ws, mine)).map((c) => c.sha), [mine], "any other commit: itself")
   })
 
-  it("reports conflicting files and leaves the branch as it was", async () => {
+  it("reports conflicting files and the main commit they conflict with, and leaves the branch as it was", async () => {
     const { fx, cli, workspace } = setup()
     const ws = await workspace()
     const head = commitFile(ws.path, "README.md", "# mine\n")
-    fx.pushToMain("README.md", "# theirs\n")
+    const moved = fx.pushToMain("README.md", "# theirs\n")
 
     const merged = await cli.merge(ws, "main")
 
-    assert.deepEqual(merged, { kind: "conflict", files: ["README.md"] })
+    assert.deepEqual(merged, { kind: "conflict", files: ["README.md"], base: moved })
     assert.equal(git(ws.path, "branch", "--show-current"), "dev-rover/DR-1-x")
     assert.equal(git(ws.path, "rev-parse", "HEAD"), head)
     assert.equal(git(ws.path, "status", "--porcelain"), "")

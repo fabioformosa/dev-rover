@@ -64,3 +64,28 @@ describe("playbooks — the reviewer verifies every proof", () => {
     assert.doesNotMatch(reviewer, /"needsCheck": "[^"]*:\s[^"]*"/)
   })
 })
+
+describe("playbooks — an alignment narrows the review", () => {
+  const reviewer = playbook("reviewer")
+  const coordinator = playbook("coordinator")
+
+  for (const [role, text] of [["reviewer", reviewer], ["coordinator", coordinator]] as const) {
+    it(`${role} reads the alignment's main commit as the review base`, () => {
+      assert.match(text, /git diff <alignment\.main>/)
+      assert.match(text, /conflict files|conflict resolutions/)
+      assert.match(text, /files\s+(the developer\s+)?changed beyond\s+the automatic merge/)
+      assert.match(text, /content identical to main is context/)
+      assert.match(text, /never a MUST-FIX/)
+    })
+  }
+
+  it("no longer sends the reviewer to reviewFrom unconditionally on a later review", () => {
+    assert.match(reviewer, /On a later review without an alignment/)
+    assert.doesNotMatch(reviewer, /On a later review, first check every MUST-FIX/)
+  })
+
+  it("no longer sends the coordinator to reviewFrom alone", () => {
+    assert.match(coordinator, /with an open `alignment`/)
+    assert.doesNotMatch(coordinator, /Look at the diff yourself, in each repository of the brief: from its/)
+  })
+})

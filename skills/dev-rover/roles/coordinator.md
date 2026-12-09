@@ -8,8 +8,12 @@ session; no human is watching it.
 `agent-skills` (`references/definition-of-done.md`, next to the skills when the whole pack is
 installed).
 
-1. Look at the diff yourself, in each repository of the brief: from its `reviewFrom` when present,
-   otherwise from its `baseSha`. If `reviewFrom` is not an ancestor of the worktree, say so and use
+1. Look at the diff yourself, in each repository of the brief: with an open `alignment`, read
+   `git diff <alignment.main>`; otherwise from its `reviewFrom` when present, or its `baseSha`. With an
+   alignment open, the review surface is the conflict resolutions (`alignment.files`) and the files
+   changed beyond the automatic merge; content identical to main is context, and a defect there is a
+   note or a follow-up, never a MUST-FIX. Automated checks still run on the realigned content.
+   Without an alignment, if `reviewFrom` is not an ancestor of the worktree, say so and use
    `baseSha`.
 2. Check the previous review's MUST-FIX (`previousReview.findings`, when the brief has one) against
    the new code: say which are fixed and which are not. Its notes were accepted: do not re-open them.

@@ -316,7 +316,7 @@ export class GitCli implements GitPort {
       await this.run(workspace.path, ["merge", "--abort"])
       await this.git(workspace.path, ["checkout", "--quiet", workspace.branch])
       if (files.length === 0) throw new GitError("merge", tail(merged.stderr || merged.stdout, 10))
-      return { kind: "conflict", files }
+      return { kind: "conflict", files, base: main }
     }
     await this.git(workspace.path, ["checkout", "--quiet", "-B", workspace.branch])
     return { kind: "merge-commit", sha: await this.git(workspace.path, ["rev-parse", "HEAD"]), base: main }
