@@ -50,10 +50,10 @@ describe("review report", () => {
       status: "DONE",
       summary: "changes needed",
       verdict: "NO-GO",
-      findings: [{ severity: "MUST-FIX", title: "Prove the cancel path", needsCheck: "e2e: npm run e2e" }],
+      findings: [{ severity: "MUST-FIX", title: "Prove the cancel path", needsCheck: "npm run e2e" }],
     })
 
-    assert.equal(report.findings[0]!.needsCheck, "e2e: npm run e2e")
+    assert.equal(report.findings[0]!.needsCheck, "npm run e2e")
   })
 
   it("reads the coordinator's dropped list, ignoring an entry with no role, title or reason", () => {

@@ -81,7 +81,7 @@ Your **last message is only this JSON**:
   "status": "DONE",
   "summary": "the review in two or three lines",
   "verdict": "GO",
-  "findings": [{ "severity": "MUST-FIX", "title": "…", "location": "src/x.ts:12", "detail": "…", "needsCheck": "e2e: npm run e2e" }]
+  "findings": [{ "severity": "MUST-FIX", "title": "…", "location": "src/x.ts:12", "detail": "…", "needsCheck": "npm run e2e" }]
 }
 ```
 

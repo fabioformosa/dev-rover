@@ -56,4 +56,11 @@ describe("playbooks — the reviewer verifies every proof", () => {
     assert.match(reviewer, /raise it as a MUST-FIX with\s+`needsCheck`/)
     assert.match(reviewer, /the run stops right after this review/)
   })
+
+  it("shows needsCheck as a plain id or command line, never a composite no check can match", () => {
+    // The engine compares the value with a check's id or its command line alone: a sample like
+    // "e2e: npm run e2e" matches neither, so a reviewer copying it stops a run whose check is declared.
+    assert.match(reviewer, /"needsCheck": "npm run e2e"/)
+    assert.doesNotMatch(reviewer, /"needsCheck": "[^"]*:\s[^"]*"/)
+  })
 })

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { describe, it } from "node:test"
 import type { DevRoverConfig } from "../../src/config/index.ts"
 import { startRun } from "../../src/engine/engine.ts"
@@ -22,7 +23,7 @@ const ROUTE = "## Summary\n\nShow the currency of every invoice.\n\n## Route\n\n
 describe("review — a finding that needs an undeclared check", () => {
   it("stops before the coordinator, without charging a development turn", async () => {
     const h = harness()
-    h.worker.script("reviewer.test", findings(needs("e2e: npm run e2e")))
+    h.worker.script("reviewer.test", findings(needs("npm run e2e")))
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -35,13 +36,13 @@ describe("review — a finding that needs an undeclared check", () => {
 
   it("names the check and the repository in the stop and in the action the human reads", async () => {
     const h = harness()
-    h.worker.script("reviewer.test", findings(needs("e2e: npm run e2e")))
+    h.worker.script("reviewer.test", findings(needs("npm run e2e")))
 
     const state = await startRun(h.deps, "ABC-1")
 
-    assert.match(state.stopReason!, /e2e: npm run e2e/)
+    assert.match(state.stopReason!, /npm run e2e/)
     assert.match(state.stopReason!, /the project/)
-    assert.match(state.stopAction!, /e2e: npm run e2e/)
+    assert.match(state.stopAction!, /npm run e2e/)
     assert.match(state.stopAction!, /the project's \.dev-rover\/repo\.jsonc/)
   })
 
@@ -70,13 +71,27 @@ describe("review — a finding that needs an undeclared check", () => {
 
   it("is an ordinary MUST-FIX when a multi-repository run names no repository", async () => {
     const h = harness({ task: testTask({ description: ROUTE }), repos: ["billing-service", "web-portal"] })
-    h.worker.script("reviewer.test", findings(needs("e2e: npm run e2e")))
+    h.worker.script("reviewer.test", findings(needs("npm run e2e")))
 
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
     assert.ok(h.worker.callsOf("coordinator").length >= 1, "ambiguity must not stop the run")
     assert.equal(state.devTurn, 2)
+  })
+
+  it("behaves as today when the sample the playbook shows is copied against a declared check", async () => {
+    const playbook = readFileSync(new URL("../../skills/dev-rover/roles/reviewer.md", import.meta.url), "utf8")
+    const sample = /"needsCheck": "([^"]+)"/.exec(playbook)?.[1]
+    assert.ok(sample, "the playbook shows a needsCheck sample")
+    // Either plain form matches this check; a composite `id: command` matches neither half.
+    const h = harness({ config: testConfig((config) => { config.checks = [{ id: "e2e", run: "npm run e2e" }, ...config.checks] }) })
+    h.worker.script("reviewer.test", findings(needs(sample)))
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done", "the sample names a declared check, so the run does not stop")
+    assert.equal(state.devTurn, 2, "the finding stayed an ordinary MUST-FIX")
   })
 
   it("compares the check with the declared checks of the repository the finding names", async () => {
