@@ -624,7 +624,9 @@ describe("/dev-rover pr verdict", () => {
 
 describe("dev_rover_pr", () => {
   it("refuses an unknown pull request with one actionable line and writes nothing", async () => {
-    const h = harness({ answers: { "7": pull() } })
+    // The forge answers for #9, so the missing-record refusal is the only thing between the read and
+    // `savePull`: without it the tool attempts that write instead of stopping with the line below.
+    const h = harness({ answers: { "7": pull(), "9": pull({ number: 9 }) } })
     const reply = await h.tool({ number: 9, head })
     assert.match(reply, /no record[\s\S]*\/dev-rover pr 9/)
     assert.deepEqual(h.pullKeys(), [])
