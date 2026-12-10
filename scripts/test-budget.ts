@@ -22,12 +22,12 @@ const tiers = [
   {
     name: "contract",
     globs: ["test/adapters/*.test.ts", "test/repos/*.test.ts"],
-    wall: Number(process.env.DEV_ROVER_BUDGET_CONTRACT ?? 300_000),
+    wall: Number(process.env.DEV_ROVER_BUDGET_CONTRACT ?? 150_000),
   },
   {
     name: "plugin",
     globs: ["test/plugin/*.test.ts"],
-    wall: Number(process.env.DEV_ROVER_BUDGET_PLUGIN ?? 420_000),
+    wall: Number(process.env.DEV_ROVER_BUDGET_PLUGIN ?? 240_000),
   },
 ]
 
