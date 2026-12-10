@@ -113,6 +113,25 @@ describe("pr explain prompt", () => {
     assert.match(text, /closed or merged pull request[\s\S]*no action/i)
   })
 
+  it("keeps the seven parts and the four actions free of stage names and of `/dev-rover` commands", () => {
+    const text = playbook("phases/pr-explain.md")
+    const between = (from: string, to: string): string => {
+      const start = text.indexOf(from)
+      const end = text.indexOf(to)
+      assert.ok(start >= 0 && end > start, `the playbook carries "${from}" before "${to}"`)
+      return text.slice(start, end)
+    }
+    const stages = ["identified", "explained", "reviewed", "findings agreed", "published", "decided"]
+    const blocks = {
+      "seven parts": between("1. **Context**", "Each part is 2 to 6 lines"),
+      "four actions": between("| The human says |", "These are intents, not executions"),
+    }
+    for (const [name, block] of Object.entries(blocks)) {
+      for (const stage of stages) assert.doesNotMatch(block, new RegExp(`\\b${stage}\\b`, "i"), `the ${name} name the stage "${stage}"`)
+      assert.doesNotMatch(block, /\/dev-rover/, `the ${name} name a /dev-rover command`)
+    }
+  })
+
   it("says which files were read, which are counts only and which patch the forge omitted", () => {
     const text = playbook("phases/pr-explain.md")
     assert.match(text, /Name the files you read from their diff; say which files you\s+know only from their counts[\s\S]*forge sent no patch/)
