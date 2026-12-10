@@ -305,7 +305,7 @@ export class DevRover {
       number: command.number,
       headSha: live.headSha,
       actions: step.actions,
-      mergeMethod: mergeMethodOf(project.config.forge.options),
+      mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
       warnNoReview: !hasReviewOn(record, live.headSha),
       report,
     })
@@ -718,7 +718,7 @@ export class DevRover {
       }
       const result = await executeVerdict({
         forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }), store, record,
-        action: parsed.action, mergeMethod: mergeMethodOf(project.config.forge.options),
+        action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
         ...(parsed.text !== undefined ? { text: parsed.text } : {}),
         warnNoReview: !hasReviewOn(record, record.headSha),
         at: new Date().toISOString(),
@@ -1595,13 +1595,21 @@ function describeVerdict(result: ExecuteVerdictResult, number: number): string {
     case "refused":
       return "The human did not confirm the verdict: nothing was sent and the pull request's record is unchanged."
     case "failed":
-      return [
-        "**The verdict was not sent.**",
-        "",
-        result.message,
-        "",
-        "Nothing was recorded and the call was not retried: a new attempt needs a new confirmation.",
-      ].join("\n")
+      return result.applied === undefined
+        ? [
+          "**The verdict was not sent.**",
+          "",
+          result.message,
+          "",
+          "Nothing was recorded and the call was not retried: a new attempt needs a new confirmation.",
+        ].join("\n")
+        : [
+          "**The verdict was not sent.**",
+          "",
+          result.message,
+          "",
+          `The record keeps the ${result.applied.action} on \`${result.applied.headSha.slice(0, 7)}\`: \`/dev-rover pr ${number}\` reports it and does not retry. Decide again only with \`/dev-rover pr ${number} decide\`.`,
+        ].join("\n")
     case "sent": {
       const verdict = result.record.verdict
       if (!verdict) return "The verdict was sent."

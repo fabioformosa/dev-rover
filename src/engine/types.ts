@@ -246,6 +246,14 @@ export interface ForgeFile {
   patch?: string
 }
 
+/** One existing conversation thread of a read: its id and, for an inline one, the line it answers. */
+export interface ForgeThread {
+  /** `comment:<id>`, the same id the read lists in `comments`. */
+  id: string
+  /** The file and the line on the reviewed head's right side; absent for a general comment. */
+  anchor?: { path: string; line: number }
+}
+
 /**
  * A pull request as the forge reports it, whoever opened it and wherever its head branch lives: a
  * fork is read through the base repository, which names the head repository.
@@ -271,8 +279,10 @@ export interface ForgePull {
   files: ForgeFile[]
   /** The changed-file list stops at the forge's cap. */
   filesTruncated: boolean
-  /** `issue:<id>` and `review:<id>`, sorted: the two sets collide by id. */
+  /** `issue:<id>`, `review:<id>` or `comment:<id>`, sorted: the sets collide by id. */
   comments: string[]
+  /** The existing threads, with the anchor of an inline one: the conversation the read found. */
+  threads?: ForgeThread[]
 }
 
 /** A decision a human can take on a pull request. The adapter declares which of them it performs. */
@@ -304,6 +314,22 @@ export interface ForgeVerdictInput {
   mergeMethod?: MergeMethod
 }
 
+/**
+ * The part of a compound verdict a forge applied before a later step failed: on Bitbucket an approval
+ * stands though the merge did not happen. The engine records it, so the record claims nothing that
+ * was not done and a blind retry cannot approve twice.
+ */
+export class ForgePartialVerdictError extends Error {
+  /** The step that was applied, with where it landed when the forge reported it. */
+  readonly applied: { action: VerdictAction; url?: string }
+
+  constructor(message: string, applied: { action: VerdictAction; url?: string }) {
+    super(message)
+    this.name = "ForgePartialVerdictError"
+    this.applied = applied
+  }
+}
+
 /** One inline comment of a review: a single line of the reviewed head, never a range. */
 export interface ForgeReviewComment {
   /** A file of the change, exactly as the forge names it. */
@@ -332,6 +358,11 @@ export interface ForgeReview {
 export interface ForgePort {
   /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
   actions(): Promise<readonly VerdictAction[]>
+  /**
+   * The merge method this forge will record for the merge action, when the forge itself decides it
+   * (Bitbucket follows `vcs.merge.strategy`): the confirmation shows this instead of `forge.options`.
+   */
+  mergeMethod?(): MergeMethod
   /** Opens or recovers a PR for this branch, base, and reviewed SHA. */
   open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
   read(input: { number: number; url: string; head: string; base: string }): Promise<

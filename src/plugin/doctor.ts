@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
+import { absentActions, bitbucketOrigin, capabilityTools, forgeActions } from "../adapters/forge-ops.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
@@ -9,6 +10,7 @@ import { isPlainObject } from "../config/jsonc.ts"
 import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
+import { originOf } from "../repos/index.ts"
 import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
 import { hubRepoFile } from "../config/load.ts"
@@ -202,6 +204,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     ...await describeRepositories(project, repos),
     ...await describeCis(project, repos, tools),
     ...await describeWorkflows(project, repos),
+    ...await describeForges(project, repos, tools),
     ...await describeReleases(project, repos, tools),
     ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`),
     describeModels(config, models),
@@ -372,8 +375,65 @@ async function describeWorkflow(project: Project, repo: string, label: string, e
   return results
 }
 
-/** The release adapter of every repository, checked against what it needs. */
-async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+/**
+ * The forge of every repository: the MCP server it uses, the origin it derives its workspace from and
+ * the actions its mapped operations declare. An operation left out is named here as the capability it
+ * does not offer; a mapped one whose tool the server lacks is an error before a run reaches it.
+ */
+async function describeForges(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  for (const repo of adaptersOf(repos)) {
+    const label = repo === DEFAULT_REPO ? "forge" : `forge (${repo})`
+    try {
+      const resolved = resolveAdapter("forge", project.repoConfig(repo).forge, { projectDir: project.dir, packages: project.config.adapters })
+      if (resolved.base !== "mcp") continue
+      results.push(await describeMcpForge(project, repo, label, resolved, tools))
+    } catch (error) {
+      results.push(issue("error", "forge", `${label.padEnd(13)} ${errorText(error)}`,
+        "**The forge settings need attention.** Fix `forge.adapter` and its options in the project configuration or that repository's `repo.jsonc`."))
+    }
+  }
+  return results
+}
+
+/** One forge over MCP: server, origin kind, declared actions, and the capabilities the server provides. */
+async function describeMcpForge(project: Project, repo: string, label: string, resolved: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck> {
+  const head = adapterHead(label, resolved)
+  const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
+  const actions = forgeActions(resolved.options.operations)
+  const absent = absentActions(resolved.options.operations)
+  const declaredActions = actions.join(", ") || "none"
+  const notOffered = absent.map(({ action, capability }) => `${action} (options.operations.${capability} is not mapped)`).join(", ")
+  const declared = absent.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
+  let origin: string
+  try {
+    origin = `Bitbucket Cloud ${bitbucketOrigin(originOf(project.repoDir(repo))).name}`
+    // The port validates its operation map when it is built: doctor names a missing read operation
+    // before a run reaches the command that would fail on it.
+    project.forgeFor(repo)
+  } catch (error) {
+    return issue("error", "forge", `${head} · ${errorText(error)}`,
+      "**The forge cannot serve this repository.** Point `origin` at a Bitbucket Cloud repository (bitbucket.org) and complete `forge.options.operations`, then run doctor again.")
+  }
+  const line = `${head} · MCP server ${server} · ${origin} · ${declared}`
+  if (!tools) return ok(line)
+  const offered = await tools(server)
+  const retry = "Then run `/reload` and `/dev-rover doctor` again."
+  if (offered.length === 0) {
+    return issue("error", "forge", `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
+      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in for the Bitbucket server, or check its name in \`/dev-rover setup\`. ${retry}`)
+  }
+  const capabilityOfTool = new Map<string, string>()
+  for (const { capability, tools: names } of capabilityTools(resolved.options.operations)) for (const name of names) capabilityOfTool.set(name, capability)
+  const needed = toolsOf(resolved)
+  const missing = needed.filter((tool) => !offered.includes(tool))
+  if (missing.length === 0) return ok(`${line} · ${needed.length} tools found`)
+  const named = missing.map((tool) => capabilityOfTool.has(tool) ? `${capabilityOfTool.get(tool)} (${tool})` : tool)
+  return issue("error", "forge", `${head} · MCP server "${server}" lacks: ${named.join(", ")}`,
+    `**MCP server \`${server}\` is missing tools.** Enable the tools listed above, or remove from \`forge.options.operations\` the operation that needs one, so that capability is not offered. ${retry}`)
+}
+
+/** The release adapter of every repository, checked against what it needs. */async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
   const results: DoctorCheck[] = []
   for (const repo of repos) {
     try {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { doctor, projectFailure, renderDoctorReport } from "../../src/plugin/doctor.ts"
@@ -367,5 +367,86 @@ describe("doctor: pre-push hooks", () => {
 
     assert.ok(report.lines.some((line) => /^⚠ repository +pre-push hook \.git\/hooks\/pre-push repeats test: they run twice before every push/.test(line)), report.lines.join("\n"))
     assert.match(renderDoctorReport(report), /repeats `npm run test` \(check test\)[\s\S]+never bypasses[\s\S]+`gitleaks protect`/)
+  })
+})
+
+describe("doctor: bitbucket forge", () => {
+  const tools = [
+    "get_pull_request", "get_pull_request_commits", "get_pull_request_diffstat", "get_pull_request_diff",
+    "get_pull_request_comments", "list_pull_requests", "create_pull_request",
+    "approve_pull_request", "unapprove_pull_request", "request_changes_pull_request",
+    "remove_request_changes_pull_request", "merge_pull_request", "decline_pull_request",
+    "add_pull_request_comment", "add_inline_comment",
+  ]
+
+  /** A project whose root origin is a Bitbucket one, with the given forge settings. */
+  function bitbucket(origin: string, forge: Record<string, unknown> = { adapter: "bitbucket", options: {} }) {
+    const p = project({}, { forge })
+    const config = path.join(p.dir, ".git", "config")
+    writeFileSync(config, readFileSync(config, "utf8").replace(/^(\turl = ).*$/gm, `$1${origin}`))
+    return openProject(p.dir, { userConfigPath: path.join(p.dir, "no-user-config.jsonc") })
+  }
+
+  it("reports the server, the Cloud origin and the actions its map declares", async () => {
+    const report = await doctor({
+      project: bitbucket("git@bitbucket.org:acme/app.git"), models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /bitbucket → mcp/)
+    assert.match(line, /MCP server bitbucket/)
+    assert.match(line, /Bitbucket Cloud acme\/app/)
+    assert.match(line, /actions approve, request-changes, comment, merge, close/)
+    assert.match(line, /15 tools found/)
+    assert.deepEqual(report.findings.filter((finding) => finding.area === "forge"), [])
+  })
+
+  it("names the capability an unmapped operation leaves out of the menu", async () => {
+    const p = bitbucket("git@bitbucket.org:acme/app.git")
+    const preset = path.join(p.dir, ".dev-rover", "adapters", "bitbucket-no-merge")
+    mkdirSync(preset, { recursive: true })
+    writeFileSync(path.join(preset, "preset.jsonc"), JSON.stringify({
+      port: "forge", extends: "mcp",
+      options: {
+        server: "bitbucket",
+        operations: {
+          pull: { tool: "get_pull_request" }, commits: { tool: "get_pull_request_commits" },
+          diffstat: { tool: "get_pull_request_diffstat" }, diff: { tool: "get_pull_request_diff" },
+          comments: { tool: "get_pull_request_comments" },
+          approve: { tool: "approve_pull_request" }, "request-changes": { tool: "request_changes_pull_request" },
+          comment: { tool: "add_pull_request_comment" }, decline: { tool: "decline_pull_request" },
+        },
+      },
+    }))
+    writeFileSync(path.join(p.dir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" }, forge: { adapter: "bitbucket-no-merge", options: {} },
+    }))
+    const configured = openProject(p.dir, { userConfigPath: path.join(p.dir, "no-user-config.jsonc") })
+
+    const report = await doctor({ project: configured, models: [], skills: [], tools: async () => tools })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /actions approve, request-changes, comment, close/)
+    assert.match(line, /not offered: merge \(options\.operations\.merge is not mapped\)/)
+  })
+
+  it("names the capability whose tool the configured server does not provide", async () => {
+    const report = await doctor({
+      project: bitbucket("git@bitbucket.org:acme/app.git"), models: [], skills: [],
+      tools: async () => tools.filter((tool) => tool !== "merge_pull_request"),
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✗ forge "))!
+    assert.match(line, /lacks: merge \(merge_pull_request\)/)
+    assert.match(renderDoctorReport(report), /Enable the tools listed above[\s\S]+so that capability is not offered/)
+  })
+
+  it("refuses a Server or Data Center origin, naming the Cloud-only limit", async () => {
+    const report = await doctor({
+      project: bitbucket("git@bitbucket.acme.com:billing/billing-service.git"), models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✗ forge "))!
+    assert.match(line, /supports only Bitbucket Cloud \(bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
   })
 })

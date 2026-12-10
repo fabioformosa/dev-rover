@@ -443,8 +443,9 @@ If the session model returns no text, dev-rover posts the result as a session no
 
 ### `pr`
 
-Use `/dev-rover pr <number>` or `/dev-rover pr https://github.com/<owner>/<repo>/pull/<number>` to
-read one pull request of the configured origin, whoever opened it and wherever the head branch lives.
+Use `/dev-rover pr <number>` or `/dev-rover pr <url>` — `https://github.com/<owner>/<repo>/pull/<number>` or
+`https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>` — to read one pull request of the
+configured origin, whoever opened it and wherever the head branch lives.
 The read is deterministic — no model turn — and writes nothing to the pull request or to the tracker.
 The report names the number and url, the title, the author, `base ← head` (naming the head repository
 when the pull request comes from a fork, and saying so when that repository was deleted), the
@@ -632,6 +633,50 @@ authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or u
 missing pull request, another repository's url — stops with one actionable line and writes no record;
 a record already stored stays exactly as it was. `pr` takes no flags.
 
+#### Bitbucket Cloud
+
+With `"forge": { "adapter": "bitbucket" }` the same `/dev-rover pr` command reads, explains, reviews,
+comments on and decides a pull request of a Bitbucket Cloud repository. There is no new command and
+no flag. The workspace and slug come from `origin`, which must be on `bitbucket.org` (HTTPS or SSH):
+a Bitbucket Server or Data Center origin is refused when the forge is created, with one line saying
+only Bitbucket Cloud is supported. Reads, comments and decisions go through the MCP server named by
+`forge.options.server` (`bitbucket` by default); credentials belong to that server.
+
+The menu is exactly the actions the preset's `options.operations` map declares. The default map
+expects the documented Bitbucket Cloud API shapes; `bitbucket` and `server` are the only keys a
+project normally sets, and `options.operations` overrides any tool name — and, with `select`/`map`,
+reshapes any answer — for a server that names or returns them differently. An operation left out is
+an action that does not exist, never a runtime failure. Doctor reports the server, the origin and
+the declared actions, and names a capability whose operation is unmapped or whose tool the server
+does not provide.
+
+| Action | Bitbucket request |
+|---|---|
+| approve | `approve_pull_request`, preceded by `add_pull_request_comment` when you wrote a text |
+| request-changes | `request_changes_pull_request` with your text |
+| comment | `add_pull_request_comment` with your text |
+| merge | `approve_pull_request`, then `merge_pull_request` |
+| close | `decline_pull_request` |
+
+Approve and merge stay two primitives because Bitbucket treats them separately: choosing merge
+approves, then merges. When the merge fails, the single line says the approval stands, the
+per-pull-request record keeps it, and nothing is retried — a later attempt needs
+`/dev-rover pr <number> decide`. A merge follows `vcs.merge.strategy`: `ff-or-merge` is a merge
+commit, `squash` a squash, and `rebase` is refused before anything is sent because Bitbucket Cloud
+has no rebase merge. A pull request Bitbucket reports as merged without a merge commit is refused
+with one line rather than guessed.
+
+Publishing is the same review, built from two Bitbucket primitives: a general comment for the
+summary and one `add_inline_comment` per anchored finding. dev-rover posts the inline comments first
+and the summary last, so a refused anchor never leaves a summary claiming findings that are not
+there; the record holds the summary comment id and the inline ids, and a failure records nothing. A
+finding whose line is not in the diff is named in the summary, exactly as on GitHub.
+
+The default operation tools are those of the server above; a server with different tool names (for
+example Atlassian's own MCP) is used by overriding the operation that names each one. Response shapes
+are the documented Bitbucket Cloud API: a live check on your own workspace is what confirms them
+against your server.
+
 ### `bot`
 
 Use `/dev-rover bot` to ask how dev-rover works or what changed after an update. It starts one agent
@@ -691,7 +736,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
 | `pr.language` | Language of the sentences dev-rover writes on a pull request — the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. Its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`; the preset refuses any other value when the adapter is created. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. Use `bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through the MCP server named by `forge.options.server` (default `bitbucket`); its merge method follows `vcs.merge.strategy`, and `rebase` is refused because Bitbucket Cloud has none. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |

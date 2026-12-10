@@ -598,8 +598,9 @@ class Wizard {
         ["Publish to origin", "Publish the task branch; required for branch CI or pull requests."],
         ["Keep local", "Do not push the task branch. Use direct merge and main-only CI, or disable CI."],
       ], parse: (choice) => choice === "Publish to origin" },
-      { key: "forge.adapter", title: "Pull request forge", help: "Select GitHub for GitHub.com repositories using pull-request mode. Authenticate with gh auth login.", choices: [
+      { key: "forge.adapter", title: "Pull request forge", help: "Select GitHub for GitHub.com repositories using pull-request mode (authenticate with gh auth login), or Bitbucket for Bitbucket Cloud through an MCP server configured in OpenCode.", choices: [
         ["none", "Do not open pull requests."], ["github", "Open and track pull requests using GitHub CLI."],
+        ["bitbucket", "Read, review, comment on and decide Bitbucket Cloud pull requests through the Bitbucket MCP server."],
       ] },
     ]
     await this.fields(view, fields)

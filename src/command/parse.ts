@@ -114,8 +114,10 @@ function parseStop(rest: string[]): Command {
   return { kind: "stop", task }
 }
 
-/** `https://github.com/<owner>/<repo>/pull/<number>`, with an optional trailing slash. */
+/** `https://github.com/<owner>/<repo>/pull/<number>`, or the Bitbucket Cloud form, with an optional trailing slash. */
 const PULL_URL = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/pull\/(\d+)\/?$/i
+/** `https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>`, with an optional trailing slash. */
+const BITBUCKET_PULL_URL = /^https:\/\/bitbucket\.org\/([a-z0-9_.-]+)\/([a-z0-9_.-]+)\/pull-requests\/(\d+)\/?$/i
 
 /**
  * One pull request every invocation names: its number, or its url when the human pastes one. An
@@ -124,7 +126,7 @@ const PULL_URL = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/
  * is the rest of the line, verbatim: it is the human's own text.
  */
 function parsePr(text: string): Command {
-  const both = "/dev-rover pr <number> or /dev-rover pr https://github.com/<owner>/<repo>/pull/<number>"
+  const both = "/dev-rover pr <number> or /dev-rover pr <the pull request url>"
   const body = text.replace(/^\s*pr(?:\s+|$)/, "")
   const target = /^\S+/.exec(body)?.[0]
   if (target === undefined) throw new CommandError(`pr needs a pull request: ${both}`)
@@ -141,8 +143,9 @@ function parsePr(text: string): Command {
 
 /** The number and, from a url, the repository a pull request target names. */
 function prTarget(target: string, both: string): { number: number; repository?: string } {
-  const url = PULL_URL.exec(target)
-  if (url) {
+  for (const pattern of [PULL_URL, BITBUCKET_PULL_URL]) {
+    const url = pattern.exec(target)
+    if (!url) continue
     const number = Number(url[3])
     if (!Number.isSafeInteger(number) || number < 1) throw new CommandError(`pr needs a pull request number greater than zero: ${both}`)
     return { number, repository: `${url[1]}/${url[2]}` }
@@ -151,7 +154,7 @@ function prTarget(target: string, both: string): { number: number; repository?: 
     const number = Number(target)
     if (Number.isSafeInteger(number) && number > 0) return { number }
   }
-  throw new CommandError(`pr needs a pull request number or the url of a GitHub pull request: ${both}`)
+  throw new CommandError(`pr needs a pull request number or the url of a GitHub or Bitbucket pull request: ${both}`)
 }
 
 function parseDoctor(rest: string[]): Command {

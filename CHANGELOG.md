@@ -9,6 +9,25 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **Bitbucket Cloud is a forge for `/dev-rover pr`, with no new command or flag**: select it with
+  `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }` and the same command
+  reads, explains, reviews, comments on and decides a pull request of the configured origin. The
+  workspace and slug come from `origin`, which must be on `bitbucket.org`: a Bitbucket Server or Data
+  Center origin is refused when the forge is created, saying only Bitbucket Cloud is supported.
+  Reads, comments and verdicts go through the Bitbucket MCP server named by `forge.options.server`
+  (default `bitbucket`); credentials stay in that server. A pasted
+  `https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>` is accepted like a GitHub pull request
+  url. The menu is exactly the operations the preset maps: with the default map, approve, request
+  changes, comment, merge and close, with the unapprove, remove-request-changes and inline-comment
+  primitives declared beside them; leave an action's operation out and it does not exist, and doctor
+  names the capability the map leaves out or the server does not provide. Approve and merge stay
+  separate actions, each confirmed on its own; choosing merge approves and then merges, and when the
+  merge fails the line says the approval stands and the record keeps it, retrying nothing. Merging
+  follows `vcs.merge.strategy` (`ff-or-merge` is a merge commit, `squash` a squash) and refuses
+  `rebase`, which Bitbucket Cloud does not have. A publication is a general comment plus one inline
+  comment per anchored finding, and a finding outside the diff is named in the summary. The default
+  map expects the documented Bitbucket Cloud API shapes; `forge.options.operations` overrides any
+  tool name, and `select`/`map` reshape an answer a server returns differently.
 - **`/dev-rover pr <number|url>` reads a pull request someone else opened**: it prints the number and
   url, the title, the author, `base ← head` (naming the head repository of a fork, and saying when
   that repository was deleted), the commits, the files changed with their additions and deletions,
