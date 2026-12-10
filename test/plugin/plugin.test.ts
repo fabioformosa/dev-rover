@@ -706,6 +706,51 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
     assert.doesNotMatch(requestText(after), new RegExp(PR_DESCRIPTION), "the pull request's text left the session with the turn")
   })
 
+  it("records the action the human chooses after the explanation turn ended, for all four", async () => {
+    const project = pullExplainProject()
+    const sessionID = await mainSession(project)
+    // The turn records what it delivered, then ends: the brief and its full head leave the session.
+    let explained = 0
+    script = (request) => {
+      if (!explainingPull(request)) return commandReport(request)
+      explained += 1
+      return explained === 1
+        ? { tool: { name: "dev_rover_pr", input: { number: 7, head: PR_HEAD } } }
+        : { text: "Spiegazione." }
+    }
+    await host.session.command({ sessionID, name: "dev-rover", text: "pr 7" })
+    await assistantSays(sessionID, /Spiegazione\./)
+    await host.session.wait({ sessionID })
+
+    const prefix = `projects/${projectKeyOf(project)}/prs/`
+    const recordOf = async () => (await pluginContext!.storage.scan({ prefix })).entries[0]!.value as unknown as PullRecord
+    assert.equal((await recordOf()).lastExplainedHead, PR_HEAD, "the turn recorded the head it explained")
+
+    const toolReplies: string[] = []
+    for (const action of ["comment", "review", "accept", "reject"] as const) {
+      // The human answers in a later message: no brief, no full head, only the action's key.
+      script = (request) => {
+        const messages = request.body.messages ?? []
+        const last = messages.at(-1)
+        if (last?.role === "tool") {
+          toolReplies.push(typeof last.content === "string" ? last.content : JSON.stringify(last.content))
+          assert.doesNotMatch(requestText(request), new RegExp(PR_DESCRIPTION), "the brief left with the turn")
+          return { text: `Scelto ${action}.` }
+        }
+        return { tool: { name: "dev_rover_pr", input: { number: 7, action } } }
+      }
+      await host.session.prompt({ sessionID, text: `Scelgo ${action}.` })
+      await assistantSays(sessionID, new RegExp(`Scelto ${action}\\.`))
+      const record = await recordOf()
+      assert.equal(record.nextAction, action)
+      assert.equal(record.lastExplainedHead, PR_HEAD, "the record keeps the head the choice speaks about")
+      assert.ok(!Number.isNaN(Date.parse(record.chosenAt!)), "chosenAt is an ISO timestamp")
+    }
+    for (const [index, action] of ["comment", "review", "accept", "reject"].entries()) {
+      assert.match(toolReplies[index]!, new RegExp(`Recorded \\\`${action}\\\`[\\s\\S]*Nothing has been written to the forge`))
+    }
+  })
+
   it("keeps a custom session title and leaves follow-up requests unchanged", async () => {
     const sessionID = await mainSession(fx.project, "My setup")
     await host.session.command({ sessionID, name: "dev-rover", text: "init" })

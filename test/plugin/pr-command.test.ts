@@ -683,6 +683,45 @@ describe("dev_rover_pr", () => {
     assert.equal(loaded?.chosenAt, record.chosenAt)
   })
 
+  it("records a choice made with no head after the turn, resolving it from the record, for all four actions", async () => {
+    // The answer arrives once the explanation turn has ended, so the brief and its full head are gone
+    // from the session: the tool resolves the head from the record the turn wrote.
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    for (const action of ["comment", "review", "accept", "reject"] as const) {
+      const reply = await h.tool({ number: 7, action })
+      assert.match(reply, new RegExp(`Recorded \`${action}\`[\\s\\S]*Nothing has been written to the forge`))
+      const record = h.stored(key)
+      assert.equal(record.nextAction, action)
+      assert.equal(record.lastExplainedHead, head)
+      assert.ok(!Number.isNaN(Date.parse(record.chosenAt!)), "chosenAt is an ISO timestamp")
+    }
+  })
+
+  it("refuses a head-less choice when no explanation has been recorded, leaving the record as it was", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    const reply = await h.tool({ number: 7, action: "accept" })
+    assert.match(reply, /has not been explained[\s\S]*\/dev-rover pr 7[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("refuses a head-less choice after the head moved, leaving the record as it was", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.answer({ "7": pull({ headSha: "b".repeat(40) }) })
+    const reply = await h.tool({ number: 7, action: "review" })
+    assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
   it("replaces an earlier action with the later choice", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")

@@ -71,11 +71,11 @@ const PR_INPUT = {
   type: "object",
   properties: {
     number: { type: "integer", minimum: 1, description: "The pull request the human decided on or explained." },
-    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha. Include it to record the explanation; omit it to give a verdict." },
+    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha. Include it to record the explanation; omit it, and the head of the last recorded explanation is used, which is how a choice made after the turn is recorded." },
     action: {
       type: "string",
       enum: [...new Set([...PULL_ACTIONS, ...VERDICT_ACTIONS])],
-      description: "With `head`: the action the human chose after the explanation (comment, review, accept, reject), omitted when only recording the explanation. Without `head`: the one verdict the human chose (approve, request changes, comment, merge, close).",
+      description: "Without `text` or `delivery`: the action the human chose after the explanation (comment, review, accept, reject), omitted when only recording the explanation. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
     },
     text: { type: "string", description: "The human's own text, for a verdict: required for comment and request changes, optional for approve." },
     delivery: { type: "string", enum: ["verbatim", "refine"], description: "For a verdict: refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
@@ -346,7 +346,7 @@ export default Plugin.define({
       })
       editor.add({
         name: PR_TOOL,
-        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. With `head` it writes dev-rover's own record only, never the forge; without `head` the verdict is confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
+        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. Passing `head`, or one of comment, review, accept, reject without `text` or `delivery`, writes dev-rover's own record only, never the forge; a choice the human makes after the explanation turn carries no `head` and the record's last explained head is used. Any other call without `head` is a verdict: confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
         input: PR_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),

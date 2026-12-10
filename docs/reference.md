@@ -510,10 +510,12 @@ force-push a publication of the earlier head is expired, not a claim about the n
 whose explanation has not recorded the human's choice reads `identified`, which is the correct stage
 and not a placeholder. The next step is a label, not a command.
 
-`dev_rover_pr` is the recorder of the explanation: it takes `{ number, head, action? }`, where `head` is
-the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`. It
-refuses, with one actionable line and no write, when the pull request has no record, when `head` is no
-longer the live head (the pull request moved while it was being read), or when `action` is outside the
+`dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
+is the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`.
+The turn writes both; a choice made after the turn, when the brief has left the session, carries the
+action alone and the tool takes the head from the last explanation recorded. It refuses, with one
+actionable line and no write, when the pull request has no record, when no head was ever explained,
+when that head is no longer the live head (the pull request moved), or when `action` is outside the
 four; a stored record is left exactly as it was. The stage raises to `explained` once
 `lastExplainedHead` is the live head; each later slice raises it with its own evidence.
 

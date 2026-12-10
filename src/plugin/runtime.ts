@@ -748,10 +748,12 @@ export class DevRover {
   }
 
   /**
-   * The dev_rover_pr tool. With `head` it records the explanation of one pull request and the action
-   * the human chose after it: dev-rover's own memory, nothing reaches the forge. Without `head` it is
-   * the one confirmation and the one forge call of a verdict; the refinement is its own call and sends
-   * nothing. A failure is reported, the record stays untouched and nothing is retried.
+   * The dev_rover_pr tool. With `head`, or with one of the four actions alone, it records the
+   * explanation of one pull request and the action the human chose after it: dev-rover's own memory,
+   * nothing reaches the forge. A choice that arrives after the turn carries no head, so the record's
+   * last explained head answers for it. Without either it is the one confirmation and the one forge
+   * call of a verdict; the refinement is its own call and sends nothing. A failure is reported, the
+   * record stays untouched and nothing is retried.
    */
   async prTool(input: unknown, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
     try {
@@ -784,6 +786,12 @@ export class DevRover {
 
   /** Records the explained head, and the intent the human chose, in dev-rover's own memory. */
   private async recordExplanation(forge: ForgePort, store: PluginStore, record: PullRecord, parsed: ExplanationRecord): Promise<string> {
+    // The human's choice arrives after the explanation turn, when the brief and its full head have left
+    // the session: the head the last explanation covered is the one the choice speaks about.
+    const head = parsed.head ?? record.lastExplainedHead
+    if (head === undefined) {
+      return `Pull request #${parsed.number} has not been explained in this project: run \`/dev-rover pr ${parsed.number}\` to read and explain it first. Nothing was recorded.`
+    }
     let live: ForgePull | undefined
     try {
       live = await forge.pull?.({ number: parsed.number })
@@ -792,17 +800,17 @@ export class DevRover {
     }
     if (live === undefined) return "The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\". Nothing was recorded."
     // The head the brief carried must still be the live one: a pull request that moved is explained again, not claimed.
-    if (live.headSha !== parsed.head) {
+    if (live.headSha !== head) {
       return `Pull request #${parsed.number} moved to \`${live.headSha.slice(0, 7)}\` since this explanation: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
     }
     await store.savePull({
       ...record,
-      lastExplainedHead: parsed.head,
+      lastExplainedHead: head,
       ...(parsed.action !== undefined ? { nextAction: parsed.action, chosenAt: new Date().toISOString() } : {}),
     })
     return parsed.action === undefined
-      ? `Recorded the explanation of pull request #${parsed.number} at \`${parsed.head.slice(0, 7)}\`. Nothing has been written to the forge.`
-      : `Recorded \`${parsed.action}\` as the next action for pull request #${parsed.number} at \`${parsed.head.slice(0, 7)}\`. Nothing has been written to the forge.`
+      ? `Recorded the explanation of pull request #${parsed.number} at \`${head.slice(0, 7)}\`. Nothing has been written to the forge.`
+      : `Recorded \`${parsed.action}\` as the next action for pull request #${parsed.number} at \`${head.slice(0, 7)}\`. Nothing has been written to the forge.`
   }
 
   /** The verdict the human chose: one refinement, or one confirmation and one forge call. */
@@ -1456,17 +1464,42 @@ function placementInput(value: unknown): Record<string, string> | undefined {
 }
 
 /**
- * The input of `dev_rover_pr`, read once. A `head` makes it the explanation's record: the pull request,
- * the head the brief carried, and the action the human chose after it when there is one. Without a
- * `head` it is a verdict: the action, the human's text and how it goes out.
+ * The input of `dev_rover_pr`, read once. With a `head`, or with one of the four actions and nothing
+ * that only a verdict carries, it is the explanation's record: the pull request, the head the
+ * explanation covered when it is given, and the action the human chose after it when there is one.
+ * Otherwise it is a verdict: the action, the human's text and how it goes out.
  */
 type PrToolInput =
-  | { kind: "explain"; number: number; head: string; action?: PullAction }
+  | { kind: "explain"; number: number; head?: string; action?: PullAction }
   | { kind: "verdict"; number: number; action: VerdictAction; text?: string; refine: boolean }
   | { error: string }
 
 type ExplanationRecord = Extract<PrToolInput, { kind: "explain" }>
 type VerdictToolInput = Extract<PrToolInput, { kind: "verdict" }>
+
+/** Whether a value names one of the four actions the explanation offers. */
+const isPullAction = (value: unknown): value is PullAction => typeof value === "string" && (PULL_ACTIONS as readonly string[]).includes(value)
+
+/**
+ * The explanation's record when the call is one, and `undefined` when it is a verdict. A choice made
+ * after the turn carries no head: the record's last explained head answers for it. A verdict always
+ * carries its text or its delivery, so `comment` without either is that choice.
+ */
+function explanationInput(number: number, value: Record<string, unknown>): PrToolInput | undefined {
+  const head = value.head
+  if (head === undefined) {
+    return isPullAction(value.action) && value.text === undefined && value.delivery === undefined
+      ? { kind: "explain", number, action: value.action }
+      : undefined
+  }
+  if (typeof head !== "string" || head.trim() === "") {
+    return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha." }
+  }
+  if (value.action !== undefined && !isPullAction(value.action)) {
+    return { error: `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${String(value.action)}" is not one of them. Nothing was recorded.` }
+  }
+  return { kind: "explain", number, head, ...(value.action !== undefined ? { action: value.action } : {}) }
+}
 
 export function prToolInput(input: unknown): PrToolInput {
   const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
@@ -1474,16 +1507,8 @@ export function prToolInput(input: unknown): PrToolInput {
   if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
     return { error: "dev_rover_pr needs the pull request number." }
   }
-  if (value.head !== undefined) {
-    if (typeof value.head !== "string" || value.head.trim() === "") {
-      return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha." }
-    }
-    const action = value.action
-    if (action !== undefined && (typeof action !== "string" || !(PULL_ACTIONS as readonly string[]).includes(action))) {
-      return { error: `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${String(action)}" is not one of them. Nothing was recorded.` }
-    }
-    return { kind: "explain", number, head: value.head, ...(action !== undefined ? { action: action as PullAction } : {}) }
-  }
+  const explanation = explanationInput(number, value)
+  if (explanation) return explanation
   if (!VERDICT_ACTIONS.includes(value.action as VerdictAction)) {
     return { error: `dev_rover_pr needs one of these actions: ${VERDICT_ACTIONS.join(", ")}.` }
   }

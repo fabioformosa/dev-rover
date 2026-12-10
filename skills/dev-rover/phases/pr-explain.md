@@ -80,16 +80,19 @@ the brief's head:
 { "number": 7, "head": "<the brief's pull.headSha>" }
 ```
 
-When the human chooses one of the four actions, call the same tool with the action's key:
+When the human chooses one of the four actions, call the same tool with the action's key and no
+`head` — the choice usually arrives after this turn, when the brief is gone, and the tool finds the
+head the last explanation covered in its own record:
 
 ```json
-{ "number": 7, "head": "<the brief's pull.headSha>", "action": "comment" }
+{ "number": 7, "action": "comment" }
 ```
 
 The tool answers in one line: say it back to the human, in their language, and make clear that nothing
 has been written to the forge. A later choice replaces the earlier one. If the tool refuses — the pull
-request has no record, the head it names is no longer the live head, or the action is not one of the
-four — say its line and stop: never invent a record and never claim an action was saved.
+request has no record, nothing was explained yet, the head it speaks about is no longer the live head,
+or the action is not one of the four — say its line and stop: never invent a record and never claim an
+action was saved.
 
 ## Guardrails
 
