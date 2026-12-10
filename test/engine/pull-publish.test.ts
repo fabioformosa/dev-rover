@@ -284,7 +284,18 @@ describe("publish flow", () => {
     }
   })
 
-  it("stops before any forge write when the review covered another head", async () => {
+  it("stops before any forge write when the review evidence is of another head", async () => {
+    const reviewed = record().review!
+    const h = harness({ answer: "1", record: record({ review: { ...reviewed, headSha: "b".repeat(40) } }) })
+    const result = await h.run()
+    assert.equal(result.wrote, false)
+    assert.deepEqual(h.forge.calls, [])
+    assert.deepEqual(h.gate.calls, [])
+    assert.match(result.text, /covered head `b{7}`, but the pull request is now at `a{7}`/)
+    assert.match(result.text, /run a new review before publishing/)
+  })
+
+  it("stops before any forge write when the recorded head is not the live one", async () => {
     const h = harness({ answer: "1", record: record({ headSha: "b".repeat(40) }) })
     const result = await h.run()
     assert.equal(result.wrote, false)

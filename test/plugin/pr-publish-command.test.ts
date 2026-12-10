@@ -46,7 +46,7 @@ const mustFix = [
   { severity: "MUST-FIX" as const, title: "The error path is untested", detail: "Cover the failure branch.", location: "src/export.ts:99" },
 ]
 
-function fakeForge(answersFile: string, callsFile: string): string {
+function fakeForge(answersFile: string, callsFile: string, omitPublishReview = false): string {
   return `
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 
@@ -58,7 +58,7 @@ export default function create() {
       const answer = answers()
       if (answer.error) throw new Error(answer.error)
       return answer.pull
-    },
+    },${omitPublishReview ? "" : `
     async publishReview(input) {
       const calls = existsSync(${JSON.stringify(callsFile)}) ? JSON.parse(readFileSync(${JSON.stringify(callsFile)}, "utf8")) : []
       calls.push(input)
@@ -66,7 +66,7 @@ export default function create() {
       const answer = answers()
       if (answer.publishError) throw new Error(answer.publishError)
       return { reviewId: answer.reviewId ?? 42, commentIds: input.comments.map((_, index) => 100 + index), url: ${JSON.stringify(url)} + "#pullrequestreview-42" }
-    },
+    },`}
     async open() { throw new Error("the fake forge opens nothing") },
     async read() { throw new Error("the fake forge reads no status") },
   }
@@ -90,7 +90,7 @@ function storage(): KeyValue & { values: Map<string, unknown> } {
   }
 }
 
-function harness(options: { answers?: Record<string, unknown>; config?: Record<string, unknown> } = {}) {
+function harness(options: { answers?: Record<string, unknown>; config?: Record<string, unknown>; omitPublishReview?: boolean } = {}) {
   const fx = gitFixture("app")
   git(fx.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
@@ -98,7 +98,7 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
   const answersFile = path.join(roverDir, "pull.json")
   const callsFile = path.join(roverDir, "publish.json")
   writeFileSync(answersFile, JSON.stringify({ pull: pull(), ...options.answers }))
-  writeFileSync(path.join(fx.project, "fake-forge.mjs"), fakeForge(answersFile, callsFile))
+  writeFileSync(path.join(fx.project, "fake-forge.mjs"), fakeForge(answersFile, callsFile, options.omitPublishReview))
   writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md" },
     forge: { adapter: "script", options: { module: "./fake-forge.mjs" } },
@@ -332,6 +332,20 @@ describe("/dev-rover pr publish — the approval", () => {
     assert.match(h.replies.at(-1)!, /No forge is configured for this project/)
     assert.deepEqual(h.publishCalls(), [])
     assert.equal(h.disk.values.size, 0, "no record was written")
+  })
+
+  it("stops with one actionable line when the forge module implements no publishReview, writing nothing", async () => {
+    const h = harness({ omitPublishReview: true })
+    await h.reviewed()
+    await h.command("pr 7 publish 1,2")
+
+    assert.match(h.replies.at(-1)!, /cannot publish a review/)
+    assert.deepEqual(h.publishCalls(), [], "the forge wrote nothing")
+    const record = h.stored()
+    assert.equal(record.postedReviewId, undefined)
+    assert.equal(record.postedCommentIds, undefined)
+    assert.equal(record.postedHead, undefined)
+    assert.equal(record.agreed, undefined, "no posted fields were recorded")
   })
 
   it("stops when the pull request is closed or merged, posting nothing", async () => {

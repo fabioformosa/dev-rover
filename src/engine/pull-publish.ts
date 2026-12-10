@@ -403,7 +403,6 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
     ? [{ ...(entry.target.location !== undefined ? { location: entry.target.location } : {}), text: entry.text }]
     : [])
   const forge = deps.forge
-  if (forge.publishReview === undefined) return { text: texts.noPublish, wrote: false }
   const approved = await deps.gate.approve({
     action: "publish",
     taskId: `#${pull.number}`,
@@ -418,7 +417,11 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
   const body = summaryBody({ headSha: pull.headSha, unanchored: summaryEntries, language: deps.config.pr.language })
   let published: ForgeReview
   try {
-    published = await forge.publishReview({ number: pull.number, headSha: pull.headSha, body, comments: inline })
+    // A script forge defines every method the port lists, so a module that omits this one answers
+    // `undefined` from the call: the missing capability is named here, never a TypeError later.
+    const result = await forge.publishReview?.({ number: pull.number, headSha: pull.headSha, body, comments: inline })
+    if (result === undefined) return { text: texts.noPublish, wrote: false }
+    published = result
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     if (/\b422\b/.test(message) && inline.length > 0) return { text: `${texts.refusedInline(anchorsOf(inline))}\n\n${message}`, wrote: false }
