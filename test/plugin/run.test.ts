@@ -1,0 +1,198 @@
+import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { describe, it } from "node:test"
+import { LocalMdTracker } from "../../src/adapters/local-md.ts"
+import { git } from "../support/git.ts"
+import {
+  type PermissionRequest,
+  REPORT,
+  type SessionInfo,
+  WAIT_TIMEOUT,
+  WORK_ITEM,
+  assistantSays,
+  childrenOf,
+  commandReport,
+  effectiveDirectory,
+  fx,
+  host,
+  launch,
+  llm,
+  mainSession,
+  messages,
+  noticeLines,
+  planned,
+  requestsOf,
+  root,
+  state,
+  templates,
+  tracker,
+  until,
+} from "../support/plugin-host.ts"
+
+describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
+  it("runs a planned work item: confirmation, worker sessions, merge gate, push, done", async () => {
+    const { id } = await tracker.create({ title: "Say hello", description: WORK_ITEM })
+    await tracker.transition(id, "ready")
+    await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    const sessionID = await mainSession(fx.project, "main", false)
+    const holdDev = Promise.withResolvers<void>()
+    const remoteBefore = fx.remoteMain()
+    const firstDev = Promise.withResolvers<SessionInfo>()
+    state.script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      if (request.body.messages?.some((m) => m.role === "tool")) return { text: REPORT }
+      const session = await host.session.get({ sessionID: requester })
+      if (session.title?.includes(" · dev #")) {
+        firstDev.resolve(session)
+        await holdDev.promise
+        return { tool: { name: "fixture_edit", input: {} } }
+      }
+      return { text: REPORT }
+    }
+    const command = `run ${id} --reviewers=code`
+    const gate = (action: string) => until(`the ${action} gate`, async () =>
+      (await host.permission.list({ sessionID }) as readonly PermissionRequest[]).find((request) => request.action === `dev-rover.${action}` && request.resources.includes(id)), WAIT_TIMEOUT)
+
+    try {
+      await launch(sessionID, command)
+      const approval = await gate("run")
+      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · launch confirmation · Say hello`)
+      assert.equal((await host.session.active())[sessionID]?.type, "running", "the session stays busy while the run works")
+      assert.deepEqual(await childrenOf(sessionID), [])
+      await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
+
+      const dev = await until("the first dev request", () => Promise.race([firstDev.promise, sleep(50).then(() => undefined)]), WAIT_TIMEOUT)
+      const worktree = path.normalize(dev.location.directory)
+      assert.equal(dev.parentID, sessionID)
+      assert.notEqual(worktree, fx.project)
+      assert.match(git(worktree, "branch", "--show-current"), /^dev-rover\//)
+      assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
+      // A run posts no chat line of its own: while the open call works, the session title is the
+      // in-run surface, and the card carries the stage lines. This asserts both.
+      assert.equal((await host.session.get({ sessionID })).title, `⚙️ ${id} · development #1 · Say hello`)
+      assert.deepEqual(
+        (await noticeLines(sessionID)).filter((line) => line.includes(`▸ ${id} ·`)), [],
+        "a run posts no stage line to the session",
+      )
+      holdDev.resolve()
+
+      const merge = await gate("merge")
+      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
+      assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
+      assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
+      assert.equal(existsSync(path.join(fx.project, "greeting.txt")), false)
+      const children = await childrenOf(sessionID)
+      assert.deepEqual(children.map((child) => child.title?.split(" · ").at(-1)).sort((a, b) => (a ?? "").localeCompare(b ?? "")), ["coordinator #1", "dev #1", "reviewer.code #1"])
+      for (const child of children) {
+        assert.equal(path.normalize(child.location.directory), worktree)
+        assert.ok((await messages(child.id)).includes(REPORT), child.title ?? child.id)
+      }
+      await host.permission.reply({ sessionID, requestID: merge.id, decision: "once" })
+    } finally {
+      holdDev.resolve()
+    }
+
+    const texts = await until("the done message", async () => {
+      const all = await messages(sessionID)
+      return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
+    })
+    assert.ok(texts.some((t) => t.includes("approval needed: run")))
+    // A run posts no chat line at any point: neither live nor as a block when the call closes. The
+    // stage lines stayed on the card, and the run log keeps the durable copy.
+    const notices = await noticeLines(sessionID)
+    const stageLine = (line: string) =>
+      (/^[▸◆■✓] /.test(line) && !line.startsWith("▸ /dev-rover")) ||
+      /^ {2}[⎇⌫↑⚠]|^ {2}release |^ {2}tracker: /.test(line)
+    assert.deepEqual(notices.filter(stageLine), [], "a run posts no stage line to the session")
+    assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
+    const dev = await firstDev.promise
+    assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
+    await host.session.wait({ sessionID })
+    const mainRequests = requestsOf(sessionID)
+    assert.deepEqual(mainRequests[0]!.body.tools?.map((t) => t.function?.name), ["dev_rover_run"], "the run request offers only the run tool")
+    assert.ok(mainRequests.slice(1).every((r) => (r.body.tools?.length ?? 0) === 0))
+    assert.match(await assistantSays(sessionID, new RegExp(`✅ \\*\\*DONE\\*\\* · ${id}`)), /is done/)
+    assert.equal(path.normalize((await host.session.get({ sessionID })).location.directory), fx.project)
+    assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*"), "")
+    assert.equal((await host.session.get({ sessionID })).title, `✅ ${id} · Say hello`)
+    await host.session.command({ sessionID, name: "dev-rover", text: `status ${id}` })
+    assert.match(await assistantSays(sessionID, new RegExp(`\\*\\*${id}\\*\\* Say hello — done`)), /done/)
+    await host.session.prompt({ sessionID, text: "What tools are available now?" })
+    await host.session.wait({ sessionID })
+    assert.ok(requestsOf(sessionID).at(-1)?.body.tools?.length)
+  })
+
+  it("answers a check a worker runs again on unchanged content, without running it", async () => {
+    const id = await planned("Say hello twice")
+    const sessionID = await mainSession(fx.project, "main")
+    const toolResults = (requester: string) => (requestsOf(requester).at(-1)?.body.messages ?? []).filter((m) => m.role === "tool").map((m) => String(m.content))
+    let dev: string | undefined
+    state.script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      const session = await host.session.get({ sessionID: requester })
+      const done = request.body.messages?.filter((m) => m.role === "tool").length ?? 0
+      // The repository's instructions say "run the checks before finishing": the dev worker runs the check twice.
+      if (session.title?.includes(" · dev #") && done < 2) {
+        dev = requester
+        return { tool: { name: "shell", input: { command: "node --version" } } }
+      }
+      return { text: REPORT }
+    }
+
+    await launch(sessionID, `run ${id} --reviewers=none`)
+    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)))
+
+    assert.ok(dev, "the dev worker ran")
+    const [first, second] = toolResults(dev)
+    assert.match(first!, /v\d+\./, "the first run went through")
+    assert.match(second!, /already passed on exactly the content of this worktree[\s\S]+v\d+\./, "the second one was answered")
+  })
+
+  it("shows the task title and effective flag values in chat before launch approval", async () => {
+    const directory = mkdtempSync(path.join(root, "run-preview-"))
+    mkdirSync(path.join(directory, ".dev-rover"))
+    writeFileSync(path.join(directory, ".dev-rover", "release.txt"), "fake-release-credential")
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+      run: { max_dev_turns: 4, reviewers: [] },
+      release: { params: { kind: "snapshot", token: "fake-inline-token", custom: "{file:release.txt}" } },
+    }))
+    writeFileSync(path.join(directory, ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "node", run: "node --version" }] }))
+    const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
+    const { id } = await localTracker.create({ title: "Preview a greeting", description: WORK_ITEM })
+    await localTracker.transition(id, "ready")
+    const { id: sessionID } = await host.session.create({ title: "Run preview", location: { directory }, model: { providerID: "fake", id: "fast" } })
+    state.script = commandReport
+
+    await launch(sessionID, `run ${id} --max-dev-turns=2 --release.bump=minor`)
+    const runCall = await until("the run's tool call", async () => (await host.session.context({ sessionID }) as ReadonlyArray<{ id: string; content?: Array<{ type: string; name?: string; id?: string }> }>)
+      .flatMap((message) => (message.content ?? []).map((part) => ({ messageID: message.id, part })))
+      .find(({ part }) => part.type === "tool" && part.name === "dev_rover_run"), WAIT_TIMEOUT)
+    const permission = await until("the run approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
+    assert.equal(permission.action, "dev-rover.run")
+    assert.deepEqual(permission.resources, [id])
+    assert.equal((permission as { source?: { type: string } }).source?.type, "tool", "the approval belongs to the run's tool call")
+    assert.deepEqual(permission.source, { type: "tool", messageID: runCall.messageID, id: runCall.part.id }, "the approval belongs to the run's call")
+    await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
+    const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), WAIT_TIMEOUT)
+    assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
+    assert.match(preview, /Effective run parameters/)
+    assert.match(preview, /--max-dev-turns=2\s+flag --max-dev-turns/)
+    assert.match(preview, /--review-gate=must-fix\s+default/)
+    assert.match(preview, /--reviewers=none\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.match(preview, /--release\.kind=snapshot\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.match(preview, /--release\.bump=minor\s+flag --release\.bump/)
+    assert.match(preview, /--release\.token=\[redacted\]/)
+    assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
+    assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
+    const refused = await assistantSays(sessionID, /NOT STARTED/)
+    assert.match(refused, /launch was not confirmed/)
+    assert.match(refused, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(refused, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` again, after you confirm the launch$`, "m"))
+    assert.equal((await localTracker.fetch(id)).status, "ready")
+  })
+})
