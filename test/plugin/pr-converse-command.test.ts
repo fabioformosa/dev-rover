@@ -103,14 +103,17 @@ export default function create() {
 `
 }
 
-function storage(): KeyValue & { values: Map<string, unknown> } {
+function storage(): KeyValue & { values: Map<string, unknown>; writes: string[] } {
   const values = new Map<string, unknown>()
+  const writes: string[] = []
   return {
     values,
+    writes,
     async get(key: string) {
       return values.get(key)
     },
     async set(key: string, value: never) {
+      writes.push(key)
       values.set(key, JSON.parse(JSON.stringify(value)) as never)
     },
     async scan(options: { prefix: string }) {
@@ -203,7 +206,8 @@ function harness(options: HarnessOptions = {}) {
   const stored = () => disk.values.get(pullKey) as PullRecord
   const save = (record: PullRecord) => disk.values.set(pullKey, structuredClone(record))
   const replyCalls = () => existsSync(callsFile) ? JSON.parse(readFileSync(callsFile, "utf8")) as ForgeReplyInput[] : []
-  return { ...fx, command, replies, gates, gateAnswers, generated, decisions, disk, stored, save, replyCalls }
+  const recordWrites = () => disk.writes.filter((key) => key === pullKey).length
+  return { ...fx, command, replies, gates, gateAnswers, generated, decisions, disk, stored, save, replyCalls, recordWrites }
 }
 
 describe("/dev-rover pr reply", () => {
@@ -222,7 +226,8 @@ describe("/dev-rover pr reply", () => {
     assert.equal(h.generated.length, 1, "one model turn drafts every entry")
     assert.deepEqual(h.replyCalls(), [])
     assert.deepEqual(h.gates, [])
-    assert.equal(h.stored().conversed, undefined)
+    assert.deepEqual(h.stored(), seedRecord(), "the record is byte-for-byte as it was")
+    assert.equal(h.recordWrites(), 0, "the offer writes nothing")
   })
 
   it("posts the confirmed reply under the header naming the account that authenticated", async () => {
@@ -239,6 +244,7 @@ describe("/dev-rover pr reply", () => {
     assert.equal(h.gates[0]!.action, "dev-rover.reply")
     assert.match(h.gates[0]!.summary, /^\*\*Reply on pull request #7\*\*$/m)
     assert.deepEqual(h.stored().conversed?.answered, { "11": 901 })
+    assert.equal(h.recordWrites(), 1, "the record is written once, after the posts")
     assert.match(h.replies.at(-1)!, /^\*\*Posted\*\* — 1 reply on pull request #7\.$/m)
     assert.deepEqual(h.decisions, [], "the conversation starts no verdict turn")
   })
@@ -257,8 +263,19 @@ describe("/dev-rover pr reply", () => {
     h.gateAnswers.push(false)
     await h.command("pr 7 reply 1")
     assert.deepEqual(h.replyCalls(), [])
-    assert.equal(h.stored().conversed, undefined)
+    assert.deepEqual(h.stored(), seedRecord(), "the record is byte-for-byte as it was")
+    assert.equal(h.recordWrites(), 0, "a declined confirmation writes nothing")
     assert.match(h.replies.at(-1)!, /not confirmed/)
+  })
+
+  it("refuses to answer a closed pull request and leaves the record alone", async () => {
+    const h = harness({ answers: { pull: pull({ state: "closed" }) } })
+    await h.command("pr 7 reply 1")
+    assert.deepEqual(h.replyCalls(), [])
+    assert.deepEqual(h.gates, [], "the closed pull request stops before the confirmation")
+    assert.deepEqual(h.stored(), seedRecord(), "the record is byte-for-byte as it was")
+    assert.equal(h.recordWrites(), 0, "a closed pull request writes nothing")
+    assert.match(h.replies.at(-1)!, /is closed: there is nothing to reply to/)
   })
 
   it("stops with one actionable line when the conversation cannot be read", async () => {
@@ -266,7 +283,8 @@ describe("/dev-rover pr reply", () => {
     await h.command("pr 7 reply")
     assert.match(h.replies.at(-1)!, /unexpected answer for pull request #7/)
     assert.deepEqual(h.replyCalls(), [])
-    assert.equal(h.stored().conversed, undefined)
+    assert.deepEqual(h.stored(), seedRecord(), "the record is byte-for-byte as it was")
+    assert.equal(h.recordWrites(), 0, "an unexpected conversation writes nothing")
   })
 
   it("stops with one actionable line when no forge is configured", async () => {

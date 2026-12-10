@@ -336,7 +336,9 @@ export class DevRover {
     }
     const record = nextPullRecord(previous, live, repository, new Date().toISOString())
     // The record is written only after a successful read: a failed one leaves the previous one alone.
-    await store.savePull(record)
+    // The conversation writes it itself, once, after its posts: a stop after this read (declined,
+    // closed, empty, unreadable login, unexpected answer) must leave the stored record untouched.
+    if (command.reply === undefined) await store.savePull(record)
     const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
     return { kind: "read", project, forge, store, repository, live, record, readReport }
   }
