@@ -2,7 +2,10 @@ import { exec } from "../../src/adapters/exec.ts"
 import type { ScriptContext } from "../../src/adapters/registry.ts"
 import { isPlainObject } from "../../src/config/jsonc.ts"
 import { mergeMethodOf } from "../../src/engine/verdict.ts"
-import type { ForgeCommit, ForgeFile, ForgePort, ForgePull, ForgeReview, ForgeReviewInput, MergeMethod, PullRequest, VerdictAction } from "../../src/engine/types.ts"
+import type {
+  ForgeComment, ForgeCommit, ForgeConversation, ForgeFile, ForgePort, ForgePull, ForgeReply, ForgeReplyForm, ForgeReview,
+  ForgeReviewInput, ForgeReviewThread, MergeMethod, PullRequest, VerdictAction,
+} from "../../src/engine/types.ts"
 
 const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([a-z0-9-]+)\/([a-z0-9_.-]+?)\/?$/i
 const SHA = /^[0-9a-f]{40}$/i
@@ -11,6 +14,27 @@ const env = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" }
 const FILE_CAP = 3000
 /** The flags every paginated list of the REST API is read with. */
 const PAGES = ["--method", "GET", "--paginate", "--slurp", "-f", "per_page=100"]
+/**
+ * The review threads of one pull request, with their resolution: REST exposes the comments but not
+ * whether a thread was resolved, so the threads are read from the GraphQL API, the pagination gh
+ * drives through `$endCursor`.
+ */
+const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          comments(first: 100) {
+            nodes { databaseId author { login } body createdAt path line originalLine replyTo { databaseId } }
+          }
+        }
+      }
+    }
+  }
+}`
 /** The decisions this forge performs, in the order the engine offers them. */
 const ACTIONS: readonly VerdictAction[] = ["approve", "request-changes", "comment", "merge", "close"]
 
@@ -167,6 +191,33 @@ export function githubForge(
         .map((comment) => idOf(comment, repository, input.number))
       return { ...review, commentIds }
     },
+    async conversation({ number }) {
+      if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid pull request number")
+      const [user, threadPages, issues] = await Promise.all([
+        api(["user"]),
+        readThreads(number),
+        pages(`${comments}/${number}/comments`, number),
+      ])
+      if (!isPlainObject(user) || typeof user.login !== "string" || user.login.trim().length === 0) {
+        throw new Error("GitHub did not report the authenticated login: run `gh auth login --hostname github.com` and try again")
+      }
+      return {
+        login: user.login,
+        threads: threadPages.flatMap((page) => reviewThreadsOf(page, repository, number).map((thread) => threadOf(thread, repository, number))),
+        general: issues.map((comment) => commentOf(comment, repository, number)),
+      } satisfies ForgeConversation
+    },
+    async reply({ number, commentId, form, body }) {
+      if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid pull request number")
+      if (!Number.isSafeInteger(commentId) || commentId < 1) throw new Error("the reply must name the comment it answers")
+      if (!hasText(body)) throw new Error("the reply needs its text")
+      const path = replyPath(endpoint, comments, number, commentId, form)
+      const raw = await api([path, "--method", "POST", "--input", "-"], JSON.stringify({ body }))
+      if (!isPlainObject(raw) || typeof raw.id !== "number" || !Number.isSafeInteger(raw.id) || raw.id < 1) {
+        throw new Error(shapeError(repository, number))
+      }
+      return { commentId: raw.id, ...(typeof raw.html_url === "string" ? { url: raw.html_url } : {}) } satisfies ForgeReply
+    },
   }
 
   /**
@@ -191,6 +242,19 @@ export function githubForge(
       throw new Error(shapeError(repository, input.number))
     }
     return { reviewId: raw.id, commentIds: [], ...(typeof raw.html_url === "string" ? { url: raw.html_url } : {}) }
+  }
+
+  /**
+   * The review threads of the pull request, every page: an answer that is not a page of threads is an
+   * unexpected one, never an empty conversation. GitHub returns up to 100 threads per page and up to
+   * 100 comments per thread; a longer thread is read as its first 100 comments.
+   */
+  async function readThreads(number: number): Promise<unknown[]> {
+    const name = repository.split("/")[1]!
+    const raw = await api(["graphql", "--paginate", "--slurp",
+      "-f", `query=${THREADS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`])
+    if (!Array.isArray(raw)) throw new Error(shapeError(repository, number))
+    return raw
   }
 
   /** The pull request itself, a missing one named as such instead of as a raw CLI failure. */
@@ -317,4 +381,80 @@ function fileOf(raw: Record<string, unknown>, repository: string, number: number
 function idOf(raw: Record<string, unknown>, repository: string, number: number): number {
   if (typeof raw.id !== "number" || !Number.isSafeInteger(raw.id)) throw new Error(shapeError(repository, number))
   return raw.id
+}
+
+/** Where one reply is posted: the thread's replies, or the pull request's general comments. */
+function replyPath(endpoint: string, comments: string, number: number, commentId: number, form: ForgeReplyForm): string {
+  if (form === "thread") return `${endpoint}/${number}/comments/${commentId}/replies`
+  if (form === "general") return `${comments}/${number}/comments`
+  throw new Error(`the github forge posts no "${String(form)}" reply`)
+}
+
+/** The `reviewThreads.nodes` of one GraphQL page, or an unexpected answer. */
+function reviewThreadsOf(page: unknown, repository: string, number: number): unknown[] {
+  const data = isPlainObject(page) ? page.data : undefined
+  const repo = isPlainObject(data) ? data.repository : undefined
+  const pullRequest = isPlainObject(repo) ? repo.pullRequest : undefined
+  const threads = isPlainObject(pullRequest) ? pullRequest.reviewThreads : undefined
+  const nodes = isPlainObject(threads) ? threads.nodes : undefined
+  if (!Array.isArray(nodes)) throw new Error(shapeError(repository, number))
+  return nodes
+}
+
+/** One review thread, with the location its first located comment names. */
+function threadOf(raw: unknown, repository: string, number: number): ForgeReviewThread {
+  const comments = isPlainObject(raw) && isPlainObject(raw.comments) ? raw.comments.nodes : undefined
+  if (!isPlainObject(raw) || typeof raw.isResolved !== "boolean" || !Array.isArray(comments)) {
+    throw new Error(shapeError(repository, number))
+  }
+  const read = comments.map((comment) => reviewCommentOf(comment, repository, number))
+  const located = read.find((entry) => entry.path !== undefined && entry.line !== undefined)
+  return {
+    ...(typeof raw.id === "string" || typeof raw.id === "number" ? { id: raw.id } : {}),
+    resolved: raw.isResolved,
+    ...(located?.path !== undefined ? { path: located.path } : {}),
+    ...(located?.line !== undefined ? { line: located.line } : {}),
+    comments: read.map((entry) => entry.comment),
+  }
+}
+
+/** One review comment, with the file and line it hangs on when the thread names them. */
+function reviewCommentOf(raw: unknown, repository: string, number: number): { comment: ForgeComment; path?: string; line?: number } {
+  const author = isPlainObject(raw) ? raw.author : undefined
+  if (!isPlainObject(raw) || typeof raw.databaseId !== "number" || !Number.isSafeInteger(raw.databaseId)
+    || !isPlainObject(author) || typeof author.login !== "string"
+    || typeof raw.body !== "string" || typeof raw.createdAt !== "string") {
+    throw new Error(shapeError(repository, number))
+  }
+  const path = typeof raw.path === "string" ? raw.path : undefined
+  const line = namedLine(raw)
+  const replyTo = isPlainObject(raw.replyTo) && typeof raw.replyTo.databaseId === "number" ? raw.replyTo.databaseId : undefined
+  return {
+    comment: {
+      id: raw.databaseId,
+      author: author.login,
+      body: raw.body,
+      createdAt: raw.createdAt,
+      ...(replyTo !== undefined ? { replyToId: replyTo } : {}),
+    },
+    ...(path !== undefined ? { path } : {}),
+    ...(line !== undefined ? { line } : {}),
+  }
+}
+
+/** The line a review comment hangs on: the current one, or the original line of an outdated thread. */
+function namedLine(raw: Record<string, unknown>): number | undefined {
+  if (typeof raw.line === "number") return raw.line
+  if (typeof raw.originalLine === "number") return raw.originalLine
+  return undefined
+}
+
+/** One general comment of the pull request. */
+function commentOf(raw: Record<string, unknown>, repository: string, number: number): ForgeComment {
+  const user = isPlainObject(raw.user) ? raw.user : undefined
+  if (typeof raw.id !== "number" || !Number.isSafeInteger(raw.id) || typeof user?.login !== "string"
+    || typeof raw.body !== "string" || typeof raw.created_at !== "string") {
+    throw new Error(shapeError(repository, number))
+  }
+  return { id: raw.id, author: user.login, body: raw.body, createdAt: raw.created_at }
 }

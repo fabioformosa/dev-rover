@@ -19,10 +19,11 @@ import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTE
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { nextPullRecord, pullReport } from "../engine/pull.ts"
+import { conversationPrompt, converseReplies, parseDrafts } from "../engine/pull-converse.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
 import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type Finding, type ForgePull, type GateAction, type LaunchInput, type PullRecord, type RunEvent, type RunState, type Task, type VerdictAction } from "../engine/types.ts"
+import { DEFAULT_REPO, type Finding, type ForgePort, type ForgePull, type GateAction, type LaunchInput, type PullRecord, type RunEvent, type RunState, type StorePort, type Task, type VerdictAction } from "../engine/types.ts"
 import {
   executeVerdict, fencedText, hasReviewOn, mergeMethodOf, refinePrompt, requiresText, takesText,
   VERDICT_ACTIONS, verdictLines, verdictStep, type ExecuteVerdictResult,
@@ -213,10 +214,13 @@ export class DevRover {
    * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker.
    * `publish <selection>` approves the exact texts of the reviewed head's must-fix findings and
    * posts them as one review, behind the `dev-rover.publish` gate: deterministic, one forge call,
-   * and a record written only after it returned. The read is deterministic; when no review runs and
-   * the pull request is open, the decision is asked in a model turn, because only the model can open
-   * the native questions. Every failure is one actionable line and writes nothing beyond the read,
-   * so a stored record survives a forge that cannot be read exactly as it was.
+   * and a record written only after it returned. `reply [<selection>]` reads the conversation, shows
+   * each new comment with what it asks and what it answers, and posts the replies the human confirms
+   * behind the `dev-rover.reply` gate — the model of this session drafts them, nothing else about the
+   * step is a model turn. The read is deterministic; when no review runs and the pull request is
+   * open, the decision is asked in a model turn, because only the model can open the native
+   * questions. Every failure is one actionable line and writes nothing beyond the read, so a stored
+   * record survives a forge that cannot be read exactly as it was.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     await ack.step("resolving the project")
@@ -265,6 +269,16 @@ export class DevRover {
       await reply(outcome.text)
       return
     }
+    // The conversation: what arrived since the last answer, and the replies the human confirms. The
+    // read happens in any state; a write is refused on a closed or merged pull request. The session's
+    // own model drafts the explanation and the reply, and nothing here charges a development turn.
+    if (command.reply !== undefined) {
+      return this.dispatchPullReply(
+        sessionID, command,
+        { forge, config: project.config, store, record, live, readReport },
+        notifier, ack, reply,
+      )
+    }
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
@@ -309,6 +323,44 @@ export class DevRover {
       warnNoReview: !hasReviewOn(record, live.headSha),
       report,
     })
+  }
+
+  /**
+   * `/dev-rover pr <n> reply`: the conversation read, the drafts of this session's model, and the
+   * replies the human confirms — one forge call per entry and one record write, behind the gate.
+   */
+  private async dispatchPullReply(
+    sessionID: string,
+    command: Extract<Command, { kind: "pr" }>,
+    input: { forge: ForgePort; config: DevRoverConfig; store: StorePort; record: PullRecord; live: ForgePull; readReport: string },
+    notifier: Notifier,
+    ack: Acknowledgement,
+    reply: CommandReply,
+  ): Promise<void> {
+    await reply(input.readReport)
+    await ack.step("reading the conversation")
+    let conversation
+    try {
+      conversation = await input.forge.conversation?.({ number: command.number })
+    } catch (error) {
+      return reply(describeError(error), true)
+    }
+    await ack.step("drafting the replies")
+    const outcome = await converseReplies(
+      {
+        config: input.config, forge: input.forge, store: input.store,
+        gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        draft: async (entries, language) => {
+          const { text } = await this.ctx.session.generate({
+            sessionID,
+            prompt: conversationPrompt({ number: command.number, entries, language }),
+          })
+          return parseDrafts(text, entries)
+        },
+      },
+      { pull: input.live, record: input.record, conversation, answer: command.reply ?? "" },
+    )
+    await reply(outcome.text)
   }
 
   /** The decision turn: the model asks the native questions and calls `dev_rover_pr`. */
