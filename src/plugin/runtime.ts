@@ -223,41 +223,9 @@ export class DevRover {
    * record survives a forge that cannot be read exactly as it was.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
-    await ack.step("resolving the project")
-    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-    const forge = project.forgeFor(DEFAULT_REPO)
-    if (!forge) {
-      return reply('No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.', true)
-    }
-    const target = repositoryOf(project)
-    if ("error" in target) return reply(target.error, true)
-    // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
-    const repository = target.repository
-    if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
-      return reply(`Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.`, true)
-    }
-    await ack.step("reading the pull request")
-    let live
-    try {
-      live = await forge.pull?.({ number: command.number })
-    } catch (error) {
-      return reply(describeError(error), true)
-    }
-    // A forge module that implements open and read only answers `undefined`, never a pull request.
-    if (live === undefined) {
-      return reply("The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\".", true)
-    }
-    const store = this.store(project)
-    const previous = await store.loadPull(repository, command.number)
-    // The conversation answers a pull request this project already read: without its record there is
-    // nothing to answer on, and the reply command must not invent the record `/dev-rover pr` writes.
-    if (command.reply !== undefined && previous === undefined) {
-      return reply(converseTexts(project.config.pr.language).noRecord(command.number), true)
-    }
-    const record = nextPullRecord(previous, live, repository, new Date().toISOString())
-    // The record is written only after a successful read: a failed one leaves the previous one alone.
-    await store.savePull(record)
-    const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
+    const read = await this.readPullTarget(sessionID, command, ack, trackSubstitution)
+    if (read.kind === "error") return reply(read.message, true)
+    const { project, forge, store, repository, live, record, readReport } = read
     // The approval of the exact texts: the answer comes with the command, so the invocation is
     // deterministic. Every stop — a stale head, an already published one, an empty selection, a
     // declined confirmation — writes nothing, and the one forge call happens after the confirmation.
@@ -287,17 +255,11 @@ export class DevRover {
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
-      await reply(readReport)
-      await ack.step("reviewing the pull request")
-      const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
-      const outcome = await reviewPull({ config: project.config, git: project.git, worker, store, directory: project.dir }, { pull: live, record })
-      // The review report, then what the human can do with its findings: the numbered texts to
-      // publish, or the review that already holds them.
-      const updated = await store.loadPull(repository, command.number)
-      await reply(reviewFollowUp(outcome.text, updated, live, project.config.pr.language))
-      // The findings are read and agreed before any verdict: this invocation stops at the review,
-      // and the next read starts from the reviewed stage and runs no reviewer.
-      return
+      return this.dispatchPullReview(
+        sessionID, command.number, repository,
+        { project, store, live, record, readReport },
+        ack, reply,
+      )
     }
     const followUp = reviewFollowUp(readReport, record, live, project.config.pr.language)
     // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
@@ -328,6 +290,77 @@ export class DevRover {
       warnNoReview: !hasReviewOn(record, live.headSha),
       report,
     })
+  }
+
+  /**
+   * The read every `/dev-rover pr` step starts from: the project, the forge of the configured origin,
+   * the live pull request and the record it writes. A stop is one line, and a failed read leaves the
+   * previous record alone.
+   */
+  private async readPullTarget(
+    sessionID: string,
+    command: Extract<Command, { kind: "pr" }>,
+    ack: Acknowledgement,
+    trackSubstitution: (value: string) => void,
+  ): Promise<PullRead> {
+    await ack.step("resolving the project")
+    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
+    const forge = project.forgeFor(DEFAULT_REPO)
+    if (!forge) {
+      return { kind: "error", message: 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.' }
+    }
+    const target = repositoryOf(project)
+    if ("error" in target) return { kind: "error", message: target.error }
+    // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
+    const repository = target.repository
+    if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
+      return { kind: "error", message: `Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.` }
+    }
+    await ack.step("reading the pull request")
+    let live
+    try {
+      live = await forge.pull?.({ number: command.number })
+    } catch (error) {
+      return { kind: "error", message: describeError(error) }
+    }
+    // A forge module that implements open and read only answers `undefined`, never a pull request.
+    if (live === undefined) {
+      return { kind: "error", message: "The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\"." }
+    }
+    const store = this.store(project)
+    const previous = await store.loadPull(repository, command.number)
+    // The conversation answers a pull request this project already read: without its record there is
+    // nothing to answer on, and the reply command must not invent the record `/dev-rover pr` writes.
+    if (command.reply !== undefined && previous === undefined) {
+      return { kind: "error", message: converseTexts(project.config.pr.language).noRecord(command.number) }
+    }
+    const record = nextPullRecord(previous, live, repository, new Date().toISOString())
+    // The record is written only after a successful read: a failed one leaves the previous one alone.
+    await store.savePull(record)
+    const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
+    return { kind: "read", project, forge, store, repository, live, record, readReport }
+  }
+
+  /** The review of a head the human explained and chose: read-only, and this invocation stops at it. */
+  private async dispatchPullReview(
+    sessionID: string,
+    number: number,
+    repository: string,
+    input: { project: Project; store: StorePort; live: ForgePull; record: PullRecord; readReport: string },
+    ack: Acknowledgement,
+    reply: CommandReply,
+  ): Promise<void> {
+    await reply(input.readReport)
+    await ack.step("reviewing the pull request")
+    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+    const outcome = await reviewPull(
+      { config: input.project.config, git: input.project.git, worker, store: input.store, directory: input.project.dir },
+      { pull: input.live, record: input.record },
+    )
+    // The review report, then what the human can do with its findings: the numbered texts to
+    // publish, or the review that already holds them.
+    const updated = await input.store.loadPull(repository, number)
+    await reply(reviewFollowUp(outcome.text, updated, input.live, input.project.config.pr.language))
   }
 
   /**
@@ -1252,6 +1285,11 @@ export class DevRover {
 
 type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean) => Promise<void>
 type RunPreview = (lines: string[]) => string
+
+/** What a `/dev-rover pr` step starts from: the read and the record it wrote, or the one line that stops it. */
+type PullRead =
+  | { kind: "error"; message: string }
+  | { kind: "read"; project: Project; forge: ForgePort; store: StorePort; repository: string; live: ForgePull; record: PullRecord; readReport: string }
 
 interface RunRequest {
   command: Extract<Command, { kind: "run" | "resume" }>

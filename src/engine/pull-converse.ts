@@ -532,50 +532,108 @@ async function answerReplies(
 ): Promise<PullConverseResult> {
   const parsed = parseAnswer(input.answer, selection.entries, language)
   if (parsed.kind === "error") return { text: parsed.message, wrote: false }
-  // Reading works in any state; writing to a closed or merged pull request is refused here.
-  if (input.pull.merged || input.pull.state === "closed") {
-    return { text: texts.closed(input.pull.number, input.pull.merged ? "merged" : "closed"), wrote: false }
-  }
-  const reply = deps.forge.reply?.bind(deps.forge)
-  if (parsed.choices.length > 0 && reply === undefined) return { text: texts.noReply, wrote: false }
+  const stop = writeStop(deps, input, parsed.choices, texts)
+  if (stop !== undefined) return { text: stop, wrote: false }
   const drafts = await draftForAnswer(deps, selection, parsed.choices, language, texts)
   if ("error" in drafts) return { text: drafts.error, wrote: false }
-  const items = parsed.choices.map((choice) => {
-    const entry = selection.entries[choice.number - 1]!
-    const form = choice.form ?? entry.form
-    const words = choice.text ?? draftOf(drafts.drafts, entry, texts).reply
-    return { entry, form, reply: words, text: composedReply({ reply: words, login, form, entry, language }) }
-  })
+  const items = replyItems(selection, parsed, drafts.drafts, login, language, texts)
   const dismissed = parsed.dismissed.map((number) => selection.entries[number - 1]!)
-  // The dismissal's watermark: what its thread held from other authors when the human skipped it, so
-  // an entry left unanswered or dev-rover's own reply cannot bring the dismissed one back.
-  const dismissedAt: Record<string, number> = { ...(input.record.conversed?.dismissedAt ?? {}) }
-  for (const entry of dismissed) {
-    const thread = input.conversation?.threads.find((candidate) => candidate.comments[0]?.id === entry.rootId)
-    if (thread !== undefined) dismissedAt[String(entry.commentId)] = threadNewest(thread, login)
-  }
+  const dismissedAt = dismissedWatermarks(input, dismissed, login)
   const approved = await deps.gate.approve({
     action: "reply",
     taskId: `#${input.pull.number}`,
     summary: confirmationText({ number: input.pull.number, login, items, dismissed, language }),
   })
   if (!approved) return { text: texts.declined, wrote: false }
-  const posted = await postReplies(reply, input.pull.number, items, texts)
-  const answered: Record<string, number> = { ...(input.record.conversed?.answered ?? {}) }
-  for (const success of posted.posted) answered[String(success.commentId)] = success.replyId
+  const posted = await postReplies(deps.forge.reply?.bind(deps.forge), input.pull.number, items, texts)
+  const record = recordWithAnswer(input.record, posted.posted, dismissed, dismissedAt)
+  await deps.store.savePull(record)
+  return {
+    text: closingText(posted, dismissed, input.pull.number, texts),
+    wrote: posted.posted.length > 0 || dismissed.length > 0,
+  }
+}
+
+/** Why the answer cannot post, or nothing when it can: a closed or merged pull request, or no forge write. */
+function writeStop(
+  deps: PullConverseDeps,
+  input: PullConverseInput,
+  choices: readonly ConverseChoice[],
+  texts: ConverseTexts,
+): string | undefined {
+  // Reading works in any state; writing to a closed or merged pull request is refused here.
+  if (input.pull.merged || input.pull.state === "closed") {
+    return texts.closed(input.pull.number, input.pull.merged ? "merged" : "closed")
+  }
+  if (choices.length > 0 && deps.forge.reply === undefined) return texts.noReply
+  return undefined
+}
+
+/** One text per selected entry, in report order: the human's words verbatim, else the drafted reply. */
+function replyItems(
+  selection: ConversationSelection,
+  parsed: Extract<ConverseSelection, { kind: "selected" }>,
+  drafts: readonly ConversationDraft[],
+  login: string,
+  language: string,
+  texts: ConverseTexts,
+): Array<{ entry: ConversationEntry; form: ConversationForm; text: string }> {
+  return parsed.choices.map((choice) => {
+    const entry = selection.entries[choice.number - 1]!
+    const form = choice.form ?? entry.form
+    const words = choice.text ?? draftOf(drafts, entry, texts).reply
+    return { entry, form, text: composedReply({ reply: words, login, form, entry, language }) }
+  })
+}
+
+/**
+ * The dismissal's watermark: what its thread held from other authors when the human skipped it, so
+ * an entry left unanswered or dev-rover's own reply cannot bring the dismissed one back.
+ */
+function dismissedWatermarks(
+  input: PullConverseInput,
+  dismissed: readonly ConversationEntry[],
+  login: string,
+): Record<string, number> {
+  const dismissedAt: Record<string, number> = { ...(input.record.conversed?.dismissedAt ?? {}) }
+  for (const entry of dismissed) {
+    const thread = input.conversation?.threads.find((candidate) => candidate.comments[0]?.id === entry.rootId)
+    if (thread !== undefined) dismissedAt[String(entry.commentId)] = threadNewest(thread, login)
+  }
+  return dismissedAt
+}
+
+/** The record after the posts: every successful reply in `answered`, every skip in `dismissed`. */
+function recordWithAnswer(
+  record: PullRecord,
+  posted: ReadonlyArray<{ commentId: number; replyId: number }>,
+  dismissed: readonly ConversationEntry[],
+  dismissedAt: Record<string, number>,
+): PullRecord {
+  const answered: Record<string, number> = { ...(record.conversed?.answered ?? {}) }
+  for (const success of posted) answered[String(success.commentId)] = success.replyId
   const dismissedIds = [
-    ...new Set([...(input.record.conversed?.dismissed ?? []), ...dismissed.map((entry) => entry.commentId)]),
+    ...new Set([...(record.conversed?.dismissed ?? []), ...dismissed.map((entry) => entry.commentId)]),
   ].toSorted((left, right) => left - right)
   const conversed: PullConversation = {
     ...(Object.keys(answered).length > 0 ? { answered } : {}),
     ...(dismissedIds.length > 0 ? { dismissed: dismissedIds } : {}),
     ...(Object.keys(dismissedAt).length > 0 ? { dismissedAt } : {}),
   }
-  await deps.store.savePull(Object.keys(conversed).length > 0 ? { ...input.record, conversed } : input.record)
-  const lines = [posted.posted.length > 0 ? texts.posted(posted.posted.length, input.pull.number) : texts.nothingPosted]
+  return Object.keys(conversed).length > 0 ? { ...record, conversed } : record
+}
+
+/** The closing line: what was posted, what was dismissed, and every reply that failed and comes back. */
+function closingText(
+  posted: { posted: ReadonlyArray<{ commentId: number; replyId: number }>; failed: ReadonlyArray<{ commentId: number; reason: string }> },
+  dismissed: readonly ConversationEntry[],
+  number: number,
+  texts: ConverseTexts,
+): string {
+  const lines = [posted.posted.length > 0 ? texts.posted(posted.posted.length, number) : texts.nothingPosted]
   if (dismissed.length > 0) lines.push(texts.dismissedLine(dismissed.length))
   for (const failure of posted.failed) lines.push(texts.failedReply(failure.commentId, failure.reason))
-  return { text: lines.join("\n\n"), wrote: posted.posted.length > 0 || dismissed.length > 0 }
+  return lines.join("\n\n")
 }
 
 /** The drafts the answer needs: none when every selected entry was rewritten by the human. */
