@@ -91,9 +91,17 @@ function storage(): KeyValue & { values: Map<string, unknown> } {
   }
 }
 
-function harness(options: { config?: Record<string, unknown>; answers?: Record<string, unknown>; forge?: string; actions?: readonly string[] } = {}) {
+function harness(options: {
+  config?: Record<string, unknown>
+  answers?: Record<string, unknown>
+  forge?: string
+  actions?: readonly string[]
+  origin?: string
+  /** The Bitbucket MCP server's tools, answering recorded responses, for the real forge. */
+  mcp?: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>
+} = {}) {
   const fx = gitFixture("app")
-  git(fx.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  git(fx.project, "remote", "set-url", "origin", options.origin ?? "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answers = path.join(roverDir, "pull.json")
@@ -103,10 +111,30 @@ function harness(options: { config?: Record<string, unknown>; answers?: Record<s
     tracker: { adapter: "local-md" },
     ...(options.config ?? { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } } }),
   }))
-  return projectHarness(fx.project)
+  return projectHarness(fx.project, options.mcp)
 }
 
-function projectHarness(directory: string) {
+/**
+ * A namespace of MCP tools as OpenCode offers them, answering from recordings: the shape
+ * `OpenCodeTools` lists and calls, so the plugin's real path reaches it.
+ */
+function mcpServer(answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>) {
+  const tools = Object.keys(answers).map((name) => ({
+    id: `bitbucket_${name}`,
+    name,
+    description: name,
+    options: { namespace: "bitbucket" },
+    execute: async (args: Record<string, unknown>) => {
+      const answer = answers[name]
+      if (answer === undefined) throw new Error(`no recording for ${name}`)
+      const value = typeof answer === "function" ? (answer as (a: Record<string, unknown>) => unknown)(args) : answer
+      return { content: JSON.stringify(value) }
+    },
+  }))
+  return { list: async () => tools }
+}
+
+function projectHarness(directory: string, mcp?: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>) {
   const disk = storage()
   const replies: Array<{ invocation: string; report: string }> = []
   const notices: string[] = []
@@ -149,6 +177,7 @@ function projectHarness(directory: string) {
     },
     storage: disk,
     location: { directory, project: { directory } },
+    ...(mcp ? { tool: mcpServer(mcp) } : {}),
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
@@ -513,5 +542,61 @@ describe("/dev-rover pr verdict", () => {
     const result = await h.tool({ number: 7, action: "approve", delivery: "verbatim" })
     assert.match(result, /has not been read in this project/)
     assert.deepEqual(h.verdictCalls(), [])
+  })
+})
+
+describe("/dev-rover pr on Bitbucket Cloud", () => {
+  const sha = "a".repeat(40)
+  const url = "https://bitbucket.org/acme/app/pull-requests/7"
+  const mcp = {
+    get_pull_request: {
+      id: 7,
+      title: "Export invoices as CSV",
+      description: "Users need a CSV export of the invoice list.",
+      state: "OPEN",
+      draft: false,
+      author: { nickname: "octocat", display_name: "Octo Cat" },
+      source: { branch: { name: "46-export" }, commit: { hash: sha }, repository: { full_name: "acme/app" } },
+      destination: { branch: { name: "main" }, commit: { hash: "b".repeat(40) }, repository: { full_name: "acme/app" } },
+      links: { html: { href: url } },
+      merge_commit: null,
+    },
+    get_pull_request_commits: { values: [{ hash: sha, message: "Add the button", author: { raw: "Octo Cat <octo@acme.test>" } }], size: 1 },
+    get_pull_request_diffstat: {
+      values: [{ status: "modified", old: { path: "src/export.ts" }, new: { path: "src/export.ts" }, lines_added: 1, lines_removed: 0 }],
+      size: 1,
+    },
+    get_pull_request_diff: { diff: ["diff --git a/src/export.ts b/src/export.ts", "--- a/src/export.ts", "+++ b/src/export.ts", "@@ -1 +1,2 @@", " line one", "+export const x = 1", ""].join("\n") },
+    get_pull_request_comments: { values: [], size: 0 },
+    approve_pull_request: { id: 51, links: { html: { href: `${url}#approved` } } },
+    merge_pull_request: () => { throw new Error("pull request is not mergeable: conflicts") },
+  }
+
+  /**
+   * The real `OperationForge` over a recorded Bitbucket MCP server: the failure reaches the model
+   * through the plugin's own path, not through a fake forge that could never answer with a partial.
+   */
+  it("prints the approval that outlived a failed merge, and keeps it in the record", async () => {
+    const h = harness({
+      origin: "https://bitbucket.org/acme/app.git",
+      config: { forge: { adapter: "bitbucket", options: { server: "bitbucket" } } },
+      mcp,
+    })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    h.gateAnswers.push(true)
+
+    const result = await h.tool({ number: 7, action: "merge", delivery: "verbatim" })
+
+    assert.match(result, /The verdict was not sent/)
+    assert.match(result, /The approval stands and stays recorded/)
+    assert.match(result, /The record keeps the approve on `aaaaaaa`/)
+    assert.match(result, /`\/dev-rover pr 7 decide`/)
+    assert.doesNotMatch(result, /Nothing was recorded/, "the record holds the approval, so claiming otherwise would be false")
+
+    const verdict = h.stored(key).verdict
+    assert.equal(verdict?.action, "approve")
+    assert.equal(verdict?.headSha, sha)
+    assert.equal(verdict?.url, `${url}#approved`)
   })
 })
