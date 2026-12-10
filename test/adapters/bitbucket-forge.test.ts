@@ -4,7 +4,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { McpInvoker, type ToolCaller } from "../../src/adapters/invokers.ts"
 import {
-  absentActions, bitbucketMergeStrategy, bitbucketOrigin, forgeActions, forgeCapabilities, OperationForge, type MergeStrategy,
+  absentActions, bitbucketMergeStrategy, bitbucketOrigin, capabilityTools, forgeActions, forgeCapabilities, OperationForge, type MergeStrategy,
 } from "../../src/adapters/forge-ops.ts"
 import { createForge, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
 import { publishFindings } from "../../src/engine/pull-publish.ts"
@@ -25,6 +25,11 @@ const SHA = "a".repeat(40)
 const BASE_SHA = "b".repeat(40)
 const MERGE_SHA = "c".repeat(40)
 const URL = "https://bitbucket.org/acme/app/pull-requests/7"
+
+/** The same href over plain HTTP: a scheme the forge must refuse. */
+function insecure(href: string): string {
+  return href.replace(/^https:/, "http:")
+}
 
 const PULL = {
   id: 7,
@@ -189,6 +194,10 @@ describe("bitbucket forge: reading a pull request", () => {
       [{ ...PULL, destination: { ...PULL.destination, repository: { full_name: "other/app" } } }, /not of acme\/app/],
       [{ ...PULL, id: 8 }, /unexpected answer/],
       [{ ...PULL, links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/8" } } }, /unexpected answer/],
+      [{ ...PULL, links: { html: { href: insecure(URL) } } }, /unexpected answer/],
+      [{ ...PULL, links: { html: { href: "https://evil.example/acme/app/pull-requests/7" } } }, /unexpected answer/],
+      [{ ...PULL, links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/7?[x](https://evil.example)" } } }, /unexpected answer/],
+      [{ ...PULL, links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/7#discussion" } } }, /unexpected answer/],
     ] as const) {
       const { port } = forge({ ...READ, get_pull_request: pull })
       await assert.rejects(port.pull({ number: 7 }), message)
@@ -273,6 +282,37 @@ describe("bitbucket forge: capabilities", () => {  const mapped = {
       "approve", "unapprove", "request-changes", "remove-request-changes", "decline", "comment", "inline-comment",
     ])
     assert.deepEqual(absentActions(withoutMerge), [{ action: "merge", capability: "merge" }])
+  })
+
+  it("treats a value that is not an operation object as unmapped, so the action is absent instead of failing at runtime", () => {
+    for (const value of [null, false, "", 0, "merge_pull_request"]) {
+      const operations: Record<string, unknown> = { ...mapped, merge: value }
+
+      assert.deepEqual(forgeCapabilities(operations), [
+        "approve", "unapprove", "request-changes", "remove-request-changes", "decline", "comment", "inline-comment",
+      ])
+      assert.deepEqual(forgeActions(operations), ["approve", "request-changes", "comment", "close"])
+      assert.deepEqual(absentActions(operations), [{ action: "merge", capability: "merge" }])
+      assert.equal(capabilityTools(operations).some(({ capability }) => capability === "merge"), false)
+    }
+  })
+
+  it("refuses an action whose operation is not an operation object instead of reaching the forge", async () => {
+    const port = new OperationForge({
+      adapter: "bitbucket", repoDir: ".", origin: "https://bitbucket.org/acme/app.git",
+      options: {
+        operations: {
+          pull: { tool: "get_pull_request" }, commits: { tool: "get_pull_request_commits" },
+          diffstat: { tool: "get_pull_request_diffstat" }, diff: { tool: "get_pull_request_diff" },
+          comments: { tool: "get_pull_request_comments" },
+          ...mapped, merge: false,
+        },
+      },
+      invoker: new McpInvoker(recorder({}).caller, "bitbucket"),
+    })
+
+    assert.deepEqual(await port.actions(), ["approve", "request-changes", "comment", "close"])
+    await assert.rejects(port.verdict({ number: 7, action: "merge", headSha: SHA }), /performs no "merge" verdict/)
   })
 })
 
@@ -359,6 +399,20 @@ describe("bitbucket forge: verdicts", () => {
 
     assert.deepEqual(await port.verdict({ number: 7, action: "close", headSha: SHA }), { url: `${URL}/declined` })
     assert.deepEqual(calls.map((call) => call.tool), ["decline_pull_request"])
+  })
+
+  it("never returns a verdict url that is not on Bitbucket Cloud", async () => {
+    for (const answer of [
+      { links: { html: { href: "https://evil.example/acme/app/pull-requests/7" } } },
+      { links: { html: { href: insecure(URL) } } },
+      { url: "https://evil.example/acme/app/pull-requests/7" },
+    ]) {
+      const { port } = forge({ ...answers, approve_pull_request: answer })
+      assert.deepEqual(await port.verdict({ number: 7, action: "approve", headSha: SHA }), {})
+    }
+
+    const { port } = forge({ ...answers, approve_pull_request: { url: `${URL}#approved` } })
+    assert.deepEqual(await port.verdict({ number: 7, action: "approve", headSha: SHA }), { url: `${URL}#approved` })
   })
 
   it("refuses an action the map does not declare", async () => {

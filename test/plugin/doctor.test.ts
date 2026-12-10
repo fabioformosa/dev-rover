@@ -430,6 +430,17 @@ describe("doctor: bitbucket forge", () => {
     assert.match(line, /not offered: merge \(options\.operations\.merge is not mapped\)/)
   })
 
+  it("treats a value that is not an operation object as an unmapped capability, not one the server provides", async () => {
+    const report = await doctor({
+      project: bitbucket("git@bitbucket.org:acme/app.git", { adapter: "bitbucket", options: { operations: { merge: false } } }),
+      models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /actions approve, request-changes, comment, close/)
+    assert.match(line, /not offered: merge \(options\.operations\.merge is not mapped\)/)
+  })
+
   it("names the capability whose tool the configured server does not provide", async () => {
     const report = await doctor({
       project: bitbucket("git@bitbucket.org:acme/app.git"), models: [], skills: [],

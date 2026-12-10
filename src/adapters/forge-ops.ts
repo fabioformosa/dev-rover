@@ -29,10 +29,20 @@ const ACTION_CAPABILITY: ReadonlyArray<{ action: VerdictAction; capability: Forg
 /** The read operations the port's pull request payload needs: a forge without one cannot answer it. */
 const READ_OPERATIONS = ["pull", "commits", "diffstat", "diff", "comments"] as const
 
+/**
+ * The operation a map declares under this name, or undefined when it declares none. Only an
+ * operation object counts: a scalar a configuration merge left behind is an operation that does
+ * not exist, never one that is offered and then fails once a human has confirmed it.
+ */
+function mappedOperation(operations: unknown, name: string): Operation | undefined {
+  if (!isPlainObject(operations)) return undefined
+  const operation = operations[name]
+  return isPlainObject(operation) ? (operation as Operation) : undefined
+}
+
 /** The capabilities the mapped operations declare, in presentation order. */
 export function forgeCapabilities(operations: unknown): ForgeCapability[] {
-  if (!isPlainObject(operations)) return []
-  return FORGE_CAPABILITIES.filter((capability) => operations[capability] !== undefined)
+  return FORGE_CAPABILITIES.filter((capability) => mappedOperation(operations, capability) !== undefined)
 }
 
 /** The verdict actions the mapped operations declare: the menu is exactly this list. */
@@ -49,9 +59,8 @@ export function absentActions(operations: unknown): Array<{ action: VerdictActio
 
 /** The tools each mapped capability calls, for doctor's check against the configured server. */
 export function capabilityTools(operations: unknown): Array<{ capability: ForgeCapability; tools: string[] }> {
-  if (!isPlainObject(operations)) return []
-  return FORGE_CAPABILITIES.filter((capability) => operations[capability] !== undefined)
-    .map((capability) => ({ capability, tools: operationTools(operations[capability]) }))
+  return forgeCapabilities(operations)
+    .map((capability) => ({ capability, tools: operationTools(mappedOperation(operations, capability)) }))
 }
 
 function operationTools(value: unknown): string[] {
@@ -195,8 +204,8 @@ export class OperationForge implements ForgePort {
     const operations = input.options.operations
     if (!isPlainObject(operations)) throw new Error(`forge adapter "${input.adapter}": options.operations is missing`)
     for (const required of READ_OPERATIONS) {
-      if (operations[required] === undefined) {
-        throw new Error(`forge adapter "${input.adapter}": options.operations.${required} is missing: the read payload needs it`)
+      if (mappedOperation(operations, required) === undefined) {
+        throw new Error(`forge adapter "${input.adapter}": options.operations.${required} is missing or is not an operation: the read payload needs it`)
       }
     }
     this.operations = operations as Record<string, Operation>
@@ -320,7 +329,7 @@ export class OperationForge implements ForgePort {
 
   /** The inline comments, in order; a refusal names the anchor and the ones already posted. */
   private async postInline(number: number, comments: ForgeReviewInput["comments"]): Promise<Array<{ id: number }>> {
-    if (comments.length > 0 && !this.operations["inline-comment"]) {
+    if (comments.length > 0 && mappedOperation(this.operations, "inline-comment") === undefined) {
       throw new Error(`the ${this.adapter} forge has no inline-comment operation: add options.operations.inline-comment, or publish with "summary only"`)
     }
     const written: Array<{ id: number }> = []
@@ -346,7 +355,7 @@ export class OperationForge implements ForgePort {
     const strategy = bitbucketMergeStrategy(this.mergeStrategy)
     await this.assertHead(number, headSha, "merging")
     let approval: unknown
-    if (this.operations.approve) {
+    if (mappedOperation(this.operations, "approve") !== undefined) {
       try {
         approval = await this.run("approve", { number })
       } catch (error) {
@@ -373,7 +382,7 @@ export class OperationForge implements ForgePort {
 
   /** The open pull requests of the branches, when the preset maps a list operation. */
   private async find(head: string, base: string): Promise<PullIdentity | undefined> {
-    if (!this.operations.find) return undefined
+    if (mappedOperation(this.operations, "find") === undefined) return undefined
     for (const raw of valuesOf(await this.run("find", { head, base }), this.adapter, "pull request")) {
       const identity = identityOf(raw, this.origin, this.adapter)
       if (identity.state === "OPEN" && identity.headRef === head && identity.base === base) return identity
@@ -386,7 +395,7 @@ export class OperationForge implements ForgePort {
    * failed creation looks once more for the same branches instead of failing a run that did open it.
    */
   private async createOrRecover(input: { head: string; base: string; title: string; body: string }): Promise<PullIdentity> {
-    if (!this.operations.open) throw new Error(`the ${this.adapter} forge cannot open pull requests: add options.operations.open`)
+    if (mappedOperation(this.operations, "open") === undefined) throw new Error(`the ${this.adapter} forge cannot open pull requests: add options.operations.open`)
     try {
       return identityOf(await this.run("open", input), this.origin, this.adapter)
     } catch (error) {
@@ -397,7 +406,7 @@ export class OperationForge implements ForgePort {
   }
 
   private run(name: string, input: Record<string, unknown>): Promise<unknown> {
-    const operation = this.operations[name]
+    const operation = mappedOperation(this.operations, name)
     if (!operation) throw new Error(`the ${this.adapter} forge has no "${name}" operation: add options.operations.${name}`)
     return runOperation(name, operation, {
       ...input, options: this.options, workspace: this.origin.workspace, repository: this.origin.repository,
@@ -508,15 +517,27 @@ function pullUrl(raw: Record<string, unknown>, origin: BitbucketOrigin, number: 
   const href = html?.href
   if (typeof href !== "string") throw shapeError(adapter, number)
   const wanted = `/${origin.workspace}/${origin.repository}/pull-requests/${number}`
-  let pathname: string
-  try {
-    pathname = new URL(href).pathname
-  } catch {
+  const url = bitbucketUrl(href)
+  if (!url || url.search !== "" || url.hash !== "" || withoutTrailingSlashes(url.pathname).toLowerCase() !== wanted.toLowerCase()) {
     throw shapeError(adapter, number)
   }
-  const trimmed = withoutTrailingSlashes(pathname)
-  if (trimmed.toLowerCase() !== wanted.toLowerCase()) throw shapeError(adapter, number)
   return href
+}
+
+/**
+ * The href as a URL dev-rover may store or print: HTTPS on `bitbucket.org`, with no credentials.
+ * Any other host or scheme is refused, so a compromised or misbehaving server cannot turn the pull
+ * request's own link into a redirect to somewhere else.
+ */
+function bitbucketUrl(href: string): URL | undefined {
+  let url: URL
+  try {
+    url = new URL(href)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== "https:" || url.host.toLowerCase() !== CLOUD || url.username !== "" || url.password !== "") return undefined
+  return url
 }
 
 function withoutTrailingSlashes(path: string): string {
@@ -712,8 +733,9 @@ function urlOf(raw: unknown): { url?: string } {
   if (!isPlainObject(raw)) return {}
   const links = isPlainObject(raw.links) ? raw.links : undefined
   const html = isPlainObject(links?.html) ? links.html : undefined
-  if (typeof html?.href === "string") return { url: html.href }
-  return typeof raw.url === "string" ? { url: raw.url } : {}
+  if (typeof html?.href === "string") return bitbucketUrl(html.href) ? { url: html.href } : {}
+  if (typeof raw.url === "string") return bitbucketUrl(raw.url) ? { url: raw.url } : {}
+  return {}
 }
 
 function validNumber(number: number): number {
