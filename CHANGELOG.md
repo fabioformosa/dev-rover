@@ -74,6 +74,24 @@ release replaces the marker with its version and date.
   dev-rover writes itself follow the new `pr.language` key (`"en"` by default, `"it"` supported;
   `tracker.language` is not reused), while the marker `<!-- dev-rover:review -->` and the header stay
   fixed English. Set nothing to publish in English on your pull requests.
+- **`/dev-rover pr <number|url> reply <selection>` answers the new comments on your behalf**: an
+  invocation reads the conversation — the review threads with their resolution, the general comments,
+  and the login the forge call authenticated as — and reports every comment another author wrote that
+  is neither answered nor dismissed, oldest first: its author, `path:line` or `general`, its words
+  verbatim, what it asks, what it answers (naming the finding of your published review when it replies
+  to one), and the reply the session's model drafts with the form it would take. dev-rover recognises
+  its own comments by the markers it writes and by the posting login, so the loop never feeds on
+  itself; a resolved thread is left out and counted, and an entry dismissed with `skip <numbers>`
+  comes back only when a new comment arrives in its thread. Answer with `1,3`, rewrite one with
+  `<n>: <text>`, move a thread entry to a general comment with `<n> general: <text>`, or dismiss with
+  `skip <numbers>`. The confirmation shows the final texts and asks the new `dev-rover.reply`
+  permission; only then dev-rover posts, one call per entry, each text starting with
+  `<!-- dev-rover:reply -->` and `**dev-rover** · on behalf of @<login>` — the account the call
+  authenticated as, never a configured value — and the record keeps `conversed.answered` and
+  `conversed.dismissed` after the posts. A failed post is left unrecorded and named with the comment
+  id to retry while the successful replies stay; a second invocation over an unchanged conversation
+  posts nothing. No thread is resolved, no comment edited, no verdict, tracker or code touched, and no
+  development turn is charged.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

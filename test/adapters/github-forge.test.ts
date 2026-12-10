@@ -318,3 +318,123 @@ it("refuses to create the adapter with a merge method GitHub does not perform", 
     },
   )
 })
+
+/** One conversation read: the login, the review threads, and the general comments. */
+function conversationApi(answers: { user?: unknown; threads?: unknown; issues?: unknown[] } = {}) {
+  const calls: string[][] = []
+  const api = async (args: string[]): Promise<unknown> => {
+    calls.push(args)
+    if (args[0] === "user") return answers.user ?? { login: "dev-rover-bot" }
+    if (args[0] === "graphql") return answers.threads ?? []
+    if (args[0] === "repos/acme/app/issues/7/comments") return answers.issues ?? []
+    throw new Error(`unexpected call: ${args[0]}`)
+  }
+  return { calls, api }
+}
+
+it("reads the conversation with its threads, their resolution and who the call authenticated as", async () => {
+  const { calls, api } = conversationApi({
+    threads: [{
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: "THREAD_1", isResolved: false, comments: {
+                    nodes: [
+                      { databaseId: 11, author: { login: "alice" }, body: "Add the header.", createdAt: "2026-01-02T00:00:00Z", path: "src/export.ts", line: 12, originalLine: 12, replyTo: null },
+                      { databaseId: 12, author: { login: "dev-rover-bot" }, body: "<!-- dev-rover:reply -->\nA reply.", createdAt: "2026-01-02T01:00:00Z", path: "src/export.ts", line: 12, originalLine: 12, replyTo: { databaseId: 11 } },
+                    ],
+                  },
+                },
+                {
+                  id: "THREAD_2", isResolved: true, comments: {
+                    nodes: [
+                      { databaseId: 13, author: { login: "bob" }, body: "An outdated one.", createdAt: "2026-01-03T00:00:00Z", path: "src/export.ts", line: null, originalLine: 20, replyTo: null },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }],
+    issues: [[{ id: 14, user: { login: "carol" }, body: "Does it paginate?", created_at: "2026-01-04T00:00:00Z" }]],
+  })
+  const conversation = await githubForge("acme/app", api).conversation!({ number: 7 })
+  assert.deepEqual(conversation, {
+    login: "dev-rover-bot",
+    threads: [
+      {
+        id: "THREAD_1",
+        resolved: false,
+        path: "src/export.ts",
+        line: 12,
+        comments: [
+          { id: 11, author: "alice", body: "Add the header.", createdAt: "2026-01-02T00:00:00Z" },
+          { id: 12, author: "dev-rover-bot", body: "<!-- dev-rover:reply -->\nA reply.", createdAt: "2026-01-02T01:00:00Z", replyToId: 11 },
+        ],
+      },
+      {
+        id: "THREAD_2",
+        resolved: true,
+        path: "src/export.ts",
+        line: 20,
+        comments: [{ id: 13, author: "bob", body: "An outdated one.", createdAt: "2026-01-03T00:00:00Z" }],
+      },
+    ],
+    general: [{ id: 14, author: "carol", body: "Does it paginate?", createdAt: "2026-01-04T00:00:00Z" }],
+  })
+  const graphql = calls.find((call) => call[0] === "graphql")!
+  assert.ok(graphql.includes("--paginate"), "every page of threads is read")
+  assert.ok(graphql.some((arg) => arg.startsWith("query=") && arg.includes("reviewThreads")))
+  assert.ok(graphql.includes("owner=acme") && graphql.includes("name=app") && graphql.includes("number=7"))
+})
+
+it("stops when GitHub does not report the authenticated login", async () => {
+  const { api } = conversationApi({ user: { name: "no login" } })
+  await assert.rejects(githubForge("acme/app", api).conversation!({ number: 7 }), /did not report the authenticated login/)
+})
+
+it("rejects a conversation answer of an unexpected shape", async () => {
+  const { api } = conversationApi({ threads: [{ data: { repository: { pullRequest: { reviewThreads: { nodes: "no" } } } } }] })
+  await assert.rejects(githubForge("acme/app", api).conversation!({ number: 7 }), /unexpected answer for pull request #7/)
+})
+
+it("posts a thread reply on the comment's replies and returns the created id", async () => {
+  const calls: Array<{ args: string[]; body?: unknown }> = []
+  const api = async (args: string[], stdin?: string): Promise<unknown> => {
+    calls.push({ args, ...(stdin !== undefined ? { body: JSON.parse(stdin) } : {}) })
+    return { id: 99, html_url: `${url}#discussion_r99` }
+  }
+  const reply = await githubForge("acme/app", api).reply!({ number: 7, commentId: 11, form: "thread", body: "<!-- dev-rover:reply -->\nthe reply" })
+  assert.deepEqual(reply, { commentId: 99, url: `${url}#discussion_r99` })
+  assert.deepEqual(calls, [{
+    args: ["repos/acme/app/pulls/7/comments/11/replies", "--method", "POST", "--input", "-"],
+    body: { body: "<!-- dev-rover:reply -->\nthe reply" },
+  }])
+})
+
+it("posts a general reply as a conversation comment", async () => {
+  const calls: Array<{ args: string[]; body?: unknown }> = []
+  const api = async (args: string[], stdin?: string): Promise<unknown> => {
+    calls.push({ args, ...(stdin !== undefined ? { body: JSON.parse(stdin) } : {}) })
+    return { id: 100 }
+  }
+  const reply = await githubForge("acme/app", api).reply!({ number: 7, commentId: 14, form: "general", body: "the reply" })
+  assert.deepEqual(reply, { commentId: 100 })
+  assert.deepEqual(calls, [{
+    args: ["repos/acme/app/issues/7/comments", "--method", "POST", "--input", "-"],
+    body: { body: "the reply" },
+  }])
+})
+
+it("reports an unexpected reply answer instead of recording a guessed id", async () => {
+  const api = async (): Promise<unknown> => ({ message: "no id" })
+  await assert.rejects(
+    githubForge("acme/app", api).reply!({ number: 7, commentId: 11, form: "thread", body: "the reply" }),
+    /unexpected answer for pull request #7/,
+  )
+})

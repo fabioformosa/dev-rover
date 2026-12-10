@@ -273,7 +273,12 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
   // A module configured directly uses the project-relative path; a module shipped in a preset is absolute.
   const module = resolved.options.module
   if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
-  return lazyPort<ForgePort>({ ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } }, scoped, ["actions", "open", "read", "pull", "verdict", "publishReview"], ["pull", "publishReview"])
+  return lazyPort<ForgePort>(
+    { ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } },
+    scoped,
+    ["actions", "open", "read", "pull", "verdict", "publishReview", "conversation", "reply"],
+    ["pull", "publishReview", "conversation", "reply"],
+  )
 }
 
 /** The owner and name the `origin` of a repository gives: `{owner}` and `{repo}` of a pipeline rule. */

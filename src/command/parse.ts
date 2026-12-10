@@ -9,7 +9,7 @@ export type Command =
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
-  | { kind: "pr"; number: number; repository?: string; decide?: true; publish?: string }
+  | { kind: "pr"; number: number; repository?: string; decide?: true; publish?: string; reply?: string }
   | { kind: "init"; repo?: string }
   | { kind: "setup"; mode?: "chat" | "cancel" }
   | { kind: "setup-answer"; answer: string }
@@ -39,6 +39,8 @@ export const USAGE = `Usage:
   /dev-rover pr <number|url> [decide]   read a pull request, name its stage, give a verdict
   /dev-rover pr <number|url> publish [<selection>]
                                         approve and publish the review of the live head
+  /dev-rover pr <number|url> reply [<selection>]
+                                        answer the new comments, or dismiss them
   /dev-rover setup                      create or revise configuration interactively
   /dev-rover setup chat                 repeat the current setup question in chat
   /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
@@ -122,8 +124,9 @@ const BITBUCKET_PULL_URL = /^https:\/\/bitbucket\.org\/([a-z0-9_.-]+)\/([a-z0-9_
 /**
  * One pull request every invocation names: its number, or its url when the human pastes one. An
  * optional `decide` asks for the verdict actions again after a head that moved past a verdict; an
- * optional `publish` followed by the answer approves the texts and publishes the review. The answer
- * is the rest of the line, verbatim: it is the human's own text.
+ * optional `publish` followed by the answer approves the texts and publishes the review; an optional
+ * `reply` followed by the answer approves the replies to the new comments. The answer is the rest of
+ * the line, verbatim: it is the human's own text.
  */
 function parsePr(text: string): Command {
   const both = "/dev-rover pr <number> or /dev-rover pr <the pull request url>"
@@ -137,8 +140,10 @@ function parsePr(text: string): Command {
   if (rest === "decide") return { ...base, decide: true }
   if (rest === "publish") return { ...base, publish: "" }
   if (/^publish(?:\s|$)/.test(rest)) return { ...base, publish: rest.replace(/^publish\s*/, "") }
+  if (rest === "reply") return { ...base, reply: "" }
+  if (/^reply(?:\s|$)/.test(rest)) return { ...base, reply: rest.replace(/^reply\s*/, "") }
   if (rest.startsWith("--")) throw new CommandError(`pr takes no flags: ${both}`)
-  throw new CommandError(`pr takes one pull request, the word decide or the word publish followed by your answer, not "${rest}": ${both}`)
+  throw new CommandError(`pr takes one pull request, the word decide, publish or reply followed by your answer, not "${rest}": ${both}`)
 }
 
 /** The number and, from a url, the repository a pull request target names. */

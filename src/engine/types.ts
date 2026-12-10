@@ -355,6 +355,58 @@ export interface ForgeReview {
   url?: string
 }
 
+/** One comment of a pull request's conversation, as the forge reports it. */
+export interface ForgeComment {
+  id: number
+  author: string
+  body: string
+  /** When it was written, ISO 8601: the conversation is read oldest first. */
+  createdAt: string
+  /** The comment this one replies to, when the forge reports it. */
+  replyToId?: number
+}
+
+/** One review thread of a pull request: its comments in order, and whether the thread is resolved. */
+export interface ForgeReviewThread {
+  /** The thread's own identity, when the forge reports one. */
+  id?: string | number
+  resolved: boolean
+  /** The file of the thread, when the forge reports one. */
+  path?: string
+  /** The line on the head's right side, or the original line of an outdated thread. */
+  line?: number
+  comments: ForgeComment[]
+}
+
+/**
+ * The conversation of one pull request: the review threads, the general comments, and the login the
+ * read authenticated as — the account a reply is posted on behalf of.
+ */
+export interface ForgeConversation {
+  login: string
+  threads: ForgeReviewThread[]
+  general: ForgeComment[]
+}
+
+/** Where one reply goes: back into a review thread, or as a general comment of the pull request. */
+export type ForgeReplyForm = "thread" | "general"
+
+/** One reply the human confirmed, exactly as the adapter posts it. */
+export interface ForgeReplyInput {
+  number: number
+  /** The comment the reply answers. */
+  commentId: number
+  form: ForgeReplyForm
+  /** The exact text to post, marker and on-behalf header included. */
+  body: string
+}
+
+/** The comment a reply created. */
+export interface ForgeReply {
+  commentId: number
+  url?: string
+}
+
 export interface ForgePort {
   /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
   actions(): Promise<readonly VerdictAction[]>
@@ -380,6 +432,13 @@ export interface ForgePort {
    * Absent on a forge that cannot publish reviews.
    */
   publishReview?(input: ForgeReviewInput): Promise<ForgeReview>
+  /**
+   * Reads one pull request's conversation and the login the call authenticated as. Absent on a forge
+   * that cannot read conversations.
+   */
+  conversation?(input: { number: number }): Promise<ForgeConversation>
+  /** Posts one confirmed reply and returns the comment it created. Absent on a forge that cannot reply. */
+  reply?(input: ForgeReplyInput): Promise<ForgeReply>
 }
 
 /**
@@ -418,6 +477,25 @@ export interface PullRecord {
   postedHead?: string
   /** The decision the human confirmed, with the head it answered. */
   verdict?: VerdictRecord
+  /** What the conversation slice remembers about the comments of this pull request. */
+  conversed?: PullConversation
+}
+
+/**
+ * What dev-rover remembers of the comments it answered: the reply it posted to each, and the entries
+ * the human dismissed. Reading the conversation again never reports what these two hold.
+ */
+export interface PullConversation {
+  /** Comment id -> the id of the reply that answered it. */
+  answered?: Record<string, number>
+  /** The dismissed comment ids: an entry comes back only with a new comment in its thread. */
+  dismissed?: number[]
+  /**
+   * Comment id -> the highest id its thread held, from another author, when the entry was dismissed.
+   * A later comment in the thread is what brings the entry back; an own reply or another entry left
+   * unanswered does not.
+   */
+  dismissedAt?: Record<string, number>
 }
 
 /** One finding as it was published: its final text and the anchor it went to. */
@@ -681,7 +759,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "publish" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "publish" | "reply" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */

@@ -11,8 +11,8 @@ export interface ToolSource {
 
 /**
  * Human gates are OpenCode permissions (`dev-rover.explore`, `.plan`, `.run`, `.pr`, `.publish`,
- * `.merge`, `.push`): a team can deny one with a permission rule, and the human answers in the usual prompt.
- * A rejection of any kind is a no, never an error of the run.
+ * `.reply`, `.merge`, `.push`): a team can deny one with a permission rule, and the human answers in
+ * the usual prompt. A rejection of any kind is a no, never an error of the run.
  */
 export class PermissionGate implements GatePort {
   private readonly ctx: Context
