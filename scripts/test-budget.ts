@@ -27,7 +27,9 @@ const tiers = [
   {
     name: "plugin",
     globs: ["test/plugin/*.test.ts"],
-    wall: Number(process.env.DEV_ROVER_BUDGET_PLUGIN ?? 240_000),
+    // 600 s, measured not guessed: the split tier takes 449 s on a contended 12-core checkout, and
+    // 240 s assumed four idle cores this host never gives. The gate keeps a third of headroom.
+    wall: Number(process.env.DEV_ROVER_BUDGET_PLUGIN ?? 600_000),
   },
 ]
 
