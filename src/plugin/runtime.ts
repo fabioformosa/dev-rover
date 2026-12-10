@@ -74,6 +74,20 @@ interface ActiveSetup {
   chat?: SetupChat
 }
 
+/** One `/dev-rover pr` read once it succeeded, shared by the branches that follow it. */
+interface PullRead {
+  sessionID: string
+  project: Project
+  forge: ForgePort
+  store: PluginStore
+  live: ForgePull
+  record: PullRecord
+  previous?: PullRecord
+  readReport: string
+  repository: string
+  number: number
+}
+
 /**
  * The plugin's runtime: one per OpenCode location. It turns `/dev-rover` commands and the delivery
  * tools of explore and plan into engine calls, and keeps the runs started here so that
@@ -250,56 +264,75 @@ export class DevRover {
     // The record is written only after a successful read: a failed one leaves the previous one alone.
     await store.savePull(record)
     const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
+    const read: PullRead = {
+      sessionID, project, forge, store, live, record, readReport, repository, number: command.number,
+      ...(previous ? { previous } : {}),
+    }
     // The approval of the exact texts: the answer comes with the command, so the invocation is
     // deterministic. Every stop — a stale head, an already published one, an empty selection, a
     // declined confirmation — writes nothing, and the one forge call happens after the confirmation.
-    if (command.publish !== undefined) {
-      await reply(readReport)
-      await ack.step("publishing the findings")
-      const outcome = await publishFindings(
-        {
-          config: project.config, forge, store,
-          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
-        },
-        { pull: live, record, answer: command.publish },
-      )
-      await reply(outcome.text)
-      return
-    }
+    if (command.publish !== undefined) return this.publishPull(read, command.publish, notifier, ack, reply)
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
-      await reply(readReport)
-      await ack.step("reviewing the pull request")
-      const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
-      const outcome = await reviewPull({ config: project.config, git: project.git, worker, store, directory: project.dir }, { pull: live, record })
-      // The review report, then what the human can do with its findings: the numbered texts to
-      // publish, or the review that already holds them.
-      const updated = await store.loadPull(repository, command.number)
-      await reply(reviewFollowUp(outcome.text, updated, live, project.config.pr.language))
-      // The findings are read and agreed before any verdict: this invocation stops at the review,
-      // and the next read starts from the reviewed stage and runs no reviewer.
-      return
+      return this.reviewExplainedHead(read, ack, reply)
     }
-    const base = reviewFollowUp(readReport, record, live, project.config.pr.language)
+    return this.explainPull(read, command, ack, reply)
+  }
+
+  /** `/dev-rover pr <n> publish …`: the read's report, then the review its answer approved. */
+  private async publishPull(read: PullRead, answer: string, notifier: Notifier, ack: Acknowledgement, reply: CommandReply): Promise<void> {
+    await reply(read.readReport)
+    await ack.step("publishing the findings")
+    const outcome = await publishFindings(
+      {
+        config: read.project.config, forge: read.forge, store: read.store,
+        gate: new PermissionGate(this.ctx, { sessionID: read.sessionID, announce: (text) => notifier.display(text) }),
+      },
+      { pull: read.live, record: read.record, answer },
+    )
+    await reply(outcome.text)
+  }
+
+  /** A head explained already, whose explanation chose the reviewers: run them, in a throw-away worktree. */
+  private async reviewExplainedHead(read: PullRead, ack: Acknowledgement, reply: CommandReply): Promise<void> {
+    await reply(read.readReport)
+    await ack.step("reviewing the pull request")
+    const worker = new SessionWorker(this.ctx, { mainSessionID: read.sessionID })
+    const outcome = await reviewPull({ config: read.project.config, git: read.project.git, worker, store: read.store, directory: read.project.dir }, { pull: read.live, record: read.record })
+    // The review report, then what the human can do with its findings: the numbered texts to
+    // publish, or the review that already holds them.
+    const updated = await read.store.loadPull(read.repository, read.number)
+    await reply(reviewFollowUp(outcome.text, updated, read.live, read.project.config.pr.language))
+    // The findings are read and agreed before any verdict: this invocation stops at the review,
+    // and the next read starts from the reviewed stage and runs no reviewer.
+  }
+
+  /**
+   * A plain read: its report, then its explanation turn. The verdict actions are offered only when
+   * `decide` asked for them; `decide` instead starts the turn that asks the verdict, because only the
+   * model can open the native questions.
+   */
+  private async explainPull(read: PullRead, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply): Promise<void> {
+    const base = reviewFollowUp(read.readReport, read.record, read.live, read.project.config.pr.language)
     // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
     let actions: readonly VerdictAction[] = []
     let unavailable: string | undefined
     try {
-      actions = await forge.actions()
+      actions = await read.forge.actions()
     } catch (error) {
       unavailable = describeError(error)
     }
     const step = verdictStep({
-      state: live.state, merged: live.merged, headSha: live.headSha,
-      ...(record.verdict ? { verdict: record.verdict } : {}), actions, decide: command.decide === true,
+      state: read.live.state, merged: read.live.merged, headSha: read.live.headSha,
+      ...(read.record.verdict ? { verdict: read.record.verdict } : {}), actions, decide: command.decide === true,
     })
     // A plain read explains, so its report stays the read's: the verdict actions are offered only
     // when `decide` asked for them. A verdict already given, expired, or nothing left to decide is
     // reported either way.
     const lines = step.kind === "offer" && command.decide !== true
       ? []
-      : verdictLines(step, { number: command.number, headSha: live.headSha })
+      : verdictLines(step, { number: read.number, headSha: read.live.headSha })
     if (unavailable !== undefined) lines.push("", `**Verdict** unavailable: ${unavailable}`)
     const report = lines.length > 0 ? `${base}\n${lines.join("\n")}` : base
     // When a turn follows, the report has to be visible before it starts.
@@ -309,18 +342,18 @@ export class DevRover {
       if (step.kind !== "offer") return
       // The questions are native, so only the model can open them: this turn asks the action, the text
       // where the action takes one, and verbatim or refine; the tool asks the one confirmation and acts.
-      await this.startVerdict(sessionID, {
-        number: command.number,
-        headSha: live.headSha,
+      await this.startVerdict(read.sessionID, {
+        number: read.number,
+        headSha: read.live.headSha,
         actions: step.actions,
-        mergeMethod: mergeMethodOf(project.config.forge.options),
-        warnNoReview: !hasReviewOn(record, live.headSha),
+        mergeMethod: mergeMethodOf(read.project.config.forge.options),
+        warnNoReview: !hasReviewOn(read.record, read.live.headSha),
         report,
       })
       return
     }
     await ack.step("starting the explanation turn")
-    await this.startPullExplain(sessionID, project, live, previous)
+    await this.startPullExplain(read.sessionID, read.project, read.live, read.previous)
   }
 
   /**
