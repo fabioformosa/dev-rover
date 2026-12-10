@@ -9,7 +9,7 @@ export type Command =
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
-  | { kind: "pr"; number: number; repository?: string; decide?: true }
+  | { kind: "pr"; number: number; repository?: string; decide?: true; publish?: string }
   | { kind: "init"; repo?: string }
   | { kind: "setup"; mode?: "chat" | "cancel" }
   | { kind: "setup-answer"; answer: string }
@@ -37,6 +37,8 @@ export const USAGE = `Usage:
   /dev-rover status [<TASK-ID>]         show the status board
   /dev-rover stop <TASK-ID>             stop a run cleanly
   /dev-rover pr <number|url> [decide]   read a pull request, name its stage, give a verdict
+  /dev-rover pr <number|url> publish [<selection>]
+                                        approve and publish the review of the live head
   /dev-rover setup                      create or revise configuration interactively
   /dev-rover setup chat                 repeat the current setup question in chat
   /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
@@ -71,7 +73,7 @@ export function parseCommand(text: string): Command {
     case "status":
       return optionalArgument(rest, "status", (task) => ({ kind: "status", ...(task ? { task } : {}) }))
     case "pr":
-      return parsePr(rest)
+      return parsePr(text)
     case "config":
       return optionalArgument(rest, "config", (key) => ({ kind: "config", ...(key ? { key } : {}) }))
     case "help":
@@ -117,17 +119,24 @@ const PULL_URL = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/
 
 /**
  * One pull request every invocation names: its number, or its url when the human pastes one. An
- * optional `decide` asks for the verdict actions again after a head that moved past a verdict.
+ * optional `decide` asks for the verdict actions again after a head that moved past a verdict; an
+ * optional `publish` followed by the answer approves the texts and publishes the review. The answer
+ * is the rest of the line, verbatim: it is the human's own text.
  */
-function parsePr(rest: string[]): Command {
+function parsePr(text: string): Command {
   const both = "/dev-rover pr <number> or /dev-rover pr https://github.com/<owner>/<repo>/pull/<number>"
-  const [target, ...words] = rest
+  const body = text.replace(/^\s*pr(?:\s+|$)/, "")
+  const target = /^\S+/.exec(body)?.[0]
   if (target === undefined) throw new CommandError(`pr needs a pull request: ${both}`)
-  if (rest.some((word) => word.startsWith("--"))) throw new CommandError(`pr takes no flags: ${both}`)
-  const decide = words[0] === "decide"
-  if (words.length > (decide ? 1 : 0)) throw new CommandError(`pr takes one pull request${decide ? " and the word decide" : ""}, not "${rest.join(" ")}": ${both}`)
   const { number, repository } = prTarget(target, both)
-  return { kind: "pr", number, ...(repository ? { repository } : {}), ...(decide ? { decide: true } : {}) }
+  const rest = body.slice(target.length).trim()
+  const base = { kind: "pr" as const, number, ...(repository ? { repository } : {}) }
+  if (rest.length === 0) return base
+  if (rest === "decide") return { ...base, decide: true }
+  if (rest === "publish") return { ...base, publish: "" }
+  if (/^publish(?:\s|$)/.test(rest)) return { ...base, publish: rest.replace(/^publish\s*/, "") }
+  if (rest.startsWith("--")) throw new CommandError(`pr takes no flags: ${both}`)
+  throw new CommandError(`pr takes one pull request, the word decide or the word publish followed by your answer, not "${rest}": ${both}`)
 }
 
 /** The number and, from a url, the repository a pull request target names. */

@@ -36,6 +36,37 @@ release replaces the marker with its version and date.
   command needs both, reads nothing from Git, and writes neither the pull request nor the tracker. A
   failure — no forge, missing or unauthenticated `gh`, a missing pull request, another repository's
   url — stops with one actionable line and leaves a stored record untouched. `pr` takes no flags.
+- **`/dev-rover pr <number|url>` reviews the head once you chose the reviewers**: after the report,
+  dev-rover fetches `pull/<number>/head` and the base branch into a throw-away worktree, runs the
+  roles of `run.reviewers` in parallel and the coordinator on their reports, and shows the verdicts
+  with their counts, the MUST-FIX list and the notes — each with severity, location, detail and,
+  when it needs one, the check it names — the
+  coordinator's summary, a line saying no local check ran on this content, and the finding to agree
+  next. The worktree is removed on every path, the record keeps the head, the verdicts, the findings
+  and the time, and nothing is written to the pull request or the tracker. Asking again on a head
+  already reviewed starts no reviewer turn and says the review was skipped, naming the head and when
+  it was reviewed; a closed or merged pull request gets one line. The review starts only after the
+  explanation of the live head records your choice of the reviewers. The reviewer sessions run in the
+  project directory — the head's own OpenCode configuration and instructions are read as content, never
+  loaded — and each one points the shell's `workdir` at the head's worktree, so the diff it reads is
+  the pull request's; a review opens no directory outside the trusted project except the worktrees it
+  was handed. The commit the fetch checks out must be the sha the forge named, or the
+  invocation says so and writes nothing.
+- **`/dev-rover pr <number|url> publish <selection>` publishes the approved must-fix findings as one
+  review on the reviewed head**: a reviewed pull request now also offers every MUST-FIX finding,
+  numbered with the exact text that would be published and where it would go. Answer with the
+  numbers to publish (`1,3`), add `<n>: <text>` to replace one with your own words verbatim, or
+  `summary only` to put all of them in the review body. A finding whose `path:line` falls inside a
+  right-side hunk of the change becomes an inline comment; every other one — outside the hunk, on a
+  deleted line, in a file the change does not contain, or a location that does not parse — is named
+  in the review body under a sentence saying it could not be anchored. The confirmation shows the
+  final texts and asks the new `dev-rover.publish` permission; only then dev-rover makes one
+  `COMMENT` review call on the confirmed head, and records the published findings with their texts
+  and anchors, the review id, the inline comment ids and the head. Publishing the same head again
+  names the review and posts nothing; a head that moved requires a new review first. The sentences
+  dev-rover writes itself follow the new `pr.language` key (`"en"` by default, `"it"` supported;
+  `tracker.language` is not reused), while the marker `<!-- dev-rover:review -->` and the header stay
+  fixed English. Set nothing to publish in English on your pull requests.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a
@@ -99,7 +130,56 @@ release replaces the marker with its version and date.
   published — instead of only saying that stages must be marked `[release]`. A task confined to one
   repository still just merges its code, and how releases run is unchanged.
 
+### Changed
+
+- **A review after a merge conflict judges only the realignment**: when main moves and integrating
+  it conflicts, the run records the main commit the failed merge was prepared on, and the reviewer
+  and coordinator briefs carry `repos[].alignment = { main, files }` while the alignment is open.
+  That review reads `git diff <alignment.main>` — the conflict resolutions and the files changed
+  beyond the automatic merge — and content identical to main is context. A MUST-FIX from a reviewer,
+  the coordinator or the integrity guard on a file identical to main becomes a `NOTE-LARGE`
+  follow-up marked `fromMain`: it never starts a development turn, even with
+  `run.review_gate: all`, it is listed under a "From main" section of the Review report, and a
+  `needsCheck` on it no longer stops the run. A MUST-FIX in a file that differs from main keeps
+  blocking, conflict resolutions included, and automated checks still run on the realigned content.
+  Without a known main commit or a readable diff the review behaves as before and warns, naming the
+  repository.
+
+- **A review turn asks for proofs and drops fewer findings no development turn can fix**: the
+  developer now declares one proof per acceptance criterion in its report (`proofs`, with the test
+  and the mutation that makes it fail, or `none` with a reason). The engine keeps the newest entry
+  per criterion across turns and shows one entry per criterion to every reviewer, marking a
+  criterion no turn declared as `missing`; a reviewer opens each declared test and treats a missing
+  or false proof as a MUST-FIX under its criterion. A finding that names a check no
+  `.dev-rover/repo.jsonc` of its repository declares (`needsCheck`) stops the run at that review,
+  before the coordinator and without charging a development turn, and its action names the check and
+  the repository. The coordinator can drop a reviewer's MUST-FIX only through a `dropped` ledger
+  with a role, a title and a reason; the engine restores anything not listed, and the listed drops
+  and reasons appear in the Review report comment. An accepted note re-raised as a MUST-FIX is now
+  demoted unless the delta changed a line covering the note's line. A run stopped with its
+  `run.max_dev_turns` budget spent names the resume command with the next value (or the limit that
+  forbids it), and a resume that does not raise the budget is refused before any worker turn.
+
 ### Fixed
+
+- **A declared proof reopens the review it answers**: a review round was keyed only on the content
+  fingerprint, so a development turn that declared a proof without committing anything — the only
+  fix some criteria allow — kept the saved reviewer reports: the reviewers were never asked again,
+  the coordinator never received the `proofs` list, and it repeated the same "no declared proof"
+  MUST-FIX until the development budget ran out. The round is now keyed on the content **and** on a
+  stable ledger of the declared proofs: adding or replacing a proof reopens it even when the
+  fingerprint did not move, the coordinator's brief carries the same `proofs` as the reviewers', and
+  a turn that reports no proofs or the same proofs again leaves the round untouched. A checkpoint
+  written before the change is rebuilt once on its first round, with no state migration.
+
+- **Resuming a container forwards its flags to the work items it continues**: a work item that had
+  stopped because its `run.max_dev_turns` budget was spent read the value frozen at its own launch,
+  so `/dev-rover resume <container> --max-dev-turns=<higher>` raised the budget of the container only
+  and the child stopped again with "the development budget is spent". The resume now passes every
+  override to each work item it resumes, exactly as `/dev-rover resume <child> <same flags>` would,
+  so one container resume continues the children that stopped; a child the same launch starts keeps
+  taking the flags from `project.config`, and an override still insufficient for a child leaves that
+  child stopped with the existing message and halts the container.
 
 - **GitHub Issues containers are recognised, and a container means a type with children**: the
   GitHub adapter read the issue type from a field the server does not send, so every GitHub issue

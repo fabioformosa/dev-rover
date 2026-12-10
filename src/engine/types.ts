@@ -114,7 +114,8 @@ export interface Workspace {
 export type MergeResult =
   /** `base`: the target branch on the remote when the merge was prepared; what the push lands on top of. */
   | { kind: "fast-forward" | "merge-commit"; sha: string; base?: string }
-  | { kind: "conflict"; files: string[] }
+  /** `base`: the remote main the failed merge was prepared on, the diff base of the narrowed review. */
+  | { kind: "conflict"; files: string[]; base?: string }
 
 /** A commit the run landed on the target branch. */
 export interface Commit {
@@ -168,6 +169,17 @@ export interface GitPort {
    * brought in, or `to` alone.
    */
   log(workspace: Workspace, to: string, from?: string): Promise<Commit[]>
+  /**
+   * Materialises a pull request's head in a throw-away worktree: fetches `pull/<number>/head` and the
+   * base branch from the configured remote, checks the head out detached, and returns the merge-base
+   * of the base branch and the head. A fork adds no remote: `pull/<number>/head` of the base
+   * repository already is the head.
+   */
+  fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout>
+  /** Removes the throw-away worktree of a pull request and the ref the fetch left; never throws for one already gone. */
+  releasePull(checkout: PullCheckout): Promise<void>
+  /** Whether `sha` is an ancestor of the commit checked out in the workspace: a previous review's base is still readable. */
+  contains(workspace: Workspace, sha: string): Promise<boolean>
 }
 
 export interface CheckResult {
@@ -242,7 +254,7 @@ export interface ForgePull {
   number: number
   url: string
   title: string
-  /** The pull request description as the forge holds it; empty when it has none. */
+  /** The pull request description (its body), empty when it has none: the requirement the reviewers read. */
   description?: string
   author: string
   state: "open" | "closed"
@@ -292,6 +304,31 @@ export interface ForgeVerdictInput {
   mergeMethod?: MergeMethod
 }
 
+/** One inline comment of a review: a single line of the reviewed head, never a range. */
+export interface ForgeReviewComment {
+  /** A file of the change, exactly as the forge names it. */
+  path: string
+  /** The line on the reviewed head's right side: GitHub refuses one outside the diff. */
+  line: number
+  body: string
+}
+
+/** One review to publish: the head it addresses, its summary body and its inline comments. */
+export interface ForgeReviewInput {
+  number: number
+  /** The confirmed head: `commit_id`, so the review never lands on a later one. */
+  headSha: string
+  body: string
+  comments: ForgeReviewComment[]
+}
+
+/** The review the forge created, with the ids of the comments it holds. */
+export interface ForgeReview {
+  reviewId: number
+  commentIds: number[]
+  url?: string
+}
+
 export interface ForgePort {
   /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
   actions(): Promise<readonly VerdictAction[]>
@@ -307,6 +344,11 @@ export interface ForgePort {
   pull?(input: { number: number }): Promise<ForgePull>
   /** Performs exactly the one confirmed verdict. One call: a failure is reported, never retried. */
   verdict(input: ForgeVerdictInput): Promise<{ url?: string }>
+  /**
+   * Publishes one review on `headSha` and returns its id with the ids of the comments it created.
+   * Absent on a forge that cannot publish reviews.
+   */
+  publishReview?(input: ForgeReviewInput): Promise<ForgeReview>
 }
 
 /**
@@ -327,18 +369,77 @@ export interface PullRecord {
   seenAt: string
   /** The head the explanation covered: present once that slice has explained this pull request. */
   lastExplainedHead?: string
-  /** The action the human chose after an explanation: an intent, not something written to the forge. */
-  nextAction?: "comment" | "review" | "accept" | "reject"
+  /** What the human chose after the explanation: an intent, not something written to the forge. */
+  nextAction?: PullNextAction
   /** When the human chose `nextAction`, ISO 8601. */
   chosenAt?: string
   /** The head the review covered: present once that slice has reviewed it. */
   lastReviewedHead?: string
-  /** The findings the human agreed: the agreeing slice owns its shape, its presence is the evidence. */
-  agreed?: unknown
+  /** What the last completed review of this pull request left: written once, on success only. */
+  review?: PullReview
+  /** The findings the human agreed and published, with the head they were agreed for. */
+  agreed?: PullAgreement
   /** The id of the review the publishing slice posted. */
   postedReviewId?: string | number
+  /** The ids of the inline comments of that review, read back from the forge. */
+  postedCommentIds?: number[]
+  /** The head the publication belongs to: the `published` stage holds only while it is the live one. */
+  postedHead?: string
   /** The decision the human confirmed, with the head it answered. */
   verdict?: VerdictRecord
+}
+
+/** One finding as it was published: its final text and the anchor it went to. */
+export interface AgreedFinding {
+  severity: Finding["severity"]
+  title: string
+  detail?: string
+  location?: string
+  /** The exact text published, marker and header included. */
+  text: string
+  /** `inline <path>:<line>`, or `summary` for a finding the review body carries. */
+  anchor: string
+}
+
+/** What a publication left in the record, on the head it was agreed for. */
+export interface PullAgreement {
+  headSha?: string
+  findings: AgreedFinding[]
+}
+
+/** The four next actions the explanation offers; `review` is the one this slice executes. */
+export type PullNextAction = "comment" | "review" | "accept" | "reject"
+
+/** One reviewer's verdict on the pull request head, as the record keeps it. */
+export interface PullRoleVerdict {
+  role: WorkerRole
+  verdict: "GO" | "NO-GO"
+  mustFix: number
+  notes: number
+}
+
+/** What a completed pull-request review left in the record: written once, when every role answered. */
+export interface PullReview {
+  /** The head the reviewers and the coordinator read. */
+  headSha: string
+  /** When the review completed, ISO 8601. */
+  at: string
+  /** The engine's verdict: GO only when no MUST-FIX survived. */
+  verdict: "GO" | "NO-GO"
+  /** The selected reviewers' own verdicts, counted. */
+  roles: PullRoleVerdict[]
+  /** The kept findings, verbatim as the coordinator left them. */
+  findings: Finding[]
+}
+
+/**
+ * The throw-away worktree of a pull request head: checked out detached, at the merge-base of the
+ * base branch and the head, so `git diff baseSha` is exactly the pull request's change.
+ */
+export interface PullCheckout {
+  workspace: Workspace
+  /** The local ref the fetch wrote; deleted with the worktree. */
+  ref: string
 }
 
 /** What a release adapter receives. dev-rover knows nothing of the technology behind it. */
@@ -395,6 +496,38 @@ export interface Finding {
   location?: string
   /** Who raised it: a reviewer role, "integrity-guard", "merge", "ci". */
   source?: string
+  /**
+   * The finding points at content identical to main after a realignment: kept as a non-blocking
+   * follow-up for a human, never as a defect of this work item.
+   */
+  fromMain?: true
+  /**
+   * The id or the command line of the check this finding needs, as `.dev-rover/repo.jsonc`
+   * writes it. A check the repository does not declare stops the run at the review, before the
+   * coordinator turn: no development turn can produce evidence no declared check runs.
+   */
+  needsCheck?: string
+}
+
+/**
+ * What proves one acceptance criterion: the test and the mutation that makes it fail, or `none`
+ * with the reason no test can prove it. Indexed by the criterion's 1-based position.
+ */
+export type Proof =
+  | { criterion: number; test: string; mutation: string }
+  | { criterion: number; none: string }
+
+/** A criterion the developer declared no proof for, as every reviewer brief reads it. */
+export interface MissingProof {
+  criterion: number
+  missing: true
+}
+
+/** One entry of the coordinator's ledger: a reviewer MUST-FIX it dropped, and why. */
+export interface DroppedFinding {
+  role: string
+  title: string
+  reason: string
 }
 
 /**
@@ -431,14 +564,30 @@ export interface Brief {
    * only. Empty when no declared check has run on this content.
    */
   verified?: VerifiedCheck[]
+  /**
+   * One entry per acceptance criterion, in order: the developer's declared proof, or
+   * `{ criterion: n, missing: true }` meaning no proof was declared. Reviewer.* and coordinator
+   * briefs only: the coordinator judges a proof finding on the same ledger the reviewers saw.
+   */
+  proofs?: Array<Proof | MissingProof>
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
   /** The review that opened this turn, for the next review: what to verify and what changed since. */
   previousReview?: LastReview
   /** The repositories this turn works in, each with the commit its diff starts from. */
-  repos: Array<{ repo: string; path: string; branch: string; baseSha: string; reviewFrom?: string }>
+  repos: Array<{
+    repo: string
+    path: string
+    branch: string
+    baseSha: string
+    reviewFrom?: string
+    /** The open realignment after a merge conflict: the review reads `git diff <main>` from it. */
+    alignment?: { main: string; files: string[] }
+  }>
   /** On a route of several legs: the leg of this turn. The other legs are not its work. */
   leg?: { number: number; of: number; summary: string; release: boolean }
+  /** An inbound pull request: its identity, when the task is the pull request and not a work item. */
+  pull?: { number: number; url: string; base: string; headRepo?: string }
   /** What the earlier legs delivered: the commits on main and the artifacts to build against. */
   upstream?: Array<{ leg: number; repo: string; sha?: string; artifacts: Artifact[] }>
   /** The other repositories of the leg, developed at the same time by other sessions. */
@@ -501,7 +650,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "publish" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */
@@ -556,11 +705,18 @@ export interface WorkReport {
   action?: string
   /** The `recon` role's answer: the repositories the work item must modify. */
   repos?: string[]
+  /**
+   * One proof per acceptance criterion the developer declared: the test and the mutation that makes
+   * it fail, or `none` with a reason. Absent changes nothing: a report without proofs is accepted.
+   */
+  proofs?: Proof[]
 }
 
 export interface ReviewReport extends WorkReport {
   verdict?: "GO" | "NO-GO"
   findings: Finding[]
+  /** The coordinator's ledger: the reviewer MUST-FIX it dropped, each with the reason it dropped it. */
+  dropped?: DroppedFinding[]
 }
 
 /** Progress of one repository within its leg. */
@@ -591,6 +747,11 @@ export interface AlignmentProgress {
   head?: string
   /** The files that conflicted last time. */
   files: string[]
+  /**
+   * The main commit of the failed merge: the diff base of the narrowed review. Absent on a
+   * checkpoint written before it was carried, or when the adapter cannot tell.
+   */
+  main?: string
 }
 
 export interface LegProgress {
@@ -614,6 +775,8 @@ export interface LegRun {
   hookFixes?: number
   changeRequest: Finding[]
   integrity: Finding[]
+  /** What the developer declared per acceptance criterion: the newest entry per criterion. */
+  proofs?: Proof[]
   /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
   reviews?: ReviewRound
   /** The review that opened this turn: the next one verifies it and reads only the delta since. */
@@ -621,14 +784,22 @@ export interface LegRun {
 }
 
 /**
- * The independent reviewers' reports on one content, keyed by that content. Kept in the run state
- * (and so in every checkpoint) from the moment each reviewer answers, so a run stopped or resumed
- * never asks a reviewer again what it has already reviewed. The coordinator is never reused: on the
- * same reviews it can still change its verdict, and its turn is the cheap one.
+ * The independent reviewers' reports on one content, keyed by that content and by the declared
+ * proofs. Kept in the run state (and so in every checkpoint) from the moment each reviewer answers,
+ * so a run stopped or resumed never asks a reviewer again what it has already reviewed. A new commit
+ * changes the content, and a declared proof changes the ledger: either one starts a new round. The
+ * coordinator is never reused: on the same reviews it can still change its verdict, and its turn is
+ * the cheap one.
  */
 export interface ReviewRound {
   /** The content reviewed: the fingerprints of the repositories of the turn, or "none". */
   content: string
+  /**
+   * The declared proofs the reviewers judged, as a stable serialization ordered by criterion: a
+   * development turn that adds or replaces a proof reopens the round even with the content unchanged.
+   * Absent on a checkpoint written before it was carried: that round is rebuilt once.
+   */
+  ledger?: string
   reports: Array<{ role: WorkerRole; report: ReviewReport }>
   /**
    * The evidence under review, per repository: the fingerprint the ledger keys on and the head the
@@ -687,6 +858,8 @@ export interface RunState {
   check_timeout_flag?: string
   changeRequest: Finding[]
   integrity: Finding[]
+  /** What the developer declared per acceptance criterion: the newest entry per criterion. */
+  proofs?: Proof[]
   /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
   reviews?: ReviewRound
   /** The review that opened the current development turn: verified by the next one, with its delta base. */
@@ -694,6 +867,8 @@ export interface RunState {
   stopReason?: string
   /** The worker's own "what to do", when the run stopped on its BLOCKED report. */
   stopAction?: string
+  /** Each charged development turn used when the stop said the `run.max_dev_turns` budget was spent. */
+  devBudgetSpent?: number
   invalidatedPullRequests?: true
   /** True when the run stopped with main red: the one stop that leaves something broken. */
   mainRed?: boolean

@@ -1,4 +1,4 @@
-import type { Finding, ReviewReport, WorkReport } from "./types.ts"
+import type { DroppedFinding, Finding, Proof, ReviewReport, WorkReport } from "./types.ts"
 
 export class MalformedReportError extends Error {}
 
@@ -20,7 +20,34 @@ export function parseWorkReport(raw: unknown): WorkReport {
     ...(value.blocker ? { blocker: value.blocker } : {}),
     ...(value.action ? { action: value.action } : {}),
     ...(Array.isArray(value.repos) ? { repos: (value.repos as string[]).map((repo) => repo.trim()).filter(Boolean) } : {}),
+    // A report without proofs is accepted: the brief then reads every criterion as unproven.
+    ...(value.proofs !== undefined ? { proofs: parseProofs(value.proofs) } : {}),
   }
+}
+
+/** One proof per acceptance criterion: `{ criterion, test, mutation }`, or `{ criterion, none }`. */
+function parseProofs(raw: unknown): Proof[] {
+  if (!Array.isArray(raw)) throw new MalformedReportError("proofs must be an array")
+  return raw.map((item, index): Proof => {
+    const proof = asObject(item)
+    const criterion = proof.criterion
+    if (typeof criterion !== "number" || !Number.isInteger(criterion) || criterion < 1) {
+      throw new MalformedReportError(`proofs[${index}].criterion must be a positive integer`)
+    }
+    if (proof.none !== undefined) {
+      if (typeof proof.none !== "string" || !proof.none.trim()) {
+        throw new MalformedReportError(`proofs[${index}].none must be the reason no test can prove the criterion`)
+      }
+      return { criterion, none: proof.none }
+    }
+    if (typeof proof.test !== "string" || !proof.test.trim()) {
+      throw new MalformedReportError(`proofs[${index}] must name its test or say none with a reason`)
+    }
+    if (typeof proof.mutation !== "string" || !proof.mutation.trim()) {
+      throw new MalformedReportError(`proofs[${index}].mutation must say what makes the test fail`)
+    }
+    return { criterion, test: proof.test, mutation: proof.mutation }
+  })
 }
 
 export function parseReviewReport(raw: unknown): ReviewReport {
@@ -41,9 +68,30 @@ export function parseReviewReport(raw: unknown): ReviewReport {
       title: finding.title,
       ...(typeof finding.detail === "string" ? { detail: finding.detail } : {}),
       ...(typeof finding.location === "string" ? { location: finding.location } : {}),
+      ...(typeof finding.needsCheck === "string" && finding.needsCheck.trim() ? { needsCheck: finding.needsCheck } : {}),
     }
   })
-  return { ...base, ...(value.verdict ? { verdict: value.verdict } : {}), findings }
+  return {
+    ...base,
+    ...(value.verdict ? { verdict: value.verdict } : {}),
+    findings,
+    ...(value.dropped !== undefined ? { dropped: parseDropped(value.dropped) } : {}),
+  }
+}
+
+/** The coordinator's ledger; an entry without role, title or reason is not a listed drop. */
+function parseDropped(raw: unknown): DroppedFinding[] {
+  if (!Array.isArray(raw)) throw new MalformedReportError("dropped must be an array")
+  const dropped: DroppedFinding[] = []
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue
+    const entry = item as Record<string, unknown>
+    if (typeof entry.role !== "string" || !entry.role.trim()) continue
+    if (typeof entry.title !== "string" || !entry.title.trim()) continue
+    if (typeof entry.reason !== "string" || !entry.reason.trim()) continue
+    dropped.push({ role: entry.role, title: entry.title, reason: entry.reason })
+  }
+  return dropped
 }
 
 function asObject(raw: unknown): Record<string, unknown> {

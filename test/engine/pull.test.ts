@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { nextPullRecord, PULL_ACTIONS, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullStage } from "../../src/engine/pull.ts"
+import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, PULL_ACTIONS, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullReviewReport, pullStage, skippedReviewLine } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 
 const sha = "a".repeat(40)
@@ -66,17 +66,31 @@ describe("pull stage", () => {
   })
 
   it("let every later-slice field raise the stage along the fixed order", () => {
-    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: sha, agreed: { findings: [] } })), "findings agreed")
+    assert.equal(pullStage(record({ lastExplainedHead: sha, lastReviewedHead: sha, agreed: { headSha: sha, findings: [] } })), "findings agreed")
     assert.equal(pullNextStep("findings agreed"), "published")
-    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12 })), "published")
+    assert.equal(pullStage(record({ agreed: { headSha: sha, findings: [] }, postedReviewId: 12, postedHead: sha })), "published")
     assert.equal(pullNextStep("published"), "decided")
-    assert.equal(pullStage(record({ agreed: {}, postedReviewId: 12, verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
+    assert.equal(pullStage(record({ agreed: { headSha: sha, findings: [] }, postedReviewId: 12, postedHead: sha, verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
     assert.equal(pullNextStep("decided"), "nothing left")
   })
 
   it("keeps the highest stage whose evidence holds", () => {
     assert.equal(pullStage(record({ verdict: { action: "approve", headSha: sha, at: "2026-01-02T00:00:00.000Z" } })), "decided")
-    assert.equal(pullStage(record({ postedReviewId: 3 })), "published")
+    assert.equal(pullStage(record({ postedReviewId: 3, postedHead: sha })), "published")
+  })
+
+  it("holds a publication and an agreement only on the head they were made for", () => {
+    assert.equal(pullStage(record({ postedReviewId: 3, postedHead: next })), "identified")
+    assert.equal(pullStage(record({ agreed: { headSha: next, findings: [] } })), "identified")
+    // After a force-push and a new review the old evidence no longer describes this content.
+    assert.equal(pullStage(record({
+      headSha: next,
+      lastReviewedHead: next,
+      review: { headSha: next, at: "2026-01-02T00:00:00.000Z", verdict: "NO-GO", roles: [], findings: [] },
+      agreed: { headSha: sha, findings: [] },
+      postedReviewId: 3,
+      postedHead: sha,
+    })), "reviewed")
   })
 
   it("does not count a verdict on an earlier head as a decision on this one", () => {
@@ -402,5 +416,84 @@ describe("pull explain brief", () => {
     const brief = pullExplainBrief({ pull: pull({ draft: true }) })
     assert.deepEqual(brief.actions, [...PULL_ACTIONS])
     assert.equal(brief.pull.draft, true)
+  })
+})
+
+describe("pull review report", () => {
+  it("prints the verdicts, the findings with their severity, location and detail, and what comes next", () => {
+    const report = pullReviewReport({
+      pull: pull(),
+      verdicts: [
+        { role: "reviewer.code", verdict: "NO-GO", mustFix: 1, notes: 1 },
+        { role: "reviewer.security", verdict: "GO", mustFix: 0, notes: 0 },
+        { role: "reviewer.test", verdict: "GO", mustFix: 0, notes: 0 },
+      ],
+      findings: [
+        { severity: "MUST-FIX", title: "The header row is missing", location: "src/export.ts:12", detail: "Prove it with the `npm test` check on `export.spec.ts`." },
+        { severity: "NOTE-SMALL", title: "Rename the variable", location: "src/export.ts:20", detail: "`rows` is clearer." },
+      ],
+      summary: "The export works but the header is missing.",
+      verdict: "NO-GO",
+    })
+
+    assert.match(report, /^\*\*Review of pull request #7\*\* — head `a{7}`$/m)
+    assert.match(report, /^- reviewer\.code: NO-GO · 1 MUST-FIX · 1 note$/m)
+    assert.match(report, /^- reviewer\.security: GO · 0 MUST-FIX · 0 notes$/m)
+    assert.match(report, /^\*\*MUST-FIX\*\* \(1\)$/m)
+    assert.match(report, /^- \[MUST-FIX\] The header row is missing — src\/export\.ts:12$/m)
+    assert.match(report, /^ {3}Prove it with the `npm test` check on `export\.spec\.ts`\.$/m)
+    assert.match(report, /^\*\*Notes\*\* \(1\)$/m)
+    assert.match(report, /^- \[NOTE-SMALL\] Rename the variable — src\/export\.ts:20$/m)
+    assert.match(report, /^\*\*Coordinator\*\*$/m)
+    assert.match(report, /^The export works but the header is missing\.$/m)
+    assert.match(report, /^\*\*Verdict\*\* NO-GO$/m)
+    assert.match(report, /^No local check ran on this content: dev-rover runs no checks on an inbound pull request\.$/m)
+    assert.match(report, /^\*\*Next\*\* agreeing the findings$/m)
+    assert.doesNotMatch(report, /\/dev-rover/, "the next step is a label, not a command")
+  })
+
+  it("prints the check a finding needs, even when its detail does not mention it", () => {
+    const report = pullReviewReport({
+      pull: pull(),
+      verdicts: [{ role: "reviewer.test", verdict: "NO-GO", mustFix: 1, notes: 0 }],
+      findings: [
+        { severity: "MUST-FIX", title: "Prove the cancel path", location: "src/export.ts:12", detail: "The behaviour is unproven.", needsCheck: "npm run e2e" },
+      ],
+      summary: "Prove the cancel path.",
+      verdict: "NO-GO",
+    })
+
+    assert.match(report, /^ {3}The behaviour is unproven\.$/m, "the detail is printed as it is")
+    assert.match(report, /^ {3}check: npm run e2e$/m, "the check the finding needs is printed")
+  })
+
+  it("says a force-push made it a full review, and prints none as an empty list", () => {
+    const report = pullReviewReport({
+      pull: pull(),
+      verdicts: [{ role: "reviewer.code", verdict: "GO", mustFix: 0, notes: 0 }],
+      findings: [],
+      summary: "Nothing to fix.",
+      verdict: "GO",
+      fullReview: { droppedHead: "b".repeat(40) },
+    })
+    assert.match(report, /^The previously reviewed head `b{7}` is gone \(the branch was rewritten\): this is a full review, not a delta\.$/m)
+    assert.match(report, /^\*\*MUST-FIX\*\* \(0\)$/m)
+    assert.match(report, /^- none$/m)
+  })
+
+  it("names the head and when it was reviewed when the review is skipped", () => {
+    const line = skippedReviewLine({ headSha: sha, at: "2026-01-01T00:00:00.000Z" })
+    assert.match(line, /^\*\*Review skipped\*\* — head `a{7}` was already reviewed on 2026-01-01T00:00:00\.000Z: no reviewer ran and nothing was written\.$/)
+  })
+
+  it("says one line for a closed or merged pull request and for no selected reviewers", () => {
+    assert.equal(closedPullLine(pull({ state: "closed" })), "Pull request #7 is closed: there is nothing to review.")
+    assert.equal(closedPullLine(pull({ state: "closed", merged: true })), "Pull request #7 is merged: there is nothing to review.")
+    assert.equal(noReviewersLine(), "No reviewers are selected in `run.reviewers`: nothing was reviewed.")
+  })
+
+  it("shows a blocked review's blocker and the one step the human must take", () => {
+    assert.equal(blockedReviewLine("the head could not be read", "check the repository"), "**Review blocked** — the head could not be read\n\n**Next** check the repository")
+    assert.equal(blockedReviewLine("the head could not be read"), "**Review blocked** — the head could not be read")
   })
 })

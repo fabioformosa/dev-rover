@@ -7,7 +7,7 @@ import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, ChecksPort, CiPort, CiResult, CiRun, Commit, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
-  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullRecord,
+  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullCheckout, PullRecord,
 } from "../../src/engine/types.ts"
 import { HookRejected } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates, type DescriptionFormat } from "../../src/template/index.ts"
@@ -150,6 +150,10 @@ export class FakeGit implements GitPort {
   restored: Workspace[] = []
   published = 0
   diffText = ""
+  /** Diffs that differ by base: the alignment delta reads another commit than the integrity guard. */
+  diffTexts: Record<string, string> = {}
+  /** Answers consumed in order by `diff`, for a test that plays different content over time. */
+  diffQueue: Array<string | Error> = []
   /** Every diff read, with the base it was asked for: a review delta must start at the remembered head. */
   diffQueries: Array<{ repo: string; from: string }> = []
   /** Diffs that fail, keyed by their `fromSha`: the review delta cannot be read. */
@@ -204,9 +208,12 @@ export class FakeGit implements GitPort {
 
   async diff(workspace: Workspace, fromSha: string): Promise<string> {
     this.diffQueries.push({ repo: workspace.repo, from: fromSha })
+    const queued = this.diffQueue.shift()
+    if (queued instanceof Error) throw queued
+    if (queued !== undefined) return queued
     const error = this.diffErrors[fromSha]
     if (error !== undefined) throw new Error(error)
-    return this.diffText
+    return this.diffTexts[fromSha] ?? this.diffText
   }
 
   /** The head each repository reports; defaults to the commit its workspace started from. */
@@ -263,6 +270,35 @@ export class FakeGit implements GitPort {
   /** Files of the task branches by repository and path, as commitFile left them. */
   files: Record<string, Record<string, string>> = {}
   commits: Array<{ repo: string; file: string; message: string }> = []
+
+  /** Every pull-request checkout opened, in order. */
+  pullCheckouts: Array<{ number: number; repo: string; mainBranch: string }> = []
+  /** Every pull-request worktree removed, in order. */
+  released: Workspace[] = []
+  /** The next fetchPull refuses with this message. */
+  pullFailure: string | undefined
+  /** Commits the pull-request worktree contains; anything else was dropped by a force-push. */
+  reachable: string[] = []
+
+  async fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout> {
+    if (this.pullFailure !== undefined) throw new Error(this.pullFailure)
+    this.pullCheckouts.push(input)
+    this.journal.push(`pull:${input.number}`)
+    const repo = input.repo === "." ? "repo" : input.repo
+    return {
+      workspace: { repo: input.repo, path: `/worktrees/pr-${input.number}/${repo}`, branch: `pull/${input.number}/head`, baseSha: "base0" },
+      ref: `refs/dev-rover/pulls/${input.number}`,
+    }
+  }
+
+  async releasePull(checkout: PullCheckout): Promise<void> {
+    this.released.push(checkout.workspace)
+    this.journal.push(`release:${checkout.workspace.path}`)
+  }
+
+  async contains(_workspace: Workspace, sha: string): Promise<boolean> {
+    return this.reachable.includes(sha)
+  }
 
   async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
     const files = (this.files[workspace.repo] ??= {})

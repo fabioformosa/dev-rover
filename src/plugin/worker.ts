@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
-import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
+import type { WorkerInput, WorkerPort, WorkerRole, Workspace } from "../engine/types.ts"
 import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
 import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
@@ -80,7 +80,9 @@ function isReadOnlyGit(command: string): boolean {
 export const REVIEW_SHELL_DENIAL = [
   "dev-rover: a review session is read-only: it does not run builds or tests.",
   "The declared checks already run on exactly this content are the brief's `verified` block: one entry per check, with its command, fingerprint, head, timestamp, tail and `logPath`. Use those as the evidence. An empty `verified` block means no declared check has run on this content.",
-  "If a finding needs runtime proof the declared checks do not give, report it as a MUST-FIX that names the check needed: the next development turn produces it, and the repository owner adds a missing check to `.dev-rover/repo.jsonc`.",
+  "The brief's `proofs` is one entry per acceptance criterion: the developer's test and mutation, or `missing`. Open the declared test and check by reading that its mutation would make it fail; a missing or false proof is a MUST-FIX under its criterion.",
+  "A MUST-FIX about a test names the mutation it must catch and requires the real mechanism (the real shell, hook or host, never a copy of it); text dev-rover sends to a model needs a positive and a negative assertion, present then gone. A required behaviour is an acceptance criterion or a security property.",
+  "When a finding needs a check the declared ones do not give, report it as a MUST-FIX with `needsCheck` (the id or command line as `.dev-rover/repo.jsonc` writes it): the run stops at this review when no declared check of its repository matches, and a declared check runs with the next development turn.",
   "Only read-only git is allowed here: git diff, log, show, status, rev-parse, merge-base, blame, ls-files.",
 ].join("\n")
 
@@ -97,11 +99,36 @@ function shellWords(segment: string): string[] {
   return segment.trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/['"]/g, ""))
 }
 
-export function permissionsFor(role: WorkerRole): Rule[] {
+export function permissionsFor(role: WorkerRole, workspaces: readonly Workspace[] = []): Rule[] {
   if (role === "recon") return [...UNATTENDED, ...READ_ONLY, ...OFFLINE]
-  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY]
+  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY, ...reviewedCheckouts(workspaces)]
   if (role === "check-fixer") return [...UNATTENDED, ...OFFLINE]
   return UNATTENDED
+}
+
+/**
+ * A review reads only the checkouts the engine handed it. A run's review sits in its worktree
+ * already, so the closed boundary only ever fires for a directory the turn was not given; a review
+ * of an inbound pull request runs in the trusted project and needs the throw-away head checkout
+ * opened, with one scoped allow per worktree. OpenCode's default agent allows every action, so the
+ * boundary has to be stated here or the review could read any directory on the machine.
+ */
+function reviewedCheckouts(workspaces: readonly Workspace[]): Rule[] {
+  return [
+    { action: "external_directory", resource: "*", effect: "deny" },
+    ...workspaces.map((workspace) => ({
+      action: "external_directory",
+      resource: `${slashPath(workspace.path)}/*`,
+      effect: "allow" as const,
+    })),
+  ]
+}
+
+/** The directory as OpenCode matches it: forward slashes, no trailing separator. */
+function slashPath(directory: string): string {
+  let end = directory.length
+  while (end > 0 && (directory[end - 1] === "/" || directory[end - 1] === "\\")) end--
+  return directory.slice(0, end).replaceAll("\\", "/")
 }
 
 /**
@@ -222,7 +249,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       directory: input.directory ?? workspaces[0]!.path,
       model: input.model,
       metadata: { task: brief.task.id, role, turn: brief.turn, phase: brief.phase },
-      permissions: permissionsFor(role),
+      permissions: permissionsFor(role, workspaces),
       skills: ROLE_SKILLS[role],
       context: (skills) => workerContext(role, brief, workspaces, skills),
       kickoff: workerKickoff(role, brief),

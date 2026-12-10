@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -7,8 +8,10 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 import { OpenCode } from "@opencode/sdk"
 import devRover from "../../src/index.ts"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
+import type { Brief, PullRecord, Workspace } from "../../src/engine/types.ts"
 import { packageRoot, parseChangelog } from "../../src/plugin/bot.ts"
 import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
+import { SessionWorker } from "../../src/plugin/worker.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { startFakeLlm, type LlmAnswer, type LlmRequest } from "../support/fake-llm.ts"
 import { commitFile, git, gitFixture } from "../support/git.ts"
@@ -33,9 +36,12 @@ const WAIT_TIMEOUT = 600_000
 
 let script: Parameters<typeof startFakeLlm>[0] = (_request) => undefined
 let placementFault: ((session: SessionInfo) => SessionInfo) | undefined
+/** The plugin's own context: the test seeds a pull record and drives a turn through the real services. */
+let pluginContext: Plugin.Context | undefined
 const roverWithPlacementProbe = Plugin.define({
   ...devRover,
   setup(ctx) {
+    pluginContext = ctx
     return devRover.setup({ ...ctx, session: {
       ...ctx.session,
       async get(input, options) {
@@ -248,6 +254,21 @@ function requestsOf(sessionID: string) {
 
 function effectiveDirectory(request: LlmRequest) {
   return path.normalize(decodeURIComponent(String(request.headers["x-session-directory"])))
+}
+
+/** The brief a worker session was handed: the block `workerContext` appends to its playbook. */
+function briefOfRequest(request: LlmRequest): Brief {
+  const text = (request.body.messages ?? [])
+    .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content))
+    .join("\n")
+  const block = /## Brief\n\n```json\n([\s\S]*?)\n```/.exec(text)
+  assert.ok(block, "the request carries the worker brief")
+  return JSON.parse(block[1]!) as Brief
+}
+
+/** The plugin's storage key for a project, as `Project.key` hashes the directory. */
+function projectKeyOf(directory: string): string {
+  return createHash("sha1").update(path.resolve(directory).toLowerCase()).digest("hex").slice(0, 12)
 }
 
 function launch(sessionID: string, text: string) {
@@ -985,6 +1006,131 @@ describe("plugin in OpenCode", { timeout: 2_400_000 }, () => {
       .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content))
       .join("\n")
     assert.match(coordinatorMessages, /"verified":/, "the coordinator's brief carries the green evidence")
+  })
+
+  it("lets a pull request reviewer read the head worktree it was handed, and denies the same read to a review role the checkout was not handed", async () => {
+    // The pull request lives in its own project: a head reachable only as refs/pull/7/head on origin,
+    // a forge module and the configured reviewers. The review's git reads target a worktree outside
+    // the trusted project, so they go through OpenCode's external-directory permission.
+    const pr = gitFixture("pr-review")
+    const author = pr.clone("author")
+    mkdirSync(path.join(author, "src"), { recursive: true })
+    writeFileSync(path.join(author, "src", "export.ts"), "export const rows: string[] = []\n")
+    git(author, "add", ".")
+    git(author, "commit", "--quiet", "-m", "Add the export endpoint")
+    const head = git(author, "rev-parse", "HEAD")
+    git(author, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
+
+    const roverDir = path.join(pr.project, ".dev-rover")
+    mkdirSync(roverDir, { recursive: true })
+    const answersFile = path.join(roverDir, "pull.json")
+    const forgeCalls = path.join(roverDir, "forge-calls.log")
+    writeFileSync(answersFile, JSON.stringify({
+      "7": {
+        number: 7, url: "https://github.com/acme/app/pull/7", title: "Export invoices as CSV",
+        description: "Users need a CSV export of the invoice list.", author: "octocat",
+        state: "open", merged: false, draft: false, base: "main", headSha: head,
+        headRef: "pr-7", headRepo: "acme/app", fork: false,
+        commits: [{ sha: head, subject: "Add the export endpoint", author: "octocat" }],
+        files: [{ path: "src/export.ts", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@" }],
+        filesTruncated: false, comments: [],
+      },
+    }))
+    writeFileSync(path.join(pr.project, "fake-forge.mjs"), `
+import { appendFileSync, readFileSync } from "node:fs"
+export default function create() {
+  return {
+    async pull({ number }) { return JSON.parse(readFileSync(${JSON.stringify(answersFile)}, "utf8"))[String(number)] },
+    async open() { appendFileSync(${JSON.stringify(forgeCalls)}, "open\\n"); throw new Error("the fake forge opens nothing") },
+    async read() { appendFileSync(${JSON.stringify(forgeCalls)}, "read\\n"); throw new Error("the fake forge reads no status") },
+  }
+}
+`)
+    writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      forge: { adapter: "script", options: { module: "./fake-forge.mjs" } },
+      run: { reviewers: ["code"] },
+    }))
+
+    const sessionID = await mainSession(pr.project, "main")
+    let reviewer: SessionInfo | undefined
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      const session = await host.session.get({ sessionID: requester })
+      if (session.title?.includes(" · reviewer.code PR #")) {
+        reviewer = session
+        const answered = request.body.messages?.filter((message) => message.role === "tool").length ?? 0
+        if (answered === 0) {
+          // The brief names the checkout: the reviewer must pass it as the shell's `workdir`.
+          const brief = briefOfRequest(request)
+          const repo = brief.repos[0]!
+          return { tool: { name: "shell", input: { command: `git diff ${repo.baseSha}`, workdir: repo.path } } }
+        }
+        return { text: REPORT }
+      }
+      return { text: REPORT }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "pr 7" })
+    await host.session.wait({ sessionID })
+    // The explanation's choice: the live head was explained and the human chose the reviewers.
+    const keyPrefix = `projects/${projectKeyOf(pr.project)}/prs/`
+    const read = await pluginContext!.storage.scan({ prefix: keyPrefix })
+    assert.equal(read.entries.length, 1, "the read stored the pull request record")
+    const entry = read.entries[0]!
+    const seeded = entry.value as unknown as PullRecord
+    await pluginContext!.storage.set(String(entry.key), { ...seeded, lastExplainedHead: head, nextAction: "review", chosenAt: "2026-01-02T00:00:00.000Z" } as never)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "pr 7" })
+    await host.session.wait({ sessionID })
+
+    assert.ok(reviewer, "the reviewer ran")
+    assert.equal(path.normalize(reviewer!.location.directory), path.normalize(pr.project), "the reviewer stays in the trusted project")
+    const worktree = path.resolve(pr.project, "..", "worktrees", "pr-7", path.basename(pr.project))
+    const reviewerCalls = requestsOf(reviewer!.id).flatMap((request) => request.body.messages ?? [])
+    assert.ok(JSON.stringify(reviewerCalls).includes(worktree.replaceAll("\\", "\\\\")), "the shell call names the brief's worktree as its workdir")
+    const reviewerTools = reviewerCalls.filter((message) => message.role === "tool").map((message) => String(message.content)).join("\n")
+    assert.match(reviewerTools, /^\+\+\+ b\/src\/export\.ts$/m, "the allowed read returns the pull request's own file")
+    assert.match(reviewerTools, /^\+export const rows: string\[\] = \[\]$/m)
+    assert.equal(existsSync(path.join(pr.project, "src", "export.ts")), false, "the project itself never held the head's file")
+    assert.equal(existsSync(forgeCalls), false, "the review wrote nothing to the forge")
+    const reviewed = (await pluginContext!.storage.scan({ prefix: keyPrefix })).entries[0]!.value as unknown as PullRecord
+    assert.equal(reviewed.lastReviewedHead, head, "the completed review was recorded once")
+
+    // The same read from a review role handed a different checkout: the review boundary is path
+    // scoped, so the directory this turn was not given stays closed.
+    const external = gitFixture("external-read")
+    mkdirSync(path.join(external.project, "src"), { recursive: true })
+    commitFile(external.project, "src/export.ts", "export const rows: string[] = []\n")
+    const base = git(external.project, "rev-parse", "HEAD~1")
+    const elsewhere = gitFixture("elsewhere")
+    const handed: Workspace = { repo: ".", path: elsewhere.project, branch: "main", baseSha: git(elsewhere.project, "rev-parse", "HEAD") }
+    let outsider: SessionInfo | undefined
+    script = async (request) => {
+      const requester = String(request.headers["x-session-id"])
+      if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
+      const session = await host.session.get({ sessionID: requester })
+      if (session.title?.includes("reviewer.code no scope")) {
+        outsider = session
+        const answered = request.body.messages?.filter((message) => message.role === "tool").length ?? 0
+        return answered === 0
+          ? { tool: { name: "shell", input: { command: `git diff ${base}`, workdir: external.project } } }
+          : { text: JSON.stringify({ status: "DONE", summary: "the read was denied", verdict: "GO", findings: [] }) }
+      }
+      return { text: REPORT }
+    }
+    const worker = new SessionWorker({ session: pluginContext!.session, skill: pluginContext!.skill }, { mainSessionID: sessionID })
+    await worker.run({
+      role: "reviewer.code", name: "reviewer.code no scope", model: "inherit", workspaces: [handed], directory: pr.project,
+      brief: { role: "reviewer.code", task: { id: "PR-7", title: "Read a checkout", description: "", acceptanceCriteria: [] }, turn: 1, phase: "pre-merge", changeRequest: [], verified: [], repos: [handed] },
+    })
+
+    assert.ok(outsider, "the review turn ran")
+    const outsiderTools = requestsOf(outsider!.id).flatMap((request) => request.body.messages ?? [])
+      .filter((message) => message.role === "tool").map((message) => String(message.content)).join("\n")
+    assert.match(outsiderTools, /external_directory/, "the same external read is denied without the scope")
+    assert.doesNotMatch(outsiderTools, /src\/export\.ts/, "the denied read returned no diff")
   })
 
   it("asks a worker again when its turn ends on a progress note instead of the report", async () => {

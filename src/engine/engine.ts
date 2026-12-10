@@ -4,14 +4,16 @@ import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
 import { routeBoard } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatus, toCheckpoint } from "./checkpoint.ts"
-import { changedPaths, integrityFindings } from "./integrity.ts"
+import { demoteReopenedNotes, describeFinding, describeTally, findingPath, mergeReviewFindings, tallyOf } from "./findings.ts"
+import { changedLineRanges, integrityFindings, type LineRange } from "./integrity.ts"
 import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
-  type Brief, type CheckResult, type ChecksPort, type CiPort, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
-  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type ReviewTally, type RouterPort,
+  type Brief, type CheckResult, type ChecksPort, type CiPort, type DroppedFinding, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
+  HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type MissingProof, type Proof,
+  type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
   type WorkerRole, type Workspace,
 } from "./types.ts"
@@ -77,8 +79,28 @@ export const PLUGIN_RELOADED = "the dev-rover plugin reloaded"
 /** The turn that started the run was interrupted (Esc, a cancelled tool call): the run stops where it is. */
 export const TURN_INTERRUPTED = "the turn was interrupted"
 
-/** Why development goes again: only an alignment is exempt from the charged development turns. */
+/** Why development goes again: only an alignment is charged to the running turn instead of the budget. */
 type ReworkCause = "review" | "branch-ci" | "alignment"
+
+/**
+ * Per aligned repository, the files that differ from the main commit of the failed merge. `undefined`
+ * means the alignment cannot tell (no main commit, or an unreadable diff): nothing is demoted.
+ */
+type AlignmentScope = Map<string, ReadonlySet<string> | undefined>
+
+/**
+ * The words of a stop for an exhausted `run.max_dev_turns`, and of the refusal to resume it: the
+ * next value to pass, or the project limit that forbids it.
+ */
+function devBudgetMessage(taskId: string, spent: number, limits: DevRoverConfig["limits"]): string {
+  const next = spent + 1
+  const rule = limits["run.max_dev_turns"]
+  const violation = rule ? limitViolation(next, rule) : undefined
+  if (violation) {
+    return `the development budget is spent, and the project limit limits["run.max_dev_turns"] forbids ${next} (${violation}): raise that limit, then resume`
+  }
+  return `the development budget is spent: continue with \`/dev-rover resume ${taskId} --max-dev-turns=${next}\``
+}
 
 /**
  * The reason recorded when the run's signal aborted. Whoever aborts carries the reason (a `/dev-rover
@@ -168,6 +190,7 @@ export async function resumeRun(deps: EngineDeps, taskId: string, overrides: rea
   requireCheckTimeout(state.check_timeout_flag, config)
   if (state.status === "done") return state
   if (state.invalidatedPullRequests) throw new Error(`the plan of ${taskId} changed after a pull request was prepared: do not merge the old plan; handle the amendment manually`)
+  refuseSpentDevBudget(config, state)
   const resumedDeps = { ...deps, config }
   await prepareResumedRoute(resumedDeps, state)
   if (!sameCheckpoint(local, latest)) await restoreWorkspaces(resumedDeps, state)
@@ -191,6 +214,21 @@ function requireDriveMode(config: DevRoverConfig, taskId: string): void {
   if (!driveModeProblem(config.drive_mode)) return
   const drive = config.drive_mode.default
   throw new Error(`${taskId} runs in drive mode "${drive}", which maps no model here: set drive_mode.${drive} to "provider/model#effort" (/dev-rover init proposes one)`)
+}
+
+/**
+ * A run stopped because its `run.max_dev_turns` budget was spent cannot resume on the same budget:
+ * the next review would stop it again before a worker turn. Only a higher value continues, and it
+ * clears the marker; a resume that gives none keeps the frozen value the stop used, and refuses.
+ */
+function refuseSpentDevBudget(config: DevRoverConfig, state: RunState): void {
+  const spent = state.devBudgetSpent
+  if (spent === undefined) return
+  if (config.run.max_dev_turns > spent) {
+    delete state.devBudgetSpent
+    return
+  }
+  throw new Error(`${state.taskId} stopped with its development budget spent: ${devBudgetMessage(state.taskId, spent, config.limits)}`)
 }
 
 /** A flag or a frozen ceiling above the team limit is refused, never clamped: the value and the limit are named. */
@@ -691,6 +729,7 @@ class Run {
     // The requirement changed: what the reviewers said of the old one no longer stands.
     delete run.reviews
     delete run.lastReview
+    delete run.proofs
     for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
     this.emit({ type: "rework", name: `dev #${run.turnNo}`, turn: run.turnNo, why: "the plan changed while the run was stopped" })
   }
@@ -925,6 +964,7 @@ class Run {
     const report = await this.work(role, this.brief(role))
     if (!report) return
     if (report.status === "BLOCKED") return this.stop(`${role} is blocked: ${report.blocker ?? report.summary}`, false, report.action)
+    this.recordProofs(report)
     this.s.changeRequest = []
     this.mergeApproved = false
     this.s.step = "checks"
@@ -948,6 +988,7 @@ class Run {
       brief.repos = brief.repos.filter((r) => r.repo === repo)
       const report = await this.work("dev", brief, "work", [repo], `dev #${brief.turn}${this.where(repo)}`)
       if (report?.status === "BLOCKED") blocked.push({ reason: `dev in ${repo} is blocked: ${report.blocker ?? report.summary}`, ...(report.action ? { action: report.action } : {}) })
+      else if (report) this.recordProofs(report)
     }
     await Promise.all(Array.from({ length: Math.min(width, queue.length) }, async () => {
       for (let repo = queue.shift(); repo !== undefined && this.state.status === "active"; repo = queue.shift()) await one(repo)
@@ -985,20 +1026,37 @@ class Run {
     // The reviewers' own verdicts go on the work item before the coordinator merges them, so a
     // resume finds them there, whatever stopped the run next.
     if (round.reports.length > known) await this.comment("Reviews", reviewersReport(reviews), "the reviewers reported")
+    // One read of each open alignment's delta: it narrows the needsCheck stop and the findings below.
+    const scope = await this.alignmentScope()
+    // A check the repository does not declare cannot come from any development turn: stop before
+    // the coordinator asks for one, and charge nothing.
+    if (await this.undeclaredCheckStop(reviews, scope)) return
     const verdict = (await this.work("coordinator", { ...this.brief("coordinator"), reviews }, "review")) as ReviewReport | undefined
     if (!verdict) return
     const blocked = [...reviews.map((r) => r.report), verdict].find((report) => report.status === "BLOCKED")
     if (blocked) return this.stop(`review is blocked: ${blocked.blocker ?? blocked.summary}`, false, blocked.action)
 
-    const merged = keepReviewerMustFix(verdict.findings, reviews)
-    const kept = await this.demoteReopenedNotes(merged)
-    const actionable = [...selectActionable(kept.findings, this.config.run.review_gate), ...this.s.integrity]
-    const report = reviewReport(verdict, kept.findings, this.s.integrity, actionable, kept.demoted)
-    const tally = tallyOf([...kept.findings, ...this.s.integrity], actionable.length === 0 ? "GO" : "NO-GO")
+    const merged = mergeReviewFindings(verdict.findings, reviews, verdict.dropped ?? [])
+    const kept = await this.demoteNotes(merged.findings)
+    // After an alignment, a finding in a file identical to main is a follow-up, never a blocker:
+    // the work item did not write it.
+    const reviewerFindings = this.fromMainFollowUps(kept.findings, scope)
+    const integrity = this.fromMainFollowUps(this.s.integrity, scope)
+    this.s.integrity = integrity.findings
+    const findings = [...reviewerFindings.findings, ...integrity.findings]
+    const followUps = [...reviewerFindings.followUps, ...integrity.followUps]
+    // The gate selects among the review's findings only: the integrity guard always blocks, while a
+    // follow-up from main never does, whatever the gate says.
+    const actionable = [
+      ...selectActionable(reviewerFindings.findings.filter((finding) => !finding.fromMain), this.config.run.review_gate),
+      ...integrity.findings.filter((finding) => !finding.fromMain),
+    ]
+    const report = reviewReport(verdict, reviewerFindings.findings, integrity.findings, actionable, kept.demoted, merged.drops, followUps)
+    const tally = tallyOf(findings, actionable.length === 0 ? "GO" : "NO-GO")
     this.emit({ type: "review", ...tally, actionable: actionable.length })
     // Every round leaves the review that opened the next turn, a GO included: a later merge conflict
     // or red CI reads the delta from these heads instead of re-judging the whole branch.
-    this.s.lastReview = { heads: headsOf(round), findings: [...kept.findings, ...this.s.integrity] }
+    this.s.lastReview = { heads: headsOf(round), findings }
     await this.deps.store.save(this.state)
     if (actionable.length === 0) {
       this.s.step = "merge"
@@ -1009,14 +1067,15 @@ class Run {
   }
 
   /**
-   * A MUST-FIX the reviewer re-opened on an accepted note, on a file no repository's delta since the
-   * remembered review touched: the note's severity stands. A file the delta touched keeps the
-   * reviewer's MUST-FIX, and a delta git cannot read demotes nothing: the reviewer's word stands.
+   * A MUST-FIX the reviewer re-opened on an accepted note is demoted when no changed line range of
+   * the delta since the remembered review, on the previous head's side, covers the note's line: its
+   * severity then stands. A range that covers it, a location with no line, an unreadable diff or an
+   * unknown head keeps the reviewer's MUST-FIX: the reviewer's word stands.
    */
-  private async demoteReopenedNotes(findings: Finding[]): Promise<{ findings: Finding[]; demoted: Finding[] }> {
+  private async demoteNotes(findings: Finding[]): Promise<{ findings: Finding[]; demoted: Finding[] }> {
     const previous = this.s.lastReview
     if (!previous) return { findings, demoted: [] }
-    const touched = new Set<string>()
+    const ranges = new Map<string, LineRange[]>()
     for (const repo of this.developmentRepos()) {
       const from = previous.heads[repo]
       if (!from) {
@@ -1024,40 +1083,122 @@ class Run {
         return { findings, demoted: [] }
       }
       try {
-        const delta = changedPaths(await this.deps.git.diff(this.workspace(repo), from))
+        const delta = changedLineRanges(await this.deps.git.diff(this.workspace(repo), from))
         if (delta === undefined) {
-          this.emit({ type: "warning", message: `could not read the changed files in the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted` })
+          this.emit({ type: "warning", message: `could not read the changed lines in the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted` })
           return { findings, demoted: [] }
         }
-        for (const path of delta) touched.add(path)
+        for (const [path, spans] of delta) ranges.set(path, [...(ranges.get(path) ?? []), ...spans])
       } catch (error) {
         this.emit({ type: "warning", message: `could not read the review delta of ${repo} since ${from}: the reviewer's MUST-FIX stands and a re-opened note is not demoted (${error instanceof Error ? error.message : String(error)})` })
         return { findings, demoted: [] }
       }
     }
-    const demoted: Finding[] = []
-    const output = findings.map((finding) => {
-      if (finding.severity !== "MUST-FIX") return finding
-      const path = findingPath(finding.location)
-      if (!path || touched.has(path)) return finding
-      const note = previous.findings.find((known) => known.severity !== "MUST-FIX"
-        && sameFile(known.location, finding.location)
-        && normalizedTitle(known.title) === normalizedTitle(finding.title))
-      if (!note) return finding
-      const back = { ...finding, severity: note.severity }
-      demoted.push(back)
-      return back
-    })
-    return { findings: output, demoted }
+    return demoteReopenedNotes(findings, previous.findings, ranges)
   }
 
   /**
-   * The review of the content the reviewers have in front of them: a new content starts a new round.
-   * The round also keeps, per repository, the fingerprint the checks are keyed on and the head seen
-   * here: the brief's `verified` reads the former, the next review's delta starts from the latter.
+   * The files each open alignment changed against the main commit of its failed merge, read once per
+   * repository. An alignment without a main commit, or whose delta cannot be read, stays `undefined`:
+   * no finding is demoted and the run warns, the conservative rule the re-opened notes already use.
+   */
+  private async alignmentScope(): Promise<AlignmentScope> {
+    const scope: AlignmentScope = new Map()
+    for (const repo of this.developmentRepos()) {
+      const alignment = this.repo(repo).alignment
+      if (!alignment) continue
+      if (!alignment.main) {
+        this.emit({
+          type: "warning",
+          message: `alignment.main of ${repo} is unknown: the review reads the whole branch and no finding is demoted for content from main`,
+        })
+        scope.set(repo, undefined)
+        continue
+      }
+      try {
+        const changed = changedLineRanges(await this.deps.git.diff(this.workspace(repo), alignment.main))
+        if (changed === undefined) {
+          this.emit({
+            type: "warning",
+            message: `could not read the alignment delta of ${repo} since ${alignment.main}: the reviewer's MUST-FIX stands and no finding is demoted for content from main`,
+          })
+          scope.set(repo, undefined)
+          continue
+        }
+        scope.set(repo, new Set(changed.keys()))
+      } catch (error) {
+        this.emit({
+          type: "warning",
+          message: `could not read the alignment delta of ${repo} since ${alignment.main}: the reviewer's MUST-FIX stands and no finding is demoted for content from main (${error instanceof Error ? error.message : String(error)})`,
+        })
+        scope.set(repo, undefined)
+      }
+    }
+    return scope
+  }
+
+  /**
+   * A finding whose file does not differ from main under an open alignment. A finding that names no
+   * repository in a multi-repository run, one whose repository is not aligned, one whose delta could
+   * not be read, and one whose location cannot be resolved to a repository-relative path are all
+   * kept: the engine never demotes what it cannot attribute.
+   */
+  private pointsAtContentFromMain(finding: Finding, scope: AlignmentScope): boolean {
+    if (finding.fromMain) return true
+    if (scope.size === 0) return false
+    const repo = this.findingRepo(finding, this.developmentRepos())
+    if (repo === undefined) return false
+    const files = scope.get(repo)
+    if (files === undefined) return false
+    const path = this.repoRelativePath(finding.location, repo)
+    return path !== undefined && !files.has(path)
+  }
+
+  /**
+   * The repository-relative file a finding names, whatever form the reviewer wrote: a diff path, a
+   * leading `./`, the absolute path of the brief's worktree, or the `<repo>/` or `<repo>:` prefix
+   * `namesRepo` accepts (with or without a following space after the colon). Undefined when the
+   * location stays absolute or empty: the caller keeps the finding.
+   */
+  private repoRelativePath(location: string | undefined, repo: string): string | undefined {
+    const raw = findingPath(location)
+    if (raw === undefined) return undefined
+    let path = raw.replaceAll("\\", "/")
+    let root = this.workspace(repo).path.replaceAll("\\", "/")
+    while (root.endsWith("/")) root = root.slice(0, -1)
+    if (root && path.toLowerCase().startsWith(`${root.toLowerCase()}/`)) path = path.slice(root.length + 1)
+    path = path.replace(/^\.\/+/, "")
+    if (repo !== DEFAULT_REPO) {
+      if (path.startsWith(`${repo}:`)) path = path.slice(repo.length + 1).trimStart()
+      else if (path.startsWith(`${repo}/`)) path = path.slice(repo.length + 1)
+    }
+    path = path.replace(/^\.\/+/, "")
+    // A path that is still absolute names no repository-relative file: it cannot be attributed.
+    if (path === "" || path.startsWith("/") || /^[a-z]:\//i.test(path)) return undefined
+    return path
+  }
+
+  /** The findings outside the alignment surface, as non-blocking NOTE-LARGE follow-ups. */
+  private fromMainFollowUps(findings: Finding[], scope: AlignmentScope): { findings: Finding[]; followUps: Finding[] } {
+    const followUps: Finding[] = []
+    const output = findings.map((finding) => {
+      if (!this.pointsAtContentFromMain(finding, scope)) return finding
+      const followUp: Finding = { ...finding, severity: "NOTE-LARGE", fromMain: true }
+      followUps.push(followUp)
+      return followUp
+    })
+    return { findings: output, followUps }
+  }
+
+  /**
+   * The review of the content the reviewers have in front of them: a new content or a new declared
+   * proof starts a new round. The round also keeps, per repository, the fingerprint the checks are
+   * keyed on and the head seen here: the brief's `verified` reads the former, the next review's delta
+   * starts from the latter.
    */
   private async reviewRound(): Promise<ReviewRound> {
     const repos = this.developmentRepos()
+    const ledger = this.proofLedger()
     // Without a fingerprint there is no way to tell one content from another: nothing is reused.
     const evidence: Record<string, { fingerprint: string; head?: string }> = {}
     const parts: string[] = []
@@ -1065,14 +1206,14 @@ class Run {
       const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
       if (!fingerprint) {
         delete this.s.reviews
-        return { content: "unknown", reports: [] }
+        return { content: "unknown", ledger, reports: [] }
       }
       parts.push(`${repo}:${fingerprint}`)
       const head = await this.headOf(repo)
       evidence[repo] = { fingerprint, ...(head ? { head } : {}) }
     }
     const content = parts.length === 0 ? "none" : parts.join("|")
-    if (this.s.reviews?.content !== content) this.s.reviews = { content, reports: [], repos: evidence }
+    if (this.s.reviews?.content !== content || this.s.reviews?.ledger !== ledger) this.s.reviews = { content, ledger, reports: [], repos: evidence }
     // A round written before the brief carried the evidence recomputes it: same entries on resume.
     else this.s.reviews.repos = evidence
     return this.s.reviews
@@ -1212,7 +1353,7 @@ class Run {
     const result = await this.deps.git.merge(this.workspace(repo), main, head)
     this.emit({ type: "merge", repo, result })
     if (result.kind === "conflict") {
-      const alignment = await this.noteConflict(repo, result.files)
+      const alignment = await this.noteConflict(repo, result.files, result.base)
       if (alignment.stalled >= MAX_STALLED_ALIGNMENTS) {
         const named = repo === DEFAULT_REPO ? "the project" : repo
         await this.stop(`alignment with ${main} keeps stalling in ${named}: ${alignment.stalled} consecutive attempts did not advance the branch, and these files keep conflicting: ${alignment.files.join(", ")}`)
@@ -1246,9 +1387,10 @@ class Run {
   /**
    * Records a merge conflict: it is stalled when the branch head has not advanced since the last
    * conflict, or the same files conflict again. Progress starts the count over. The record stays
-   * until the merge or a push succeeds, or the leg ends.
+   * until the merge or a push succeeds, or the leg ends. `main` is the main commit the failed merge
+   * was prepared on: the diff base of the narrowed review, dropped when this conflict cannot tell.
    */
-  private async noteConflict(repo: string, files: string[]): Promise<NonNullable<RepoProgress["alignment"]>> {
+  private async noteConflict(repo: string, files: string[], main?: string): Promise<NonNullable<RepoProgress["alignment"]>> {
     const head = await this.headOf(repo, "the alignment cannot tell whether the branch advanced")
     const previous = this.repo(repo).alignment
     const sameHead = head !== undefined && previous?.head !== undefined && head === previous.head
@@ -1258,7 +1400,7 @@ class Run {
     let stalled = 0
     if (previous === undefined) stalled = 1
     else if (sameHead || sameFiles) stalled = previous.stalled + 1
-    const alignment = { stalled, ...(head ? { head } : {}), files }
+    const alignment = { stalled, ...(head ? { head } : {}), files, ...(main ? { main } : {}) }
     this.repo(repo).alignment = alignment
     return alignment
   }
@@ -1482,6 +1624,7 @@ class Run {
     this.s.mergeAttempts = 0
     this.s.changeRequest = []
     this.s.integrity = []
+    delete this.s.proofs
     delete this.s.reviews
     delete this.s.lastReview
     this.s.step = "setup"
@@ -1715,7 +1858,8 @@ class Run {
     }
     if (this.s.devTurn >= this.config.run.max_dev_turns) {
       await before?.()
-      await this.stop(`${reason} after ${this.s.devTurn} development turns`)
+      this.state.devBudgetSpent = this.s.devTurn
+      await this.stop(`${reason} after ${this.s.devTurn} development turns: ${devBudgetMessage(this.state.taskId, this.s.devTurn, this.config.limits)}`)
       return false
     }
     this.s.devTurn++
@@ -1803,6 +1947,93 @@ class Run {
     }
   }
 
+  /**
+   * A reviewer finding may name the check it needs (`needsCheck`). No development turn can produce
+   * evidence from a check the repository does not declare: when neither an id nor a command line of
+   * the finding's repository matches, the run stops at this review, before the coordinator turn and
+   * without charging a development turn. A run of several repositories where the finding names none
+   * is ambiguous, and stays an ordinary MUST-FIX.
+   */
+  private async undeclaredCheckStop(reviews: Array<{ role: WorkerRole; report: ReviewReport }>, scope: AlignmentScope): Promise<boolean> {
+    for (const { role, report } of reviews) {
+      for (const finding of report.findings) {
+        const missing = this.undeclaredCheck(finding, scope)
+        if (!missing) continue
+        await this.stop(
+          `${role} needs a check no declared check of ${missing.where} matches: "${missing.check}". No development turn can produce that evidence`,
+          false,
+          `Declare the check "${missing.check}" in ${missing.where}'s .dev-rover/repo.jsonc`,
+        )
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * The undeclared check a finding needs, or undefined when it needs none, names no repository, is
+   * declared there, or is a follow-up for content identical to main: that last one is for a human.
+   */
+  private undeclaredCheck(finding: Finding, scope: AlignmentScope): { check: string; where: string } | undefined {
+    if (this.pointsAtContentFromMain(finding, scope)) return undefined
+    const check = finding.needsCheck?.trim()
+    if (!check) return undefined
+    const repo = this.findingRepo(finding, this.developmentRepos())
+    if (repo === undefined || this.declaresCheck(repo, check)) return undefined
+    return { check, where: repo === DEFAULT_REPO ? "the project" : repo }
+  }
+
+  /** The repository a finding names, or the only one of the turn; undefined when it names none. */
+  private findingRepo(finding: Finding, repos: string[]): string | undefined {
+    const named = repos.filter((repo) => repo !== DEFAULT_REPO && namesRepo(finding, repo))
+    if (named.length === 1) return named[0]
+    if (named.length > 1) return undefined
+    return repos.length === 1 ? repos[0] : undefined
+  }
+
+  /** Whether the repository declares this check, by its id or its command line. */
+  private declaresCheck(repo: string, wanted: string): boolean {
+    const text = squashSpaces(wanted)
+    return this.repoConfig(repo).checks.some((check) => squashSpaces(check.id) === text || squashSpaces(check.run) === text)
+  }
+
+  /**
+   * Keeps what the developer declared, the newest entry per acceptance criterion: a proof given at
+   * turn 1 stays proven when a later turn fixes another criterion. A report without proofs changes
+   * nothing.
+   */
+  private recordProofs(report: WorkReport): void {
+    if (!report.proofs || report.proofs.length === 0) return
+    const proofs = [...(this.s.proofs ?? [])]
+    for (const proof of report.proofs) {
+      const at = proofs.findIndex((known) => known.criterion === proof.criterion)
+      if (at >= 0) proofs[at] = proof
+      else proofs.push(proof)
+    }
+    this.s.proofs = proofs.toSorted((left, right) => left.criterion - right.criterion)
+  }
+
+  /**
+   * The declared proofs as the review round keys on them: a stable serialization, ordered by
+   * criterion, so two turns that declare the same proofs never open a new round and any addition or
+   * replacement does.
+   */
+  private proofLedger(): string {
+    return JSON.stringify((this.s.proofs ?? []).toSorted((left, right) => left.criterion - right.criterion))
+  }
+
+  /**
+   * The proofs as a reviewer reads them: one entry per acceptance criterion, in order, the declared
+   * proof or `{ criterion: n, missing: true }` for a criterion no turn declared.
+   */
+  private proofsForReview(): Array<Proof | MissingProof> {
+    const known = new Map((this.s.proofs ?? []).map((proof) => [proof.criterion, proof]))
+    return this.state.task.acceptanceCriteria.map((_, index) => {
+      const criterion = index + 1
+      return known.get(criterion) ?? { criterion, missing: true as const }
+    })
+  }
+
   private brief(role: WorkerRole): Brief {
     const { id, title, description, acceptanceCriteria } = this.state.task
     // Only a review sees the review before it: the developer addresses the change request, not the history.
@@ -1818,11 +2049,20 @@ class Run {
       repos: this.developmentRepos().map((repo) => {
         const { path, branch } = this.workspace(repo)
         const reviewFrom = previous?.heads[repo]
-        return { repo, path, branch, baseSha: this.diffBase(repo), ...(reviewFrom ? { reviewFrom } : {}) }
+        // Only a review reads the open alignment: the developer already has the conflict.
+        const alignment = reviewing ? this.repo(repo).alignment : undefined
+        const narrowed = alignment?.main ? { main: alignment.main, files: alignment.files } : undefined
+        return {
+          repo, path, branch, baseSha: this.diffBase(repo),
+          ...(reviewFrom ? { reviewFrom } : {}),
+          ...(narrowed ? { alignment: narrowed } : {}),
+        }
       }),
     }
     // A review reads the checks already green on the content: it does not run them again.
     if (reviewing) brief.verified = this.verifiedChecks()
+    // A review judges the proofs too: a MUST-FIX on a missing proof is read from the ledger, not a diff.
+    if (reviewing) brief.proofs = this.proofsForReview()
     if (this.multiLeg) {
       brief.leg = { number: this.at + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
       const upstream = this.upstream()
@@ -2032,59 +2272,14 @@ function namesRepo(finding: Finding, repo: string): boolean {
     || new RegExp(String.raw`\bin ${escaped}\b`).test(finding.title)
 }
 
-/**
- * The coordinator may merge or add findings, but it cannot lower a reviewer's MUST-FIX: when it
- * keeps a finding in the same file with a lower severity, the engine keeps the reviewer's. A
- * finding the coordinator drops entirely stays dropped: it judged it contradicted by the code.
- */
-function keepReviewerMustFix(findings: Finding[], reviews: Array<{ role: WorkerRole; report: ReviewReport }>): Finding[] {
-  const merged = [...findings]
-  for (const { report } of reviews) {
-    for (const finding of report.findings) {
-      if (finding.severity !== "MUST-FIX") continue
-      const same = merged.filter((kept) => sameFile(kept.location, finding.location))
-      if (same.some((kept) => kept.severity === "MUST-FIX" && sameLocation(kept.location, finding.location))) continue
-      if (same.length > 0) merged.push(finding)
-    }
-  }
-  return merged
-}
-
-/** The repository-relative path of a finding: "repo: src/x.ts:12" and "src/x.ts:12" agree. */
-function locationPath(location: string | undefined): string | undefined {
-  if (!location) return undefined
-  const raw = location.replaceAll("\\", "/").trim()
-  // A multi-repository run prefixes the location with "<repo>: "; the repository name may hold a slash.
-  const prefix = raw.indexOf(": ")
-  const path = (prefix >= 0 ? raw.slice(prefix + 2) : raw).trim()
-  return path || undefined
-}
-
-/** The file a finding points at, without its line. */
-function findingPath(location: string | undefined): string | undefined {
-  return locationPath(location)?.replace(/:\d+(?::\d+)?$/, "").trim()
-}
-
-/** Two findings point at the same file. */
-function sameFile(a: string | undefined, b: string | undefined): boolean {
-  const left = findingPath(a)
-  return left !== undefined && left === findingPath(b)
-}
-
-/** A title compared as a reviewer rewrites it: case, quotes and whitespace do not change the note. */
-function normalizedTitle(title: string): string {
-  return title.toLowerCase().replace(/[`"'“”‘’]/g, "").replace(/\s+/g, " ").trim()
+/** A check id or a command line compared as `.dev-rover/repo.jsonc` writes it: only spacing is free. */
+function squashSpaces(text: string): string {
+  return text.trim().replace(/\s+/g, " ")
 }
 
 /** Two conflict file sets name the same files, in any order. */
 function sameFileSet(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((file) => b.includes(file))
-}
-
-/** Two findings point at the same line, or at the same file when neither names one. */
-function sameLocation(a: string | undefined, b: string | undefined): boolean {
-  const left = locationPath(a)
-  return left !== undefined && left === locationPath(b)
 }
 
 function selectActionable(findings: Finding[], gate: DevRoverConfig["run"]["review_gate"]): Finding[] {
@@ -2103,12 +2298,6 @@ function describeCheck(result: CheckResult): string {
   return result.tail ? `${result.id} (${result.tail.split("\n").at(-1)})${duration}` : `${result.id}${duration}`
 }
 
-function describeFinding(finding: Finding): string {
-  const where = finding.location ? ` — ${finding.location}` : ""
-  const detail = finding.detail ? `\n   ${finding.detail}` : ""
-  return `[${finding.severity}] ${finding.title}${where}${detail}`
-}
-
 /** A turn as the human reads it, on the card and in the title of its session. */
 function turnName(role: WorkerRole, turn: number): string {
   return role === "ci-fixer" ? `ci-fixer fix ${turn}` : `${role} #${turn}`
@@ -2124,16 +2313,6 @@ function failedTurnsOf(role: WorkerRole, run: LegRun): number {
 function onlyLayerReason(floor: number, allowed: DriveLayer[], modes: DevRoverConfig["drive_mode"]): string {
   if (floor > 0 && allowed.length === 1) return "a review never goes below the model of the development it reviews"
   return `the only model drive mode "${modes.default}" allows`
-}
-
-/** The verdict and the findings of a review, counted. Without a verdict, MUST-FIX findings decide. */
-export function tallyOf(findings: Finding[], verdict?: "GO" | "NO-GO"): ReviewTally {
-  const mustFix = findings.filter((finding) => finding.severity === "MUST-FIX").length
-  return { verdict: verdict ?? (mustFix > 0 ? "NO-GO" : "GO"), mustFix, notes: findings.length - mustFix }
-}
-
-export function describeTally(tally: ReviewTally): string {
-  return `${tally.verdict} · ${tally.mustFix} MUST-FIX · ${tally.notes} ${tally.notes === 1 ? "note" : "notes"}`
 }
 
 /** Why development goes again, in a few words: what the findings are and who raised them. */
@@ -2160,16 +2339,33 @@ function describeCleanup(what: string, workspace: Workspace): string {
   return what
 }
 
-function reviewReport(verdict: ReviewReport, findings: Finding[], integrity: Finding[], actionable: Finding[], demoted: Finding[] = []): string {
-  const all = [...findings, ...integrity]
+function reviewReport(
+  verdict: ReviewReport,
+  findings: Finding[],
+  integrity: Finding[],
+  actionable: Finding[],
+  demoted: Finding[] = [],
+  drops: DroppedFinding[] = [],
+  followUps: Finding[] = [],
+): string {
+  // The follow-ups get their own section: they are main's content, not the change under review.
+  const all = [...findings, ...integrity].filter((finding) => !finding.fromMain)
   const lines = [`Verdict: ${actionable.length === 0 ? "GO" : "changes requested"}`, "", verdict.summary]
-  if (findings.length > verdict.findings.length) {
-    lines.push("", "A reviewer's MUST-FIX stands: the coordinator may merge or drop a finding, not lower it.")
+  const restored = findings.filter((finding) => finding.severity === "MUST-FIX" && !finding.fromMain).length
+  const answered = verdict.findings.filter((finding) => finding.severity === "MUST-FIX").length
+  if (restored > answered) {
+    lines.push("", "A reviewer's MUST-FIX stands: the coordinator may merge it, or drop it in `dropped` with a reason.")
+  }
+  if (drops.length > 0) {
+    lines.push("", "Dropped by the coordinator, with the reason:", ...drops.map((drop) => `- ${drop.role}: ${drop.title} — ${drop.reason}`))
   }
   if (demoted.length > 0) {
-    lines.push("", "A re-opened note stays a note: its file did not change since the review that accepted it.", ...demoted.map((f) => `- ${describeFinding(f)}`))
+    lines.push("", "A re-opened note stays a note: no changed line of its file since the review that accepted it covers its line.", ...demoted.map((f) => `- ${describeFinding(f)}`))
   }
   if (all.length > 0) lines.push("", ...all.map((f) => `- ${describeFinding(f)}`))
+  if (followUps.length > 0) {
+    lines.push("", "From main, not this work item's change: a follow-up for a human, never blocking.", ...followUps.map((f) => `- ${describeFinding(f)}`))
+  }
   return lines.join("\n")
 }
 

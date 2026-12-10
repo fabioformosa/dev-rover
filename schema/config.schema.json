@@ -8,6 +8,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "tracker": { "$ref": "#/definitions/tracker" },
+    "pr": { "$ref": "#/definitions/pr" },
     "forge": { "$ref": "#/definitions/port" },
     "ci": { "$ref": "#/definitions/port" },
     "release": { "$ref": "#/definitions/release" },
@@ -182,6 +183,18 @@
               "uniqueItems": true
             }
           }
+        }
+      }
+    },
+    "pr": {
+      "description": "What dev-rover writes on someone's pull request. It never reuses tracker.language: a review on a pull request is not tracker content.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "description": "The language of the sentences dev-rover composes itself: the review summary's opening line, the unanchored list and the publish confirmation. The findings keep their own words. Default: \"en\"; \"it\" is supported, anything else falls back to English.",
+          "type": "string",
+          "minLength": 2
         }
       }
     },

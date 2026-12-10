@@ -46,15 +46,17 @@ describe("command catalog", () => {
     assert.ok(help.positionals[0]?.values?.some((value) => value.value === "bot"), "bot is a help topic")
   })
 
-  it("documents pr with a required pull request, an optional decide and no flags", () => {
+  it("documents pr with a required pull request, an optional decide, the publish selection and no flags", () => {
     const pr = commandHelp("pr")
     assert.ok(pr)
-    assert.equal(pr.usage, "/dev-rover pr <number|url> [decide]")
-    assert.equal(pr.positionals.length, 2)
+    assert.equal(pr.usage, "/dev-rover pr <number|url> [decide]  ·  /dev-rover pr <number|url> publish [<selection>]")
+    assert.equal(pr.positionals.length, 3)
     assert.equal(pr.positionals[0]?.label, "<number|url>")
     assert.equal(pr.positionals[0]?.required, true)
     assert.equal(pr.positionals[1]?.label, "[decide]")
     assert.equal(pr.positionals[1]?.required, false)
+    assert.equal(pr.positionals[2]?.label, "[publish <selection>]")
+    assert.equal(pr.positionals[2]?.required, false)
     assert.deepEqual(pr.flags, [])
     const help = commandHelp("help")
     assert.ok(help)

@@ -1,9 +1,10 @@
-import type { ForgeCommit, ForgeFile, ForgePull, PullRecord } from "./types.ts"
+import type { Finding, ForgeCommit, ForgeFile, ForgePull, PullNextAction, PullRecord, PullRoleVerdict } from "./types.ts"
+import { describeFinding, describeTally } from "./findings.ts"
 
 /** The four actions an explanation offers: an intent recorded against the pull request, never executed. */
-export const PULL_ACTIONS = ["comment", "review", "accept", "reject"] as const
+export const PULL_ACTIONS = ["comment", "review", "accept", "reject"] as const satisfies readonly PullNextAction[]
 
-export type PullAction = (typeof PULL_ACTIONS)[number]
+export type PullAction = PullNextAction
 
 /** How many lines of patch `/dev-rover pr` hands the explanation when `forge.options.explain_max_patch_lines` is absent. */
 export const EXPLAIN_MAX_PATCH_LINES = 4000
@@ -38,8 +39,10 @@ export function pullNextStep(stage: PullStage): PullStage | "nothing left" {
  */
 export function pullStage(record: PullRecord): PullStage {
   if (record.verdict !== undefined && record.verdict.headSha === record.headSha) return "decided"
-  if (record.postedReviewId !== undefined) return "published"
-  if (record.agreed !== undefined) return "findings agreed"
+  // A publication and an agreement speak about the head they were made on: after a force-push the
+  // record falls back to the evidence that still holds, never to a claim about another content.
+  if (record.postedReviewId !== undefined && record.postedHead === record.headSha) return "published"
+  if (record.agreed !== undefined && record.agreed.headSha === record.headSha) return "findings agreed"
   if (record.lastReviewedHead !== undefined && record.lastReviewedHead === record.headSha) return "reviewed"
   if (record.lastExplainedHead !== undefined && record.lastExplainedHead === record.headSha) return "explained"
   return "identified"
@@ -343,4 +346,72 @@ function commitsAfter(pull: ForgePull, sha: string): ForgeCommit[] | undefined {
 
 function count(n: number, what: string): string {
   return `${n} ${what}${n === 1 ? "" : "s"}`
+}
+
+/** A commit as the report names it: the seven characters a reader recognises. */
+export function shortSha(sha: string): string {
+  return sha.slice(0, 7)
+}
+
+/** The line an invocation on an already-reviewed head prints: the head and when it was reviewed. */
+export function skippedReviewLine(reviewed: { headSha: string; at: string }): string {
+  return `**Review skipped** — head \`${shortSha(reviewed.headSha)}\` was already reviewed on ${reviewed.at}: no reviewer ran and nothing was written.`
+}
+
+/** A closed or merged pull request: one line, nothing to review. */
+export function closedPullLine(pull: ForgePull): string {
+  return `Pull request #${pull.number} is ${pull.merged ? "merged" : "closed"}: there is nothing to review.`
+}
+
+/** A configuration with no reviewer selected: one line, no turn. */
+export function noReviewersLine(): string {
+  return "No reviewers are selected in `run.reviewers`: nothing was reviewed."
+}
+
+/** A reviewer or the coordinator refused to review: its blocker, and the step only the human can take. */
+export function blockedReviewLine(blocker: string, action?: string): string {
+  return [`**Review blocked** — ${blocker}`, ...(action ? ["", `**Next** ${action}`] : [])].join("\n")
+}
+
+/** The head could not be materialised: one actionable line, nothing written. */
+export function failedReviewLine(pull: ForgePull, reason: string): string {
+  return `Pull request #${pull.number} could not be read as a git change: ${reason}`
+}
+
+/** Everything the completed review prints: the verdicts, the findings, the summary and what comes next. */
+export interface PullReviewReportInput {
+  pull: ForgePull
+  /** The selected reviewers' own verdicts, counted. */
+  verdicts: PullRoleVerdict[]
+  /** The kept findings, verbatim as the coordinator left them. */
+  findings: Finding[]
+  /** The coordinator's summary. */
+  summary: string
+  verdict: "GO" | "NO-GO"
+  /** Set when the previous head was dropped by a force-push: the review read the whole change. */
+  fullReview?: { droppedHead: string }
+}
+
+/**
+ * The review's chat report: fixed English, the findings verbatim. It names the head, the reviewers'
+ * verdicts, the MUST-FIX list and the notes, the coordinator's summary and the verdict, says that no
+ * local check ran on this content, and names the next step as a label, never a command.
+ */
+export function pullReviewReport({ pull, verdicts, findings, summary, verdict, fullReview }: PullReviewReportInput): string {
+  const mustFix = findings.filter((finding) => finding.severity === "MUST-FIX")
+  const notes = findings.filter((finding) => finding.severity !== "MUST-FIX")
+  const lines = [`**Review of pull request #${pull.number}** — head \`${shortSha(pull.headSha)}\``]
+  if (fullReview) {
+    lines.push("", `The previously reviewed head \`${shortSha(fullReview.droppedHead)}\` is gone (the branch was rewritten): this is a full review, not a delta.`)
+  }
+  lines.push("", "**Reviewers**", ...(verdicts.length > 0
+    ? verdicts.map((entry) => `- ${entry.role}: ${describeTally(entry)}`)
+    : ["- none"]))
+  lines.push("", `**MUST-FIX** (${mustFix.length})`, ...(mustFix.length > 0 ? mustFix.map((finding) => `- ${describeFinding(finding)}`) : ["- none"]))
+  lines.push("", `**Notes** (${notes.length})`, ...(notes.length > 0 ? notes.map((finding) => `- ${describeFinding(finding)}`) : ["- none"]))
+  lines.push("", "**Coordinator**", summary)
+  lines.push("", `**Verdict** ${verdict}`)
+  lines.push("No local check ran on this content: dev-rover runs no checks on an inbound pull request.")
+  lines.push("", "**Next** agreeing the findings")
+  return lines.join("\n")
 }
