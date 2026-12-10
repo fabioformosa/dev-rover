@@ -584,6 +584,13 @@ describe("/dev-rover pr on Bitbucket Cloud", () => {
     })
     await h.command("pr 7")
     const key = h.pullKeys()[0]!
+    const report = h.replies[0]!.report
+    assert.match(report, /^\*\*Pull request #7\*\* — https:\/\/bitbucket\.org\/acme\/app\/pull-requests\/7$/m)
+    assert.match(report, /^- \*\*Title\*\* Export invoices as CSV$/m)
+    assert.match(report, /^\*\*Commits\*\* \(1\)$/m)
+    assert.match(report, /^\*\*Stage\*\* identified · \*\*Next\*\* explained$/m)
+    assert.match(report, /^\*\*Verdict\*\* approve · request changes · comment · merge · close$/m)
+    assert.equal(h.stored(key).url, url)
     h.gateAnswers.push(true)
 
     const result = await h.tool({ number: 7, action: "merge", delivery: "verbatim" })

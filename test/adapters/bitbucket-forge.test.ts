@@ -204,6 +204,15 @@ describe("bitbucket forge: reading a pull request", () => {
     }
   })
 
+  it("returns the url it validated, never the raw href a server sent with a newline in it", async () => {
+    const { port } = forge({ ...READ, get_pull_request: { ...PULL, links: { html: { href: `${URL}\n` } } } })
+
+    const pull = await port.pull({ number: 7 })
+
+    assert.equal(pull.url, URL)
+    assert.doesNotMatch(pull.url, /\n/)
+  })
+
   it("names the head repository of a fork and reads it through the base repository", async () => {
     const { port } = forge({ ...READ, get_pull_request: { ...PULL, source: { ...PULL.source, repository: { full_name: "someone/app" } } } })
 
@@ -413,6 +422,18 @@ describe("bitbucket forge: verdicts", () => {
 
     const { port } = forge({ ...answers, approve_pull_request: { url: `${URL}#approved` } })
     assert.deepEqual(await port.verdict({ number: 7, action: "approve", headSha: SHA }), { url: `${URL}#approved` })
+  })
+
+  it("returns the verdict url it validated, never the raw href a server sent with a newline in it", async () => {
+    const { port } = forge({
+      ...answers,
+      approve_pull_request: { links: { html: { href: `${URL}#a\n\n**Injected**` } } },
+    })
+
+    const result = await port.verdict({ number: 7, action: "approve", headSha: SHA })
+
+    assert.equal(result.url, `${URL}#a**Injected**`)
+    assert.doesNotMatch(result.url ?? "", /\n/)
   })
 
   it("refuses an action the map does not declare", async () => {

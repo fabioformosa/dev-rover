@@ -521,7 +521,7 @@ function pullUrl(raw: Record<string, unknown>, origin: BitbucketOrigin, number: 
   if (!url || url.search !== "" || url.hash !== "" || withoutTrailingSlashes(url.pathname).toLowerCase() !== wanted.toLowerCase()) {
     throw shapeError(adapter, number)
   }
-  return href
+  return url.href
 }
 
 /**
@@ -733,9 +733,15 @@ function urlOf(raw: unknown): { url?: string } {
   if (!isPlainObject(raw)) return {}
   const links = isPlainObject(raw.links) ? raw.links : undefined
   const html = isPlainObject(links?.html) ? links.html : undefined
-  if (typeof html?.href === "string") return bitbucketUrl(html.href) ? { url: html.href } : {}
-  if (typeof raw.url === "string") return bitbucketUrl(raw.url) ? { url: raw.url } : {}
+  if (typeof html?.href === "string") return urlValue(html.href)
+  if (typeof raw.url === "string") return urlValue(raw.url)
   return {}
+}
+
+/** The normalized form of a url the forge may store or print, when it is on Bitbucket Cloud. */
+function urlValue(href: string): { url?: string } {
+  const url = bitbucketUrl(href)
+  return url ? { url: url.href } : {}
 }
 
 function validNumber(number: number): number {
