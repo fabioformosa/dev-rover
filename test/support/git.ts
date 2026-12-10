@@ -15,8 +15,8 @@ function identity(dir: string): void {
   // `retarget()` rewrites, about 450 ms less for each fixture the suite builds.
   const config = path.join(dir, ".git", "config")
   let text = readFileSync(config, "utf8")
-  if (!/^\s*name = /m.test(text)) text += `\n[user]\n\tname = dev-rover test\n\temail = test@dev-rover.dev\n`
-  if (!/^\s*autocrlf = /m.test(text)) text += `\n[core]\n\tautocrlf = false\n`
+  if (!text.includes("\n\tname = dev-rover test")) text += `\n[user]\n\tname = dev-rover test\n\temail = test@dev-rover.dev\n`
+  if (!text.includes("\n\tautocrlf = false")) text += `\n[core]\n\tautocrlf = false\n`
   writeFileSync(config, text)
 }
 

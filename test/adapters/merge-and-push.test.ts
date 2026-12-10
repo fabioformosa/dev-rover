@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { GitCli } from "../../src/adapters/git.ts"
