@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -118,9 +119,23 @@ function storage(): KeyValue & { values: Map<string, unknown> } {
   }
 }
 
+/** The record an earlier `/dev-rover pr 7` left: the conversation needs one to answer. */
+function seedRecord(): PullRecord {
+  return {
+    repository: "acme/app",
+    number: 7,
+    url,
+    headSha: head,
+    commentIds: [],
+    seenAt: "2026-01-01T00:00:00.000Z",
+  }
+}
+
 interface HarnessOptions {
   answers?: Record<string, unknown>
   config?: Record<string, unknown>
+  /** `null` leaves the store with no record of the pull request, as a project that never read it. */
+  record?: PullRecord | null
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -140,6 +155,9 @@ function harness(options: HarnessOptions = {}) {
   }))
 
   const disk = storage()
+  const projectKey = createHash("sha1").update(path.resolve(fx.project).toLowerCase()).digest("hex").slice(0, 12)
+  const pullKey = `projects/${projectKey}/prs/acme/app/7`
+  if (options.record !== null) disk.values.set(pullKey, structuredClone(options.record ?? seedRecord()))
   const replies: string[] = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
   const gateAnswers: boolean[] = []
@@ -182,9 +200,8 @@ function harness(options: HarnessOptions = {}) {
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
-  const pullKey = () => [...disk.values.keys()].find((key) => key.includes("/prs/"))!
-  const stored = () => disk.values.get(pullKey()) as PullRecord
-  const save = (record: PullRecord) => disk.values.set(pullKey(), structuredClone(record))
+  const stored = () => disk.values.get(pullKey) as PullRecord
+  const save = (record: PullRecord) => disk.values.set(pullKey, structuredClone(record))
   const replyCalls = () => existsSync(callsFile) ? JSON.parse(readFileSync(callsFile, "utf8")) as ForgeReplyInput[] : []
   return { ...fx, command, replies, gates, gateAnswers, generated, decisions, disk, stored, save, replyCalls }
 }
@@ -257,7 +274,15 @@ describe("/dev-rover pr reply", () => {
     await h.command("pr 7 reply")
     assert.match(h.replies.at(-1)!, /No forge is configured for this project/)
     assert.deepEqual(h.replyCalls(), [])
-    assert.equal(h.disk.values.size, 0)
+    assert.deepEqual(h.stored(), seedRecord(), "the record is byte-for-byte as it was")
+  })
+
+  it("stops with one actionable line when the project has no record of the pull request", async () => {
+    const h = harness({ record: null })
+    await h.command("pr 7 reply")
+    assert.match(h.replies.at(-1)!, /Pull request #7 has not been read in this project: run `\/dev-rover pr 7` first/)
+    assert.deepEqual(h.replyCalls(), [])
+    assert.equal(h.disk.values.size, 0, "the conversation writes no record where the read never wrote one")
   })
 
   it("writes the prose in the configured pr.language", async () => {

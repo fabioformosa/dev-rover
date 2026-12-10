@@ -305,6 +305,64 @@ describe("the record after a successful invocation", () => {
     assert.match(text, /\(2 entries\)$/m, "only the dismissed entry and the new one wait for an answer")
   })
 
+  it("keeps a dismissed entry dismissed while an unselected one in its thread waits, and after a reopen", async () => {
+    const thread = conversation({
+      threads: [
+        ...conversation().threads.filter((candidate) => candidate.id !== "T4"),
+        {
+          id: "T4", resolved: false, path: "src/export.ts", line: 30, comments: [
+            comment(20, "dave", "The first point.", "2026-01-06T00:00:00.000Z"),
+            comment(21, "erin", "The second point, dismissed.", "2026-01-06T01:00:00.000Z"),
+            comment(22, "frank", "The third point, left for later.", "2026-01-06T02:00:00.000Z"),
+          ],
+        },
+      ],
+    })
+    const first = harness({ conversation: thread, record: seedRecord({ conversed: {} }) })
+    await first.converse("1,2,3,4,5\nskip 6")
+    const after = first.saved[0]!
+    assert.deepEqual(after.conversed?.dismissed, [21])
+    assert.deepEqual(after.conversed?.dismissedAt, { "21": 22 }, "the watermark is what its thread held, not just the dismissed id")
+
+    // The reply posted in the first invocation is now in the thread with a higher id; dev-rover's own
+    // comment is not "a new comment" and must not resurrect the dismissal.
+    const withReply = conversation({
+      threads: thread.threads.map((candidate) => (candidate.id === "T4"
+        ? {
+            ...candidate,
+            comments: [...candidate.comments, comment(905, login, `${REPLY_MARKER}\n**dev-rover** · on behalf of @${login}\n\nreply 20`, "2026-01-06T03:00:00.000Z")],
+          }
+        : candidate)),
+    })
+    // Entry 7 (comment 22) was reported and left unanswered, so the thread is not "fresh" by itself:
+    // it must not resurrect the dismissed entry 6.
+    const second = harness({ conversation: withReply, record: after })
+    const offered = await second.converse("")
+    const entries = selectConversation(withReply, after).entries
+    assert.deepEqual(entries.map((entry) => entry.commentId), [22], "only the never-answered entry waits")
+    assert.match(offered.text, /\(1 entry\)$/m)
+
+    // A resolve and a reopen with no new activity leave the dismissal where it was.
+    const resolvedThread = conversation({
+      threads: withReply.threads.map((candidate) => (candidate.id === "T4" ? { ...candidate, resolved: true } : candidate)),
+    })
+    const quiet = harness({ conversation: resolvedThread, record: after })
+    const nothing = await quiet.converse("")
+    assert.deepEqual(selectConversation(resolvedThread, after).entries, [])
+    assert.match(nothing.text, /2 entries left in resolved threads/)
+
+    const reopenedThread = conversation({
+      threads: withReply.threads.map((candidate) => (candidate.id === "T4" ? { ...candidate, resolved: false } : candidate)),
+    })
+    const reopened = harness({ conversation: reopenedThread, record: after })
+    await reopened.converse("")
+    assert.deepEqual(
+      selectConversation(reopenedThread, after).entries.map((entry) => entry.commentId),
+      [22],
+      "a reopened thread brings back only its unanswered, undismissed entry",
+    )
+  })
+
   it("records the successful replies and names the one that failed, with its comment id", async () => {
     const h = harness({
       reply: async (input) => {

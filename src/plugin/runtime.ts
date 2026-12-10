@@ -19,7 +19,7 @@ import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTE
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { nextPullRecord, pullReport } from "../engine/pull.ts"
-import { conversationPrompt, converseReplies, parseDrafts } from "../engine/pull-converse.ts"
+import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
 import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
@@ -249,6 +249,11 @@ export class DevRover {
     }
     const store = this.store(project)
     const previous = await store.loadPull(repository, command.number)
+    // The conversation answers a pull request this project already read: without its record there is
+    // nothing to answer on, and the reply command must not invent the record `/dev-rover pr` writes.
+    if (command.reply !== undefined && previous === undefined) {
+      return reply(converseTexts(project.config.pr.language).noRecord(command.number), true)
+    }
     const record = nextPullRecord(previous, live, repository, new Date().toISOString())
     // The record is written only after a successful read: a failed one leaves the previous one alone.
     await store.savePull(record)

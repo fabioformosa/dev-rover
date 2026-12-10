@@ -459,6 +459,12 @@ export interface PullConversation {
   answered?: Record<string, number>
   /** The dismissed comment ids: an entry comes back only with a new comment in its thread. */
   dismissed?: number[]
+  /**
+   * Comment id -> the highest id its thread held, from another author, when the entry was dismissed.
+   * A later comment in the thread is what brings the entry back; an own reply or another entry left
+   * unanswered does not.
+   */
+  dismissedAt?: Record<string, number>
 }
 
 /** One finding as it was published: its final text and the anchor it went to. */

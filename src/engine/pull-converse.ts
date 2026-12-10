@@ -3,7 +3,7 @@ import { isPlainObject } from "../config/jsonc.ts"
 import { REVIEW_MARKER } from "./pull-publish.ts"
 import { fencedText } from "./verdict.ts"
 import type {
-  AgreedFinding, ForgeComment, ForgeConversation, ForgePort, ForgePull, ForgeReplyForm, GatePort, PullConversation, PullRecord, StorePort,
+  AgreedFinding, ForgeComment, ForgeConversation, ForgePort, ForgePull, ForgeReplyForm, ForgeReviewThread, GatePort, PullConversation, PullRecord, StorePort,
 } from "./types.ts"
 
 /** The marker every reply carries: a later read recognises dev-rover's own words by it. Fixed English. */
@@ -54,35 +54,43 @@ export function isOwnComment(comment: Pick<ForgeComment, "author" | "body">, log
 /**
  * The entries a read reports: every comment written by another author and neither answered nor
  * dismissed, oldest first. A resolved thread is not reported, and its otherwise-new entries are
- * counted instead, so the summary says what was left out.
+ * counted instead, so the summary says what was left out. A dismissed entry returns only when a new
+ * comment — one dev-rover did not write — arrived in its thread after the dismissal: another entry
+ * left unanswered, or dev-rover's own reply, is not a reason to report it again.
  */
 export function selectConversation(conversation: ForgeConversation, record: PullRecord): ConversationSelection {
   const login = conversation.login.trim()
   const answered = record.conversed?.answered ?? {}
   const dismissed = new Set(record.conversed?.dismissed ?? [])
-  const known = (comment: ForgeComment) => isOwnComment(comment, login)
-    || Object.hasOwn(answered, String(comment.id))
-    || dismissed.has(comment.id)
+  const dismissedAt = record.conversed?.dismissedAt ?? {}
+  const own = (comment: ForgeComment) => isOwnComment(comment, login)
+  const answerable = (comment: ForgeComment) => !own(comment) && !Object.hasOwn(answered, String(comment.id))
   const entries: ConversationEntry[] = []
   let resolved = 0
   for (const thread of conversation.threads) {
     const root = thread.comments[0]
-    const fresh = thread.comments.filter((comment) => !known(comment))
+    // The highest id another author holds in the thread now: above the watermark, the entry comes back.
+    const newest = threadNewest(thread, login)
+    const dismissedHere = (comment: ForgeComment) => dismissed.has(comment.id)
+      && newest <= (dismissedAt[String(comment.id)] ?? comment.id)
+    const reported = thread.comments.filter((comment) => answerable(comment) && !dismissedHere(comment))
     if (thread.resolved) {
-      resolved += fresh.length
+      resolved += reported.length
       continue
     }
-    // A dismissed entry comes back with a new comment in its thread: the thread is fresh again, and
-    // the ids that arrived carry the reader back to what was left unanswered.
-    if (fresh.length === 0) continue
-    const reported = thread.comments.filter((comment) => !isOwnComment(comment, login) && !Object.hasOwn(answered, String(comment.id)))
     for (const comment of reported) entries.push(entryOf(comment, "thread", thread, root, record))
   }
   for (const comment of conversation.general) {
-    if (!known(comment)) entries.push(entryOf(comment, "general", undefined, undefined, record))
+    // A general comment has no thread where something new could arrive: dismissing it is final.
+    if (answerable(comment) && !dismissed.has(comment.id)) entries.push(entryOf(comment, "general", undefined, undefined, record))
   }
   entries.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.commentId - right.commentId)
   return { entries, resolved }
+}
+
+/** The highest id another author holds in a thread: the mark a later dismissal is measured against. */
+function threadNewest(thread: ForgeReviewThread, login: string): number {
+  return Math.max(0, ...thread.comments.filter((comment) => !isOwnComment(comment, login)).map((comment) => comment.id))
 }
 
 /** One entry, with the location and the finding its thread names. */
@@ -539,6 +547,13 @@ async function answerReplies(
     return { entry, form, reply: words, text: composedReply({ reply: words, login, form, entry, language }) }
   })
   const dismissed = parsed.dismissed.map((number) => selection.entries[number - 1]!)
+  // The dismissal's watermark: what its thread held from other authors when the human skipped it, so
+  // an entry left unanswered or dev-rover's own reply cannot bring the dismissed one back.
+  const dismissedAt: Record<string, number> = { ...(input.record.conversed?.dismissedAt ?? {}) }
+  for (const entry of dismissed) {
+    const thread = input.conversation?.threads.find((candidate) => candidate.comments[0]?.id === entry.rootId)
+    if (thread !== undefined) dismissedAt[String(entry.commentId)] = threadNewest(thread, login)
+  }
   const approved = await deps.gate.approve({
     action: "reply",
     taskId: `#${input.pull.number}`,
@@ -554,6 +569,7 @@ async function answerReplies(
   const conversed: PullConversation = {
     ...(Object.keys(answered).length > 0 ? { answered } : {}),
     ...(dismissedIds.length > 0 ? { dismissed: dismissedIds } : {}),
+    ...(Object.keys(dismissedAt).length > 0 ? { dismissedAt } : {}),
   }
   await deps.store.savePull(Object.keys(conversed).length > 0 ? { ...input.record, conversed } : input.record)
   const lines = [posted.posted.length > 0 ? texts.posted(posted.posted.length, input.pull.number) : texts.nothingPosted]
@@ -637,6 +653,7 @@ export interface ConverseTexts {
   resolvedNote: (count: number) => string
   noLogin: string
   noConversation: string
+  noRecord: (number: number) => string
   noReply: string
   closed: (number: number, state: "closed" | "merged") => string
   declined: string
@@ -684,6 +701,7 @@ const ENGLISH: ConverseTexts = {
   resolvedNote: (count) => `${countLabel(count, "entry", "entries")} in resolved threads ${count === 1 ? "was" : "were"} not reported.`,
   noLogin: "GitHub did not report the account dev-rover posts as: run `gh auth login --hostname github.com` and try again. Nothing was written.",
   noConversation: "The configured forge cannot read a pull request's conversation: its module implements no conversation. Point `forge.adapter` at a forge that reads it, such as \"github\". Nothing was written.",
+  noRecord: (number) => `Pull request #${number} has not been read in this project: run \`/dev-rover pr ${number}\` first, then reply. Nothing was written.`,
   noReply: "The configured forge cannot post replies: its module implements no reply. Nothing was written.",
   closed: (number, state) => `Pull request #${number} is ${state}: there is nothing to reply to. Nothing was written.`,
   declined: "The reply was not confirmed: nothing was posted and the record is unchanged.",
@@ -732,6 +750,7 @@ const ITALIAN: ConverseTexts = {
   resolvedNote: (count) => `${countLabel(count, "voce", "voci")} in thread risolti non sono state riportate.`,
   noLogin: "GitHub non ha indicato l'account con cui dev-rover pubblica: esegui `gh auth login --hostname github.com` e riprova. Nulla è stato scritto.",
   noConversation: "Il forge configurato non sa leggere la conversazione di una pull request: il suo modulo non implementa conversation. Punta `forge.adapter` a un forge che la legge, come \"github\". Nulla è stato scritto.",
+  noRecord: (number) => `La pull request #${number} non è stata letta in questo progetto: esegui prima \`/dev-rover pr ${number}\`, poi rispondi. Nulla è stato scritto.`,
   noReply: "Il forge configurato non sa pubblicare risposte: il suo modulo non implementa reply. Nulla è stato scritto.",
   closed: (number, state) => `La pull request #${number} è ${state === "merged" ? "unita" : "chiusa"}: non c'è nulla a cui rispondere. Nulla è stato scritto.`,
   declined: "La risposta non è stata confermata: nulla è stato pubblicato e il record è invariato.",
