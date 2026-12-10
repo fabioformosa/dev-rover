@@ -59,7 +59,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, and gives one verdict behind a confirmation. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -580,6 +580,73 @@ the review ran on (a new review is required), the review kept no MUST-FIX, or th
 nothing. If GitHub still refuses the review on an inline comment (422), nothing is published, the
 line names the anchors GitHub saw and offers `summary only` for the next invocation: no automatic
 retry and no silent drop.
+
+#### Answering the conversation
+
+`/dev-rover pr <number|url> reply [<answer>]` reads what arrived on the pull request since the last
+answer and proposes one reply per new comment. The read is deterministic; the session's own model
+writes what each comment asks, what it answers and the draft, so no reviewer or development turn
+runs and no run budget is charged.
+
+The read returns the review threads with their resolution (GitHub reports it through the GraphQL API,
+which also names each comment's file and line) and the general comments. A comment is reported when
+another author wrote it and it is neither answered nor dismissed. dev-rover recognises its own by the
+markers it writes (`<!-- dev-rover:review -->`, `<!-- dev-rover:reply -->`) and by the login the forge
+call authenticated as, read once per invocation from `gh api user` — the pull request's own author is
+reported like everybody else. Entries come oldest first, each with:
+
+| Line | What it says |
+|---|---|
+| The heading | `@author`, `path:line` or `general`, and the form: review thread or general comment. |
+| The quote | The comment's own words, verbatim. |
+| `Asks:` | What the comment requires. |
+| `Answers:` | The earlier point it replies to, or that it opens the point. When it replies to a comment of dev-rover's published review, the agreed finding that owns that comment is named too, so the answer reads without the review in front of you. |
+| The draft | The exact text that would be posted, marker and on-behalf header included, and the form it takes. |
+
+A resolved thread is not reported: the offer counts its otherwise-new entries instead. A reopened
+thread brings back the entries that are neither answered nor dismissed, and a dismissed entry comes
+back only when a new comment arrives in its thread.
+
+Approve with `/dev-rover pr <number|url> reply <answer>`:
+
+| Answer | Effect |
+|---|---|
+| `1,3` | Replies to entries 1 and 3. An entry left out appears nowhere. |
+| `1: <text>` | Replaces entry 1's draft with `<text>`, applied verbatim with no model turn. A rewrite selects its entry too, so `2: <text>` alone is a valid answer. |
+| `2 general: <text>` | Replaces the text and moves a thread entry to one general comment, which names the comment it answers. |
+| `skip 1,3` | Dismisses entries 1 and 3 without answering them. |
+| nothing | Renders the numbered offer again and posts nothing. |
+
+A general entry cannot move into a review thread: naming it with `thread` is refused with one line,
+because a general comment has no thread to join. The confirmation is the second render — the final
+texts only, each with the comment it answers and the form it takes, plus the entries dismissed — and
+it is the `dev-rover.reply` permission, which a team can deny on its own. Only after it does
+dev-rover post, one call per selected entry in report order:
+
+| Form | GitHub request |
+|---|---|
+| thread | `POST /repos/<owner>/<repo>/pulls/<n>/comments/<comment_id>/replies` |
+| general | `POST /repos/<owner>/<repo>/issues/<n>/comments`, preceded by one line naming the comment it answers |
+
+Every reply starts with the marker `<!-- dev-rover:reply -->` and the header
+`**dev-rover** · on behalf of @<login>`, where the login is the account the forge call authenticated
+as, never a configured value; a login that cannot be read stops the invocation before any write. The
+prose around them follows `pr.language`. Reading the conversation works in any state of the pull
+request; writing to a closed or merged one is refused with one line.
+
+The record is written once, after the posts: `conversed.answered` maps each answered comment id to the
+id of the reply the forge returned, and `conversed.dismissed` lists the skipped comment ids. A second
+invocation over an unchanged conversation reports nothing new and posts nothing. One POST per entry
+means a partial failure is possible and is never rolled back: the replies already posted stay, only
+the successful ones are recorded, and the closing line says what was posted, what failed, and the
+comment id to retry — no automatic retry, nothing silent.
+
+The invocation is refused before any write — one actionable line each — when no forge is configured,
+`gh` is missing or unauthenticated, the posting login is unreadable, the project has no record of the
+pull request, the pull request is closed or merged, the answer names no entry, the confirmation is
+declined, or the forge answers unexpectedly. Nothing else changes: no thread is resolved, no comment
+is edited or deleted, no verdict or approval is touched, no code is changed, no development turn is
+charged, and neither the tracker nor the run state is written.
 
 #### Verdicts
 
