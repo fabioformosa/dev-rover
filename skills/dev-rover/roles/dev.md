@@ -78,13 +78,18 @@ message is still only the JSON report.
 
 ## Report
 
+When a change request names a pull-request comment (`comment:<id>`), answer it: one entry in
+`answers` per finding, keyed by its source, saying whether you addressed it in code and what
+changed — or why you deliberately did not. The chat prints one line per comment from these
+answers, and the answer-only comments keep theirs for the reply.
+
 When a decision is missing, or something outside the worktree blocks you, stop and report BLOCKED
 with the question: the run stops and the human answers it in the work item.
 
 Your **last message is only this JSON**, without anything around it:
 
 ```json
-{ "status": "DONE", "summary": "what changed, in a few lines", "proofs": [{ "criterion": 1, "test": "test/export.test.ts:10", "mutation": "remove the button in src/export.ts:4 and this test fails" }] }
+{ "status": "DONE", "summary": "what changed, in a few lines", "proofs": [{ "criterion": 1, "test": "test/export.test.ts:10", "mutation": "remove the button in src/export.ts:4 and this test fails" }], "answers": [{ "source": "comment:11", "addressed": true, "what": "added the header row in src/export.ts" }] }
 ```
 
 or `{ "status": "BLOCKED", "summary": "…", "blocker": "the question or what is missing", "action": "the one step the human must take, without the resume command" }`.

@@ -42,6 +42,24 @@ describe("work report", () => {
     assert.throws(() => parseWorkReport({ status: "DONE", summary: "ok", proofs: [{ criterion: 1, none: "  " }] }), MalformedReportError)
     assert.throws(() => parseWorkReport({ status: "DONE", summary: "ok", proofs: "every criterion" }), MalformedReportError)
   })
+
+  it("reads one answer per pull-request comment: the source, whether it was addressed and what changed", () => {
+    const report = parseWorkReport({
+      status: "DONE",
+      summary: "ok",
+      answers: [{ source: "comment:11", addressed: true, what: " added the header row " }],
+    })
+
+    assert.deepEqual(report.answers, [{ source: "comment:11", addressed: true, what: "added the header row" }])
+  })
+
+  it("rejects an answer that names no comment, no verdict or no words", () => {
+    const base = { status: "DONE", summary: "ok" }
+    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "review:1", addressed: true, what: "x" }] }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: "yes", what: "x" }] }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: false, what: "  " }] }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: "all of them" }), MalformedReportError)
+  })
 })
 
 describe("review report", () => {

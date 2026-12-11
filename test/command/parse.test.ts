@@ -230,9 +230,18 @@ describe("parseCommand — pr", () => {
     assert.throws(() => parseCommand("pr 7 decide publish 1"), /pr takes/)
   })
 
+  it("reads the corrected split of the development turn", () => {
+    assert.deepEqual(parseCommand("pr 7 address"), { kind: "pr", number: 7, address: "" })
+    assert.deepEqual(parseCommand("pr 7 address answer only 2"), { kind: "pr", number: 7, address: "answer only 2" })
+    assert.deepEqual(parseCommand("pr https://github.com/acme/app/pull/7 address 1: answer only"), {
+      kind: "pr", number: 7, repository: "acme/app", address: "1: answer only",
+    })
+  })
+
   it("lists pr in the usage text", () => {
     assert.match(USAGE, /\/dev-rover pr <number\|url> \[decide\]\s+read a pull request, name its stage, give a verdict/)
     assert.match(USAGE, /\/dev-rover pr <number\|url> publish \[<selection>\]\s+approve and publish the review/)
+    assert.match(USAGE, /\/dev-rover pr <number\|url> address \[<selection>\]\s+turn the new comments into a development turn/)
   })
 })
 

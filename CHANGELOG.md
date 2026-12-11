@@ -138,6 +138,23 @@ release replaces the marker with its version and date.
   id to retry while the successful replies stay; a second invocation over an unchanged conversation
   posts nothing. No thread is resolved, no comment edited, no verdict, tracker or code touched, and no
   development turn is charged.
+- **`/dev-rover pr <number|url> address [<selection>]` turns human review comments into a development
+  turn**: on a pull request dev-rover itself opened and is waiting to merge, the command proposes each
+  new human comment as **address in code** or **answer only**; a corrected list (for example
+  `answer only 2`) is confirmed once, and one yes charges the run's ordinary development turn — dev,
+  the declared checks according to `run.local_checks` with the check-fixer, the branch push, the branch
+  CI when configured — then reviews the new head and opens another charged turn on a blocking finding
+  until a GO or `run.max_dev_turns`. A re-review that could not run at all (a blocked reviewer, an
+  unreadable head, a malformed report) stops the run instead of reporting the merge wait on a head no
+  reviewer read; a configuration that selects no reviewer is not such a failure, since nothing can
+  block, so the run goes back to the merge wait. The chat prints one line per comment addressed or
+  deliberately not addressed, the branch head is adopted in the checkpoint and in the pull request's
+  record, and the comments a turn consumed are not proposed again. Ownership is proven, never guessed:
+  a fork, a pull request no run published, a merged or closed one, a done run and a head moved by a
+  third party or a force-push are refused with the reason and start nothing — including a push that
+  lands on the branch after the confirmation, checked again when the branch is restored. The command
+  writes no comment, review or verdict on the pull request, and a budget already spent is refused with
+  the turns used, the maximum and the `--max-dev-turns` flag that raises it. Watch it with `dev-rover.run`.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

@@ -60,7 +60,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, and gives one verdict behind a confirmation. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, turns them into a development turn on the pull requests dev-rover opened, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -690,6 +690,51 @@ pull request, the pull request is closed or merged, the answer names no entry, t
 declined, or the forge answers unexpectedly. Nothing else changes: no thread is resolved, no comment
 is edited or deleted, no verdict or approval is touched, no code is changed, no development turn is
 charged, and neither the tracker nor the run state is written.
+
+#### Developing the new comments
+
+`/dev-rover pr <number|url> address [<answer>]` turns the new human comments into the run's ordinary
+development turn, for the pull requests dev-rover itself opened. Posting a reply is a different write
+and stays with `reply`: this step never writes a comment, a review or a verdict on the pull request.
+
+Ownership is proven, never guessed from names. The project resolves the work item named by the body
+(`Work item: <id>`, written by `forge.open`), loads that work item's checkpoint from the tracker — not
+the local cache — and applies three checks in order:
+
+| Check | What it proves | Refused when |
+|---|---|---|
+| The head lives in this repository | The head branch is a branch of the pull request's own repository, not a fork or another repository. | A fork, or a head repository that was deleted. |
+| A run of this project recorded exactly this pull request | Same repository, number, url and head branch in the checkpoint, and the run is waiting at `pullRequest`. | A pull request no run published, a run that is done or active elsewhere, or a run at another step. |
+| The live head is the head that run wrote | The live head equals the recorded head, kept current by every development turn. | A third-party push or a force-push: a head dev-rover did not write is never developed. |
+
+With no answer the command proposes the split and writes nothing: each new comment is numbered with
+its author, location and words, and proposed as **address in code**. A comment is new when another
+human wrote it, its thread is not resolved, and no earlier development turn consumed it; dev-rover's
+own comments (by its login or its markers), bots', resolved threads and consumed ids are not listed.
+
+Correct the list with `answer only <numbers>` (or `answer <numbers>`, or `<n>: answer only` per line),
+and put one back in code with `address <numbers>`. Everything the correction does not name keeps the
+proposal's value. The confirmation is the `dev-rover.run` permission: it lists every comment with its
+final split and what the one yes covers — the development turn, the declared checks and the branch
+push. Nothing is written on the pull request.
+
+One yes charges one development turn, exactly as a review-driven rework does (`devTurn` and `turnNo`
+advance, `run.max_dev_turns` bounds it). A budget already spent is refused with the turns used, the
+maximum and the `--max-dev-turns` flag that raises it. The turn receives one MUST-FIX finding per
+comment marked address in code, with the stable source `comment:<id>`, and works only in the pull
+request's repository even when its leg holds several. The declared checks run according to
+`run.local_checks` (`off` leaves the branch CI as the only verification), a red check goes through the
+check-fixer up to `run.max_check_fixes`, and a still-red check stops the run. The branch is then
+published as for a pull request, the branch CI is awaited when it is configured, and the new head is
+adopted in the checkpoint and in the per-pull-request record; the pull request is never re-opened.
+
+The chat gains one line per comment addressed or deliberately not addressed (`comment 11: addressed —
+added the header row`), and the same answers are kept in the record for the reply draft. The reviewers
+then read the new head only: a head that did not move starts no reviewer turn. A blocking finding under
+`run.review_gate` charges another turn in the same invocation, until a GO or the budget ends. On GO the
+run is stopped at `pullRequest` again, waiting for the manual merge. The record keeps the owning work
+item, the comments each turn consumed and the head it pushed, so a second invocation does not consume a
+comment twice and ownership is recomputed from the checkpoint when the record disagrees or is lost.
 
 #### Verdicts
 
