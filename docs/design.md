@@ -2024,7 +2024,11 @@ Three things keep that table honest instead of aspirational:
   which is what makes "every commit" true for levels 1-3.
 - `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
   over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
-  is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests.
+  is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests. A single
+  file's cap (180 s) is a different measure, taken file by file: its own `# duration_ms` from
+  `node scripts/test-suite.ts <file> --reporter=tap`, because under the tier's parallel load contention
+  inflates the same file up to about twice, and a gate on the tier's TAP would report a file that is
+  well under the cap as over it.
 - `scripts/test-suite.ts` is the only way a suite starts. It reaps temp folders left by an interrupted
   run, refuses two suites on one checkout, and refuses to run while a dev-rover worktree has
   uncommitted changes: under load a check can cross its own timeout, and a timed-out check is recorded

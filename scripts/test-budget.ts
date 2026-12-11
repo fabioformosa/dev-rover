@@ -33,6 +33,11 @@ const tiers = [
   },
 ]
 
+// The budgets below are each tier's own wall time. The plan's 180 s cap on a single file is a
+// different measure — one file, alone — read with
+// `node scripts/test-suite.ts test/plugin/<file>.test.ts --reporter=tap`, taking `# duration_ms`.
+// Under the tier's parallel load the same file reports a wall inflated by contention (up to ~2x on a
+// 2P+8E laptop), so reading the cap off the tier's TAP would fail a file that is well under it.
 const measured: { name: string; tests: number; wall: number; budget: number; share: number }[] = []
 for (const tier of tiers) {
   const started = Date.now()
