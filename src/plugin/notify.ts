@@ -80,6 +80,18 @@ export class Notifier {
     })
   }
 
+  /** Waits for the session lines this notifier queued: a run's stage lines before its closing card. */
+  async flush(timeoutMs = 5_000): Promise<void> {
+    // A server that stops answering must not hold the closing card: the lines are a courtesy.
+    await Promise.race([
+      this.queue,
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  }
+
   /**
    * An outcome the human has to read now, such as a run that did not start or stopped. It takes the
    * chat reply path: a synthetic notice stays in the inbox, and Desktop folds it into a collapsed
@@ -225,6 +237,8 @@ export class ToolNotifier extends Notifier {
   private readonly now: () => number
   private readonly quiet: number
   private readonly observe?: (taskId: string, event: RunEvent) => void
+  /** Takes the run's resolved substitutions out of the session line; the card keeps the raw text. */
+  private readonly redact: (text: string) => string
 
   constructor(ctx: Context, sessionID: string, progress: (update: Record<string, unknown>) => Promise<void>, options: CardOptions = {}) {
     super(ctx, sessionID)
@@ -233,6 +247,7 @@ export class ToolNotifier extends Notifier {
     this.log = options.log
     this.now = options.now ?? Date.now
     this.quiet = options.quiet ?? QUIET_LINE
+    this.redact = options.redact ?? ((text) => text)
     this.lastLine = this.now()
     if (options.tick !== 0) {
       this.heartbeat = setInterval(() => this.beat(), options.tick ?? TICK)
@@ -248,8 +263,9 @@ export class ToolNotifier extends Notifier {
     return this.render(text.split("\n")[0]!)
   }
 
-  /** A stage line of a run stays on the card and in its log: a run posts no chat line of its own. */
+  /** A stage line stays on the card and in its log, and reaches the session after the run: one line each. */
   override stage(text: string): void {
+    void super.say(oneLine(this.redact(text)))
     void this.say(text)
   }
 
@@ -370,6 +386,8 @@ export interface CardOptions {
   quiet?: number
   /** The durable copy of the card's lines: see RunLog. */
   log?: RunLogPort
+  /** Takes the run's resolved substitutions out of a session line; the card keeps the raw text. */
+  redact?: (text: string) => string
 }
 
 export interface AckOptions {
@@ -559,27 +577,27 @@ export function workerNotices(notifier: Notifier, taskId: string, prefix = ""): 
       case "started": {
         const model = notice.model ? ` · ${notice.model}` : ""
         notifier.activity(key, `${name} working${model} · session ${notice.session}`)
-        void notifier.say(`  ▶ ${name} started${model} · session ${notice.session}`)
+        notifier.stage(`  ▶ ${name} started${model} · session ${notice.session}`)
         return
       }
       case "finished":
         notifier.activity(key, undefined)
         return
       case "nudged":
-        void notifier.say(`  ⚠ ${name} ended without its JSON report: asked again (${notice.attempt} of ${notice.max})`)
+        notifier.stage(`  ⚠ ${name} ended without its JSON report: asked again (${notice.attempt} of ${notice.max})`)
         return
       case "quiet":
-        void notifier.say(`  ⚠ ${name}: nothing new for ${elapsed(notice.silentFor)}; it is interrupted after ${elapsed(notice.idle)} of silence`)
+        notifier.stage(`  ⚠ ${name}: nothing new for ${elapsed(notice.silentFor)}; it is interrupted after ${elapsed(notice.idle)} of silence`)
         return
       case "stalled":
-        void notifier.say(notice.stall.why === "idle"
+        notifier.stage(notice.stall.why === "idle"
           ? `  ■ ${name} interrupted: nothing new for ${elapsed(notice.stall.silentFor)}`
           : `  ■ ${name} interrupted: still working after ${elapsed(notice.stall.after)}`)
         return
       case "replayed": {
         const at = new Date(notice.at)
         const when = Number.isNaN(at.getTime()) ? notice.at : at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        void notifier.say(`  ↺ ${name} ran \`${notice.command}\` again on unchanged content: answered with its green result of ${when}, not run again`)
+        notifier.stage(`  ↺ ${name} ran \`${notice.command}\` again on unchanged content: answered with its green result of ${when}, not run again`)
         return
       }
     }
@@ -690,11 +708,8 @@ function reworkLine(event: Extract<RunEvent, { type: "rework" }>): string {
 function describeWorkEvent(event: WorkEvent): string | undefined {
   const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
   switch (event.type) {
-    case "worker": {
-      const outcome = event.review && event.status === "DONE" ? describeTally(event.review) : event.status
-      const model = event.model === "inherit" ? "" : ` (${formatModelRef(event.model)})`
-      return `  ${event.name ?? event.role} → ${outcome}${model}`
-    }
+    case "worker":
+      return workerLine(event)
     case "routed": {
       const session = event.session ? ` · router session ${event.session}` : ""
       return `  router: ${event.name ?? event.role} → ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${session}`
@@ -702,7 +717,7 @@ function describeWorkEvent(event: WorkEvent): string | undefined {
     case "checks-run":
       return event.commands.length > 0 ? `  running checks${where(event.repo)}: ${event.commands.join(" · ")}` : undefined
     case "checks":
-      return `  checks${where(event.repo)}: ${event.results.map(describeCheckResult).join(" · ") || "none configured"}`
+      return checksLine(event, where)
     case "check-fix":
       return `  ✎ check-fixer #${event.attempt} of ${event.max}${where(event.repo)}: fixing ${event.failing.join(", ")}`
     case "review": {
@@ -714,6 +729,18 @@ function describeWorkEvent(event: WorkEvent): string | undefined {
     case "gate":
       return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
   }
+}
+
+function workerLine(event: Extract<WorkEvent, { type: "worker" }>): string {
+  const outcome = event.review && event.status === "DONE" ? describeTally(event.review) : event.status
+  const model = event.model === "inherit" ? "" : ` (${formatModelRef(event.model)})`
+  const took = event.durationMs !== undefined ? ` · ${formatDuration(event.durationMs)}` : ""
+  return `  ${event.name ?? event.role} → ${outcome}${model}${took}`
+}
+
+function checksLine(event: Extract<WorkEvent, { type: "checks" }>, where: (repo: string) => string): string {
+  const took = event.durationMs !== undefined ? ` · ${formatDuration(event.durationMs)} total` : ""
+  return `  checks${where(event.repo)}: ${event.results.map(describeCheckResult).join(" · ") || "none configured"}${took}`
 }
 
 type DeliveryEvent = Extract<RunEvent, { type: "merge" | "push" | "landed" | "ci-wait" | "ci-run" | "ci" }>

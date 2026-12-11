@@ -1369,8 +1369,9 @@ class Run {
       return false
     }
     if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
+      const startedAt = Date.now()
       const results = await this.checkOnce(repo, this.repoConfig(repo).checks)
-      this.emit({ type: "checks", repo, results })
+      this.emit({ type: "checks", repo, results, durationMs: Date.now() - startedAt })
       const failing = blockingFailures(results)
       if (failing.length > 0) {
         await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map(describeCheck).join("; ")}`)
@@ -1684,8 +1685,9 @@ class Run {
   private async runChecks(repo: string, checks: DevRoverConfig["checks"]): Promise<boolean> {
     const fixes = this.config.run.max_check_fixes
     for (let attempt = 0; ; attempt++) {
+      const startedAt = Date.now()
       const results = await this.checkOnce(repo, checks)
-      this.emit({ type: "checks", repo, results })
+      this.emit({ type: "checks", repo, results, durationMs: Date.now() - startedAt })
       const failing = blockingFailures(results).map((result) => (repo === DEFAULT_REPO ? result : { ...result, repo }))
       if (failing.length === 0) return true
       if (attempt >= fixes) {
@@ -1922,7 +1924,9 @@ class Run {
       const model = await this.modelFor(role, brief, name)
       if (this.state.status !== "active") return undefined
       const workspaces = repos.map((repo) => this.workspace(repo))
+      const startedAt = Date.now()
       const raw = await this.deps.worker.run({ role, name, model, workspaces, ...(directory ? { directory } : {}), brief, ledger: this.ledger, limits: this.turnLimits() })
+      const durationMs = Date.now() - startedAt
       if (this.deps.signal?.aborted) {
         await this.stop(abortedBy(this.deps.signal))
         return undefined
@@ -1932,11 +1936,11 @@ class Run {
         const report = kind === "review" ? parseReviewReport(raw) : parseWorkReport(raw)
         // The coordinator's verdict is the review's own event.
         const review = kind === "review" && role !== "coordinator" && report.status === "DONE" ? tallyOf((report as ReviewReport).findings, (report as ReviewReport).verdict) : undefined
-        this.emit({ type: "worker", role, name, model, status: report.status, ...(review ? { review } : {}) })
+        this.emit({ type: "worker", role, name, model, status: report.status, durationMs, ...(review ? { review } : {}) })
         return report
       } catch (error) {
         if (!(error instanceof MalformedReportError)) throw error
-        this.emit({ type: "worker", role, name, model, status: "MALFORMED" })
+        this.emit({ type: "worker", role, name, model, status: "MALFORMED", durationMs })
         await this.stop(`malformed report from ${role}: ${error.message}`)
         return undefined
       }

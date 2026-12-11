@@ -367,7 +367,7 @@ export async function messages(sessionID: string): Promise<string[]> {
   return [...context.map((m) => m.text ?? m.content?.map((c) => c.text ?? "").join("") ?? ""), ...logs, ...inbox.flatMap((item) => item.type === "synthetic" && item.payload.description?.trim() ? [item.payload.description] : [])]
 }
 
-/** The session's own synthetic lines: the acknowledgements, in the order they arrived. */
+/** The session's own synthetic lines: the acknowledgements and the run's stage lines, in order. */
 export async function noticeLines(sessionID: string): Promise<string[]> {
   return (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "").filter(Boolean)
 }

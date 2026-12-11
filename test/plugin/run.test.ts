@@ -22,6 +22,7 @@ import {
   mainSession,
   messages,
   noticeLines,
+  pendingNotices,
   planned,
   requestsOf,
   root,
@@ -70,13 +71,14 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       assert.notEqual(worktree, fx.project)
       assert.match(git(worktree, "branch", "--show-current"), /^dev-rover\//)
       assert.equal(effectiveDirectory(requestsOf(dev.id)[0]!), worktree)
-      // A run posts no chat line of its own: while the open call works, the session title is the
-      // in-run surface, and the card carries the stage lines. This asserts both.
+      // A run's stage lines wait in the inbox while the open call works; the title is the in-run
+      // surface, and the lines reach the transcript when the call closes.
       assert.equal((await host.session.get({ sessionID })).title, `⚙️ ${id} · development #1 · Say hello`)
-      assert.deepEqual(
-        (await noticeLines(sessionID)).filter((line) => line.includes(`▸ ${id} ·`)), [],
-        "a run posts no stage line to the session",
-      )
+      const pending = (await pendingNotices(sessionID))
+        .filter((item) => item.type === "synthetic")
+        .map((item) => item.payload.text ?? "")
+      assert.ok(pending.some((line) => line.includes(`▸ ${id} · development, turn 1`)), pending.join("\n"))
+      assert.ok(pending.some((line) => line.includes("▶ dev #1 started")), pending.join("\n"))
       holdDev.resolve()
 
       const merge = await gate("merge")
@@ -100,13 +102,13 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes("approval needed: run")))
-    // A run posts no chat line at any point: neither live nor as a block when the call closes. The
-    // stage lines stayed on the card, and the run log keeps the durable copy.
+    // The stage lines the run posted while its call was open are in the transcript by the time the
+    // closing card is, with the turn's duration and the checks' pass total.
     const notices = await noticeLines(sessionID)
-    const stageLine = (line: string) =>
-      (/^[▸◆■✓] /.test(line) && !line.startsWith("▸ /dev-rover")) ||
-      /^ {2}[⎇⌫↑⚠]|^ {2}release |^ {2}tracker: /.test(line)
-    assert.deepEqual(notices.filter(stageLine), [], "a run posts no stage line to the session")
+    assert.ok(notices.some((line) => line.includes(`▸ ${id} · development, turn 1`)), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes(`dev #1 → DONE`) && /· \d/.test(line)), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes("running checks")), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes("checks:") && line.includes("total")), notices.join("\n"))
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")

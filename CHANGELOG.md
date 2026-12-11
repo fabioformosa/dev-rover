@@ -21,6 +21,15 @@ release replaces the marker with its version and date.
   offers the actions, while a moved head is explained in full, opened by one line naming the new
   commits and the files the pull request changes now. `dev_rover_pr` refuses an unknown pull request, a
   head that is no longer live and an action outside the four with one actionable line and no write.
+- **A run's stage lines reach the chat when the run call closes, with the time of every turn and
+  check**: `/dev-rover run` and `resume` already write each step to the tool card and the run log;
+  now they also post the same one-line notices to the session, delivered when the `dev_rover_run`
+  call closes, before the closing card. A client that cannot render the custom tool card — Desktop
+  shows only the call's status — still shows the development turn, checks, review, merge, push, CI,
+  release, tracker transitions, gates, stops and done. Every worker line names the turn's duration
+  (`dev #1 → DONE (model) · 12m 40s`), and every checks line names each check's duration plus the
+  pass's total. Resolved substitutions are redacted from the session lines only; the card and the
+  run log keep the raw text. The ten-minute silence beat stays card-only.
 - **Bitbucket Cloud is a forge for `/dev-rover pr`, with no new command or flag**: select it with
   `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }` and the same command
   reads, explains, reviews, comments on and decides a pull request of the configured origin. The

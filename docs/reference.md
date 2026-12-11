@@ -11,15 +11,16 @@ session of its own: it is refused in a session bound to a phase, and `explore`, 
 Every command gets a reply in the chat, including command errors. `explore`, `plan` and `bot` start
 a conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
 startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
-one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
-the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
-for any tool), and the run answers when it stops or is done with a card that says why and what to do
-next. The card opens with the work item, its summary and the run parameters (defaults included),
-shows what runs now and for how long, and logs every step: worktree and branch, the model of each
-turn, checks and check fixes, review verdicts, pushes with their branch, CI pipelines with their link
-while they run, state changes, tracker comments with their reason, and the cleanup. In the terminal,
-a compact status also appears above the input while the run tool is active; it clears when the tool
-ends. The card remains the place for approvals, the live elapsed block and the worker notices. Those lines are
+one `dev_rover_run` tool call, so the session stays busy while the run works: approvals appear as
+OpenCode permission prompts on that call (allow, deny, or ask, as for any tool), and the run answers
+when it stops or is done with a card that says why and what to do next. The stage lines — the
+development turn, checks, review, merge, push, CI wait and result, release, tracker transition, a
+gate, a stop and done — are also posted to the session: while the call is open they wait in the
+inbox, and they appear in the transcript when it closes, before the closing card. A turn line names
+how long the worker took, and a checks line names each check's duration and the pass's total. The
+call's card opens with the work item, its summary and the run parameters (defaults included), shows
+what runs now and for how long, and logs the same steps. In the terminal, a compact status also
+appears above the input while the run tool is active; it clears when the tool ends. Those lines are
 also written to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log` (its path is in the card's
 header), because the card itself is a live event that is not stored: a resumed run opens its card
 with the last lines of the turn it goes on with. The closing card
@@ -36,11 +37,11 @@ line appears and ten more silent minutes pass. The reply or the error ends the l
 acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials or
 substituted values.
 
-During `run` and `resume` dev-rover posts no chat line of its own, neither while the run works nor as
-a block at the end: the card keeps the stage lines — the development turn, checks, review, merge,
-push, CI wait and result, release, tracker transition, a gate, a stop and done — with the live
-elapsed block, the worker notices and the approvals, and the run log keeps the durable copy. The
-session title is the immediate signal while the run works: from the session list it shows ⚙️ working,
+During `run` and `resume` the stage lines are posted to the session too, but not live: while the run
+tool call is open they wait in the inbox and reach the transcript when it closes, before the closing
+card. The card keeps the same lines with the live elapsed block, the worker notices and the approvals,
+and the run log keeps the durable copy. The session title is the immediate signal while the run works:
+from the session list it shows ⚙️ working,
 🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped by you or ✅
 done, followed by the stage it does or waits for and the work item title, including after the review
 coordinator. Messages written during a run are answered after it.
@@ -306,10 +307,11 @@ The project’s `limits` still apply. `resume` accepts the same flags, except `-
 Use `resume` to pick up a stopped run from its last checkpoint without starting over. The run
 settings and the drive mode saved when the run started stay in force; the flags you pass override
 only the parameters they name, and from then on the run keeps the new values. `resume` takes no
-`--yes` and cannot change `--release.<name>` parameters. `resume` posts no chat line of its own:
-progress and approvals stay on the tool card, the run log keeps the durable copy, and the session
-title carries the current stage. New workers are children of the chat that issued `resume`; earlier
-workers remain under the chat that started them.
+`--yes` and cannot change `--release.<name>` parameters. `resume` posts its stage lines to the
+session like `run`: they wait in the inbox while the tool call is open and appear in the transcript
+when it closes. Progress and approvals stay on the tool card, the run log keeps the durable copy, and
+the session title carries the current stage. New workers are children of the chat that issued
+`resume`; earlier workers remain under the chat that started them.
 
 When `<ID>` is a container, these flags apply to every work item the resume continues, exactly as if
 each had been resumed on its own. A work item stopped because its development budget was spent goes

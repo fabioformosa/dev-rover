@@ -59,6 +59,7 @@ describe("card lines", () => {
 
   it("gives a reviewer's verdict, and the review's in a line of its own", () => {
     assert.equal(line({ type: "worker", role: "reviewer.code", name: "reviewer.code #1", model: "inherit", status: "DONE", review: { verdict: "NO-GO", mustFix: 2, notes: 1 } }), "  reviewer.code #1 → NO-GO · 2 MUST-FIX · 1 note")
+    assert.equal(line({ type: "worker", role: "dev", name: "dev #1", model: { providerID: "p", id: "strong" }, status: "DONE", durationMs: 12 * 60_000 + 40_000 }), "  dev #1 → DONE (p/strong) · 12m 40s")
     assert.equal(line({ type: "review", verdict: "NO-GO", mustFix: 2, notes: 0, actionable: 2 }), "  ◆ review: NO-GO · 2 MUST-FIX · 0 notes → 2 to address")
     assert.equal(line({ type: "rework", name: "dev #2", turn: 2, max: 3, why: "2 MUST-FIX from the review" }), "  ↻ dev #2 of 3: 2 MUST-FIX from the review")
     assert.equal(line({ type: "rework", name: "dev #3 (alignment with main)", turn: 3, why: "merge conflict with main" }), "  ↻ dev #3 (alignment with main): merge conflict with main")
@@ -78,6 +79,10 @@ describe("card lines", () => {
         { id: "e2e", ok: false, blocking: true, timedOut: true, timeoutMs: 45 * 60_000, durationMs: 45 * 60_000 },
       ],
     }), "  checks: test ✓ 12m 40s · lint ✓ 2s (unchanged, not run again) · e2e ✗ timed out after 45m")
+    assert.equal(line({
+      type: "checks", repo: ".", durationMs: 72_000,
+      results: [{ id: "test", ok: true, blocking: true, durationMs: 70_000 }],
+    }), "  checks: test ✓ 1m 10s · 1m 12s total")
   })
 
   it("names the branch of every push and links the pipeline while it runs", () => {
@@ -446,7 +451,7 @@ describe("the run's stage lines", () => {
     assert.match(stop, /Resume with `\/dev-rover resume ABC-1`/)
   })
 
-  it("posts no line to the session and keeps the stage lines, the worker notices and a silence on the card", async () => {
+  it("posts each stage line to the session, and keeps the stage lines, the worker notices and a silence on the card", async () => {
     let clock = 0
     const sessionLines: string[] = []
     const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
@@ -466,10 +471,48 @@ describe("the run's stage lines", () => {
     card.beat()
     await settle()
 
-    assert.deepEqual(sessionLines, [], "a run posts no chat line of its own")
+    assert.deepEqual(sessionLines, [
+      "▸ ABC-1 · development, turn 1",
+      "◆ review: GO · 0 MUST-FIX · 0 notes → on to the merge",
+      "merge gate: approved",
+      "merge: fast-forward abc123",
+      "⏳ CI build of main: running — https://ci.test/8",
+      "▶ dev #1 started · p/strong · session ses_dev",
+    ])
     assert.ok(card.lines.some((text) => text.includes("development")), "the card keeps the stage lines")
     assert.ok(card.lines.some((text) => text.includes("dev #1 started")), "the worker notice stays on the card")
     assert.match(card.lines.at(-1)!, /still going \(11 min\)$/, "the silence line stays on the card")
+    assert.ok(!sessionLines.some((text) => text.includes("still going")), "the silence line stays off the session")
+    card.dispose()
+  })
+
+  it("redacts the values a run resolved from the session line, never from the card", async () => {
+    const sessionLines: string[] = []
+    const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
+    const card = new ToolNotifier(ctx, "ses", async () => {}, { tick: 0, now: () => 0, redact: (text) => text.replace("ABC-1", "ABC-***") })
+    card.observer("ABC-1")({ type: "step", step: "dev", turn: 1, phase: "pre-merge", leg: 1 })
+    await settle()
+
+    assert.deepEqual(sessionLines, ["▸ ABC-*** · development, turn 1"])
+    assert.ok(card.lines.some((text) => text.includes("▸ ABC-1 · development, turn 1")))
+    card.dispose()
+  })
+
+  it("waits for the queued session lines when the run flushes them before its closing card", async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const sessionLines: string[] = []
+    const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { await gate; sessionLines.push(text) } } } as never
+    const card = new ToolNotifier(ctx, "ses", async () => {}, { tick: 0, now: () => 0 })
+    card.stage("▸ ABC-1 · checks")
+    let flushed = false
+    const pending = card.flush().then(() => { flushed = true })
+    await settle()
+    assert.equal(flushed, false, "flush waits for the line")
+
+    release()
+    await pending
+    assert.deepEqual(sessionLines, ["▸ ABC-1 · checks"])
     card.dispose()
   })
 })

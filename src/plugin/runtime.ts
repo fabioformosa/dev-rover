@@ -552,6 +552,8 @@ export class DevRover {
     const observe = runProgress(status)
     const card = new ToolNotifier(this.ctx, call.sessionID, call.progress, {
       log, observe: (id, event) => { if (id === task) observe(event) },
+      // The session gets the same stage lines, with the values the run resolved taken out.
+      redact: (text) => redactSubstitutions(text, substitutions),
     })
     if (command.kind === "resume") card.seed(log.tail(RESUME_TAIL_LINES))
     const invocation = `/dev-rover ${command.kind} ${task}`
@@ -574,6 +576,8 @@ export class DevRover {
       card.dispose()
       status.clear()
     }
+    // The stage lines are in the session before the closing card starts its turn.
+    await card.flush()
     return { content: redactSubstitutions(report, substitutions), metadata: { devRover: { log: card.lines } } }
   }
 

@@ -40,8 +40,8 @@ describe("plugin in OpenCode — release and MCP tracker", { timeout: 600_000 },
       return { text: REPORT }
     }
     await launch(sessionID, `run ${id}`)
-    // A run posts no chat line while its tool call is open: its card's log reaches the session with
-    // the call's result, so the release line is read once the run is done.
+    // A run posts its stage lines while its tool call is open; they reach the session when the call
+    // closes, so the release line is read once the run is done.
     const texts = await until("the released run to finish", async () => {
       const all = await messages(sessionID)
       return all.some((text) => text.includes(`${id} is done`)) ? all : undefined

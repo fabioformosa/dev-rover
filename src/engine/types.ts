@@ -1022,12 +1022,12 @@ export type RunEvent =
   | { type: "transition"; to: LogicalState; state: string }
   /** `why`: the reason of the update, in a few words; the comment itself stays on the tracker. */
   | { type: "comment"; marker: Marker; url?: string; why?: string }
-  | { type: "worker"; role: WorkerRole; name?: string; model: ModelRef | "inherit"; status: string; review?: ReviewTally }
+  | { type: "worker"; role: WorkerRole; name?: string; model: ModelRef | "inherit"; status: string; review?: ReviewTally; durationMs?: number }
   /** The model of an assignment when the drive mode is not manual, and why: the router's reason, or the rule that decided. */
   | { type: "routed"; role: WorkerRole; name?: string; layer: DriveLayer; model: ModelRef; reason: string; session?: string }
   /** The checks about to run (`commands`), and the ones answered with an earlier green result (`reused`). */
   | { type: "checks-run"; repo: string; commands: string[]; reused: string[] }
-  | { type: "checks"; repo: string; results: CheckResult[] }
+  | { type: "checks"; repo: string; results: CheckResult[]; durationMs?: number }
   /** A check-fixer turn starts: `attempt` of `max`, on these failing checks. */
   | { type: "check-fix"; repo: string; attempt: number; max: number; failing: string[] }
   /** The verdict of the review, once the coordinator has answered; `actionable`: what goes back to development. */
