@@ -55,7 +55,9 @@ release replaces the marker with its version and date.
   `origin`, HTTPS or SSH with nested groups; only gitlab.com is accepted, and a self-managed or
   Dedicated origin is refused when the forge is created with one line naming the limit. Reads, notes
   and decisions go through the GitLab MCP server named by `forge.options.server` (default `gitlab`),
-  with its `merge_requests` and `core` toolsets; credentials stay in that server. The menu is exactly
+  with its `merge_requests` and `core` toolsets; credentials stay in that server. A missing, unreachable
+  or unauthorised server, or one whose toolsets are switched off, stops before any write with one line
+  naming the step that fixes it. The menu is exactly
   the actions the preset maps — approve, request changes, comment, merge and close — with revoke
   approval declared beside them for the request-changes compound, each behind one confirmation.
   Approve and merge carry the confirmed head as `sha`, so a

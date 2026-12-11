@@ -8,7 +8,7 @@ import type { ToolCaller } from "../../src/adapters/invokers.ts"
 import { McpInvoker } from "../../src/adapters/invokers.ts"
 import { createForge, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
 import { publishFindings } from "../../src/engine/pull-publish.ts"
-import type { Finding, PullRecord } from "../../src/engine/types.ts"
+import type { Finding, ForgePort, PullRecord } from "../../src/engine/types.ts"
 import { ForgePartialVerdictError } from "../../src/engine/types.ts"
 import { executeVerdict, verdictStep } from "../../src/engine/verdict.ts"
 import { githubForge } from "../../presets/github/forge.ts"
@@ -205,6 +205,42 @@ describe("gitlab forge: origin and identity", () => {
 
     await assert.rejects(port.pull({ number: 7 }),
       /MCP server "gitlab" could not run get_merge_request: server gitlab is not configured.*forge\.options\.server.*merge_requests and core toolsets/)
+
+    assert.equal(JSON.stringify(await store.loadPull("acme/app", 7)), before)
+  })
+
+  /** A forge over a caller that fails every tool call with this message, as the plugin would. */
+  function failingPort(message: string): GitLabForge {
+    const caller: ToolCaller = {
+      call: async () => { throw new Error(message) },
+      tools: async () => [],
+    }
+    const resolved = resolveAdapter("forge", { adapter: "gitlab", options: {} }, { projectDir: ".", packages: [] })
+    return new GitLabForge({
+      adapter: "gitlab", options: resolved.options, invoker: new McpInvoker(caller, "gitlab"),
+      repoDir: ".", origin: "https://gitlab.com/acme/app.git",
+    })
+  }
+
+  it("names the server the toolset is missing from, using the plugin's own missing-tool line", async () => {
+    const port = failingPort('MCP server "gitlab" has no tool "get_merge_request" in this OpenCode: is the server configured and connected (/mcps)?')
+
+    await assert.rejects(port.pull({ number: 7 }),
+      /could not run get_merge_request: MCP server "gitlab" has no tool "get_merge_request".*enable its merge_requests and core toolsets/)
+  })
+
+  it("names an unauthorised server in the same actionable line and writes no record", async () => {
+    const store = new MemoryStore()
+    const record: PullRecord = {
+      repository: "acme/app", number: 7, url: URL, headSha: SHA, commentIds: [], seenAt: "2026-01-01T00:00:00.000Z",
+      lastReviewedHead: SHA, postedReviewId: 12, postedCommentIds: [13], postedHead: SHA,
+    }
+    await store.savePull(record)
+    const before = JSON.stringify(await store.loadPull("acme/app", 7))
+    const port = failingPort("Unauthorized: 401")
+
+    await assert.rejects(port.pull({ number: 7 }),
+      /could not run get_merge_request: Unauthorized: 401.*Connect it in OpenCode \(\/mcps\).*merge_requests and core toolsets/)
 
     assert.equal(JSON.stringify(await store.loadPull("acme/app", 7)), before)
   })
@@ -473,6 +509,24 @@ describe("gitlab forge: verdicts", () => {
     assert.equal(squashed.calls.find((call) => call.tool === "accept_merge_request")!.args.squash, true)
   })
 
+  it("keeps GitLab's own message when a merge is refused because the head moved", async () => {
+    const { port } = forge({
+      answers: answers({ accept_merge_request: () => { throw new Error("SHA does not match HEAD of source branch") } }),
+    })
+
+    await assert.rejects(port.verdict({ number: 7, action: "merge", headSha: SHA }),
+      /GitLab refused the merge of merge request #7: SHA does not match HEAD of source branch/)
+  })
+
+  it("keeps GitLab's own message when an approval is refused because the head moved", async () => {
+    const { port } = forge({
+      answers: answers({ save_merge_request_review: () => { throw new Error("SHA does not match HEAD of source branch") } }),
+    })
+
+    await assert.rejects(port.verdict({ number: 7, action: "approve", headSha: SHA, text: "Looks good" }),
+      /SHA does not match HEAD of source branch/)
+  })
+
   it("closes through a state update and comments through a note", async () => {
     const closed = forge()
     assert.deepEqual(await closed.port.verdict({ number: 7, action: "close", headSha: SHA }), { url: URL })
@@ -538,12 +592,24 @@ describe("gitlab forge: verdicts", () => {
 })
 
 describe("gitlab forge: merge method", () => {
-  it("accepts merge and squash and refuses rebase when the adapter is created", () => {
+  const REBASE = /forge\.options\.merge_method accepts "merge" or "squash": GitLab decides rebase at project level, so "rebase" is refused/
+
+  it("accepts merge and squash in the helper", () => {
     assert.equal(gitlabMergeMethod({}), "merge")
     assert.equal(gitlabMergeMethod({ merge_method: "merge" }), "merge")
     assert.equal(gitlabMergeMethod({ merge_method: "squash" }), "squash")
-    assert.throws(() => gitlabMergeMethod({ merge_method: "rebase" }),
-      /forge\.options\.merge_method accepts "merge" or "squash": GitLab decides rebase at project level, so "rebase" is refused/)
+    assert.throws(() => gitlabMergeMethod({ merge_method: "rebase" }), REBASE)
+  })
+
+  it("refuses rebase when the adapter is constructed, before any call reaches the server", () => {
+    assert.throws(() => forge({ mergeMethod: "rebase" }), REBASE)
+  })
+
+  it("refuses rebase when the forge is created from the configuration", () => {
+    const dir = repo("https://gitlab.com/acme/app.git")
+    const ctx = context(dir, (config) => { config.forge = { adapter: "gitlab", options: { merge_method: "rebase" } } })
+
+    assert.throws(() => createForge(ctx, ctx.config, dir), REBASE)
   })
 })
 
@@ -660,7 +726,17 @@ describe("gitlab preset", () => {
 
 describe("gitlab forge: end to end", () => {
   it("publishes one review and sends one verdict from a reviewed record, leaving GitHub as it was", async () => {
-    const { port, calls } = forge()
+    // The forge is built by `createForge`, exactly as a run builds it: the GitLab dispatch is what
+    // installs the gitlab.com-origin and project identity checks this test relies on.
+    const recorded = recorder(answers())
+    const dir = repo("https://gitlab.com/acme/app.git")
+    const ctx = context(dir, (config) => { config.forge = { adapter: "gitlab", options: {} } }, recorded.caller)
+    // The explicit annotation lets `assert.ok` narrow the optional return of `createForge`; the
+    // instance check also proves the GitLab dispatch, not the generic operation forge, built it.
+    const created: ForgePort | undefined = createForge(ctx, ctx.config, dir)
+    assert.ok(created instanceof GitLabForge)
+    const port = created
+    const calls = recorded.calls
     const store = new MemoryStore()
     const gate = new FakeGate([])
     const record: PullRecord = {
@@ -682,6 +758,10 @@ describe("gitlab forge: end to end", () => {
     )
 
     assert.equal(published.wrote, true)
+    const read = calls.find((call) => call.tool === "get_merge_request")
+    assert.deepEqual(read?.args, {
+      project: "acme/app", merge_request_iid: 7, include: ["diffs", "commits", "notes", "discussions", "approvals"], detail: "stats",
+    })
     const reviews = calls.filter((call) => call.tool === "save_merge_request_review" && call.args.method === "submit_review")
     assert.equal(reviews.length, 1)
     assert.deepEqual((reviews[0]!.args.comments as Array<{ file: string; new_line: number }>).map((c) => [c.file, c.new_line]), [["src/export.ts", 3]])
@@ -719,7 +799,11 @@ function repo(origin: string): string {
   return dir
 }
 
-function context(dir: string, edit: Parameters<typeof testConfig>[0]): AdapterContext {
+function context(dir: string, edit: Parameters<typeof testConfig>[0], tools?: ToolCaller): AdapterContext {
   const config = testConfig(edit)
-  return { projectDir: dir, repoDir: () => dir, templates: loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: true }), config }
+  return {
+    projectDir: dir, repoDir: () => dir,
+    templates: loadTemplates(config.plan.templates, { projectDir: ".", requireAcceptanceCriteria: true }), config,
+    ...(tools ? { tools } : {}),
+  }
 }

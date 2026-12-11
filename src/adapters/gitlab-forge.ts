@@ -771,8 +771,12 @@ function hasText(text: string | undefined): text is string {
 
 /** GitLab's refusal when the caller had no approval to revoke: the note-only case. */
 const NO_APPROVAL = /not approved|haven'?t approved|have not approved|no approval|nothing to unapprove/i
-/** A tool failure that says the server itself is missing, unreachable or not signed in. */
-const CONNECTION = /not configured|not connected|unavailable|unknown server|no such server|server[^.]*\bnot\b|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket hang up|failed to connect/i
+/**
+ * A tool failure that says the server itself is missing, has the toolset switched off, is unreachable,
+ * or is not signed in. The plugin's own missing-tool line (`has no tool`) and an authentication
+ * refusal (`401`, `Unauthorized`, `authentication`) are the shapes OpenCode and the server produce.
+ */
+const CONNECTION = /not configured|not connected|unavailable|unknown server|no such server|has no tool|server[^.]*\bnot\b|\b401\b|unauthori[sz]ed|authentication|not signed in|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket hang up|failed to connect/i
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
