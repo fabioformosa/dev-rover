@@ -47,6 +47,110 @@ describe("integrityFindings", () => {
     assert.match(findings[0]!.title, /deleted/)
   })
 
+  const deletedTest = (file: string, lines: string[]) =>
+    [
+      `diff --git a/${file} b/${file}`,
+      "deleted file mode 100644",
+      `--- a/${file}`,
+      "+++ /dev/null",
+      `@@ -1,${lines.length} +0,0 @@`,
+      ...lines.map((line) => `-${line}`),
+    ].join("\n")
+
+  const addedTest = (file: string, lines: string[]) => fileDiff(file, lines.map((line) => `+${line}`))
+
+  it("accepts a deleted test file whose every title reappears across two new files", () => {
+    const diff = [
+      deletedTest("test/sum.test.ts", [
+        'it("adds", () => {',
+        "  expect(sum(1, 2)).toBe(3)",
+        "})",
+        'it("subtracts", () => {',
+        "  expect(sum(3, 1)).toBe(2)",
+        "})",
+      ]),
+      addedTest("test/sum-add.test.ts", ['it("adds", () => {', "  expect(sum(1, 2)).toBe(3)", "})"]),
+      addedTest("test/sum-subtract.test.ts", ['it("subtracts", () => {', "  expect(sum(3, 1)).toBe(2)", "})"]),
+    ].join("\n")
+
+    assert.deepEqual(integrityFindings(diff), [])
+  })
+
+  it("still flags a deleted test file whose titles vanish", () => {
+    const diff = [
+      deletedTest("test/sum.test.ts", [
+        'it("adds", () => {',
+        "  expect(sum(1, 2)).toBe(3)",
+        "})",
+        'it("subtracts", () => {',
+        "  expect(sum(3, 1)).toBe(2)",
+        "})",
+      ]),
+      addedTest("test/sum-add.test.ts", ['it("adds", () => {', "  expect(sum(1, 2)).toBe(3)", "})"]),
+    ].join("\n")
+
+    const findings = integrityFindings(diff)
+
+    assert.equal(findings.length, 1)
+    assert.match(findings[0]!.title, /deleted/)
+  })
+
+  it("still flags a deleted test file whose titles survive but whose assertions halve", () => {
+    const diff = [
+      deletedTest("test/sum.test.ts", [
+        'it("adds", () => {',
+        "  expect(sum(1, 2)).toBe(3)",
+        "  assert.equal(sum(2, 2), 4)",
+        "})",
+        'it("subtracts", () => {',
+        "  expect(sum(3, 1)).toBe(2)",
+        "  assert.equal(sum(4, 2), 2)",
+        "})",
+      ]),
+      addedTest("test/sum-add.test.ts", ['it("adds", () => {', "  expect(sum(1, 2)).toBe(3)", "})"]),
+      addedTest("test/sum-subtract.test.ts", ['it("subtracts", () => {', "  expect(sum(3, 1)).toBe(2)", "})"]),
+    ].join("\n")
+
+    const findings = integrityFindings(diff)
+
+    assert.equal(findings.length, 1)
+    assert.match(findings[0]!.title, /deleted/)
+  })
+
+  it("accepts a moved test file written with single quotes or backticks", () => {
+    const single = [
+      deletedTest("test/sum.test.ts", ["it('adds', () => {", "  expect(sum(1, 2)).toBe(3)", "})"]),
+      addedTest("test/sum-add.test.ts", ["it('adds', () => {", "  expect(sum(1, 2)).toBe(3)", "})"]),
+    ].join("\n")
+    const backtick = [
+      deletedTest("test/sum.test.ts", ["it(`adds`, () => {", "  expect(sum(1, 2)).toBe(3)", "})"]),
+      addedTest("test/sum-add.test.ts", ["it(`adds`, () => {", "  expect(sum(1, 2)).toBe(3)", "})"]),
+    ].join("\n")
+
+    assert.deepEqual(integrityFindings(single), [])
+    assert.deepEqual(integrityFindings(backtick), [])
+  })
+
+  it("flags a deleted test file containing one computed title even when the other titles moved", () => {
+    const diff = [
+      deletedTest("test/sum.test.ts", [
+        'it("adds", () => {',
+        "  expect(sum(1, 2)).toBe(3)",
+        "})",
+        "it(name, () => {",
+        "  expect(sum(3, 1)).toBe(2)",
+        "})",
+      ]),
+      addedTest("test/sum-add.test.ts", ['it("adds", () => {', "  expect(sum(1, 2)).toBe(3)", "})"]),
+      addedTest("test/sum-subtract.test.ts", ["it(name, () => {", "  expect(sum(3, 1)).toBe(2)", "})"]),
+    ].join("\n")
+
+    const findings = integrityFindings(diff)
+
+    assert.equal(findings.length, 1)
+    assert.match(findings[0]!.title, /deleted/)
+  })
+
   it("reads removed lines that start with dashes as content, not as file headers", () => {
     const diff = fileDiff("db/migration.sql", ["--- old note", "+++ new note // @ts-ignore"])
 

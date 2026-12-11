@@ -16,29 +16,96 @@ const SUPPRESSIONS: Array<[RegExp, string]> = [
 const TEST_DIRECTORY = /(^|\/)(tests?|__tests__|spec)\//i
 const TEST_FILE_NAME = /\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|Test\.(java|kt)$/i
 const ASSERTION = /\b(assert\w*|expect)\s*[.(]/
+const TEST_CALL = /(?:^|[^\w.$])(?:it|test)\s*\(/g
+const TEST_TITLE = /^(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*[,)]/
 
 function isTestFile(path: string): boolean {
   return TEST_DIRECTORY.test(path) || TEST_FILE_NAME.test(path)
 }
 
-export function integrityFindings(diff: string): Finding[] {
+/**
+ * The literal titles of the `it(...)`/`test(...)` calls on one line, and whether every call had one.
+ * A computed title (`it(name, ...)`) or a template with interpolation yields no title and makes the
+ * line incomplete, so a move that hides one behind a variable is not taken as a move.
+ */
+function testTitles(line: string): { titles: string[]; complete: boolean } {
+  const titles: string[] = []
+  let complete = true
+  for (const call of line.matchAll(TEST_CALL)) {
+    const literal = TEST_TITLE.exec(line.slice(call.index + call[0].length))
+    const title = literal?.[1] ?? literal?.[2] ?? literal?.[3]
+    if (title === undefined || (literal?.[3] !== undefined && title.includes("${"))) complete = false
+    else titles.push(title)
+  }
+  return { titles, complete }
+}
+
+function assertionCount(lines: string[]): number {
+  return lines.filter((line) => ASSERTION.test(line)).length
+}
+
+/** Collect the literal titles every line carries, ignoring computed ones. */
+function addTitles(target: Set<string>, lines: string[]): void {
+  for (const line of lines) {
+    for (const title of testTitles(line).titles) target.add(title)
+  }
+}
+
+/** The literal titles of a deleted file, or undefined when one of its tests has no literal title. */
+function removedTitles(file: FileDiff): string[] | undefined {
+  const titles: string[] = []
+  for (const line of file.removed) {
+    const found = testTitles(line)
+    if (!found.complete) return undefined
+    titles.push(...found.titles)
+  }
+  return titles
+}
+
+/**
+ * Whether a deleted test file is a move: every title it removed reappears in a test file's added
+ * lines, and the diff adds at least as many assertions as the file removed. Without a title there
+ * is nothing to relate the two sides, so an empty deletion stays a deletion.
+ */
+function isMove(file: FileDiff, movedTitles: Set<string>, addedAssertions: number): boolean {
+  const titles = removedTitles(file)
+  if (titles === undefined || titles.length === 0 || !titles.every((title) => movedTitles.has(title))) return false
+  return addedAssertions >= assertionCount(file.removed)
+}
+
+function suppressionFindings(file: FileDiff): Finding[] {
   const findings: Finding[] = []
-  for (const file of splitFiles(diff)) {
-    if (file.deleted && isTestFile(file.path)) {
-      findings.push(finding(file.path, "test file deleted"))
-      continue
-    }
-    for (const line of file.added) {
-      const match = SUPPRESSIONS.find(([pattern]) => pattern.test(line))
-      if (match) findings.push(finding(file.path, match[1], line.trim()))
-    }
-    if (isTestFile(file.path)) {
-      const removed = file.removed.filter((line) => ASSERTION.test(line)).length
-      const added = file.added.filter((line) => ASSERTION.test(line)).length
-      if (removed > added) findings.push(finding(file.path, `${removed - added} assertion(s) removed from a test file`))
-    }
+  for (const line of file.added) {
+    const match = SUPPRESSIONS.find(([pattern]) => pattern.test(line))
+    if (match) findings.push(finding(file.path, match[1], line.trim()))
   }
   return findings
+}
+
+function fileFindings(file: FileDiff, movedTitles: Set<string>, addedAssertions: number): Finding[] {
+  if (file.deleted && isTestFile(file.path)) {
+    return isMove(file, movedTitles, addedAssertions) ? [] : [finding(file.path, "test file deleted")]
+  }
+  const findings = suppressionFindings(file)
+  if (isTestFile(file.path)) {
+    const removed = assertionCount(file.removed)
+    const added = assertionCount(file.added)
+    if (removed > added) findings.push(finding(file.path, `${removed - added} assertion(s) removed from a test file`))
+  }
+  return findings
+}
+
+export function integrityFindings(diff: string): Finding[] {
+  const files = splitFiles(diff)
+  // A move is judged against the whole diff, so every test-file addition is collected first.
+  const movedTitles = new Set<string>()
+  let addedAssertions = 0
+  for (const file of files) {
+    if (!isTestFile(file.path)) continue
+    addedAssertions += assertionCount(file.added)
+    addTitles(movedTitles, file.added)
+  }
+  return files.flatMap((file) => fileFindings(file, movedTitles, addedAssertions))
 }
 
 function finding(location: string, title: string, detail?: string): Finding {

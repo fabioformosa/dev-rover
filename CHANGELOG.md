@@ -228,6 +228,15 @@ release replaces the marker with its version and date.
   one child, open or closed. A container-typed work item with no children is an ordinary work item:
   it is planned and developed like any other, including as a child inside a container run.
 
+- **A test file split into several files no longer stops the run**: deleting a test file and moving
+  its tests into new files was reported as "test file deleted", a MUST-FIX, so an agent doing a
+  legitimate one-to-many split could not reach a clean run. Git diffs with `--no-renames`, which
+  reports the split as a deletion plus additions. The guard now accepts the deletion when every
+  `it(...)`/`test(...)` title of the deleted file reappears verbatim in an added line of another test
+  file and the diff adds at least as many assertions as the file removed. A title that vanishes or
+  becomes computed still blocks, and so does a move that re-adds fewer assertions. No configuration
+  change.
+
 ## [0.9.1] - 2026-12-02
 
 ### Changed
