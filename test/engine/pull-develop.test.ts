@@ -600,6 +600,7 @@ describe("the re-review", () => {
 
     assert.equal(result.wrote, true)
     assert.equal(h.worker.callsOf("reviewer.code").length, 0, "the round is the content already reviewed")
+    assert.doesNotMatch(result.text, /Review skipped/, "the new-head guard skips the round before asking it")
     assert.match(result.text, /\*\*Waiting\*\*/)
     assert.equal(h.latest().devTurn, 2)
   })
