@@ -174,12 +174,21 @@ let answering = true
 let poller: Promise<void> | undefined
 
 /**
+ * What the one permission poller of this process did, as a test reads it: `before` starts one loop
+ * and `mainSession` starts none, so `started` stays 1 however many sessions a file opens, and the
+ * file's `after` flips `stopped` once the loop has exited.
+ */
+export const permissionPoller = { started: 0, ticks: 0, stopped: false }
+
+/**
  * The one permission poller of this process. It lists the pending gates of every auto-approved
  * session, answers the dev-rover ones, and lives in `before`/`after` instead of once per session:
  * a file used to leave one loop per `mainSession()` call hitting the host database.
  */
 async function pollPermissions(): Promise<void> {
+  permissionPoller.started++
   while (answering) {
+    permissionPoller.ticks++
     for (const sessionID of [...autoApproved]) {
       const pending = await host.permission.list({ sessionID }).catch(() => [])
       for (const request of (Array.isArray(pending) ? pending : []) as Array<{ id: string; action: string }>) {
@@ -232,6 +241,7 @@ after(async () => {
   answering = false
   try {
     await poller
+    permissionPoller.stopped = true
   } finally {
     try {
       await host?.close()

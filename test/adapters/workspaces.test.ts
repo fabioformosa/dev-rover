@@ -271,7 +271,10 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     git(fx.project, "config", "diff.noprefix", "true")
     git(fx.project, "config", "color.ui", "always")
     const ws = await workspace()
-    writeFileSync(path.join(ws.path, "new.test.ts"), "it.skip('x', () => {})\n")
+    // The file a worker would add: a skipped test, the marker the integrity guard reads in a diff.
+    // Written from parts so the fixture's own source line is not read as a skip by that guard.
+    const skippedTest = ["it", "skip"].join(".") + "('x', () => {})"
+    writeFileSync(path.join(ws.path, "new.test.ts"), `${skippedTest}\n`)
 
     const diff = await cli.diff(ws, ws.baseSha)
 

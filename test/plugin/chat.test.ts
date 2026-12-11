@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { describe, it } from "node:test"
+import { after, describe, it } from "node:test"
 import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
 import {
   WORK_ITEM,
@@ -16,13 +16,36 @@ import {
   llm,
   mainSession,
   pendingNotices,
+  permissionPoller,
   requestsOf,
   root,
   state,
   tracker,
+  until,
 } from "../support/plugin-host.ts"
 
+/**
+ * Runs after the host's own `after` (node runs top-level after hooks in registration order), so the
+ * one loop has been asked to stop by the time this asserts it did.
+ */
+after(() => {
+  assert.equal(permissionPoller.started, 1, "the file's before hook starts exactly one permission poller")
+  assert.equal(permissionPoller.stopped, true, "the file's after hook stops the permission poller")
+})
+
 describe("plugin in OpenCode — chat", { timeout: 600_000 }, () => {
+  it("serves every auto-approved session from the one permission poller of the process", async () => {
+    const first = await mainSession()
+    const second = await mainSession()
+    assert.notEqual(first, second)
+
+    const ticks = permissionPoller.ticks
+    await until("the permission poller to tick twice", () => permissionPoller.ticks >= ticks + 2, 30_000)
+
+    // A loop started per mainSession() would have made this 3: two sessions plus the one in `before`.
+    assert.equal(permissionPoller.started, 1, "mainSession registers its session, it starts no loop")
+  })
+
   it("keeps a repeated wake after a native worker report tool-free until the next user prompt", async () => {
     const parentID = await mainSession()
     state.script = () => ({ text: "Report received" })
