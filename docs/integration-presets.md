@@ -114,3 +114,24 @@ merge, squash or rebase for a merge; the default is a merge commit.
 If you need to change how an MCP-backed preset calls tools or interprets their responses, you can
 override its operation mappings. For custom integrations or release logic, see
 [Writing an extension](reference.md#writing-an-extension).
+
+### Bitbucket Cloud
+
+The `bitbucket` forge preset reads, reviews, comments on and decides Bitbucket Cloud pull requests
+through the Bitbucket MCP server you configure in OpenCode — there is no CLI to install. Select it
+with `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }`: the workspace and the
+repository slug come from `origin`, which must be a Bitbucket Cloud one (`bitbucket.org`, HTTPS or
+SSH); a Server or Data Center origin is refused when the forge is created. The default map expects
+the documented Bitbucket Cloud API shapes; a server that names its tools differently, or trims the
+payload it returns, is supported by overriding `options.operations` (with `select`/`map` to reshape
+an answer).
+
+The actions the menu offers are exactly the operations you map: leave `merge` out and approve & merge
+does not exist. `merge` approves and then merges, because Bitbucket treats the two separately; when
+the merge fails, the line says the approval stands and the record keeps it. A merge follows
+`vcs.merge.strategy` — `ff-or-merge` is a merge commit and `squash` a squash; `rebase` is refused
+because Bitbucket Cloud has no rebase merge. Doctor reports the server, the Cloud origin and the
+actions the mapped operations declare, and names a capability the server does not provide.
+Credentials belong to the MCP server.
+
+[Configure Bitbucket Cloud in the reference](reference.md#bitbucket-cloud).

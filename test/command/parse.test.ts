@@ -181,11 +181,16 @@ describe("parseCommand — pr", () => {
     assert.deepEqual(parseCommand("pr https://GitHub.com/Acme/App/pull/7"), { kind: "pr", number: 7, repository: "Acme/App" })
   })
 
+  it("reads a Bitbucket Cloud pull request from its url too", () => {
+    assert.deepEqual(parseCommand("pr https://bitbucket.org/acme/app/pull-requests/7"), { kind: "pr", number: 7, repository: "acme/app" })
+    assert.deepEqual(parseCommand("pr https://bitbucket.org/acme/app/pull-requests/7/"), { kind: "pr", number: 7, repository: "acme/app" })
+  })
+
   it("refuses a bare pr with one line naming both forms", () => {
     assert.throws(() => parseCommand("pr"), (error: unknown) => {
       assert.ok(error instanceof CommandError)
       assert.match(error.message, /\/dev-rover pr <number>/)
-      assert.match(error.message, /https:\/\/github\.com\/<owner>\/<repo>\/pull\/<number>/)
+      assert.match(error.message, /\/dev-rover pr <the pull request url>/)
       return true
     })
   })

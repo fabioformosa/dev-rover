@@ -548,14 +548,18 @@ fails, the run stops instead of bypassing the PR workflow with a direct fix push
 the review themselves with `/dev-rover pr`: the decision stage offers the actions the adapter
 declares and performs only the one they confirm.
 
-Custom forge presets extend `script` and implement `ForgePort.open` and `ForgePort.read`, and may
-implement `actions` and `verdict`; see [`src/engine/types.ts`](../src/engine/types.ts). `open` must be
-idempotent for the source branch, target branch, and reviewed SHA. A forge declares the verdict
-actions it performs, in presentation order, and the engine offers exactly that list: an engine-side
-enum would lie on the forges where approve and approve & merge differ, or where request changes does
-not exist. One `verdict` operation carries the action and its payload (the text for approve, request
-changes and comment; the merge method for merge); the engine writes the record only after the call
-succeeds. A merge is pinned to the confirmed head and is not retried.
+Custom forge presets extend `script` or `mcp`, and implement `ForgePort.open` and
+`ForgePort.read`, and may implement `actions` and `verdict`; see
+[`src/engine/types.ts`](../src/engine/types.ts). An `mcp` forge derives its actions from the
+operations its preset maps, and a Server origin the preset cannot serve is refused when the forge is
+created. `open` must be idempotent for the source branch, target branch, and reviewed SHA. A forge
+declares the verdict actions it performs, in presentation order, and the engine offers exactly that
+list: an engine-side enum would lie on the forges where approve and approve & merge differ, or where
+request changes does not exist. One `verdict` operation carries the action and its payload (the text
+for approve, request changes and comment; the merge method for merge); the engine writes the record
+only after the call succeeds. The one exception is the part of a compound verdict the forge reports
+as applied before a later step failed — an approval that stands when its merge did not — which the
+record keeps. A merge is pinned to the confirmed head and is not retried.
 
 ---
 

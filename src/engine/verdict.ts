@@ -1,4 +1,5 @@
 import type { ForgePort, GatePort, MergeMethod, PullRecord, StorePort, VerdictAction, VerdictRecord } from "./types.ts"
+import { ForgePartialVerdictError } from "./types.ts"
 
 /** The actions a forge may declare, in the presentation order the engine preserves. */
 export const VERDICT_ACTIONS: readonly VerdictAction[] = ["approve", "request-changes", "comment", "merge", "close"]
@@ -206,12 +207,13 @@ export interface ExecuteVerdictInput {
 
 export type ExecuteVerdictResult =
   | { kind: "refused" }
-  | { kind: "failed"; message: string }
+  | { kind: "failed"; message: string; /** The part a compound verdict applied before it failed. */ applied?: VerdictRecord }
   | { kind: "sent"; record: PullRecord; url?: string }
 
 /**
  * The one confirmation and the one call: a refused gate sends nothing, a failed call reports the
- * forge's own message, and the record is written only after the call succeeds.
+ * forge's own message, and the record is written only after the call succeeds — or, for the part a
+ * compound verdict already applied, with that part alone.
  */
 export async function executeVerdict(input: ExecuteVerdictInput): Promise<ExecuteVerdictResult> {
   const summary = verdictSummary({
@@ -234,6 +236,18 @@ export async function executeVerdict(input: ExecuteVerdictInput): Promise<Execut
       ...(input.action === "merge" ? { mergeMethod: input.mergeMethod } : {}),
     })
   } catch (error) {
+    // A compound verdict can land in part: an approval stands though the merge it led to did not.
+    // Recording it is the truth, and the failed call stays failed: nothing is retried.
+    if (error instanceof ForgePartialVerdictError) {
+      const applied: VerdictRecord = {
+        action: error.applied.action,
+        headSha: input.record.headSha,
+        at: input.at,
+        ...(error.applied.url ? { url: error.applied.url } : {}),
+      }
+      await input.store.savePull({ ...input.record, verdict: applied })
+      return { kind: "failed", message: messageOf(error), applied }
+    }
     return { kind: "failed", message: messageOf(error) }
   }
   const verdict: VerdictRecord = {

@@ -6,6 +6,7 @@ import {
   refinePrompt, requiresText, takesText, textQuestion, verdictLines, verdictQuestions, verdictStep, verdictSummary,
 } from "../../src/engine/verdict.ts"
 import type { ForgePort, ForgeVerdictInput, PullRecord, VerdictAction } from "../../src/engine/types.ts"
+import { ForgePartialVerdictError } from "../../src/engine/types.ts"
 import { FakeGate, MemoryStore } from "../support/fakes.ts"
 
 const head = "a".repeat(40)
@@ -254,6 +255,26 @@ describe("execute verdict", () => {
     assert.match(result.kind === "failed" ? result.message : "", /HTTP 409/)
     assert.equal(h.forge.calls.length, 1)
     assert.equal(await h.store.loadPull("acme/app", 7), undefined)
+  })
+
+  it("records the approval a compound verdict applied before its merge failed, and only that", async () => {
+    const h = harness()
+    h.gate.answers.push(true)
+    h.forge.fail = new ForgePartialVerdictError(
+      "Bitbucket refused the merge of pull request #7: conflict. The approval stands and stays recorded; nothing was merged and nothing was retried.",
+      { action: "approve", url: "https://bitbucket.org/acme/app/pull-requests/7" },
+    )
+    const result = await executeVerdict({ forge: h.forge, gate: h.gate, store: h.store, record: h.pull, action: "merge", mergeMethod: "merge", warnNoReview: false, at: now })
+
+    assert.equal(result.kind, "failed")
+    assert.match(result.kind === "failed" ? result.message : "", /approval stands/)
+    assert.deepEqual(result.kind === "failed" ? result.applied : undefined, {
+      action: "approve", headSha: head, at: now, url: "https://bitbucket.org/acme/app/pull-requests/7",
+    })
+    assert.equal(h.forge.calls.length, 1)
+    const saved = await h.store.loadPull("acme/app", 7)
+    assert.deepEqual(saved?.verdict, { action: "approve", headSha: head, at: now, url: "https://bitbucket.org/acme/app/pull-requests/7" })
+    assert.equal(saved ? pullStage(saved) : undefined, "decided")
   })
 
   it("reports a verdict already given on the same head without asking the gate", () => {

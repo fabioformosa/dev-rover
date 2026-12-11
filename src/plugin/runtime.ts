@@ -19,10 +19,11 @@ import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTE
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, type PullAction } from "../engine/pull.ts"
+import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
 import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
-import { DEFAULT_REPO, type Finding, type ForgePort, type ForgePull, type GateAction, type LaunchInput, type PullRecord, type RunEvent, type RunState, type Task, type VerdictAction } from "../engine/types.ts"
+import { DEFAULT_REPO, type Finding, type ForgePort, type ForgePull, type GateAction, type LaunchInput, type PullRecord, type RunEvent, type RunState, type StorePort, type Task, type VerdictAction } from "../engine/types.ts"
 import {
   executeVerdict, fencedText, hasReviewOn, mergeMethodOf, refinePrompt, requiresText, takesText,
   VERDICT_ACTIONS, verdictLines, verdictStep, type ExecuteVerdictResult,
@@ -75,18 +76,7 @@ interface ActiveSetup {
 }
 
 /** One `/dev-rover pr` read once it succeeded, shared by the branches that follow it. */
-interface PullRead {
-  sessionID: string
-  project: Project
-  forge: ForgePort
-  store: PluginStore
-  live: ForgePull
-  record: PullRecord
-  previous?: PullRecord
-  readReport: string
-  repository: string
-  number: number
-}
+type PullReadRead = Extract<PullRead, { kind: "read" }>
 
 /**
  * The plugin's runtime: one per OpenCode location. It turns `/dev-rover` commands and the delivery
@@ -225,87 +215,57 @@ export class DevRover {
    * head branch lives — remember the evidence, and report where the work stands. `publish <selection>`
    * approves the exact texts of the reviewed head's must-fix findings and posts them as one review,
    * behind the `dev-rover.publish` gate: deterministic, one forge call, and a record written only after
-   * it returned. A record that says the live head was explained and the human chose the reviewers runs
-   * them on the head, in a throw-away worktree: read-only, and nothing posted to the forge or the
-   * tracker. A plain read then hands the session the explanation turn: its playbook and the brief, the
-   * patches the budget allowed. `decide` instead asks the verdict in a model turn, because only the
-   * model can open the native questions. Every failure is one actionable line and writes nothing beyond
-   * the read, so a stored record survives a forge that cannot be read exactly as it was; a failed read
-   * starts no turn.
+   * it returned. `reply [<selection>]` reads the conversation, shows each new comment with what it
+   * asks and what it answers, and posts the replies the human confirms behind the `dev-rover.reply`
+   * gate — the model of this session drafts them, nothing else about the step is a model turn. A
+   * record that says the live head was explained and the human chose the reviewers runs them on the
+   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker. A plain
+   * read then hands the session the explanation turn: its playbook and the brief, the patches the
+   * budget allowed. `decide` instead asks the verdict in a model turn, because only the model can open
+   * the native questions. Every failure is one actionable line and writes nothing beyond the read, so
+   * a stored record survives a forge that cannot be read exactly as it was; a failed read starts no
+   * turn.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
-    await ack.step("resolving the project")
-    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-    const forge = project.forgeFor(DEFAULT_REPO)
-    if (!forge) {
-      return reply('No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.', true)
-    }
-    const target = repositoryOf(project)
-    if ("error" in target) return reply(target.error, true)
-    // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
-    const repository = target.repository
-    if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
-      return reply(`Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.`, true)
-    }
-    await ack.step("reading the pull request")
-    let live
-    try {
-      live = await forge.pull?.({ number: command.number })
-    } catch (error) {
-      return reply(describeError(error), true)
-    }
-    // A forge module that implements open and read only answers `undefined`, never a pull request.
-    if (live === undefined) {
-      return reply("The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\".", true)
-    }
-    const store = this.store(project)
-    const previous = await store.loadPull(repository, command.number)
-    const record = nextPullRecord(previous, live, repository, new Date().toISOString())
-    // The record is written only after a successful read: a failed one leaves the previous one alone.
-    await store.savePull(record)
-    const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
-    const read: PullRead = {
-      sessionID, project, forge, store, live, record, readReport, repository, number: command.number,
-      ...(previous ? { previous } : {}),
-    }
+    const read = await this.readPullTarget(sessionID, command, ack, trackSubstitution)
+    if (read.kind === "error") return reply(read.message, true)
+    const { project, forge, store, repository, live, record, readReport } = read
     // The approval of the exact texts: the answer comes with the command, so the invocation is
     // deterministic. Every stop — a stale head, an already published one, an empty selection, a
     // declined confirmation — writes nothing, and the one forge call happens after the confirmation.
-    if (command.publish !== undefined) return this.publishPull(read, command.publish, notifier, ack, reply)
+    if (command.publish !== undefined) {
+      await reply(readReport)
+      await ack.step("publishing the findings")
+      const outcome = await publishFindings(
+        {
+          config: project.config, forge, store,
+          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        },
+        { pull: live, record, answer: command.publish },
+      )
+      await reply(outcome.text)
+      return
+    }
+    // The conversation: what arrived since the last answer, and the replies the human confirms. The
+    // read happens in any state; a write is refused on a closed or merged pull request. The session's
+    // own model drafts the explanation and the reply, and nothing here charges a development turn.
+    if (command.reply !== undefined) {
+      return this.dispatchPullReply(
+        sessionID, command,
+        { forge, config: project.config, store, record, live, readReport },
+        notifier, ack, reply,
+      )
+    }
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
-      return this.reviewExplainedHead(read, ack, reply)
+      return this.dispatchPullReview(
+        sessionID, command.number, repository,
+        { project, store, live, record, readReport },
+        ack, reply,
+      )
     }
     return this.explainPull(read, command, ack, reply)
-  }
-
-  /** `/dev-rover pr <n> publish …`: the read's report, then the review its answer approved. */
-  private async publishPull(read: PullRead, answer: string, notifier: Notifier, ack: Acknowledgement, reply: CommandReply): Promise<void> {
-    await reply(read.readReport)
-    await ack.step("publishing the findings")
-    const outcome = await publishFindings(
-      {
-        config: read.project.config, forge: read.forge, store: read.store,
-        gate: new PermissionGate(this.ctx, { sessionID: read.sessionID, announce: (text) => notifier.display(text) }),
-      },
-      { pull: read.live, record: read.record, answer },
-    )
-    await reply(outcome.text)
-  }
-
-  /** A head explained already, whose explanation chose the reviewers: run them, in a throw-away worktree. */
-  private async reviewExplainedHead(read: PullRead, ack: Acknowledgement, reply: CommandReply): Promise<void> {
-    await reply(read.readReport)
-    await ack.step("reviewing the pull request")
-    const worker = new SessionWorker(this.ctx, { mainSessionID: read.sessionID })
-    const outcome = await reviewPull({ config: read.project.config, git: read.project.git, worker, store: read.store, directory: read.project.dir }, { pull: read.live, record: read.record })
-    // The review report, then what the human can do with its findings: the numbered texts to
-    // publish, or the review that already holds them.
-    const updated = await read.store.loadPull(read.repository, read.number)
-    await reply(reviewFollowUp(outcome.text, updated, read.live, read.project.config.pr.language))
-    // The findings are read and agreed before any verdict: this invocation stops at the review,
-    // and the next read starts from the reviewed stage and runs no reviewer.
   }
 
   /**
@@ -313,7 +273,7 @@ export class DevRover {
    * `decide` asked for them; `decide` instead starts the turn that asks the verdict, because only the
    * model can open the native questions.
    */
-  private async explainPull(read: PullRead, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply): Promise<void> {
+  private async explainPull(read: PullReadRead, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply): Promise<void> {
     const base = reviewFollowUp(read.readReport, read.record, read.live, read.project.config.pr.language)
     // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
     let actions: readonly VerdictAction[] = []
@@ -346,7 +306,7 @@ export class DevRover {
         number: read.number,
         headSha: read.live.headSha,
         actions: step.actions,
-        mergeMethod: mergeMethodOf(read.project.config.forge.options),
+        mergeMethod: read.forge.mergeMethod?.() ?? mergeMethodOf(read.project.config.forge.options),
         warnNoReview: !hasReviewOn(read.record, read.live.headSha),
         report,
       })
@@ -373,6 +333,120 @@ export class DevRover {
     // read-only ones, because the brief carries text the pull request's author controls, and the entry
     // leaves the session when the turn ends.
     await this.ctx.session.prompt({ sessionID, text: prExplainKickoff(brief), metadata: { [PR_EXPLAIN_KEY]: true } })
+  }
+
+  /**
+   * The read every `/dev-rover pr` step starts from: the project, the forge of the configured origin,
+   * the live pull request and the record it writes. A stop is one line, and a failed read leaves the
+   * previous record alone.
+   */
+  private async readPullTarget(
+    sessionID: string,
+    command: Extract<Command, { kind: "pr" }>,
+    ack: Acknowledgement,
+    trackSubstitution: (value: string) => void,
+  ): Promise<PullRead> {
+    await ack.step("resolving the project")
+    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
+    const forge = project.forgeFor(DEFAULT_REPO)
+    if (!forge) {
+      return { kind: "error", message: 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.' }
+    }
+    const target = repositoryOf(project)
+    if ("error" in target) return { kind: "error", message: target.error }
+    // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
+    const repository = target.repository
+    if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
+      return { kind: "error", message: `Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.` }
+    }
+    await ack.step("reading the pull request")
+    let live
+    try {
+      live = await forge.pull?.({ number: command.number })
+    } catch (error) {
+      return { kind: "error", message: describeError(error) }
+    }
+    // A forge module that implements open and read only answers `undefined`, never a pull request.
+    if (live === undefined) {
+      return { kind: "error", message: "The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\"." }
+    }
+    const store = this.store(project)
+    const previous = await store.loadPull(repository, command.number)
+    // The conversation answers a pull request this project already read: without its record there is
+    // nothing to answer on, and the reply command must not invent the record `/dev-rover pr` writes.
+    if (command.reply !== undefined && previous === undefined) {
+      return { kind: "error", message: converseTexts(project.config.pr.language).noRecord(command.number) }
+    }
+    const record = nextPullRecord(previous, live, repository, new Date().toISOString())
+    // The record is written only after a successful read: a failed one leaves the previous one alone.
+    // The conversation writes it itself, once, after its posts: a stop after this read (declined,
+    // closed, empty, unreadable login, unexpected answer) must leave the stored record untouched.
+    if (command.reply === undefined) await store.savePull(record)
+    const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
+    return {
+      kind: "read", sessionID, number: command.number, project, forge, store, repository, live, record, readReport,
+      ...(previous ? { previous } : {}),
+    }
+  }
+
+  /** The review of a head the human explained and chose: read-only, and this invocation stops at it. */
+  private async dispatchPullReview(
+    sessionID: string,
+    number: number,
+    repository: string,
+    input: { project: Project; store: StorePort; live: ForgePull; record: PullRecord; readReport: string },
+    ack: Acknowledgement,
+    reply: CommandReply,
+  ): Promise<void> {
+    await reply(input.readReport)
+    await ack.step("reviewing the pull request")
+    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+    const outcome = await reviewPull(
+      { config: input.project.config, git: input.project.git, worker, store: input.store, directory: input.project.dir },
+      { pull: input.live, record: input.record },
+    )
+    // The review report, then what the human can do with its findings: the numbered texts to
+    // publish, or the review that already holds them.
+    const updated = await input.store.loadPull(repository, number)
+    await reply(reviewFollowUp(outcome.text, updated, input.live, input.project.config.pr.language))
+  }
+
+  /**
+   * `/dev-rover pr <n> reply`: the conversation read, the drafts of this session's model, and the
+   * replies the human confirms — one forge call per entry and one record write, behind the gate.
+   */
+  private async dispatchPullReply(
+    sessionID: string,
+    command: Extract<Command, { kind: "pr" }>,
+    input: { forge: ForgePort; config: DevRoverConfig; store: StorePort; record: PullRecord; live: ForgePull; readReport: string },
+    notifier: Notifier,
+    ack: Acknowledgement,
+    reply: CommandReply,
+  ): Promise<void> {
+    await reply(input.readReport)
+    await ack.step("reading the conversation")
+    let conversation
+    try {
+      conversation = await input.forge.conversation?.({ number: command.number })
+    } catch (error) {
+      return reply(describeError(error), true)
+    }
+    await ack.step("drafting the replies")
+    const outcome = await converseReplies(
+      {
+        config: input.config, forge: input.forge, store: input.store,
+        gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        draft: async (entries, language) => {
+          const { text } = await this.ctx.session.generate({
+            sessionID,
+            prompt: conversationPrompt({ number: command.number, entries, language }),
+          })
+          return parseDrafts(text, entries)
+        },
+      },
+      { pull: input.live, record: input.record, conversation, answer: command.reply ?? "" },
+    )
+    await reply(outcome.text)
   }
 
   /** The decision turn: the model asks the native questions and calls `dev_rover_pr`. */
@@ -827,7 +901,7 @@ export class DevRover {
     const source = call.messageID !== undefined && call.id !== undefined ? { messageID: call.messageID, id: call.id } : undefined
     const result = await executeVerdict({
       forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, ...(source ? { source } : {}) }), store, record,
-      action: parsed.action, mergeMethod: mergeMethodOf(project.config.forge.options),
+      action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
       ...(parsed.text !== undefined ? { text: parsed.text } : {}),
       warnNoReview: !hasReviewOn(record, record.headSha),
       at: new Date().toISOString(),
@@ -1302,6 +1376,14 @@ export class DevRover {
 type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean) => Promise<void>
 type RunPreview = (lines: string[]) => string
 
+/** What a `/dev-rover pr` step starts from: the read and the record it wrote, or the one line that stops it. */
+type PullRead =
+  | { kind: "error"; message: string }
+  | {
+    kind: "read"; sessionID: string; number: number; project: Project; forge: ForgePort; store: StorePort
+    repository: string; live: ForgePull; record: PullRecord; previous?: PullRecord; readReport: string
+  }
+
 interface RunRequest {
   command: Extract<Command, { kind: "run" | "resume" }>
   substitutions: Set<string>
@@ -1738,13 +1820,21 @@ function describeVerdict(result: ExecuteVerdictResult, number: number): string {
     case "refused":
       return "The human did not confirm the verdict: nothing was sent and the pull request's record is unchanged."
     case "failed":
-      return [
-        "**The verdict was not sent.**",
-        "",
-        result.message,
-        "",
-        "Nothing was recorded and the call was not retried: a new attempt needs a new confirmation.",
-      ].join("\n")
+      return result.applied === undefined
+        ? [
+          "**The verdict was not sent.**",
+          "",
+          result.message,
+          "",
+          "Nothing was recorded and the call was not retried: a new attempt needs a new confirmation.",
+        ].join("\n")
+        : [
+          "**The verdict was not sent.**",
+          "",
+          result.message,
+          "",
+          `The record keeps the ${result.applied.action} on \`${result.applied.headSha.slice(0, 7)}\`: \`/dev-rover pr ${number}\` reports it and does not retry. Decide again only with \`/dev-rover pr ${number} decide\`.`,
+        ].join("\n")
     case "sent": {
       const verdict = result.record.verdict
       if (!verdict) return "The verdict was sent."

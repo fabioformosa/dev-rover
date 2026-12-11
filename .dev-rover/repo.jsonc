@@ -1,9 +1,20 @@
-// dev-rover repository settings. The npm "build" script is a deliberate human act
-// (scripts/build.ts) and must not run inside a dev-rover run, so the checks use the
-// repository's own entry point instead of the derived `npm run build`.
+// dev-rover repository settings.
+//
+// The npm "build" script is a deliberate human act (scripts/build.ts) and must not run inside a
+// dev-rover run, so the checks are declared here instead of taking the derived `npm run build`.
+//
+// Three checks, not one `npm run check`: a red then names the step that failed, and the
+// check-fixer re-runs only that step — the lint in seconds, instead of the whole suite, which
+// takes about 25 minutes for its 1397 tests.
+//
+// `npm run test`, not the derived `npm test`: the same command, written so that the declared set
+// is not a subset of the derived one. A subset (`build`, `typecheck`, `lint`, `test` without
+// `build`) is STALE and stops the run before the worktree (src/engine/check-readiness.ts).
 {
   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [
-    { "id": "check", "run": "npm run check" }
+    { "id": "typecheck", "run": "npm run typecheck" },
+    { "id": "lint", "run": "npm run lint" },
+    { "id": "test", "run": "npm run test", "timeout": "45m" }
   ]
 }

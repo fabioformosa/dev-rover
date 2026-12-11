@@ -21,6 +21,25 @@ release replaces the marker with its version and date.
   offers the actions, while a moved head is explained in full, opened by one line naming the new
   commits and the files the pull request changes now. `dev_rover_pr` refuses an unknown pull request, a
   head that is no longer live and an action outside the four with one actionable line and no write.
+- **Bitbucket Cloud is a forge for `/dev-rover pr`, with no new command or flag**: select it with
+  `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }` and the same command
+  reads, explains, reviews, comments on and decides a pull request of the configured origin. The
+  workspace and slug come from `origin`, which must be on `bitbucket.org`: a Bitbucket Server or Data
+  Center origin is refused when the forge is created, saying only Bitbucket Cloud is supported.
+  Reads, comments and verdicts go through the Bitbucket MCP server named by `forge.options.server`
+  (default `bitbucket`); credentials stay in that server. A pasted
+  `https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>` is accepted like a GitHub pull request
+  url. The menu is exactly the operations the preset maps: with the default map, approve, request
+  changes, comment, merge and close, with the unapprove, remove-request-changes and inline-comment
+  primitives declared beside them; leave an action's operation out and it does not exist, and doctor
+  names the capability the map leaves out or the server does not provide. Approve and merge stay
+  separate actions, each confirmed on its own; choosing merge approves and then merges, and when the
+  merge fails the line says the approval stands and the record keeps it, retrying nothing. Merging
+  follows `vcs.merge.strategy` (`ff-or-merge` is a merge commit, `squash` a squash) and refuses
+  `rebase`, which Bitbucket Cloud does not have. A publication is a general comment plus one inline
+  comment per anchored finding, and a finding outside the diff is named in the summary. The default
+  map expects the documented Bitbucket Cloud API shapes; `forge.options.operations` overrides any
+  tool name, and `select`/`map` reshape an answer a server returns differently.
 - **`/dev-rover pr <number|url>` reads a pull request someone else opened**: it prints the number and
   url, the title, the author, `base ← head` (naming the head repository of a fork, and saying when
   that repository was deleted), the commits, the files changed with their additions and deletions,
@@ -67,6 +86,24 @@ release replaces the marker with its version and date.
   dev-rover writes itself follow the new `pr.language` key (`"en"` by default, `"it"` supported;
   `tracker.language` is not reused), while the marker `<!-- dev-rover:review -->` and the header stay
   fixed English. Set nothing to publish in English on your pull requests.
+- **`/dev-rover pr <number|url> reply <selection>` answers the new comments on your behalf**: an
+  invocation reads the conversation — the review threads with their resolution, the general comments,
+  and the login the forge call authenticated as — and reports every comment another author wrote that
+  is neither answered nor dismissed, oldest first: its author, `path:line` or `general`, its words
+  verbatim, what it asks, what it answers (naming the finding of your published review when it replies
+  to one), and the reply the session's model drafts with the form it would take. dev-rover recognises
+  its own comments by the markers it writes and by the posting login, so the loop never feeds on
+  itself; a resolved thread is left out and counted, and an entry dismissed with `skip <numbers>`
+  comes back only when a new comment arrives in its thread. Answer with `1,3`, rewrite one with
+  `<n>: <text>`, move a thread entry to a general comment with `<n> general: <text>`, or dismiss with
+  `skip <numbers>`. The confirmation shows the final texts and asks the new `dev-rover.reply`
+  permission; only then dev-rover posts, one call per entry, each text starting with
+  `<!-- dev-rover:reply -->` and `**dev-rover** · on behalf of @<login>` — the account the call
+  authenticated as, never a configured value — and the record keeps `conversed.answered` and
+  `conversed.dismissed` after the posts. A failed post is left unrecorded and named with the comment
+  id to retry while the successful replies stay; a second invocation over an unchanged conversation
+  posts nothing. No thread is resolved, no comment edited, no verdict, tracker or code touched, and no
+  development turn is charged.
 - **Accepted work items stop blocking the ones that depend on them**: `tracker.finished_states` lists
   tracker state names that count as finished beside `tracker.states.done`, the state a run writes and
   which is always included. With `"finished_states": ["Accepted"]`, a blocker or a container child a

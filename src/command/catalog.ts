@@ -177,7 +177,7 @@ export const COMMANDS: readonly CommandHelp[] = [
       {
         index: 0,
         label: "<number|url>",
-        description: "The pull request, by number or as https://github.com/<owner>/<repo>/pull/<number>.",
+        description: "The pull request, by number or by its url: https://github.com/<owner>/<repo>/pull/<number> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>.",
         required: true,
       },
       {

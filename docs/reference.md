@@ -59,7 +59,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, and gives one verdict behind a confirmation. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -443,8 +443,9 @@ If the session model returns no text, dev-rover posts the result as a session no
 
 ### `pr`
 
-Use `/dev-rover pr <number>` or `/dev-rover pr https://github.com/<owner>/<repo>/pull/<number>` to
-read one pull request of the configured origin, whoever opened it and wherever the head branch lives.
+Use `/dev-rover pr <number>` or `/dev-rover pr <url>` — `https://github.com/<owner>/<repo>/pull/<number>` or
+`https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>` — to read one pull request of the
+configured origin, whoever opened it and wherever the head branch lives.
 The read itself is deterministic — no model turn — and writes nothing to the pull request or to the
 tracker. It first prints a report and then explains the pull request in the chat. The report names the
 number and url, the title, the author, `base ← head` (naming the head repository when the pull request
@@ -621,6 +622,73 @@ nothing. If GitHub still refuses the review on an inline comment (422), nothing 
 line names the anchors GitHub saw and offers `summary only` for the next invocation: no automatic
 retry and no silent drop.
 
+#### Answering the conversation
+
+`/dev-rover pr <number|url> reply [<answer>]` reads what arrived on the pull request since the last
+answer and proposes one reply per new comment. The read is deterministic; the session's own model
+writes what each comment asks, what it answers and the draft, so no reviewer or development turn
+runs and no run budget is charged.
+
+The read returns the review threads with their resolution (GitHub reports it through the GraphQL API,
+which also names each comment's file and line) and the general comments. A comment is reported when
+another author wrote it and it is neither answered nor dismissed. dev-rover recognises its own by the
+markers it writes (`<!-- dev-rover:review -->`, `<!-- dev-rover:reply -->`) and by the login the forge
+call authenticated as, read once per invocation from `gh api user` — the pull request's own author is
+reported like everybody else. Entries come oldest first, each with:
+
+| Line | What it says |
+|---|---|
+| The heading | `@author`, `path:line` or `general`, and the form: review thread or general comment. |
+| The quote | The comment's own words, verbatim. |
+| `Asks:` | What the comment requires. |
+| `Answers:` | The earlier point it replies to, or that it opens the point. When it replies to a comment of dev-rover's published review, the agreed finding that owns that comment is named too, so the answer reads without the review in front of you. |
+| The draft | The exact text that would be posted, marker and on-behalf header included, and the form it takes. |
+
+A resolved thread is not reported: the offer counts its otherwise-new entries instead. A reopened
+thread brings back the entries that are neither answered nor dismissed, and a dismissed entry comes
+back only when a new comment arrives in its thread.
+
+Approve with `/dev-rover pr <number|url> reply <answer>`:
+
+| Answer | Effect |
+|---|---|
+| `1,3` | Replies to entries 1 and 3. An entry left out appears nowhere. |
+| `1: <text>` | Replaces entry 1's draft with `<text>`, applied verbatim with no model turn. A rewrite selects its entry too, so `2: <text>` alone is a valid answer. |
+| `2 general: <text>` | Replaces the text and moves a thread entry to one general comment, which names the comment it answers. |
+| `skip 1,3` | Dismisses entries 1 and 3 without answering them. |
+| nothing | Renders the numbered offer again and posts nothing. |
+
+A general entry cannot move into a review thread: naming it with `thread` is refused with one line,
+because a general comment has no thread to join. The confirmation is the second render — the final
+texts only, each with the comment it answers and the form it takes, plus the entries dismissed — and
+it is the `dev-rover.reply` permission, which a team can deny on its own. Only after it does
+dev-rover post, one call per selected entry in report order:
+
+| Form | GitHub request |
+|---|---|
+| thread | `POST /repos/<owner>/<repo>/pulls/<n>/comments/<comment_id>/replies` |
+| general | `POST /repos/<owner>/<repo>/issues/<n>/comments`, preceded by one line naming the comment it answers |
+
+Every reply starts with the marker `<!-- dev-rover:reply -->` and the header
+`**dev-rover** · on behalf of @<login>`, where the login is the account the forge call authenticated
+as, never a configured value; a login that cannot be read stops the invocation before any write. The
+prose around them follows `pr.language`. Reading the conversation works in any state of the pull
+request; writing to a closed or merged one is refused with one line.
+
+The record is written once, after the posts: `conversed.answered` maps each answered comment id to the
+id of the reply the forge returned, and `conversed.dismissed` lists the skipped comment ids. A second
+invocation over an unchanged conversation reports nothing new and posts nothing. One POST per entry
+means a partial failure is possible and is never rolled back: the replies already posted stay, only
+the successful ones are recorded, and the closing line says what was posted, what failed, and the
+comment id to retry — no automatic retry, nothing silent.
+
+The invocation is refused before any write — one actionable line each — when no forge is configured,
+`gh` is missing or unauthenticated, the posting login is unreadable, the project has no record of the
+pull request, the pull request is closed or merged, the answer names no entry, the confirmation is
+declined, or the forge answers unexpectedly. Nothing else changes: no thread is resolved, no comment
+is edited or deleted, no verdict or approval is touched, no code is changed, no development turn is
+charged, and neither the tracker nor the run state is written.
+
 #### Verdicts
 
 A review that runs stops at its findings: they are read and agreed before a decision, so the
@@ -676,6 +744,50 @@ refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/con
 authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or unreachable forge, a
 missing pull request, another repository's url — stops with one actionable line, writes no record and
 starts no explanation turn; a record already stored stays exactly as it was. `pr` takes no flags.
+
+#### Bitbucket Cloud
+
+With `"forge": { "adapter": "bitbucket" }` the same `/dev-rover pr` command reads, explains, reviews,
+comments on and decides a pull request of a Bitbucket Cloud repository. There is no new command and
+no flag. The workspace and slug come from `origin`, which must be on `bitbucket.org` (HTTPS or SSH):
+a Bitbucket Server or Data Center origin is refused when the forge is created, with one line saying
+only Bitbucket Cloud is supported. Reads, comments and decisions go through the MCP server named by
+`forge.options.server` (`bitbucket` by default); credentials belong to that server.
+
+The menu is exactly the actions the preset's `options.operations` map declares. The default map
+expects the documented Bitbucket Cloud API shapes; `bitbucket` and `server` are the only keys a
+project normally sets, and `options.operations` overrides any tool name — and, with `select`/`map`,
+reshapes any answer — for a server that names or returns them differently. An operation left out is
+an action that does not exist, never a runtime failure. Doctor reports the server, the origin and
+the declared actions, and names a capability whose operation is unmapped or whose tool the server
+does not provide.
+
+| Action | Bitbucket request |
+|---|---|
+| approve | `approve_pull_request`, preceded by `add_pull_request_comment` when you wrote a text |
+| request-changes | `request_changes_pull_request` with your text |
+| comment | `add_pull_request_comment` with your text |
+| merge | `approve_pull_request`, then `merge_pull_request` |
+| close | `decline_pull_request` |
+
+Approve and merge stay two primitives because Bitbucket treats them separately: choosing merge
+approves, then merges. When the merge fails, the single line says the approval stands, the
+per-pull-request record keeps it, and nothing is retried — a later attempt needs
+`/dev-rover pr <number> decide`. A merge follows `vcs.merge.strategy`: `ff-or-merge` is a merge
+commit, `squash` a squash, and `rebase` is refused before anything is sent because Bitbucket Cloud
+has no rebase merge. A pull request Bitbucket reports as merged without a merge commit is refused
+with one line rather than guessed.
+
+Publishing is the same review, built from two Bitbucket primitives: a general comment for the
+summary and one `add_inline_comment` per anchored finding. dev-rover posts the inline comments first
+and the summary last, so a refused anchor never leaves a summary claiming findings that are not
+there; the record holds the summary comment id and the inline ids, and a failure records nothing. A
+finding whose line is not in the diff is named in the summary, exactly as on GitHub.
+
+The default operation tools are those of the server above; a server with different tool names (for
+example Atlassian's own MCP) is used by overriding the operation that names each one. Response shapes
+are the documented Bitbucket Cloud API: a live check on your own workspace is what confirms them
+against your server.
 
 ### `bot`
 
@@ -736,7 +848,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
 | `pr.language` | Language of the sentences dev-rover writes on a pull request — the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines its explanation reads. Its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`; the preset refuses any other value when the adapter is created. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines an explanation reads. Use `bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through the MCP server named by `forge.options.server` (default `bitbucket`); its merge method follows `vcs.merge.strategy`, and `rebase` is refused because Bitbucket Cloud has none. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |

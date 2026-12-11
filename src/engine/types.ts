@@ -246,6 +246,14 @@ export interface ForgeFile {
   patch?: string
 }
 
+/** One existing conversation thread of a read: its id and, for an inline one, the line it answers. */
+export interface ForgeThread {
+  /** `comment:<id>`, the same id the read lists in `comments`. */
+  id: string
+  /** The file and the line on the reviewed head's right side; absent for a general comment. */
+  anchor?: { path: string; line: number }
+}
+
 /**
  * A pull request as the forge reports it, whoever opened it and wherever its head branch lives: a
  * fork is read through the base repository, which names the head repository.
@@ -271,8 +279,10 @@ export interface ForgePull {
   files: ForgeFile[]
   /** The changed-file list stops at the forge's cap. */
   filesTruncated: boolean
-  /** `issue:<id>` and `review:<id>`, sorted: the two sets collide by id. */
+  /** `issue:<id>`, `review:<id>` or `comment:<id>`, sorted: the sets collide by id. */
   comments: string[]
+  /** The existing threads, with the anchor of an inline one: the conversation the read found. */
+  threads?: ForgeThread[]
 }
 
 /** A decision a human can take on a pull request. The adapter declares which of them it performs. */
@@ -304,6 +314,22 @@ export interface ForgeVerdictInput {
   mergeMethod?: MergeMethod
 }
 
+/**
+ * The part of a compound verdict a forge applied before a later step failed: on Bitbucket an approval
+ * stands though the merge did not happen. The engine records it, so the record claims nothing that
+ * was not done and a blind retry cannot approve twice.
+ */
+export class ForgePartialVerdictError extends Error {
+  /** The step that was applied, with where it landed when the forge reported it. */
+  readonly applied: { action: VerdictAction; url?: string }
+
+  constructor(message: string, applied: { action: VerdictAction; url?: string }) {
+    super(message)
+    this.name = "ForgePartialVerdictError"
+    this.applied = applied
+  }
+}
+
 /** One inline comment of a review: a single line of the reviewed head, never a range. */
 export interface ForgeReviewComment {
   /** A file of the change, exactly as the forge names it. */
@@ -329,9 +355,66 @@ export interface ForgeReview {
   url?: string
 }
 
+/** One comment of a pull request's conversation, as the forge reports it. */
+export interface ForgeComment {
+  id: number
+  author: string
+  body: string
+  /** When it was written, ISO 8601: the conversation is read oldest first. */
+  createdAt: string
+  /** The comment this one replies to, when the forge reports it. */
+  replyToId?: number
+}
+
+/** One review thread of a pull request: its comments in order, and whether the thread is resolved. */
+export interface ForgeReviewThread {
+  /** The thread's own identity, when the forge reports one. */
+  id?: string | number
+  resolved: boolean
+  /** The file of the thread, when the forge reports one. */
+  path?: string
+  /** The line on the head's right side, or the original line of an outdated thread. */
+  line?: number
+  comments: ForgeComment[]
+}
+
+/**
+ * The conversation of one pull request: the review threads, the general comments, and the login the
+ * read authenticated as — the account a reply is posted on behalf of.
+ */
+export interface ForgeConversation {
+  login: string
+  threads: ForgeReviewThread[]
+  general: ForgeComment[]
+}
+
+/** Where one reply goes: back into a review thread, or as a general comment of the pull request. */
+export type ForgeReplyForm = "thread" | "general"
+
+/** One reply the human confirmed, exactly as the adapter posts it. */
+export interface ForgeReplyInput {
+  number: number
+  /** The comment the reply answers. */
+  commentId: number
+  form: ForgeReplyForm
+  /** The exact text to post, marker and on-behalf header included. */
+  body: string
+}
+
+/** The comment a reply created. */
+export interface ForgeReply {
+  commentId: number
+  url?: string
+}
+
 export interface ForgePort {
   /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
   actions(): Promise<readonly VerdictAction[]>
+  /**
+   * The merge method this forge will record for the merge action, when the forge itself decides it
+   * (Bitbucket follows `vcs.merge.strategy`): the confirmation shows this instead of `forge.options`.
+   */
+  mergeMethod?(): MergeMethod
   /** Opens or recovers a PR for this branch, base, and reviewed SHA. */
   open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
   read(input: { number: number; url: string; head: string; base: string }): Promise<
@@ -349,6 +432,13 @@ export interface ForgePort {
    * Absent on a forge that cannot publish reviews.
    */
   publishReview?(input: ForgeReviewInput): Promise<ForgeReview>
+  /**
+   * Reads one pull request's conversation and the login the call authenticated as. Absent on a forge
+   * that cannot read conversations.
+   */
+  conversation?(input: { number: number }): Promise<ForgeConversation>
+  /** Posts one confirmed reply and returns the comment it created. Absent on a forge that cannot reply. */
+  reply?(input: ForgeReplyInput): Promise<ForgeReply>
 }
 
 /**
@@ -387,6 +477,25 @@ export interface PullRecord {
   postedHead?: string
   /** The decision the human confirmed, with the head it answered. */
   verdict?: VerdictRecord
+  /** What the conversation slice remembers about the comments of this pull request. */
+  conversed?: PullConversation
+}
+
+/**
+ * What dev-rover remembers of the comments it answered: the reply it posted to each, and the entries
+ * the human dismissed. Reading the conversation again never reports what these two hold.
+ */
+export interface PullConversation {
+  /** Comment id -> the id of the reply that answered it. */
+  answered?: Record<string, number>
+  /** The dismissed comment ids: an entry comes back only with a new comment in its thread. */
+  dismissed?: number[]
+  /**
+   * Comment id -> the highest id its thread held, from another author, when the entry was dismissed.
+   * A later comment in the thread is what brings the entry back; an own reply or another entry left
+   * unanswered does not.
+   */
+  dismissedAt?: Record<string, number>
 }
 
 /** One finding as it was published: its final text and the anchor it went to. */
@@ -650,7 +759,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "publish" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "publish" | "reply" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */
