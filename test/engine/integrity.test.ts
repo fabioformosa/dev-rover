@@ -151,6 +151,64 @@ describe("integrityFindings", () => {
     assert.match(findings[0]!.title, /deleted/)
   })
 
+  it("accepts a deleted test file whose only interpolated title reappears verbatim", () => {
+    const diff = [
+      deletedTest("test/plugin/plugin.test.ts", [
+        "it(`answers /dev-rover ${text} in chat`, () => {",
+        "  expect(call).toBeDefined()",
+        "})",
+      ]),
+      addedTest("test/plugin/chat.test.ts", [
+        "it(`answers /dev-rover ${text} in chat`, () => {",
+        "  expect(call).toBeDefined()",
+        "})",
+      ]),
+    ].join("\n")
+
+    assert.deepEqual(integrityFindings(diff), [])
+  })
+
+  it("accepts a mix of plain titles and one interpolated title that moved", () => {
+    const diff = [
+      deletedTest("test/plugin/plugin.test.ts", [
+        'it("reads the prompt", () => {',
+        "  expect(prompt).toBeDefined()",
+        "})",
+        "it(`answers /dev-rover ${text} in chat`, () => {",
+        "  expect(call).toBeDefined()",
+        "})",
+      ]),
+      addedTest("test/plugin/prompt.test.ts", ['it("reads the prompt", () => {', "  expect(prompt).toBeDefined()", "})"]),
+      addedTest("test/plugin/chat.test.ts", [
+        "it(`answers /dev-rover ${text} in chat`, () => {",
+        "  expect(call).toBeDefined()",
+        "})",
+      ]),
+    ].join("\n")
+
+    assert.deepEqual(integrityFindings(diff), [])
+  })
+
+  it("still flags the move when the interpolated text differs between the removed and added line", () => {
+    const diff = [
+      deletedTest("test/plugin/plugin.test.ts", [
+        "it(`answers /dev-rover ${text} in chat`, () => {",
+        "  expect(call).toBeDefined()",
+        "})",
+      ]),
+      addedTest("test/plugin/chat.test.ts", [
+        "it(`answers /dev-rover ${name} in chat`, () => {",
+        "  expect(call).toBeDefined()",
+        "})",
+      ]),
+    ].join("\n")
+
+    const findings = integrityFindings(diff)
+
+    assert.equal(findings.length, 1)
+    assert.match(findings[0]!.title, /deleted/)
+  })
+
   it("reads removed lines that start with dashes as content, not as file headers", () => {
     const diff = fileDiff("db/migration.sql", ["--- old note", "+++ new note // @ts-ignore"])
 

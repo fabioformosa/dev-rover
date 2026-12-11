@@ -233,9 +233,10 @@ release replaces the marker with its version and date.
   legitimate one-to-many split could not reach a clean run. Git diffs with `--no-renames`, which
   reports the split as a deletion plus additions. The guard now accepts the deletion when every
   `it(...)`/`test(...)` title of the deleted file reappears verbatim in an added line of another test
-  file and the diff adds at least as many assertions as the file removed. A title that vanishes or
-  becomes computed still blocks, and so does a move that re-adds fewer assertions. No configuration
-  change.
+  file and the diff adds at least as many assertions as the file removed. A backtick title with
+  `${...}` counts by its raw text, so it moves only when that text is identical. A title that
+  vanishes or is computed through a variable still blocks, and so does a move that re-adds fewer
+  assertions. No configuration change.
 
 ## [0.9.1] - 2026-12-02
 

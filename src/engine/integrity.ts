@@ -25,16 +25,18 @@ function isTestFile(path: string): boolean {
 
 /**
  * The literal titles of the `it(...)`/`test(...)` calls on one line, and whether every call had one.
- * A computed title (`it(name, ...)`) or a template with interpolation yields no title and makes the
- * line incomplete, so a move that hides one behind a variable is not taken as a move.
+ * A template's raw source is its title, `${...}` included, so an interpolated title moves only when
+ * the same text reappears. A computed title (`it(name, ...)`) yields no title at all and makes the
+ * line incomplete, so hiding one behind a variable is not taken as a move.
  */
+// Stopgap: #65 replaces title matching with a content rule.
 function testTitles(line: string): { titles: string[]; complete: boolean } {
   const titles: string[] = []
   let complete = true
   for (const call of line.matchAll(TEST_CALL)) {
     const literal = TEST_TITLE.exec(line.slice(call.index + call[0].length))
     const title = literal?.[1] ?? literal?.[2] ?? literal?.[3]
-    if (title === undefined || (literal?.[3] !== undefined && title.includes("${"))) complete = false
+    if (title === undefined) complete = false
     else titles.push(title)
   }
   return { titles, complete }
