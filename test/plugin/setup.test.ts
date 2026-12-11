@@ -226,6 +226,21 @@ it("can select manual GitHub PRs and target-only CI in setup", async () => {
   assert.deepEqual(config.run.ci.run_on, ["main"])
 })
 
+it("offers GitLab as a pull request forge in setup", async () => {
+  const fx = fixture(JSON.stringify({ tracker: { adapter: "local-md" } }))
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Task branch name", [undefined, undefined, "Keep current", "pull-request", undefined, "gitlab"], ([, , , , , forge]) => {
+      const choice = forge!.options.find(({ label }) => label === "gitlab")
+      assert.ok(choice, forge!.options.map(({ label }) => label).join(", "))
+      assert.match(choice.description, /GitLab\.com merge requests through the GitLab MCP server/)
+    }],
+    ["Unsaved changes", ["✓ Save and run doctor"]],
+  ])
+
+  assert.equal(fx.resolve().config.forge.adapter, "gitlab")
+})
+
 it("stores a quoted free-text answer without the quotes", async () => {
   const fx = fixture(JSON.stringify({
     tracker: { adapter: "local-md" },

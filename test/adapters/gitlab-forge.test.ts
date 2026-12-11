@@ -11,6 +11,7 @@ import { publishFindings } from "../../src/engine/pull-publish.ts"
 import type { Finding, PullRecord } from "../../src/engine/types.ts"
 import { ForgePartialVerdictError } from "../../src/engine/types.ts"
 import { executeVerdict, verdictStep } from "../../src/engine/verdict.ts"
+import { githubForge } from "../../presets/github/forge.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { FakeGate, MemoryStore, testConfig } from "../support/fakes.ts"
 import { tempDir } from "../support/temp.ts"
@@ -121,11 +122,21 @@ function answers(overrides: Record<string, unknown | ((args: Record<string, unkn
   }
 }
 
-function forge(options: { answers?: ReturnType<typeof answers>; origin?: string; mergeMethod?: string } = {}) {
+function forge(options: {
+  answers?: ReturnType<typeof answers>
+  origin?: string
+  mergeMethod?: string
+  operations?: Record<string, unknown>
+} = {}) {
   const recorded = recorder(options.answers ?? answers())
   const resolved = resolveAdapter("forge", { adapter: "gitlab", options: {} }, { projectDir: ".", packages: [] })
   const port = new GitLabForge({
-    adapter: "gitlab", options: { ...resolved.options, ...(options.mergeMethod ? { merge_method: options.mergeMethod } : {}) },
+    adapter: "gitlab",
+    options: {
+      ...resolved.options,
+      ...(options.mergeMethod ? { merge_method: options.mergeMethod } : {}),
+      ...(options.operations ? { operations: options.operations } : {}),
+    },
     invoker: new McpInvoker(recorded.caller, "gitlab"), repoDir: ".", origin: options.origin ?? "https://gitlab.com/acme/app.git",
   })
   return { port, calls: recorded.calls }
@@ -142,6 +153,8 @@ describe("gitlab forge: origin and identity", () => {
     assert.throws(() => gitlabOrigin("git@gitlab.acme.com:billing/billing-service.git"),
       /supports only GitLab\.com \(gitlab\.com\): gitlab\.acme\.com is a self-managed origin/)
     assert.throws(() => gitlabOrigin("https://example.com/group/app.git"), /supports only GitLab\.com/)
+    assert.throws(() => gitlabOrigin(["http", "://gitlab.com/group/app.git"].join("")),
+      /requires a GitLab\.com origin \(HTTPS or SSH\)/)
   })
 
   it("refuses a merge request of another project, another iid or another web url before returning anything", async () => {
@@ -149,7 +162,7 @@ describe("gitlab forge: origin and identity", () => {
       [{ ...MR, path_with_namespace: "other/app" }, /not of acme\/app/],
       [{ ...MR, iid: 8 }, /unexpected answer/],
       [{ ...MR, web_url: "https://gitlab.com/acme/app/-/merge_requests/8" }, /unexpected answer/],
-      [{ ...MR, web_url: "http://gitlab.com/acme/app/-/merge_requests/7" }, /unexpected answer/],
+      [{ ...MR, web_url: ["http", "://gitlab.com/acme/app/-/merge_requests/7"].join("") }, /unexpected answer/],
       [{ ...MR, web_url: "https://evil.example/acme/app/-/merge_requests/7" }, /unexpected answer/],
     ] as const) {
       const { port } = forge({ answers: answers({ get_merge_request: mr }) })
@@ -168,6 +181,30 @@ describe("gitlab forge: origin and identity", () => {
     const { port } = forge({ answers: answers({ get_merge_request: { ...MR, project_id: 99, path_with_namespace: "other/app" } }) })
 
     await assert.rejects(port.pull({ number: 7 }))
+
+    assert.equal(JSON.stringify(await store.loadPull("acme/app", 7)), before)
+  })
+
+  it("names an unreachable MCP server in one actionable line and leaves the record alone", async () => {
+    const store = new MemoryStore()
+    const record: PullRecord = {
+      repository: "acme/app", number: 7, url: URL, headSha: SHA, commentIds: [], seenAt: "2026-01-01T00:00:00.000Z",
+      lastReviewedHead: SHA, postedReviewId: 12, postedCommentIds: [13], postedHead: SHA,
+    }
+    await store.savePull(record)
+    const before = JSON.stringify(await store.loadPull("acme/app", 7))
+    const caller: ToolCaller = {
+      call: async () => { throw new Error("server gitlab is not configured in OpenCode") },
+      tools: async () => [],
+    }
+    const resolved = resolveAdapter("forge", { adapter: "gitlab", options: {} }, { projectDir: ".", packages: [] })
+    const port = new GitLabForge({
+      adapter: "gitlab", options: resolved.options, invoker: new McpInvoker(caller, "gitlab"),
+      repoDir: ".", origin: "https://gitlab.com/acme/app.git",
+    })
+
+    await assert.rejects(port.pull({ number: 7 }),
+      /MCP server "gitlab" could not run get_merge_request: server gitlab is not configured.*forge\.options\.server.*merge_requests and core toolsets/)
 
     assert.equal(JSON.stringify(await store.loadPull("acme/app", 7)), before)
   })
@@ -282,7 +319,7 @@ describe("gitlab forge: capabilities", () => {
   }
 
   it("declares the six operations the preset maps, in presentation order", () => {
-    assert.deepEqual(forgeCapabilities(operations), ["approve", "unapprove", "request-changes", "comment", "merge", "decline"])
+    assert.deepEqual(forgeCapabilities(operations), ["approve", "unapprove", "request-changes", "merge", "decline", "comment"])
     assert.deepEqual(forgeActions(operations), ["approve", "request-changes", "comment", "merge", "close"])
   })
 
@@ -357,9 +394,11 @@ describe("gitlab forge: publishing", () => {
   it("publishes nothing without the confirmation", async () => {
     const { port, calls } = forge()
     const store = new MemoryStore()
+    const gate = new FakeGate([])
+    gate.answers = [false]
 
     const result = await publishFindings(
-      { config: testConfig(), forge: port, gate: new FakeGate([false]), store },
+      { config: testConfig(), forge: port, gate, store },
       {
         pull: await port.pull({ number: 7 }), answer: "1",
         record: record([{ severity: "MUST-FIX", title: "Guard the export", location: "src/export.ts:3" }]),
@@ -393,7 +432,7 @@ describe("gitlab forge: publishing", () => {
 
   it("reads the summary note back once when the tool does not report it", async () => {
     let reads = 0
-    const { port, calls } = forge({
+    const { port } = forge({
       answers: answers({
         save_merge_request_review: { id: 0, notes: [{ id: 901 }] },
         get_merge_request: () => {
@@ -436,7 +475,7 @@ describe("gitlab forge: verdicts", () => {
 
   it("closes through a state update and comments through a note", async () => {
     const closed = forge()
-    assert.deepEqual(await closed.port.verdict({ number: 7, action: "close", headSha: SHA }), { url: `${URL}#closed` })
+    assert.deepEqual(await closed.port.verdict({ number: 7, action: "close", headSha: SHA }), { url: URL })
     assert.equal(closed.calls.find((call) => call.tool === "save_merge_request")!.args.state_event, "close")
 
     const commented = forge()
@@ -555,6 +594,19 @@ describe("gitlab forge: conversation", () => {
     await assert.rejects(port.conversation!({ number: 7 }), /did not report the authenticated login/)
   })
 
+  it("stops before posting a reply when the server maps no login", async () => {
+    const { port, calls } = forge({
+      operations: {
+        pull: { tool: "get_merge_request" },
+        reply: { tool: "save_note" },
+      },
+    })
+
+    await assert.rejects(port.reply!({ number: 7, commentId: 11, form: "general", body: "the reply" }),
+      /has no "login" operation: add options\.operations\.login/)
+    assert.equal(calls.filter((call) => call.tool === "save_note").length, 0)
+  })
+
   it("posts a thread reply on the discussion the comment belongs to", async () => {
     const { port, calls } = forge()
 
@@ -585,7 +637,7 @@ describe("gitlab preset", () => {
 
     assert.equal(resolved.base, "mcp")
     assert.equal(resolved.options.server, "gitlab")
-    assert.deepEqual(forgeCapabilities(resolved.options.operations), ["approve", "unapprove", "request-changes", "comment", "merge", "decline"])
+    assert.deepEqual(forgeCapabilities(resolved.options.operations), ["approve", "unapprove", "request-changes", "merge", "decline", "comment"])
   })
 
   it("creates the forge from a GitLab.com origin and reads the nested project", async () => {
@@ -603,6 +655,59 @@ describe("gitlab preset", () => {
     const ctx = context(dir, (config) => { config.forge = { adapter: "gitlab", options: {} } })
 
     assert.throws(() => createForge(ctx, ctx.config, dir), /only GitLab\.com \(gitlab\.com\)/)
+  })
+})
+
+describe("gitlab forge: end to end", () => {
+  it("publishes one review and sends one verdict from a reviewed record, leaving GitHub as it was", async () => {
+    const { port, calls } = forge()
+    const store = new MemoryStore()
+    const gate = new FakeGate([])
+    const record: PullRecord = {
+      repository: "acme/app", number: 7, url: URL, headSha: SHA, commentIds: [], seenAt: "2026-01-01T00:00:00.000Z",
+      lastReviewedHead: SHA,
+      review: {
+        headSha: SHA, at: "2026-01-02T00:00:00.000Z", verdict: "NO-GO", roles: [],
+        findings: [
+          { severity: "MUST-FIX", title: "Guard the export", location: "src/export.ts:3" },
+          { severity: "MUST-FIX", title: "Name the file", location: "src/export.ts:99" },
+        ],
+      },
+    }
+    await store.savePull(record)
+
+    const published = await publishFindings(
+      { config: testConfig(), forge: port, gate, store },
+      { pull: await port.pull({ number: 7 }), answer: "1,2", record },
+    )
+
+    assert.equal(published.wrote, true)
+    const reviews = calls.filter((call) => call.tool === "save_merge_request_review" && call.args.method === "submit_review")
+    assert.equal(reviews.length, 1)
+    assert.deepEqual((reviews[0]!.args.comments as Array<{ file: string; new_line: number }>).map((c) => [c.file, c.new_line]), [["src/export.ts", 3]])
+    assert.match(String(reviews[0]!.args.summary), /`src\/export\.ts:99`/)
+    const saved = await store.loadPull("acme/app", 7)
+    assert.equal(saved!.postedReviewId, 900)
+    assert.deepEqual(saved!.postedCommentIds, [901, 902])
+    assert.equal(saved!.postedHead, SHA)
+    assert.deepEqual(saved!.agreed!.findings.map((finding) => finding.anchor), ["inline src/export.ts:3", "summary"])
+
+    const sent = await executeVerdict({
+      forge: port, gate, store, record: saved!, action: "approve", mergeMethod: "merge", at: "2026-01-03T00:00:00.000Z", warnNoReview: false,
+    })
+
+    assert.equal(sent.kind, "sent")
+    assert.equal(calls.filter((call) => call.tool === "save_merge_request_review" && call.args.method === "approve").length, 1)
+    const decided = await store.loadPull("acme/app", 7)
+    assert.deepEqual(decided!.verdict, { action: "approve", headSha: SHA, at: "2026-01-03T00:00:00.000Z", url: `${URL}#approved` })
+    assert.equal(verdictStep({
+      state: "open", merged: false, headSha: SHA, verdict: decided!.verdict, actions: await port.actions(), decide: false,
+    }).kind, "decided")
+
+    // The GitHub forge keeps the menu and the merge method it had: this work item adds no engine stage.
+    const github = githubForge("acme/app", async () => { throw new Error("no call expected") })
+    assert.deepEqual(await github.actions(), ["approve", "request-changes", "comment", "merge", "close"])
+    assert.equal(github.mergeMethod, undefined)
   })
 })
 

@@ -76,7 +76,7 @@ With dev-rover, approve the specification and let the workflow coordinate develo
 Different developers have different constraints. The dev-rover workflow adapts to yours.
 
 - **Individual developers & small projects:** keep work items in local Markdown when you don't need an external issue tracker, and run independent tasks in parallel without blocking your checkout.
-- **Enterprise teams:** fit more complex Git workflows, with human approval before merge or pull requests, and integrate Jira, Jenkins or GitHub.
+- **Enterprise teams:** fit more complex Git workflows, with human approval before merge or pull requests, and integrate Jira, Jenkins, GitHub, GitLab or Bitbucket.
 - **Tech leads & corporate teams:** define quality gates before merge and enforce team limits on approval and execution settings. Coordinate changes across repositories and extend the workflow for internal tools and release processes.
 
 <!-- TODO: Insert the scenario illustration here once added to docs/. -->
@@ -183,7 +183,7 @@ When a new idea emerges during a planning or exploration conversation, run `/dev
 1. **Start from an issue.** Pass its ID to [`/dev-rover run <ID>`](docs/reference.md#run). dev-rover reads the approved spec and creates a task branch in a separate Git worktree, so independent issues can run in parallel without touching your checkout.
 2. **Implement and verify.** The developer agent follows the spec using test-driven development and small increments. dev-rover then runs the configured build, test, lint and quality checks, such as a SonarQube gate.
 3. **Review and rework.** Up to three independent reviewers cover code quality and correctness, security, and test coverage. By default, `MUST-FIX` findings send the change back to development. Failed checks and configured task-branch CI also trigger fixes and rechecks, within retry limits.
-4. **Control what merges.** By default, you approve before merging into `main`. You can approve before pushing to `origin/main` instead, or rely on the automated reviews if team policy allows skipping human approval. In [GitHub pull request mode](docs/reference.md#branch-ci-and-pull-requests), dev-rover opens or reuses a PR; you merge it and run `/dev-rover resume <ID>`.
+4. **Control what merges.** By default, you approve before merging into `main`. You can approve before pushing to `origin/main` instead, or rely on the automated reviews if team policy allows skipping human approval. In [pull request mode](docs/reference.md#branch-ci-and-pull-requests), dev-rover opens or reuses a PR or merge request; you merge it and run `/dev-rover resume <ID>`.
 5. **Verify after merge.** Once the change lands on `main`, dev-rover polls the CI pipeline if configured. On failure it can stop or attempt a limited number of fixes in direct-merge mode, depending on policy.
 
 [Configure the workflow](docs/reference.md#workflow-configuration) to choose which checks, review gates and approvals block delivery. The engine enforces those steps; agents still use the applicable skills, including your custom skills. Independent repository stages can run in parallel; dependent stages run in order.
@@ -200,12 +200,13 @@ Use the tools you already have, or keep work tracking local.
 | --- | --- |
 | Issue tracking | Local Markdown (`local-md`), GitHub Issues, Jira Cloud |
 | Continuous integration | GitHub Actions, Jenkins, or disabled |
+| Pull requests | GitHub, Bitbucket Cloud, GitLab.com |
 | Coding agent | OpenCode v2 |
 | Engineering skills | Addy Osmani's agent skills |
 
 The local issue tracker stores work items as Markdown files in your project's `tasks/` directory. No external issue tracker or CI integration is necessary for this mode. Model access still depends on your OpenCode configuration.
 
-With the [included integration presets](docs/integration-presets.md), you can map states to your Jira workflow or GitHub labels and select the Jenkins job or GitHub Actions workflow to monitor.
+With the [included integration presets](docs/integration-presets.md), you can map states to your Jira workflow or GitHub labels, select the Jenkins job or GitHub Actions workflow to monitor, and read, review, comment on or decide pull requests on GitHub, Bitbucket Cloud and GitLab.com.
 
 Need another integration? Connect unsupported issue trackers, CI systems and release processes through the [extension mechanism](docs/reference.md#writing-an-extension), using MCP tools, CLI commands or TypeScript/JavaScript adapters where applicable.
 

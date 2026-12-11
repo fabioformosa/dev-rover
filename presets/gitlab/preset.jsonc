@@ -1,0 +1,47 @@
+// GitLab.com through the GitLab MCP server the operator configures in OpenCode.
+//
+//   "forge": { "adapter": "gitlab", "options": { "server": "gitlab" } }
+//
+// The project comes from `origin`, which must be a GitLab.com one (gitlab.com, HTTPS or SSH, nested
+// groups included): a self-managed or dedicated origin is refused when the forge is created. `server`
+// names the MCP server as OpenCode connects it; credentials belong to that server and never reach
+// this file, the per-merge-request record or dev-rover's output.
+//
+// The operations are the capabilities the menu and doctor derive from: an operation left out is an
+// action that does not exist, never a runtime failure. GitLab has no request-changes state: the
+// action posts a note and revokes the caller's approval when one stands. A merge follows
+// `merge_method`: `merge` (no squash, the default) or `squash`; `rebase` is refused at creation
+// because GitLab decides it at project level. One `submit_review` call carries the anchored findings
+// and the summary; the server takes at most twenty inline comments and cannot address a renamed
+// file, so those findings are named in the summary instead.
+{
+  "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/preset.schema.json",
+  "port": "forge",
+  "extends": "mcp",
+  "description": "Read, review, comment on and decide GitLab.com merge requests through the GitLab MCP server",
+  "options": {
+    // The MCP server as it is named in OpenCode.
+    "server": "gitlab",
+    // `merge` leaves no squash; `squash` squashes. `rebase` is refused when the forge is created.
+    "merge_method": "merge",
+    "operations": {
+      // The merge request with its facets, and its patch pages: stats and patch are two calls.
+      "pull": { "tool": "get_merge_request" },
+      "patch": { "tool": "full_patch" },
+      // One submit_review call is the review: inline comments and summary together, never a draft.
+      "review": { "tool": "save_merge_request_review" },
+      "approve": { "tool": "save_merge_request_review" },
+      "unapprove": { "tool": "save_merge_request_review" },
+      "request-changes": { "tool": "save_note" },
+      "comment": { "tool": "save_note" },
+      "merge": { "tool": "accept_merge_request" },
+      "decline": { "tool": "save_merge_request" },
+      // The conversation: a reply through the discussion it answers, and the authenticated login.
+      "reply": { "tool": "save_note" },
+      "login": { "tool": "get_user" },
+      // Opened from a dev-rover run in pull-request merge mode: the merge request is recovered by
+      // its source and target branch before a creation is attempted.
+      "open": { "tool": "save_merge_request" }
+    }
+  }
+}

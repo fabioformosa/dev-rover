@@ -49,6 +49,29 @@ release replaces the marker with its version and date.
   comment per anchored finding, and a finding outside the diff is named in the summary. The default
   map expects the documented Bitbucket Cloud API shapes; `forge.options.operations` overrides any
   tool name, and `select`/`map` reshape an answer a server returns differently.
+- **GitLab.com is a forge for `/dev-rover pr`, with no new command or flag**: select it with
+  `"forge": { "adapter": "gitlab", "options": { "server": "gitlab" } }` and the same command reads,
+  explains, reviews, comments on and decides a GitLab.com merge request. The project comes from
+  `origin`, HTTPS or SSH with nested groups; only gitlab.com is accepted, and a self-managed or
+  Dedicated origin is refused when the forge is created with one line naming the limit. Reads, notes
+  and decisions go through the GitLab MCP server named by `forge.options.server` (default `gitlab`),
+  with its `merge_requests` and `core` toolsets; credentials stay in that server. The menu is exactly
+  the actions the preset maps — approve, request changes, comment, merge and close — with revoke
+  approval declared beside them for the request-changes compound, each behind one confirmation.
+  Approve and merge carry the confirmed head as `sha`, so a
+  moved head is refused by GitLab with its own message; close is a state update and comment a note.
+  Request changes has no GitLab state: it posts a note opening with a fixed English line and revokes
+  a standing approval, and when the note succeeds and the revocation fails the line says the comment
+  stands and the approval remains, the record keeping only what completed. A merge follows
+  `forge.options.merge_method` — `merge` (no squash, the default) or `squash` — and refuses `rebase`
+  when the adapter is created because GitLab decides it at project level. Publishing is one
+  `submit_review` call with the anchored findings inline and the rest in the summary; findings past
+  the twentieth inline comment and findings on a renamed file go to the summary and are named there;
+  a refused call publishes nothing, names the refused anchors and writes no record. The conversation
+  reads notes and discussions with their author, `path:line` and resolved state, and the on-behalf
+  login comes from `get_user me: true`. Doctor reports the GitLab.com project, the server, the
+  declared actions and the toolset a missing capability needs. A GitHub repository behaves exactly
+  as before.
 - **`/dev-rover pr <number|url>` reads a pull request someone else opened**: it prints the number and
   url, the title, the author, `base ← head` (naming the head repository of a fork, and saying when
   that repository was deleted), the commits, the files changed with their additions and deletions,

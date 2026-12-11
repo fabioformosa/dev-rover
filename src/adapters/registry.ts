@@ -11,6 +11,7 @@ import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { OperationCi, type RepoIdentity } from "./ci-ops.ts"
 import { shell } from "./exec.ts"
 import { OperationForge } from "./forge-ops.ts"
+import { GitLabForge } from "./gitlab-forge.ts"
 import { GITHUB_ISSUES_CAPTURE_FIELDS } from "./github-issues.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
 import { LocalMdTracker } from "./local-md.ts"
@@ -265,6 +266,14 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
   if (resolved.base === "none") return undefined
   const scoped = { ...context, projectDir: repoDir }
   if (resolved.base === "mcp") {
+    // The GitLab preset needs semantics the generic operation map cannot express: one submit_review
+    // call, an approval separate from the merge request state and a compound request-changes. Its
+    // operation map still declares the capabilities, so the menu and doctor read it like any other.
+    if (resolved.name === "gitlab") {
+      return new GitLabForge({
+        adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir), repoDir,
+      })
+    }
     return new OperationForge({
       adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir),
       repoDir, mergeStrategy: config.vcs.merge.strategy,

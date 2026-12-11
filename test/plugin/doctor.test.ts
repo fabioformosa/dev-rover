@@ -370,6 +370,95 @@ describe("doctor: pre-push hooks", () => {
   })
 })
 
+/** A project whose root origin is the given remote, with the given forge settings. */
+function forgeProject(adapter: string, origin: string, options: Record<string, unknown> = {}) {
+  const p = project({}, { forge: { adapter, options } })
+  const config = path.join(p.dir, ".git", "config")
+  writeFileSync(config, readFileSync(config, "utf8").replace(/^(\turl = ).*$/gm, `$1${origin}`))
+  return openProject(p.dir, { userConfigPath: path.join(p.dir, "no-user-config.jsonc") })
+}
+
+describe("doctor: gitlab forge", () => {
+  const tools = [
+    "get_merge_request", "full_patch", "save_merge_request_review", "save_note", "accept_merge_request",
+    "save_merge_request", "get_user",
+  ]
+
+  it("reports the server, the GitLab.com origin and the actions its map declares", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "git@gitlab.com:acme/app.git"), models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /gitlab → mcp/)
+    assert.match(line, /MCP server gitlab/)
+    assert.match(line, /GitLab.com acme\/app/)
+    assert.match(line, /actions approve, request-changes, comment, merge, close/)
+    assert.match(line, /7 tools found/)
+    assert.deepEqual(report.findings.filter((finding) => finding.area === "forge"), [])
+  })
+
+  it("reads a nested group from the origin", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "https://gitlab.com/group/sub/app.git"), models: [], skills: [], tools: async () => tools,
+    })
+
+    assert.match(report.lines.find((row) => row.startsWith("✓ forge "))!, /GitLab\.com group\/sub\/app/)
+  })
+
+  it("names the capability an unmapped operation leaves out of the menu", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "git@gitlab.com:acme/app.git", { operations: { merge: false } }),
+      models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /actions approve, request-changes, comment, close/)
+    assert.match(line, /not offered: merge \(options\.operations\.merge is not mapped\)/)
+  })
+
+  it("names the toolsets to enable and the capabilities a missing tool leaves without", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "git@gitlab.com:acme/app.git"), models: [], skills: [],
+      tools: async () => tools.filter((tool) => tool !== "save_note" && tool !== "get_user"),
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✗ forge "))!
+    assert.match(line, /lacks: request-changes & comment \(save_note\), get_user/)
+    const action = report.findings.find((finding) => finding.area === "forge")!.action
+    assert.match(action, /`merge_requests` and `core` toolsets/)
+    assert.match(action, /GITLAB_TOOLSETS=merge_requests,core/)
+  })
+
+  it("reports an unavailable GitLab server as the server to connect", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "git@gitlab.com:acme/app.git"), models: [], skills: [], tools: async () => [],
+    })
+
+    assert.match(report.lines.find((row) => row.startsWith("✗ forge "))!, /MCP server "gitlab" offers no tools/)
+    assert.match(report.findings.find((finding) => finding.area === "forge")!.action, /`\/mcps`.*GitLab server/)
+  })
+
+  it("refuses a self-managed origin, naming the GitLab.com limit", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "git@gitlab.acme.com:billing/billing-service.git"), models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✗ forge "))!
+    assert.match(line, /supports only GitLab\.com \(gitlab\.com\): gitlab\.acme\.com is a self-managed origin/)
+    assert.match(report.findings.find((finding) => finding.area === "forge")!.action, /Point `origin` at a GitLab\.com repository \(gitlab\.com\)/)
+  })
+
+  it("names a missing read operation before a run reaches it", async () => {
+    const report = await doctor({
+      project: forgeProject("gitlab", "git@gitlab.com:acme/app.git", { operations: { pull: false } }),
+      models: [], skills: [], tools: async () => tools,
+    })
+
+    assert.match(report.lines.find((row) => row.startsWith("✗ forge "))!, /options\.operations\.pull is missing/)
+  })
+})
+
 describe("doctor: bitbucket forge", () => {
   const tools = [
     "get_pull_request", "get_pull_request_commits", "get_pull_request_diffstat", "get_pull_request_diff",
@@ -379,17 +468,9 @@ describe("doctor: bitbucket forge", () => {
     "add_pull_request_comment", "add_inline_comment",
   ]
 
-  /** A project whose root origin is a Bitbucket one, with the given forge settings. */
-  function bitbucket(origin: string, forge: Record<string, unknown> = { adapter: "bitbucket", options: {} }) {
-    const p = project({}, { forge })
-    const config = path.join(p.dir, ".git", "config")
-    writeFileSync(config, readFileSync(config, "utf8").replace(/^(\turl = ).*$/gm, `$1${origin}`))
-    return openProject(p.dir, { userConfigPath: path.join(p.dir, "no-user-config.jsonc") })
-  }
-
   it("reports the server, the Cloud origin and the actions its map declares", async () => {
     const report = await doctor({
-      project: bitbucket("git@bitbucket.org:acme/app.git"), models: [], skills: [], tools: async () => tools,
+      project: forgeProject("bitbucket", "git@bitbucket.org:acme/app.git"), models: [], skills: [], tools: async () => tools,
     })
 
     const line = report.lines.find((row) => row.startsWith("✓ forge "))!
@@ -402,7 +483,7 @@ describe("doctor: bitbucket forge", () => {
   })
 
   it("names the capability an unmapped operation leaves out of the menu", async () => {
-    const p = bitbucket("git@bitbucket.org:acme/app.git")
+    const p = forgeProject("bitbucket", "git@bitbucket.org:acme/app.git")
     const preset = path.join(p.dir, ".dev-rover", "adapters", "bitbucket-no-merge")
     mkdirSync(preset, { recursive: true })
     writeFileSync(path.join(preset, "preset.jsonc"), JSON.stringify({
@@ -432,7 +513,7 @@ describe("doctor: bitbucket forge", () => {
 
   it("treats a value that is not an operation object as an unmapped capability, not one the server provides", async () => {
     const report = await doctor({
-      project: bitbucket("git@bitbucket.org:acme/app.git", { adapter: "bitbucket", options: { operations: { merge: false } } }),
+      project: forgeProject("bitbucket", "git@bitbucket.org:acme/app.git", { operations: { merge: false } }),
       models: [], skills: [], tools: async () => tools,
     })
 
@@ -443,7 +524,7 @@ describe("doctor: bitbucket forge", () => {
 
   it("names the capability whose tool the configured server does not provide", async () => {
     const report = await doctor({
-      project: bitbucket("git@bitbucket.org:acme/app.git"), models: [], skills: [],
+      project: forgeProject("bitbucket", "git@bitbucket.org:acme/app.git"), models: [], skills: [],
       tools: async () => tools.filter((tool) => tool !== "merge_pull_request"),
     })
 
@@ -454,7 +535,7 @@ describe("doctor: bitbucket forge", () => {
 
   it("refuses a Server or Data Center origin, naming the Cloud-only limit", async () => {
     const report = await doctor({
-      project: bitbucket("git@bitbucket.acme.com:billing/billing-service.git"), models: [], skills: [], tools: async () => tools,
+      project: forgeProject("bitbucket", "git@bitbucket.acme.com:billing/billing-service.git"), models: [], skills: [], tools: async () => tools,
     })
 
     const line = report.lines.find((row) => row.startsWith("✗ forge "))!

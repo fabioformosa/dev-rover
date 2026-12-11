@@ -138,3 +138,8 @@ function parseJson(value: unknown): unknown {
     return value
   }
 }
+
+/** One tool answer as an adapter reads it: a JSON payload parsed, any other text unchanged. */
+export function parseAnswer(value: unknown): unknown {
+  return parseJson(value)
+}

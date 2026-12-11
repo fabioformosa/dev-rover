@@ -135,3 +135,35 @@ actions the mapped operations declare, and names a capability the server does no
 Credentials belong to the MCP server.
 
 [Configure Bitbucket Cloud in the reference](reference.md#bitbucket-cloud).
+
+### GitLab.com
+
+The `gitlab` forge preset reads, reviews, comments on and decides GitLab.com merge requests through
+the GitLab MCP server you configure in OpenCode — there is no CLI to install and no token in
+dev-rover's files. Select it with `"forge": { "adapter": "gitlab", "options": { "server": "gitlab" } }`:
+the project comes from `origin`, HTTPS (`https://gitlab.com/<path>`) or SSH
+(`git@gitlab.com:<path>`), nested groups included. Only gitlab.com is accepted: a self-managed or
+Dedicated origin is refused when the forge is created with one line naming the limit. Enable the
+server's `merge_requests` and `core` toolsets.
+
+The actions the menu offers are exactly the actions the mapped operations declare: approve, request
+changes, comment, merge and close; the preset also maps revoke approval, which request changes uses
+and doctor reports. Leave `merge` out and merge does not exist; doctor names the capability the map
+leaves out or the server does not provide. Approve and merge carry the confirmed
+head as `sha`, so a moved head is refused by GitLab with its own message. Close is a state update
+and comment is a note. GitLab has no request-changes state: the action posts a note opening with a
+fixed English line and revokes the caller's approval when one stands; when the note succeeds and the
+revocation fails, the line says the comment stands and the approval remains, and the record keeps
+only the note. GitLab refuses an approval from the merge request's own author by default: the
+refusal is reported, not worked around.
+
+A merge follows `forge.options.merge_method`: `merge` (no squash, the default) or `squash`;
+`rebase` is refused when the adapter is created, naming the key and the two accepted values, because
+GitLab decides rebase at project level. A publication is one `submit_review` call with the anchored
+findings as inline comments and the rest in the summary. The server takes at most twenty inline
+comments per call and cannot address a renamed file through that call: those findings are named in
+the summary instead. A refused call publishes nothing, names the refused anchors and writes no
+record. Doctor reports the server, the GitLab.com project, the declared actions and the missing
+toolset, and credentials belong to the MCP server.
+
+[Configure GitLab.com in the reference](reference.md#gitlabcom).

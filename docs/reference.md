@@ -791,6 +791,64 @@ example Atlassian's own MCP) is used by overriding the operation that names each
 are the documented Bitbucket Cloud API: a live check on your own workspace is what confirms them
 against your server.
 
+#### GitLab.com
+
+With `"forge": { "adapter": "gitlab" }` the same `/dev-rover pr` command reads, explains, reviews,
+comments on and decides a GitLab.com merge request. There is no new command and no flag. The project
+comes from `origin`, HTTPS (`https://gitlab.com/<path>`) or SSH (`git@gitlab.com:<path>`), nested
+groups included; only gitlab.com is accepted, and a self-managed or Dedicated origin is refused when
+the forge is created with one line naming the limit. Reads, notes and decisions go through the MCP
+server named by `forge.options.server` (`gitlab` by default): credentials belong to that server and
+never reach dev-rover's configuration, its record or its output. Enable the server's
+`merge_requests` and `core` toolsets; doctor names the toolset and the tools a missing one leaves
+out.
+
+The menu is exactly the actions the preset's `options.operations` map declares. An operation left
+out is an action that does not exist, never a runtime failure, and doctor names the capability the
+map leaves out or the server does not provide.
+
+| Action | GitLab request |
+|---|---|
+| approve | `save_merge_request_review` with `method: approve` and the confirmed `sha` |
+| request-changes | `save_note` opening with `Changes requested by dev-rover.`, then `save_merge_request_review` with `method: unapprove` |
+| comment | `save_note` with your text |
+| merge | `accept_merge_request` with the confirmed `sha`, and `squash` when configured |
+| close | `save_merge_request` with `state_event: close` |
+
+GitLab has no request-changes state. The action posts the note and revokes a standing approval of
+the caller; when the caller had none, the note-only case is reported as done. When the note succeeds
+and the revocation fails, the line says the comment stands and the approval remains, the record
+keeps only the note, and nothing is retried. An approval from the merge request's own author is
+refused by GitLab by default and reported, not worked around.
+
+Approve and merge carry the confirmed head as `sha`: GitLab refuses a moved head with its own
+message. A merge follows `forge.options.merge_method`: `merge` (a merge commit, the default) sends no
+squash, `squash` sets the flag, and `rebase` is refused when the adapter is created with one line
+naming the key and the two accepted values, because GitLab decides rebase at project level. A merge
+request GitLab reports as merged without a merge commit is refused with one line rather than
+guessed.
+
+Publishing is one `submit_review` call with the anchored findings as inline comments (`file` and
+`new_line`) and the summary in the same call; no review state is moved and no draft is left behind.
+The server takes at most twenty inline comments per call and cannot address a renamed file through
+`submit_review`, so findings past the twentieth and findings on a renamed file are published in the
+summary and named there. A refused call publishes nothing, names the refused anchors and writes no
+record, and nothing is retried. When the tool does not report the summary note's id, the adapter
+reads the merge request's notes once and takes the note carrying dev-rover's marker and the summary
+text, so the record still names the review.
+
+The conversation reads the merge request's notes and discussions: each entry carries its author,
+its `path:line` when it is a diff note, the discussion it belongs to and whether that discussion is
+resolved. A general comment arrives the same way without a position. A reply is one `save_note` on
+the discussion (`reply_discussion` with its `discussion_id` and `note_id`), or a note without a
+discussion for a general reply. The login the on-behalf header names is read once per invocation
+with `get_user me: true`; an unreadable login stops before any write.
+
+The default tools are those of the GitLab MCP server's `merge_requests` and `core` toolsets:
+`get_merge_request`, `full_patch` paged with `diffs_after`, `save_merge_request_review`,
+`save_note`, `accept_merge_request`, `save_merge_request` and `get_user`. Response shapes are those
+of the server the operator connects: a live check on a project of your own is what confirms them.
+
 ### `bot`
 
 Use `/dev-rover bot` to ask how dev-rover works or what changed after an update. It starts one agent
@@ -850,7 +908,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
 | `pr.language` | Language of the sentences dev-rover writes on a pull request — the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines an explanation reads. Use `bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through the MCP server named by `forge.options.server` (default `bitbucket`); its merge method follows `vcs.merge.strategy`, and `rebase` is refused because Bitbucket Cloud has none. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines an explanation reads. Use `bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through the MCP server named by `forge.options.server` (default `bitbucket`); its merge method follows `vcs.merge.strategy`, and `rebase` is refused because Bitbucket Cloud has none. Use `gitlab` to read, review, comment on and decide GitLab.com merge requests through the MCP server named by `forge.options.server` (default `gitlab`) with its `merge_requests` and `core` toolsets; only gitlab.com origins are accepted, its `forge.options.merge_method` is `merge` (no squash, the default) or `squash`, and `rebase` is refused when the adapter is created. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |

@@ -3,6 +3,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
 import { absentActions, bitbucketOrigin, capabilityTools, forgeActions } from "../adapters/forge-ops.ts"
+import { gitlabOrigin } from "../adapters/gitlab-forge.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
@@ -400,6 +401,7 @@ async function describeForges(project: Project, repos: string[], tools: DoctorIn
 async function describeMcpForge(project: Project, repo: string, label: string, resolved: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck> {
   const head = adapterHead(label, resolved)
   const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
+  const kind = resolved.name === "gitlab" ? "gitlab" : "bitbucket"
   const actions = forgeActions(resolved.options.operations)
   const absent = absentActions(resolved.options.operations)
   const declaredActions = actions.join(", ") || "none"
@@ -407,13 +409,15 @@ async function describeMcpForge(project: Project, repo: string, label: string, r
   const declared = absent.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
   let origin: string
   try {
-    origin = `Bitbucket Cloud ${bitbucketOrigin(originOf(project.repoDir(repo))).name}`
-    // The port validates its operation map when it is built: doctor names a missing read operation
-    // before a run reaches the command that would fail on it.
+    origin = forgeOrigin(kind, project.repoDir(repo))
+    // The port validates its operation map and origin when it is built: doctor names a missing read
+    // operation or a host the preset refuses before a run reaches the command that would fail on it.
     project.forgeFor(repo)
   } catch (error) {
-    return issue("error", "forge", `${head} · ${errorText(error)}`,
-      "**The forge cannot serve this repository.** Point `origin` at a Bitbucket Cloud repository (bitbucket.org) and complete `forge.options.operations`, then run doctor again.")
+    const where = kind === "gitlab"
+      ? "Point `origin` at a GitLab.com repository (gitlab.com) and complete `forge.options.operations`"
+      : "Point `origin` at a Bitbucket Cloud repository (bitbucket.org) and complete `forge.options.operations`"
+    return issue("error", "forge", `${head} · ${errorText(error)}`, `**The forge cannot serve this repository.** ${where}, then run doctor again.`)
   }
   const line = `${head} · MCP server ${server} · ${origin} · ${declared}`
   if (!tools) return ok(line)
@@ -421,16 +425,30 @@ async function describeMcpForge(project: Project, repo: string, label: string, r
   const retry = "Then run `/reload` and `/dev-rover doctor` again."
   if (offered.length === 0) {
     return issue("error", "forge", `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
-      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in for the Bitbucket server, or check its name in \`/dev-rover setup\`. ${retry}`)
+      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in for the ${kind === "gitlab" ? "GitLab" : "Bitbucket"} server, or check its name in \`/dev-rover setup\`. ${retry}`)
   }
-  const capabilityOfTool = new Map<string, string>()
-  for (const { capability, tools: names } of capabilityTools(resolved.options.operations)) for (const name of names) capabilityOfTool.set(name, capability)
+  const capabilitiesOfTool = new Map<string, string[]>()
+  for (const { capability, tools: names } of capabilityTools(resolved.options.operations)) {
+    for (const name of names) capabilitiesOfTool.set(name, [...(capabilitiesOfTool.get(name) ?? []), capability])
+  }
   const needed = toolsOf(resolved)
   const missing = needed.filter((tool) => !offered.includes(tool))
   if (missing.length === 0) return ok(`${line} · ${needed.length} tools found`)
-  const named = missing.map((tool) => capabilityOfTool.has(tool) ? `${capabilityOfTool.get(tool)} (${tool})` : tool)
+  const named = missing.map((tool) => {
+    const capabilities = capabilitiesOfTool.get(tool)
+    return capabilities !== undefined && capabilities.length > 0 ? `${capabilities.join(" & ")} (${tool})` : tool
+  })
+  const toolset = kind === "gitlab"
+    ? " On the GitLab MCP server enable the `merge_requests` and `core` toolsets (`GITLAB_TOOLSETS=merge_requests,core`) and check that `forge.options.server` names it."
+    : ""
   return issue("error", "forge", `${head} · MCP server "${server}" lacks: ${named.join(", ")}`,
-    `**MCP server \`${server}\` is missing tools.** Enable the tools listed above, or remove from \`forge.options.operations\` the operation that needs one, so that capability is not offered. ${retry}`)
+    `**MCP server \`${server}\` is missing tools.** Enable the tools listed above, or remove from \`forge.options.operations\` the operation that needs one, so that capability is not offered.${toolset} ${retry}`)
+}
+
+/** The origin line doctor prints: the project a GitLab.com origin names, or the Bitbucket Cloud one. */
+function forgeOrigin(kind: "gitlab" | "bitbucket", dir: string): string {
+  if (kind === "gitlab") return `GitLab.com ${gitlabOrigin(originOf(dir)).project}`
+  return `Bitbucket Cloud ${bitbucketOrigin(originOf(dir)).name}`
 }
 
 /** The release adapter of every repository, checked against what it needs. */async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
