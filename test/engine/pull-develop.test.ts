@@ -172,6 +172,9 @@ function harness(options: HarnessOptions = {}) {
     return head
   }
 
+  // The worktree a restore hands back is checked out at the branch head the checkpoint recorded.
+  git.heads["."] = live.headSha
+
   const calls = { pull: 0, open: 0, reply: 0, publishReview: 0 }
   const forge: ForgePort = {
     async actions() { return [] },
@@ -286,6 +289,29 @@ describe("owned pull — the three checks", () => {
     const h = harness({ state: { step: "merge" } })
     assert.match((await h.run("1")).text, /is at step "merge", not waiting at "pullRequest"/)
     assert.deepEqual(h.worker.calls, [])
+  })
+
+  it("resolves a parallel-leg run from the step of the leg that owns the pull request", async () => {
+    const h = harness({
+      state: {
+        step: "setup",
+        legs: [{
+          status: "active",
+          run: { step: "pullRequest", phase: "pre-merge", devTurn: 1, turnNo: 1, fixTurns: 0, mergeAttempts: 0, changeRequest: [], integrity: [] },
+          repos: {
+            ".": {
+              workspace: { repo: ".", path: "/worktrees/ABC-1", branch, baseSha: "base0" },
+              prHeadSha: sha,
+              pullRequest: { number: 7, url, headSha: sha },
+            },
+          },
+        }],
+      },
+    })
+
+    const ownership = await resolveOwnedPull(h.deps, h.live, h.rec)
+
+    assert.equal(ownership.kind, "owned", "only the leg's own step decides the pull-request wait")
   })
 })
 
@@ -483,6 +509,19 @@ describe("the charged development turn", () => {
     assert.equal(h.git.published, 0)
   })
 
+  it("stops before the turn when the restored branch is not at the head the run recorded", async () => {
+    const h = harness({ answer: "1" })
+    h.git.heads["."] = "e".repeat(40)
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    assert.match(result.text, /\*\*Stopped\*\* — the branch `dev-rover\/ABC-1-export-invoices-as-csv` was restored at head `eeeeeee`, but the run of ABC-1 recorded `aaaaaaa`/)
+    assert.match(result.text, /A head dev-rover did not write/)
+    assert.deepEqual(h.worker.calls, [])
+    assert.equal(h.git.published, 0)
+  })
+
   it("develops only the pull request's repository when the leg holds several", async () => {
     const twoRepos = state({
       route: [{ repos: [".", "api"], release: false, summary: "the change" }],
@@ -604,6 +643,21 @@ describe("the re-review", () => {
     assert.doesNotMatch(result.text, /Review skipped/, "the new-head guard skips the round before asking it")
     assert.match(result.text, /\*\*Waiting\*\*/)
     assert.equal(h.latest().devTurn, 2)
+  })
+
+  it("stops instead of waiting for the merge when the re-review did not run", async () => {
+    const h = harness({ answer: "1" })
+    h.worker.script("reviewer.code", { status: "BLOCKED", summary: "no access", blocker: "the worktree is missing", action: "check the repository", findings: [] })
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    assert.match(result.text, /\*\*Stopped\*\* — the review of head `bbbbbbb` did not run/)
+    assert.match(result.text, /the worktree is missing/)
+    assert.doesNotMatch(result.text, /\*\*Waiting\*\*/, "only a GO may reach the merge wait")
+    assert.equal(h.worker.callsOf("dev").length, 1, "a review that did not run charges no second turn")
+    assert.notEqual(h.latest().step, "pullRequest")
+    assert.equal(h.latest().step, "dev")
   })
 })
 

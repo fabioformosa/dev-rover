@@ -108,8 +108,10 @@ export async function resolveOwnedPull(deps: PullDevelopDeps, pull: ForgePull, r
   if (found === undefined) {
     return refused(`pull request #${pull.number} cannot be developed: no run of ${workItem} recorded it (same repository ${repository}, number ${pull.number} and branch \`${pull.headRef}\`). A pull request no run published is read-only.`)
   }
-  if (checkpoint.step !== "pullRequest") {
-    return refused(`pull request #${pull.number} cannot be developed: the run of ${workItem} is at step "${checkpoint.step}", not waiting at "pullRequest".`)
+  // A parallel leg keeps its own step on the leg, while the run-level step stays at setup.
+  const step = checkpoint.legs?.[found.leg]?.run?.step ?? checkpoint.step
+  if (step !== "pullRequest") {
+    return refused(`pull request #${pull.number} cannot be developed: the run of ${workItem} is at step "${step}", not waiting at "pullRequest".`)
   }
   const recordedHead = found.progress.pullRequest!.headSha
   if (recordedHead !== pull.headSha) {
@@ -471,6 +473,11 @@ async function afterPush(
   const reviewed = await reviewHead(deps, input, owned, fresh, progress.base)
   progress.blocks.push(reviewed.text)
   progress.base = reviewed.record
+  // Only a completed review of this head says GO: a blocked reviewer, a failed fetch or a malformed
+  // report wrote nothing, and the record still holds an earlier head's review.
+  if (!reviewed.wrote && reviewed.record.lastReviewedHead !== fresh.headSha) {
+    return stopped(deps, owned, progress.blocks, `the review of head \`${shortSha(fresh.headSha)}\` did not run: ${sanitize(reviewed.text)}`)
+  }
   const blocking = actionable(reviewed.record.review?.findings ?? [], owned.config.run.review_gate)
   if (blocking.length === 0) return waiting(deps, owned, progress.blocks)
   if (!chargeAnother(owned)) return budgetStopped(deps, owned, progress.blocks)
@@ -486,13 +493,13 @@ async function reviewHead(
   owned: OwnedPull,
   fresh: ForgePull,
   record: PullRecord,
-): Promise<{ text: string; record: PullRecord }> {
+): Promise<{ text: string; record: PullRecord; wrote: boolean }> {
   const review = await reviewPull(
     { config: owned.config, git: deps.git, worker: deps.worker, store: deps.store, directory: deps.directory },
     { pull: fresh, record },
   )
   const stored = await deps.store.loadPull(record.repository, input.pull.number) ?? record
-  return { text: review.text, record: stored }
+  return { text: review.text, record: stored, wrote: review.wrote }
 }
 
 /** The next charged turn's change request: no comment is consumed twice. */
@@ -561,6 +568,19 @@ async function runTurn(deps: PullDevelopDeps, owned: OwnedPull, changeRequest: F
     workspace = await deps.git.restoreWorkspace(recorded, main)
   } catch (error) {
     return { kind: "blocked", reason: `the branch \`${recorded.branch}\` could not be restored from origin: ${messageOf(error)}. Restore the branch, then run the command again.` }
+  }
+  // The restore checks the worktree out at the branch head on origin: a head dev-rover did not write
+  // (a third-party push or a force-push since the ownership check) must never become the base.
+  try {
+    const restored = await deps.git.head(workspace)
+    if (restored !== owned.recordedHead) {
+      return {
+        kind: "blocked",
+        reason: `the branch \`${workspace.branch}\` was restored at head \`${shortSha(restored)}\`, but the run of ${owned.workItem} recorded \`${shortSha(owned.recordedHead)}\`. A head dev-rover did not write (a third-party push or a force-push) is never developed.`,
+      }
+    }
+  } catch (error) {
+    return { kind: "blocked", reason: `the head of \`${workspace.branch}\` could not be read after restoring it: ${messageOf(error)}. Restore the branch, then run the command again.` }
   }
   owned.workspace = workspace
   owned.progress.workspace = workspace
