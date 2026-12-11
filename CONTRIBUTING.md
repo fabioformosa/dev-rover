@@ -12,6 +12,7 @@ Stick to erasable TypeScript syntax.
 
 ```sh
 npm install
+npm run reinstall     # rm -rf node_modules + npm ci, cross-platform: the cure for a half-installed tree
 npm run build         # dist/, the plugin OpenCode loads
 npm run build:gui     # rebuild gui/gui-experimental.cjs after GUI changes
 npm run test:unit     # quick feedback: levels 1-3, seconds
