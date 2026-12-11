@@ -368,6 +368,7 @@ describe("the charged development turn", () => {
     assert.match(summary, /development turn 2 of 3/)
     assert.match(summary, /- \*\*address in code\*\* — comment `11` by @octocat on `src\/export\.ts:12`/)
     assert.match(summary, /- \*\*answer only\*\* — comment `12` by @alice on `src\/export\.ts:12`/)
+    assert.doesNotMatch(summary, /comment `13`|comment `14`|comment `15`/, "no resolved thread, own comment or bot's is proposed")
     assert.match(summary, /Nothing is written on the pull request\./)
 
     const dev = h.worker.callsOf("dev")
