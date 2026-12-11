@@ -106,7 +106,7 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
     // closing card is, with the turn's duration and the checks' pass total.
     const notices = await noticeLines(sessionID)
     assert.ok(notices.some((line) => line.includes(`▸ ${id} · development, turn 1`)), notices.join("\n"))
-    assert.ok(notices.some((line) => line.includes(`dev #1 → DONE`) && /· \d/.test(line)), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes(`dev #1 → DONE`) && /· (?:<1s|\d)/.test(line)), notices.join("\n"))
     assert.ok(notices.some((line) => line.includes("running checks")), notices.join("\n"))
     assert.ok(notices.some((line) => line.includes("checks:") && line.includes("total")), notices.join("\n"))
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])

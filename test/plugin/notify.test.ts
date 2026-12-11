@@ -65,6 +65,10 @@ describe("card lines", () => {
     assert.equal(line({ type: "rework", name: "dev #3 (alignment with main)", turn: 3, why: "merge conflict with main" }), "  ↻ dev #3 (alignment with main): merge conflict with main")
   })
 
+  it("writes a turn shorter than a second as <1s, the duration a fast runner gives", () => {
+    assert.equal(line({ type: "worker", role: "dev", name: "dev #1", model: "inherit", status: "DONE", durationMs: 120 }), "  dev #1 → DONE · <1s")
+  })
+
   it("traces the checks: what runs, what fails with its log, what a fixer fixes", () => {
     assert.equal(line({ type: "checks-run", repo: "api", commands: ["npm run build", "npm test"], reused: ["lint"] }), "  running checks in api: npm run build · npm test")
     assert.equal(line({ type: "checks", repo: ".", results: [{ id: "lint", ok: true, blocking: true, reused: true }, { id: "test", ok: false, blocking: true, logPath: "/logs/test.log" }] }), "  checks: lint ✓ (unchanged, not run again) · test ✗ (log /logs/test.log)")
