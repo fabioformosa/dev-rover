@@ -315,6 +315,7 @@ describe("pull review — the selected reviewers", () => {
 
     assert.equal(result.text, "No reviewers are selected in `run.reviewers`: nothing was reviewed.")
     assert.equal(result.wrote, false)
+    assert.equal(result.skipped, "no-reviewers", "a configured skip is reported, so a caller never reads it as a failed review")
     assert.equal(h.worker.calls.length, 0)
     assert.equal(h.git.pullCheckouts.length, 0)
     assert.deepEqual(h.stored(), before, "the record is never written by the review")

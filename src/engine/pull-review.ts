@@ -41,6 +41,11 @@ export interface PullReviewResult {
   text: string
   /** True when a review ran and the record was written. */
   wrote: boolean
+  /**
+   * Why a review that wrote nothing did not run. `no-reviewers` is a configured skip, not a failure:
+   * with no reviewer selected nothing can block, so the round's outcome is a GO.
+   */
+  skipped?: "no-reviewers"
 }
 
 /**
@@ -51,7 +56,7 @@ export interface PullReviewResult {
 export async function reviewPull(deps: PullReviewDeps, { pull, record }: PullReviewInput): Promise<PullReviewResult> {
   if (pull.merged || pull.state === "closed") return { text: closedPullLine(pull), wrote: false }
   const roles = rolesOf(deps.config)
-  if (roles.length === 0) return { text: noReviewersLine(), wrote: false }
+  if (roles.length === 0) return { text: noReviewersLine(), wrote: false, skipped: "no-reviewers" }
   if (record.lastReviewedHead === pull.headSha) {
     return { text: skippedReviewLine({ headSha: pull.headSha, at: record.review?.at ?? record.seenAt }), wrote: false }
   }

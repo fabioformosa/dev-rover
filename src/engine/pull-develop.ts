@@ -474,8 +474,9 @@ async function afterPush(
   progress.blocks.push(reviewed.text)
   progress.base = reviewed.record
   // Only a completed review of this head says GO: a blocked reviewer, a failed fetch or a malformed
-  // report wrote nothing, and the record still holds an earlier head's review.
-  if (!reviewed.wrote && reviewed.record.lastReviewedHead !== fresh.headSha) {
+  // report wrote nothing, and the record still holds an earlier head's review. A configuration with
+  // no reviewer selected is not such a failure: nothing can block, so the round's outcome is a GO.
+  if (!reviewed.wrote && reviewed.skipped !== "no-reviewers" && reviewed.record.lastReviewedHead !== fresh.headSha) {
     return stopped(deps, owned, progress.blocks, `the review of head \`${shortSha(fresh.headSha)}\` did not run: ${sanitize(reviewed.text)}`)
   }
   const blocking = actionable(reviewed.record.review?.findings ?? [], owned.config.run.review_gate)
@@ -493,13 +494,13 @@ async function reviewHead(
   owned: OwnedPull,
   fresh: ForgePull,
   record: PullRecord,
-): Promise<{ text: string; record: PullRecord; wrote: boolean }> {
+): Promise<{ text: string; record: PullRecord; wrote: boolean; skipped?: "no-reviewers" }> {
   const review = await reviewPull(
     { config: owned.config, git: deps.git, worker: deps.worker, store: deps.store, directory: deps.directory },
     { pull: fresh, record },
   )
   const stored = await deps.store.loadPull(record.repository, input.pull.number) ?? record
-  return { text: review.text, record: stored, wrote: review.wrote }
+  return { text: review.text, record: stored, wrote: review.wrote, ...(review.skipped !== undefined ? { skipped: review.skipped } : {}) }
 }
 
 /** The next charged turn's change request: no comment is consumed twice. */
