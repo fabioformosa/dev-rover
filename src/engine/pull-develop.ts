@@ -473,10 +473,12 @@ async function afterPush(
   const reviewed = await reviewHead(deps, input, owned, fresh, progress.base)
   progress.blocks.push(reviewed.text)
   progress.base = reviewed.record
+  // A configuration with no reviewer selected is not a failure: nothing can block, so the round's
+  // outcome is a GO, and an earlier head's review in the record must not decide this head.
+  if (reviewed.skipped === "no-reviewers") return waiting(deps, owned, progress.blocks)
   // Only a completed review of this head says GO: a blocked reviewer, a failed fetch or a malformed
-  // report wrote nothing, and the record still holds an earlier head's review. A configuration with
-  // no reviewer selected is not such a failure: nothing can block, so the round's outcome is a GO.
-  if (!reviewed.wrote && reviewed.skipped !== "no-reviewers" && reviewed.record.lastReviewedHead !== fresh.headSha) {
+  // report wrote nothing, and the record still holds an earlier head's review.
+  if (!reviewed.wrote && reviewed.record.lastReviewedHead !== fresh.headSha) {
     return stopped(deps, owned, progress.blocks, `the review of head \`${shortSha(fresh.headSha)}\` did not run: ${sanitize(reviewed.text)}`)
   }
   const blocking = actionable(reviewed.record.review?.findings ?? [], owned.config.run.review_gate)

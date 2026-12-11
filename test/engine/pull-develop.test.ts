@@ -661,6 +661,31 @@ describe("the re-review", () => {
     assert.equal(h.worker.callsOf("coordinator").length, 0)
   })
 
+  it("keeps an earlier head's blocking review out of a round that selected no reviewer", async () => {
+    const h = harness({
+      answer: "1",
+      config: (config) => { config.run.reviewers = [] },
+      record: {
+        headSha: sha,
+        lastReviewedHead: sha,
+        review: {
+          headSha: sha,
+          at: "2026-01-01T00:00:00.000Z",
+          verdict: "NO-GO",
+          roles: [],
+          findings: [{ severity: "MUST-FIX", title: "The header row is missing", location: "src/export.ts:12" }],
+        },
+      },
+    })
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    assert.match(result.text, /\*\*Waiting\*\*/)
+    assert.equal(h.latest().step, "pullRequest", "the run is back at the merge wait")
+    assert.equal(h.worker.callsOf("dev").length, 1, "an earlier head's review charges no second turn")
+  })
+
   it("stops instead of waiting for the merge when the re-review did not run", async () => {
     const h = harness({ answer: "1" })
     h.worker.script("reviewer.code", { status: "BLOCKED", summary: "no access", blocker: "the worktree is missing", action: "check the repository", findings: [] })
