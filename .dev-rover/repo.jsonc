@@ -3,18 +3,24 @@
 // The npm "build" script is a deliberate human act (scripts/build.ts) and must not run inside a
 // dev-rover run, so the checks are declared here instead of taking the derived `npm run build`.
 //
-// Three checks, not one `npm run check`: a red then names the step that failed, and the
-// check-fixer re-runs only that step — the lint in seconds, instead of the whole suite, which
-// takes about 25 minutes for its 1397 tests.
+// Separate checks, not one `npm run check`: a red then names the step that failed, and the
+// check-fixer re-runs only that step — the lint in seconds, instead of the whole suite.
 //
-// `npm run test`, not the derived `npm test`: the same command, written so that the declared set
-// is not a subset of the derived one. A subset (`build`, `typecheck`, `lint`, `test` without
-// `build`) is STALE and stops the run before the worktree (src/engine/check-readiness.ts).
+// The test check is the three shards CI runs (`.github/workflows/ci.yml`), with the same
+// `node scripts/test-shard.ts <shard>` command: a red names the shard, and the local gate covers
+// what CI covers. CI sets `DEV_ROVER_COVERAGE=1`; the gate does not (a check command has no
+// portable way to prefix an environment variable), so coverage stays a CI-only difference.
+//
+// The declared runs do not match the derived ones (`npm run build`, `npm run typecheck`,
+// `npm run lint`, `npm test`), so the set is CUSTOM and not STALE: a subset of the derived set
+// stops the run before the worktree (src/engine/check-readiness.ts).
 {
   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [
-    { "id": "typecheck", "run": "npm run typecheck" },
-    { "id": "lint", "run": "npm run lint" },
-    { "id": "test", "run": "npm run test", "timeout": "45m" }
+    { "id": "typecheck", "run": "npm run typecheck", "timeout": "10m" },
+    { "id": "lint", "run": "npm run lint", "timeout": "20m" },
+    { "id": "test-plugin", "run": "node scripts/test-shard.ts plugin", "timeout": "30m" },
+    { "id": "test-contract", "run": "node scripts/test-shard.ts contract", "timeout": "20m" },
+    { "id": "test-rest", "run": "node scripts/test-shard.ts rest", "timeout": "30m" }
   ]
 }
