@@ -28,6 +28,19 @@ test("CI runs typecheck, lint and the three test shards in parallel, then one ag
   assert.doesNotMatch(ci, /npm run check/, "the checks are separate jobs now")
 })
 
+test("CI's required check job fails when a needed job failed or was cancelled", () => {
+  const ci = workflow("ci")
+  const check = ci.split("\n  check:\n")[1]!
+  assert.ok(check)
+  assert.match(check, /^ {4}needs: \[typecheck, lint, test\]$/m)
+  // GitHub skips a job whose needs failed, and a skipped required status reports success.
+  assert.match(check, /^ {4}if: always\(\)$/m, "the check job must run even when a needed job failed")
+  const guard = check.indexOf("contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
+  assert.ok(guard !== -1, "the check job reads the results of the jobs it needs")
+  assert.ok(guard < check.indexOf("node scripts/merge-lcov.ts"), "the guard runs before the merge reads shard artifacts that may not exist")
+  assert.match(check.slice(guard), /exit 1/)
+})
+
 test("SonarQube analyzes pushes and trusted pull requests with full history", () => {
   const ci = workflow("ci")
   const sonar = ci.split("\n  sonarqube:\n")[1]
