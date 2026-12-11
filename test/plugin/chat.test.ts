@@ -101,7 +101,10 @@ function assertNarrowed(request: LlmRequest) {
   assert.deepEqual(names.filter((name) => !EXPLAIN_TOOLS.includes(name)), [], "nothing but the recorder and the read-only reads")
 }
 
-describe("plugin in OpenCode — chat", { timeout: 600_000 }, () => {
+// The budget covers the whole file, the waits inside it only bound one step. Alone the file takes
+// about 60 s; under the full suite on a loaded machine it has taken 602 s, so its cap joins the
+// 900 s of the two heaviest plugin files instead of cancelling the last test.
+describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
   it("serves every auto-approved session from the one permission poller of the process", async () => {
     const first = await mainSession()
     const second = await mainSession()
