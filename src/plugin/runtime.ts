@@ -20,6 +20,7 @@ import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } fr
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
 import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, type PullAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
+import { developPull } from "../engine/pull-develop.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
 import { reviewPull } from "../engine/pull-review.ts"
 import { bindSession, checkSession } from "../engine/sessions.ts"
@@ -256,6 +257,15 @@ export class DevRover {
         notifier, ack, reply,
       )
     }
+    // The comments become work: the proposal with the split, then one confirmed development turn on
+    // the pull request's own repository, behind the `dev-rover.run` gate.
+    if (command.address !== undefined) {
+      return this.dispatchPullDevelop(
+        sessionID, command,
+        { project, forge, store, record, live, readReport },
+        notifier, ack, reply,
+      )
+    }
     // Only an explanation of this very head that chose the reviewers asks for a review: a moved head
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
@@ -379,9 +389,10 @@ export class DevRover {
     }
     const record = nextPullRecord(previous, live, repository, new Date().toISOString())
     // The record is written only after a successful read: a failed one leaves the previous one alone.
-    // The conversation writes it itself, once, after its posts: a stop after this read (declined,
-    // closed, empty, unreadable login, unexpected answer) must leave the stored record untouched.
-    if (command.reply === undefined) await store.savePull(record)
+    // The conversation and the development turn write it themselves, once, after their work: a stop
+    // after this read (declined, closed, empty, unreadable login, unexpected answer) must leave the
+    // stored record untouched.
+    if (command.reply === undefined && command.address === undefined) await store.savePull(record)
     const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
     return {
       kind: "read", sessionID, number: command.number, project, forge, store, repository, live, record, readReport,
@@ -449,9 +460,51 @@ export class DevRover {
     await reply(outcome.text)
   }
 
+  /**
+   * `/dev-rover pr <n> address`: the new human comments become a development turn. The proposal
+   * writes nothing; the corrected list is confirmed once and the engine charges the run, develops
+   * only the pull request's repository, runs the declared checks, publishes the branch and reviews
+   * the new head again. No reply and no review is written on the pull request.
+   */
+  private async dispatchPullDevelop(
+    sessionID: string,
+    command: Extract<Command, { kind: "pr" }>,
+    input: { project: Project; forge: ForgePort; store: StorePort; record: PullRecord; live: ForgePull; readReport: string },
+    notifier: Notifier,
+    ack: Acknowledgement,
+    reply: CommandReply,
+  ): Promise<void> {
+    await reply(input.readReport)
+    await ack.step("reading the conversation")
+    let conversation
+    try {
+      conversation = await input.forge.conversation?.({ number: command.number })
+    } catch (error) {
+      return reply(describeError(error), true)
+    }
+    await ack.step(command.address === "" ? "proposing the development" : "developing the pull request")
+    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+    const outcome = await developPull(
+      {
+        config: input.project.config,
+        tracker: input.project.tracker,
+        git: input.project.git,
+        checks: input.project.checks,
+        worker,
+        store: input.store,
+        gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        forge: input.forge,
+        ...(input.project.ci ? { ci: input.project.ci } : {}),
+        directory: input.project.dir,
+        repoConfig: (repo) => input.project.repoConfig(repo),
+      },
+      { pull: input.live, record: input.record, conversation, answer: command.address ?? "" },
+    )
+    await reply(outcome.text)
+  }
+
   /** The decision turn: the model asks the native questions and calls `dev_rover_pr`. */
-  private async startVerdict(sessionID: string, decision: PrDecision): Promise<void> {
-    await this.ctx.session.prompt({
+  private async startVerdict(sessionID: string, decision: PrDecision): Promise<void> {    await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover pr ${decision.number} · verdict`,
       metadata: {

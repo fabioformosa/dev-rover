@@ -9,7 +9,7 @@ export type Command =
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
-  | { kind: "pr"; number: number; repository?: string; decide?: true; publish?: string; reply?: string }
+  | { kind: "pr"; number: number; repository?: string; decide?: true; publish?: string; reply?: string; address?: string }
   | { kind: "init"; repo?: string }
   | { kind: "setup"; mode?: "chat" | "cancel" }
   | { kind: "setup-answer"; answer: string }
@@ -41,6 +41,8 @@ export const USAGE = `Usage:
                                         approve and publish the review of the live head
   /dev-rover pr <number|url> reply [<selection>]
                                         answer the new comments, or dismiss them
+  /dev-rover pr <number|url> address [<selection>]
+                                        turn the new comments into a development turn
   /dev-rover setup                      create or revise configuration interactively
   /dev-rover setup chat                 repeat the current setup question in chat
   /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
@@ -142,8 +144,10 @@ function parsePr(text: string): Command {
   if (/^publish(?:\s|$)/.test(rest)) return { ...base, publish: rest.replace(/^publish\s*/, "") }
   if (rest === "reply") return { ...base, reply: "" }
   if (/^reply(?:\s|$)/.test(rest)) return { ...base, reply: rest.replace(/^reply\s*/, "") }
+  if (rest === "address") return { ...base, address: "" }
+  if (/^address(?:\s|$)/.test(rest)) return { ...base, address: rest.replace(/^address\s*/, "") }
   if (rest.startsWith("--")) throw new CommandError(`pr takes no flags: ${both}`)
-  throw new CommandError(`pr takes one pull request, the word decide, publish or reply followed by your answer, not "${rest}": ${both}`)
+  throw new CommandError(`pr takes one pull request, the word decide, publish, reply or address followed by your answer, not "${rest}": ${both}`)
 }
 
 /** The number and, from a url, the repository a pull request target names. */

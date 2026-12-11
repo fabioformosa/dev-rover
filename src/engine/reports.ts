@@ -22,7 +22,24 @@ export function parseWorkReport(raw: unknown): WorkReport {
     ...(Array.isArray(value.repos) ? { repos: (value.repos as string[]).map((repo) => repo.trim()).filter(Boolean) } : {}),
     // A report without proofs is accepted: the brief then reads every criterion as unproven.
     ...(value.proofs !== undefined ? { proofs: parseProofs(value.proofs) } : {}),
+    ...(value.answers !== undefined ? { answers: parseAnswers(value.answers) } : {}),
   }
+}
+
+/** One answer per change-request finding, keyed by its source: only `comment:<id>` sources are answers. */
+function parseAnswers(raw: unknown): NonNullable<WorkReport["answers"]> {
+  if (!Array.isArray(raw)) throw new MalformedReportError("answers must be an array")
+  return raw.map((item, index) => {
+    const answer = asObject(item)
+    if (typeof answer.source !== "string" || !/^comment:\d+$/.test(answer.source.trim())) {
+      throw new MalformedReportError(`answers[${index}].source must be comment:<id>`)
+    }
+    if (typeof answer.addressed !== "boolean") throw new MalformedReportError(`answers[${index}].addressed must be true or false`)
+    if (typeof answer.what !== "string" || !answer.what.trim()) {
+      throw new MalformedReportError(`answers[${index}].what must say what changed, or why the comment was not addressed`)
+    }
+    return { source: answer.source.trim(), addressed: answer.addressed, what: answer.what.trim() }
+  })
 }
 
 /** One proof per acceptance criterion: `{ criterion, test, mutation }`, or `{ criterion, none }`. */

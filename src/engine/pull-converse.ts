@@ -52,6 +52,14 @@ export function isOwnComment(comment: Pick<ForgeComment, "author" | "body">, log
 }
 
 /**
+ * Whether a comment was written by a bot: the forge says so, or the login carries GitHub's `[bot]`
+ * suffix. A machine's comment is never work and is never answered on a human's behalf.
+ */
+export function isBotComment(comment: Pick<ForgeComment, "author" | "bot">): boolean {
+  return comment.bot === true || /\[bot\]$/i.test(comment.author.trim())
+}
+
+/**
  * The entries a read reports: every comment written by another author and neither answered nor
  * dismissed, oldest first. A resolved thread is not reported, and its otherwise-new entries are
  * counted instead, so the summary says what was left out. A dismissed entry returns only when a new
@@ -64,7 +72,7 @@ export function selectConversation(conversation: ForgeConversation, record: Pull
   const dismissed = new Set(record.conversed?.dismissed ?? [])
   const dismissedAt = record.conversed?.dismissedAt ?? {}
   const own = (comment: ForgeComment) => isOwnComment(comment, login)
-  const answerable = (comment: ForgeComment) => !own(comment) && !Object.hasOwn(answered, String(comment.id))
+  const answerable = (comment: ForgeComment) => !own(comment) && !isBotComment(comment) && !Object.hasOwn(answered, String(comment.id))
   const entries: ConversationEntry[] = []
   let resolved = 0
   for (const thread of conversation.threads) {

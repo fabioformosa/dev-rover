@@ -364,6 +364,8 @@ export interface ForgeComment {
   createdAt: string
   /** The comment this one replies to, when the forge reports it. */
   replyToId?: number
+  /** The forge says the author is a bot: a machine's comment never becomes work or a reply. */
+  bot?: boolean
 }
 
 /** One review thread of a pull request: its comments in order, and whether the thread is resolved. */
@@ -479,6 +481,36 @@ export interface PullRecord {
   verdict?: VerdictRecord
   /** What the conversation slice remembers about the comments of this pull request. */
   conversed?: PullConversation
+  /** What a development turn on this pull request left: its work item and the comments it consumed. */
+  development?: PullDevelopment
+}
+
+/** One answer the developer gave to a change-request finding, keyed by the finding's source. */
+export interface PullAnswer {
+  /** Whether the comment was addressed in code. */
+  addressed: boolean
+  /** What changed, or why the comment was deliberately left alone. */
+  what: string
+}
+
+/** What a development turn of this pull request consumed: the comments it addressed and the head it pushed. */
+export interface PullDevTurn {
+  commentIds: number[]
+  /** The branch head the turn pushed: the next ownership check compares the live head with it. */
+  headSha: string
+}
+
+/**
+ * What dev-rover remembers of the development turns driven by human comments on one pull request.
+ * The owning work item is recomputed from the tracker checkpoint when it is missing or disagrees.
+ */
+export interface PullDevelopment {
+  /** The work item whose run opened this pull request. */
+  workItem: string
+  /** One entry per development turn: the comments it consumed and the head it pushed. */
+  turns: PullDevTurn[]
+  /** The latest answer per `comment:<id>` source, kept for the reply draft of the conversation slice. */
+  answers?: Record<string, PullAnswer>
 }
 
 /**
@@ -819,6 +851,11 @@ export interface WorkReport {
    * it fail, or `none` with a reason. Absent changes nothing: a report without proofs is accepted.
    */
   proofs?: Proof[]
+  /**
+   * On a development turn driven by pull-request comments: one answer per change-request finding,
+   * keyed by its `comment:<id>` source, saying whether the comment was addressed and what changed.
+   */
+  answers?: Array<{ source: string; addressed: boolean; what: string }>
 }
 
 export interface ReviewReport extends WorkReport {
