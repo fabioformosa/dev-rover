@@ -504,7 +504,8 @@ export class DevRover {
   }
 
   /** The decision turn: the model asks the native questions and calls `dev_rover_pr`. */
-  private async startVerdict(sessionID: string, decision: PrDecision): Promise<void> {    await this.ctx.session.prompt({
+  private async startVerdict(sessionID: string, decision: PrDecision): Promise<void> {
+    await this.ctx.session.prompt({
       sessionID,
       text: `/dev-rover pr ${decision.number} · verdict`,
       metadata: {

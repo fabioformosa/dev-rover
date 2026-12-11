@@ -127,8 +127,9 @@ const BITBUCKET_PULL_URL = /^https:\/\/bitbucket\.org\/([a-z0-9_.-]+)\/([a-z0-9_
  * One pull request every invocation names: its number, or its url when the human pastes one. An
  * optional `decide` asks for the verdict actions again after a head that moved past a verdict; an
  * optional `publish` followed by the answer approves the texts and publishes the review; an optional
- * `reply` followed by the answer approves the replies to the new comments. The answer is the rest of
- * the line, verbatim: it is the human's own text.
+ * `reply` followed by the answer approves the replies to the new comments; an optional `address`
+ * followed by the corrected split turns the new comments into a development turn. The answer is the
+ * rest of the line, verbatim: it is the human's own text.
  */
 function parsePr(text: string): Command {
   const both = "/dev-rover pr <number> or /dev-rover pr <the pull request url>"
