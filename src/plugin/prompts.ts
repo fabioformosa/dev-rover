@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { SkillRun } from "../adapters/release.ts"
 import type { CaptureField } from "../config/capture-fields.ts"
+import type { PullExplainBrief } from "../engine/pull.ts"
 import { requiresText, takesText } from "../engine/verdict.ts"
 import type { Brief, MergeMethod, VerdictAction, WorkerRole, Workspace } from "../engine/types.ts"
 
@@ -84,6 +85,74 @@ export function draftPrompt(input: { request: string; language: string }): strin
 /** A /dev-rover run|resume request: the next model turn only starts the dev_rover_run call. */
 export const RUN_REQUEST_KEY = "dev-rover.run-request"
 export const RUN_TOOL = "dev_rover_run"
+
+/**
+ * The explanation turn `/dev-rover pr` starts: the key of the instructions entry its brief lives in, and of
+ * the metadata its first message carries. The pull request's text — description, commit subjects, paths,
+ * patches — reaches the instruction channel there, so every request made while that entry exists carries the
+ * recorder and the read-only tools only, and the entry is removed when the turn ends.
+ */
+export const PR_EXPLAIN_KEY = "dev-rover.pr-explain"
+
+/** The tools the explanation turn keeps: the recorder and read-only reads, never a shell, an edit, the web or a run. */
+const PR_EXPLAIN_TOOLS: ReadonlySet<string> = new Set(["dev_rover_pr", "read", "glob", "grep", "list"])
+
+/**
+ * Whether a message is the explanation turn's first one. Only a fallback: the turn is the lifetime of the
+ * entry its brief lives in, which is exact and survives a restart, while this marker stays in the transcript.
+ */
+export function isPrExplainRequest(message: { role?: string; metadata?: Record<string, unknown> } | undefined): boolean {
+  return message?.role === "user" && message.metadata?.[PR_EXPLAIN_KEY] === true
+}
+
+/** The explanation turn's tool set: everything but the recorder and the read-only tools is withdrawn. */
+export function prExplainTools<T>(tools: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(tools).filter(([name]) => PR_EXPLAIN_TOOLS.has(name)))
+}
+
+/** The opening of the context block an instruction entry renders into the system prompt. */
+const PR_EXPLAIN_BLOCK = `<context key="${PR_EXPLAIN_KEY}">`
+/** The line that closes a rendered block; a value of the block cannot produce one at the start of a line. */
+const BLOCK_END = "\n</context>"
+
+/**
+ * The system prompt without the explanation turn's brief. The turn's entry leaves the session when the
+ * turn ends, but a request admitted in that moment can still carry the rendered block: its text — the pull
+ * request's description, commit subjects, paths, patches — is dropped before the request is sent, so it is
+ * never replayed to a turn whose tools are open. Every other part, and every other block, stays.
+ */
+export function withoutPullExplain<T extends { text?: string }>(system: T[]): T[] {
+  return system.map((part) => {
+    const text = typeof part.text === "string" ? part.text : ""
+    const start = text.indexOf(PR_EXPLAIN_BLOCK)
+    if (start === -1) return part
+    const end = text.indexOf(BLOCK_END, start)
+    return { ...part, text: end === -1 ? text.slice(0, start) : `${text.slice(0, start)}${text.slice(end + BLOCK_END.length)}` }
+  })
+}
+
+/** The notice the host writes when the turn's entry is removed: the block above no longer applies. */
+const PR_EXPLAIN_REMOVED = `The context under "${PR_EXPLAIN_KEY}" no longer applies`
+
+/**
+ * The session's messages without the explanation turn's brief. An entry put mid-session reaches the
+ * model as a message of its own, not as a system part, so once the turn is over the brief sits in the
+ * transcript and every later request would replay it with its tools open. The message that carries
+ * the block is dropped, and so is the host's notice that cancels it; every other message stays.
+ */
+export function withoutPullExplainMessages<M extends { content?: unknown }>(messages: M[]): M[] {
+  return messages.filter((message) => {
+    const text = messageText(message.content)
+    return !text.includes(PR_EXPLAIN_BLOCK) && !text.includes(PR_EXPLAIN_REMOVED)
+  })
+}
+
+/** A message's text, whatever shape its content has: the hook hands parts, a provider a string. */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content.map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("\n")
+}
 
 export function runRequestInstructions(task: string): string {
   return [
@@ -176,6 +245,22 @@ export function phaseContext(phase: "explore" | "plan", brief: unknown, skills =
     JSON.stringify(brief, null, 2),
     "```",
   ].join("\n\n")
+}
+
+/** What the explanation turn of `/dev-rover pr` receives: its playbook and the brief the engine read. */
+export function prExplainContext(brief: PullExplainBrief): string {
+  return [
+    playbook("phases/pr-explain.md"),
+    "## Brief",
+    "```json",
+    JSON.stringify(brief, null, 2),
+    "```",
+  ].join("\n\n")
+}
+
+/** The first message of the explanation turn: the pull request it explains, and where its playbook is. */
+export function prExplainKickoff(brief: PullExplainBrief): string {
+  return `dev-rover pr #${brief.pull.number}. Explain this pull request from the dev-rover pr-explain playbook and your brief, then record it with the dev_rover_pr tool.`
 }
 
 /**

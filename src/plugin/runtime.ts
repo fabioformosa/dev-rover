@@ -18,7 +18,7 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { nextPullRecord, pullReport } from "../engine/pull.ts"
+import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, type PullAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
 import { reviewPull } from "../engine/pull-review.ts"
@@ -40,7 +40,7 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
@@ -74,6 +74,9 @@ interface ActiveSetup {
   controller: AbortController
   chat?: SetupChat
 }
+
+/** One `/dev-rover pr` read once it succeeded, shared by the branches that follow it. */
+type PullReadRead = Extract<PullRead, { kind: "read" }>
 
 /**
  * The plugin's runtime: one per OpenCode location. It turns `/dev-rover` commands and the delivery
@@ -209,18 +212,19 @@ export class DevRover {
 
   /**
    * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
-   * head branch lives — remember the evidence, and report where the work stands. After the report, a
+   * head branch lives — remember the evidence, and report where the work stands. `publish <selection>`
+   * approves the exact texts of the reviewed head's must-fix findings and posts them as one review,
+   * behind the `dev-rover.publish` gate: deterministic, one forge call, and a record written only after
+   * it returned. `reply [<selection>]` reads the conversation, shows each new comment with what it
+   * asks and what it answers, and posts the replies the human confirms behind the `dev-rover.reply`
+   * gate — the model of this session drafts them, nothing else about the step is a model turn. A
    * record that says the live head was explained and the human chose the reviewers runs them on the
-   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker.
-   * `publish <selection>` approves the exact texts of the reviewed head's must-fix findings and
-   * posts them as one review, behind the `dev-rover.publish` gate: deterministic, one forge call,
-   * and a record written only after it returned. `reply [<selection>]` reads the conversation, shows
-   * each new comment with what it asks and what it answers, and posts the replies the human confirms
-   * behind the `dev-rover.reply` gate — the model of this session drafts them, nothing else about the
-   * step is a model turn. The read is deterministic; when no review runs and the pull request is
-   * open, the decision is asked in a model turn, because only the model can open the native
-   * questions. Every failure is one actionable line and writes nothing beyond the read, so a stored
-   * record survives a forge that cannot be read exactly as it was.
+   * head, in a throw-away worktree: read-only, and nothing posted to the forge or the tracker. A plain
+   * read then hands the session the explanation turn: its playbook and the brief, the patches the
+   * budget allowed. `decide` instead asks the verdict in a model turn, because only the model can open
+   * the native questions. Every failure is one actionable line and writes nothing beyond the read, so
+   * a stored record survives a forge that cannot be read exactly as it was; a failed read starts no
+   * turn.
    */
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     const read = await this.readPullTarget(sessionID, command, ack, trackSubstitution)
@@ -261,35 +265,74 @@ export class DevRover {
         ack, reply,
       )
     }
-    const followUp = reviewFollowUp(readReport, record, live, project.config.pr.language)
+    return this.explainPull(read, command, ack, reply)
+  }
+
+  /**
+   * A plain read: its report, then its explanation turn. The verdict actions are offered only when
+   * `decide` asked for them; `decide` instead starts the turn that asks the verdict, because only the
+   * model can open the native questions.
+   */
+  private async explainPull(read: PullReadRead, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply): Promise<void> {
+    const base = reviewFollowUp(read.readReport, read.record, read.live, read.project.config.pr.language)
     // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
     let actions: readonly VerdictAction[] = []
     let unavailable: string | undefined
     try {
-      actions = await forge.actions()
+      actions = await read.forge.actions()
     } catch (error) {
       unavailable = describeError(error)
     }
     const step = verdictStep({
-      state: live.state, merged: live.merged, headSha: live.headSha,
-      ...(record.verdict ? { verdict: record.verdict } : {}), actions, decide: command.decide === true,
+      state: read.live.state, merged: read.live.merged, headSha: read.live.headSha,
+      ...(read.record.verdict ? { verdict: read.record.verdict } : {}), actions, decide: command.decide === true,
     })
-    const lines = verdictLines(step, { number: command.number, headSha: live.headSha })
+    // A plain read explains, so its report stays the read's: the verdict actions are offered only
+    // when `decide` asked for them. A verdict already given, expired, or nothing left to decide is
+    // reported either way.
+    const lines = step.kind === "offer" && command.decide !== true
+      ? []
+      : verdictLines(step, { number: read.number, headSha: read.live.headSha })
     if (unavailable !== undefined) lines.push("", `**Verdict** unavailable: ${unavailable}`)
-    const report = `${followUp}\n${lines.join("\n")}`
-    // When the actions follow, the report has to be visible before the decision turn starts.
-    await reply(report, false, undefined, step.kind === "offer")
-    if (step.kind !== "offer") return
-    // The questions are native, so only the model can open them: this turn asks the action, the text
-    // where the action takes one, and verbatim or refine; the tool asks the one confirmation and acts.
-    await this.startVerdict(sessionID, {
-      number: command.number,
-      headSha: live.headSha,
-      actions: step.actions,
-      mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
-      warnNoReview: !hasReviewOn(record, live.headSha),
-      report,
+    const report = lines.length > 0 ? `${base}\n${lines.join("\n")}` : base
+    // When a turn follows, the report has to be visible before it starts.
+    const startsTurn = command.decide === true ? step.kind === "offer" : true
+    await reply(report, false, undefined, startsTurn)
+    if (command.decide === true) {
+      if (step.kind !== "offer") return
+      // The questions are native, so only the model can open them: this turn asks the action, the text
+      // where the action takes one, and verbatim or refine; the tool asks the one confirmation and acts.
+      await this.startVerdict(read.sessionID, {
+        number: read.number,
+        headSha: read.live.headSha,
+        actions: step.actions,
+        mergeMethod: read.forge.mergeMethod?.() ?? mergeMethodOf(read.project.config.forge.options),
+        warnNoReview: !hasReviewOn(read.record, read.live.headSha),
+        report,
+      })
+      return
+    }
+    await ack.step("starting the explanation turn")
+    await this.startPullExplain(read.sessionID, read.project, read.live, read.previous)
+  }
+
+  /**
+   * The explanation turn: the same session receives the pr-explain playbook and the brief of this
+   * read. A head the last explanation covered goes without commits and patches, so the turn offers
+   * the actions without repeating the seven parts; a moved head carries the one line that says what
+   * changed.
+   */
+  private async startPullExplain(sessionID: string, project: Project, live: ForgePull, previous: PullRecord | undefined): Promise<void> {
+    const brief = pullExplainBrief({
+      pull: live,
+      ...(previous ? { previous } : {}),
+      options: project.repoConfig(DEFAULT_REPO).forge.options,
     })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief) })
+    // The entry is the turn: while it exists the plugin withdraws every tool but the recorder and the
+    // read-only ones, because the brief carries text the pull request's author controls, and the entry
+    // leaves the session when the turn ends.
+    await this.ctx.session.prompt({ sessionID, text: prExplainKickoff(brief), metadata: { [PR_EXPLAIN_KEY]: true } })
   }
 
   /**
@@ -340,7 +383,10 @@ export class DevRover {
     // closed, empty, unreadable login, unexpected answer) must leave the stored record untouched.
     if (command.reply === undefined) await store.savePull(record)
     const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
-    return { kind: "read", project, forge, store, repository, live, record, readReport }
+    return {
+      kind: "read", sessionID, number: command.number, project, forge, store, repository, live, record, readReport,
+      ...(previous ? { previous } : {}),
+    }
   }
 
   /** The review of a head the human explained and chose: read-only, and this invocation stops at it. */
@@ -776,11 +822,14 @@ export class DevRover {
   }
 
   /**
-   * The dev_rover_pr tool: the one confirmation and the one forge call of a verdict. The refinement
-   * is its own call and sends nothing: the human sees the rewritten text and chooses before it is
-   * published. A failure is reported, the record stays untouched and nothing is retried.
+   * The dev_rover_pr tool. With `head`, or with one of the four actions alone, it records the
+   * explanation of one pull request and the action the human chose after it: dev-rover's own memory,
+   * nothing reaches the forge. A choice that arrives after the turn carries no head, so the record's
+   * last explained head answers for it. Without either it is the one confirmation and the one forge
+   * call of a verdict; the refinement is its own call and sends nothing. A failure is reported, the
+   * record stays untouched and nothing is retried.
    */
-  async prTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+  async prTool(input: unknown, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
     try {
       const parsed = prToolInput(input)
       if ("error" in parsed) return parsed.error
@@ -797,28 +846,67 @@ export class DevRover {
       const store = this.store(project)
       const record = await store.loadPull(place.repository, parsed.number)
       if (!record) {
-        return `Pull request #${parsed.number} has not been read in this project: run \`/dev-rover pr ${parsed.number}\` first, then decide.`
+        return parsed.kind === "explain"
+          ? `Pull request #${parsed.number} has no record in this project: read and explain it first with \`/dev-rover pr ${parsed.number}\`. Nothing was recorded.`
+          : `Pull request #${parsed.number} has not been read in this project: run \`/dev-rover pr ${parsed.number}\` first, then decide.`
       }
-      const actions = await forge.actions()
-      if (!actions.includes(parsed.action)) {
-        return `The configured forge performs ${actions.join(", ") || "no verdict action"}, not "${parsed.action}".`
-      }
-      const problem = textProblem(parsed.action, parsed.text)
-      if (problem !== undefined) return problem
-      if (parsed.refine) {
-        return parsed.text === undefined ? "Refining needs the human's text." : this.refineText(call.sessionID, parsed.text)
-      }
-      const result = await executeVerdict({
-        forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }), store, record,
-        action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
-        ...(parsed.text !== undefined ? { text: parsed.text } : {}),
-        warnNoReview: !hasReviewOn(record, record.headSha),
-        at: new Date().toISOString(),
-      })
-      return describeVerdict(result, parsed.number)
+      return parsed.kind === "explain"
+        ? this.recordExplanation(forge, store, record, parsed)
+        : this.sendVerdict(project, forge, store, record, parsed, call)
     } catch (error) {
       return describeError(error)
     }
+  }
+
+  /** Records the explained head, and the intent the human chose, in dev-rover's own memory. */
+  private async recordExplanation(forge: ForgePort, store: PluginStore, record: PullRecord, parsed: ExplanationRecord): Promise<string> {
+    // The human's choice arrives after the explanation turn, when the brief and its full head have left
+    // the session: the head the last explanation covered is the one the choice speaks about.
+    const head = parsed.head ?? record.lastExplainedHead
+    if (head === undefined) {
+      return `Pull request #${parsed.number} has not been explained in this project: run \`/dev-rover pr ${parsed.number}\` to read and explain it first. Nothing was recorded.`
+    }
+    let live: ForgePull | undefined
+    try {
+      live = await forge.pull?.({ number: parsed.number })
+    } catch (error) {
+      return describeError(error)
+    }
+    if (live === undefined) return "The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\". Nothing was recorded."
+    // The head the brief carried must still be the live one: a pull request that moved is explained again, not claimed.
+    if (live.headSha !== head) {
+      return `Pull request #${parsed.number} moved to \`${live.headSha.slice(0, 7)}\` since this explanation: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
+    }
+    await store.savePull({
+      ...record,
+      lastExplainedHead: head,
+      ...(parsed.action !== undefined ? { nextAction: parsed.action, chosenAt: new Date().toISOString() } : {}),
+    })
+    return parsed.action === undefined
+      ? `Recorded the explanation of pull request #${parsed.number} at \`${head.slice(0, 7)}\`. Nothing has been written to the forge.`
+      : `Recorded \`${parsed.action}\` as the next action for pull request #${parsed.number} at \`${head.slice(0, 7)}\`. Nothing has been written to the forge.`
+  }
+
+  /** The verdict the human chose: one refinement, or one confirmation and one forge call. */
+  private async sendVerdict(project: Project, forge: ForgePort, store: PluginStore, record: PullRecord, parsed: VerdictToolInput, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
+    const actions = await forge.actions()
+    if (!actions.includes(parsed.action)) {
+      return `The configured forge performs ${actions.join(", ") || "no verdict action"}, not "${parsed.action}".`
+    }
+    const problem = textProblem(parsed.action, parsed.text)
+    if (problem !== undefined) return problem
+    if (parsed.refine) {
+      return parsed.text === undefined ? "Refining needs the human's text." : this.refineText(call.sessionID, parsed.text)
+    }
+    const source = call.messageID !== undefined && call.id !== undefined ? { messageID: call.messageID, id: call.id } : undefined
+    const result = await executeVerdict({
+      forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, ...(source ? { source } : {}) }), store, record,
+      action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
+      ...(parsed.text !== undefined ? { text: parsed.text } : {}),
+      warnNoReview: !hasReviewOn(record, record.headSha),
+      at: new Date().toISOString(),
+    })
+    return describeVerdict(result, parsed.number)
   }
 
   /** One refinement pass: it returns the text for the human to accept, and sends nothing. */
@@ -1291,7 +1379,10 @@ type RunPreview = (lines: string[]) => string
 /** What a `/dev-rover pr` step starts from: the read and the record it wrote, or the one line that stops it. */
 type PullRead =
   | { kind: "error"; message: string }
-  | { kind: "read"; project: Project; forge: ForgePort; store: StorePort; repository: string; live: ForgePull; record: PullRecord; readReport: string }
+  | {
+    kind: "read"; sessionID: string; number: number; project: Project; forge: ForgePort; store: StorePort
+    repository: string; live: ForgePull; record: PullRecord; previous?: PullRecord; readReport: string
+  }
 
 interface RunRequest {
   command: Extract<Command, { kind: "run" | "resume" }>
@@ -1452,6 +1543,59 @@ function placementInput(value: unknown): Record<string, string> | undefined {
     placement[key] = answer
   }
   return placement
+}
+
+/**
+ * The input of `dev_rover_pr`, read once. With a `head`, or with one of the four actions and nothing
+ * that only a verdict carries, it is the explanation's record: the pull request, the head the
+ * explanation covered when it is given, and the action the human chose after it when there is one.
+ * Otherwise it is a verdict: the action, the human's text and how it goes out.
+ */
+type PrToolInput =
+  | { kind: "explain"; number: number; head?: string; action?: PullAction }
+  | { kind: "verdict"; number: number; action: VerdictAction; text?: string; refine: boolean }
+  | { error: string }
+
+type ExplanationRecord = Extract<PrToolInput, { kind: "explain" }>
+type VerdictToolInput = Extract<PrToolInput, { kind: "verdict" }>
+
+/** Whether a value names one of the four actions the explanation offers. */
+const isPullAction = (value: unknown): value is PullAction => typeof value === "string" && (PULL_ACTIONS as readonly string[]).includes(value)
+
+/**
+ * The explanation's record when the call is one, and `undefined` when it is a verdict. A choice made
+ * after the turn carries no head: the record's last explained head answers for it. A verdict always
+ * carries its text or its delivery, so `comment` without either is that choice.
+ */
+function explanationInput(number: number, value: Record<string, unknown>): PrToolInput | undefined {
+  const head = value.head
+  if (head === undefined) {
+    return isPullAction(value.action) && value.text === undefined && value.delivery === undefined
+      ? { kind: "explain", number, action: value.action }
+      : undefined
+  }
+  if (typeof head !== "string" || head.trim() === "") {
+    return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha." }
+  }
+  if (value.action !== undefined && !isPullAction(value.action)) {
+    return { error: `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${String(value.action)}" is not one of them. Nothing was recorded.` }
+  }
+  return { kind: "explain", number, head, ...(value.action !== undefined ? { action: value.action } : {}) }
+}
+
+export function prToolInput(input: unknown): PrToolInput {
+  const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
+  const number = value.number
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
+    return { error: "dev_rover_pr needs the pull request number." }
+  }
+  const explanation = explanationInput(number, value)
+  if (explanation) return explanation
+  if (!VERDICT_ACTIONS.includes(value.action as VerdictAction)) {
+    return { error: `dev_rover_pr needs one of these actions: ${VERDICT_ACTIONS.join(", ")}.` }
+  }
+  const text = typeof value.text === "string" && value.text.trim().length > 0 ? value.text : undefined
+  return { kind: "verdict", number, action: value.action as VerdictAction, ...(text !== undefined ? { text } : {}), refine: value.delivery === "refine" }
 }
 
 /** What the human reads after a typed capture: the item, what it is not, and the plan/explore block. */
@@ -1650,22 +1794,6 @@ function describeExplore(outcome: ExploreOutcome): string {
       return `Written${root}; work items: ${items}. Next: plan each work item with \`/dev-rover plan <ID>\`, each in a new session.`
     }
   }
-}
-
-type PrToolInput =
-  | { number: number; action: VerdictAction; text?: string; refine: boolean }
-  | { error: string }
-
-/** The tool's input, read once: every refusal is one actionable line for the model. */
-function prToolInput(input: unknown): PrToolInput {
-  const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
-  const number = value.number
-  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return { error: "dev_rover_pr needs the pull request number." }
-  if (!VERDICT_ACTIONS.includes(value.action as VerdictAction)) {
-    return { error: `dev_rover_pr needs one of these actions: ${VERDICT_ACTIONS.join(", ")}.` }
-  }
-  const text = typeof value.text === "string" && value.text.trim().length > 0 ? value.text : undefined
-  return { number, action: value.action as VerdictAction, ...(text !== undefined ? { text } : {}), refine: value.delivery === "refine" }
 }
 
 /** The text an action needs, refuses, or simply does not take. */

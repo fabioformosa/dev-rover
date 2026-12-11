@@ -446,12 +446,43 @@ If the session model returns no text, dev-rover posts the result as a session no
 Use `/dev-rover pr <number>` or `/dev-rover pr <url>` — `https://github.com/<owner>/<repo>/pull/<number>` or
 `https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>` — to read one pull request of the
 configured origin, whoever opened it and wherever the head branch lives.
-The read is deterministic — no model turn — and writes nothing to the pull request or to the tracker.
-The report names the number and url, the title, the author, `base ← head` (naming the head repository
-when the pull request comes from a fork, and saying so when that repository was deleted), the
-commits, the files changed with their additions and deletions, and the state: open, draft, closed or
-merged. A file whose patch GitHub omits is marked as such rather than shown as an empty diff, and a
-list past GitHub's 3 000-file cap says it is truncated.
+The read itself is deterministic — no model turn — and writes nothing to the pull request or to the
+tracker. It first prints a report and then explains the pull request in the chat. The report names the
+number and url, the title, the author, `base ← head` (naming the head repository when the pull request
+comes from a fork, and saying so when that repository was deleted), the commits, the files changed
+with their additions and deletions, and the state: open, draft, closed or merged. A file whose patch
+GitHub omits is marked as such rather than shown as an empty diff, and a list past GitHub's 3 000-file
+cap says it is truncated.
+
+After the report, the same session explains the pull request in the language you are writing, in
+seven parts, always in this order: **Context**, **Problem**, **Solution**, **Approach**, **Mechanics**,
+**Strengths** and **Limits**, each under its own heading with 2 to 6 lines. The explanation names the
+files it read from their diff, the files it knows only from their counts, and any file whose patch
+GitHub did not send — so a file it did not read is never presented as read. It names no dev-rover stage
+and no `/dev-rover` command. Because the brief carries text the pull request's author controls, that
+turn can use only `dev_rover_pr` and the read-only tools: no shell, no edit, no web, no run. The
+restriction lasts exactly that turn: the brief leaves the session when it ends, so your next message is
+answered with no pull-request text in the model's context and with every tool back.
+
+The explanation reads at most 4 000 lines of patch — `forge.options.explain_max_patch_lines` changes
+the ceiling — taken file by file in GitHub's order; the files the budget leaves out are known only
+from their counts. The description, the commits with their first line and author, the files with
+status and counts, the patches that fit and the head repository of a fork all come from the read.
+
+An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with
+the **reviewers**, **accept**, **reject**. They are intents, not executions: choosing one records
+`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
+records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
+one. Nothing is written to the pull request here: choosing the reviewers makes the next `/dev-rover pr`
+run them on that head (see [Reviewing the head](#reviewing-the-head)), while commenting and the verdict
+are later slices. A closed or merged pull request is still explained but offers no action and says that
+nothing is left to decide.
+
+A head the last explanation already covered is not explained again: the report says nothing changed
+and the turn offers the four actions without repeating the seven parts. After a push, the full
+explanation comes again, opened by one line naming the commits added since the last explanation and
+the files the pull request changes now — the whole current change set, because the read cannot tell
+which files the new commits touched — and the record's `lastExplainedHead` becomes the new head.
 
 Each pull request has a record in the plugin storage, keyed by repository and number, so the next read
 compares against it:
@@ -479,6 +510,15 @@ A stage that speaks about one content — `explained`, `reviewed`, `findings agr
 force-push a publication of the earlier head is expired, not a claim about the new one. A pull request
 whose explanation has not recorded the human's choice reads `identified`, which is the correct stage
 and not a placeholder. The next step is a label, not a command.
+
+`dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
+is the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`.
+The turn writes both; a choice made after the turn, when the brief has left the session, carries the
+action alone and the tool takes the head from the last explanation recorded. It refuses, with one
+actionable line and no write, when the pull request has no record, when no head was ever explained,
+when that head is no longer the live head (the pull request moved), or when `action` is outside the
+four; a stored record is left exactly as it was. The stage raises to `explained` once
+`lastExplainedHead` is the live head; each later slice raises it with its own evidence.
 
 #### Reviewing the head
 
@@ -654,9 +694,10 @@ charged, and neither the tracker nor the run state is written.
 A review that runs stops at its findings: they are read and agreed before a decision, so the
 verdict is offered on a later invocation, when no reviewer runs.
 
-An open pull request also offers the decisions its forge declares, in the adapter's presentation
-order. The GitHub preset declares `approve`, `request-changes`, `comment`, `merge` and `close`; an
-adapter without merge never shows it. A merged or a closed pull request is reported with no actions.
+Use `/dev-rover pr <number|url> decide` to ask for a verdict instead of the explanation. An open pull
+request also offers the decisions its forge declares, in the adapter's presentation order. The GitHub
+preset declares `approve`, `request-changes`, `comment`, `merge` and `close`; an adapter without merge
+never shows it. A merged or a closed pull request is reported with no actions.
 
 Choosing an action asks for its text only where the action takes one: required for comment and
 request changes, optional for approve, and never asked for merge and close. Before anything is sent,
@@ -694,11 +735,15 @@ default, or `squash` or `rebase`. The GitHub preset rejects any other value when
 created. dev-rover does not pre-check mergeability: GitHub answers 405 when the pull request is not
 mergeable and 409 when its head moved, and both are reported.
 
+The verdict path of `dev_rover_pr` takes `{ number, action, text?, delivery }`: `action` is one of the
+declared verdicts, `text` the human's own words for comment and request changes (optional for
+approve), and `delivery` is `verbatim` to confirm and send once or `refine` to only rewrite the text.
+
 The repository identity comes from the configured `origin`: a url naming another repository is
 refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an
 authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or unreachable forge, a
-missing pull request, another repository's url — stops with one actionable line and writes no record;
-a record already stored stays exactly as it was. `pr` takes no flags.
+missing pull request, another repository's url — stops with one actionable line, writes no record and
+starts no explanation turn; a record already stored stays exactly as it was. `pr` takes no flags.
 
 #### Bitbucket Cloud
 
@@ -803,7 +848,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
 | `pr.language` | Language of the sentences dev-rover writes on a pull request — the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. Use `bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through the MCP server named by `forge.options.server` (default `bitbucket`); its merge method follows `vcs.merge.strategy`, and `rebase` is refused because Bitbucket Cloud has none. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines an explanation reads. Use `bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through the MCP server named by `forge.options.server` (default `bitbucket`); its merge method follows `vcs.merge.strategy`, and `rebase` is refused because Bitbucket Cloud has none. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, pullDelta, pullNextStep, pullReport, pullReviewReport, pullStage, skippedReviewLine } from "../../src/engine/pull.ts"
+import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, PULL_ACTIONS, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullReviewReport, pullStage, skippedReviewLine } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 
 const sha = "a".repeat(40)
@@ -20,6 +20,7 @@ function pull(edit: Partial<ForgePull> = {}): ForgePull {
     headRef: "dev-rover/46-export",
     headRepo: "acme/app",
     fork: false,
+    description: "Adds an export endpoint and a button that downloads the invoices as CSV.",
     commits: [
       { sha: "1111111" + "1".repeat(33), subject: "Add the export endpoint", author: "octocat" },
       { sha, subject: "Add the button", author: "octocat" },
@@ -258,6 +259,163 @@ describe("pull report", () => {
     const live = pull({ comments: ["issue:1", "review:2", "issue:3"] })
     const report = pullReport({ pull: live, record: nextPullRecord(previous, live, "acme/app", "2026-01-02T00:00:00.000Z"), previous })
     assert.match(report, /^1 new comment since the previous read\.$/m)
+  })
+})
+
+describe("pull explain brief", () => {
+  const budget = (lines: number) => ({ explain_max_patch_lines: lines })
+  /** The patch lines the brief actually carries: the budget counts these, not the files. */
+  const patchLines = (brief: { files: Array<{ patch?: string }> }) =>
+    brief.files.reduce((lines, file) => lines + (file.patch === undefined ? 0 : file.patch.split("\n").length), 0)
+
+  it("carries the read's facts and every patch when the pull request fits the budget", () => {
+    const live = pull()
+    const brief = pullExplainBrief({ pull: live, options: budget(4000) })
+    assert.equal(brief.mode, "explain")
+    assert.equal(brief.pull.number, 7)
+    assert.equal(brief.pull.url, "https://github.com/acme/app/pull/7")
+    assert.equal(brief.pull.title, "Export invoices as CSV")
+    assert.equal(brief.pull.description, "Adds an export endpoint and a button that downloads the invoices as CSV.")
+    assert.equal(brief.pull.author, "octocat")
+    assert.equal(brief.pull.state, "open")
+    assert.equal(brief.pull.headSha, sha)
+    assert.deepEqual(brief.commits.map((commit) => commit.subject), ["Add the export endpoint", "Add the button"])
+    assert.deepEqual(brief.files.map((file) => [file.path, file.read, file.patch]), [
+      ["src/export.ts", "diff", "@@ -1 +1 @@"],
+      ["docs/export.md", "diff", "@@ -0,0 +1 @@"],
+    ])
+    assert.deepEqual(brief.actions, [...PULL_ACTIONS])
+    assert.equal(brief.previousHead, undefined)
+    assert.equal(brief.changedSince, undefined)
+    assert.equal(brief.noAction, undefined)
+  })
+
+  it("stops taking patches at the budget, file by file in the forge's order", () => {
+    const files = Array.from({ length: 4001 }, (_, index) => ({
+      path: `file-${index}.ts`,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: "@@ -1 +1 @@",
+    }))
+    const brief = pullExplainBrief({ pull: pull({ files }), options: budget(4000) })
+    assert.equal(brief.files.filter((file) => file.read === "diff").length, 4000)
+    assert.equal(brief.files[3999]!.read, "diff")
+    assert.equal(brief.files[4000]!.read, "counts")
+    assert.equal(brief.files[4000]!.patch, undefined)
+    assert.equal(brief.files[4000]!.additions, 1)
+  })
+
+  it("defaults the budget to 4 000 lines of patch", () => {
+    const files = Array.from({ length: 4001 }, (_, index) => ({
+      path: `file-${index}.ts`, status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@",
+    }))
+    const brief = pullExplainBrief({ pull: pull({ files }) })
+    assert.equal(brief.files.filter((file) => file.read === "diff").length, 4000)
+    assert.equal(brief.files[4000]!.read, "counts")
+  })
+
+  it("reads the budget from the forge options when it is set", () => {
+    const brief = pullExplainBrief({ pull: pull(), options: budget(1) })
+    assert.equal(brief.files[0]!.read, "diff")
+    assert.equal(brief.files[1]!.read, "counts")
+  })
+
+  it("budgets patch lines, not files: a two-line patch spends two lines", () => {
+    const files = [
+      { path: "a.ts", status: "modified", additions: 2, deletions: 0, patch: "first line\nsecond line" },
+      { path: "b.ts", status: "modified", additions: 2, deletions: 0, patch: "first line\nsecond line" },
+    ]
+    const brief = pullExplainBrief({ pull: pull({ files }), options: budget(3) })
+    assert.deepEqual(brief.files.map((file) => [file.path, file.read]), [["a.ts", "diff"], ["b.ts", "counts"]])
+    assert.equal(brief.files[1]!.patch, undefined)
+    assert.ok(patchLines(brief) <= 3, `the brief spent ${patchLines(brief)} of 3 patch lines`)
+  })
+
+  it("spends nothing on a file whose patch is larger than the whole budget", () => {
+    const files = [
+      { path: "huge.ts", status: "modified", additions: 5, deletions: 0, patch: "1\n2\n3\n4\n5" },
+      { path: "small.ts", status: "modified", additions: 1, deletions: 0, patch: "only line" },
+    ]
+    const brief = pullExplainBrief({ pull: pull({ files }), options: budget(3) })
+    assert.equal(brief.files[0]!.read, "counts")
+    assert.equal(brief.files[0]!.patch, undefined)
+    assert.equal(brief.files[1]!.read, "diff")
+    assert.ok(patchLines(brief) <= 3, `the brief spent ${patchLines(brief)} of 3 patch lines`)
+  })
+
+  it("marks a file whose patch the forge omitted, never as an empty diff", () => {
+    const files = [{ path: "assets/logo.png", status: "modified", additions: 0, deletions: 0 }]
+    const brief = pullExplainBrief({ pull: pull({ files }) })
+    assert.equal(brief.files[0]!.read, "omitted")
+    assert.equal(brief.files[0]!.patch, undefined)
+  })
+
+  it("names the head repository of a fork", () => {
+    const brief = pullExplainBrief({ pull: pull({ headRepo: "someone/app", fork: true, headRef: "46-export" }) })
+    assert.equal(brief.pull.headRepo, "someone/app")
+    assert.equal(brief.pull.fork, true)
+    assert.equal(brief.pull.headRef, "46-export")
+  })
+
+  it("opens a moved head with the new commits and the files the pull request changes now", () => {
+    const moved = "b".repeat(40)
+    const live = pull({
+      headSha: moved,
+      commits: [
+        { sha: "1".repeat(40), subject: "Add the export endpoint", author: "octocat" },
+        { sha, subject: "Add the button", author: "octocat" },
+        { sha: moved, subject: "Rework the export", author: "octocat" },
+      ],
+      // `src/export.ts` was in the pull request before the last explanation: it is current, not new.
+      files: [
+        { path: "src/export.ts", status: "modified", additions: 12, deletions: 3, patch: "@@ -1 +1 @@" },
+        { path: "src/rework.ts", status: "added", additions: 20, deletions: 0, patch: "@@ -0,0 +1 @@" },
+      ],
+    })
+    const brief = pullExplainBrief({ pull: live, previous: record({ lastExplainedHead: sha }) })
+    assert.equal(brief.mode, "explain")
+    assert.equal(brief.previousHead, sha)
+    assert.match(brief.changedSince!, /^Since the last explanation/)
+    assert.match(brief.changedSince!, /1 new commit/)
+    assert.match(brief.changedSince!, /Rework the export/)
+    // The files are named as the pull request's current change set: the unchanged file is not an arrival.
+    assert.match(brief.changedSince!, /now changes 2 files in all \(`src\/export\.ts`, `src\/rework\.ts`\)/)
+    assert.doesNotMatch(brief.changedSince!, /new files?|files? added/)
+    const since = brief.changedSince!.split(". The pull request now changes ")[0]!
+    assert.doesNotMatch(since, /src\/export\.ts/, "a file that was already there is not named as an arrival")
+  })
+
+  it("says the commits cannot be counted when the list no longer reaches the recorded head", () => {
+    const live = pull({ headSha: "f".repeat(40), commits: [{ sha: "f".repeat(40), subject: "Rewritten", author: "octocat" }] })
+    const brief = pullExplainBrief({ pull: live, previous: record({ lastExplainedHead: "e".repeat(40) }) })
+    assert.match(brief.changedSince!, /cannot be counted/)
+  })
+
+  it("does not explain an unchanged head again and carries no patch", () => {
+    const live = pull()
+    const brief = pullExplainBrief({ pull: live, previous: record({ lastExplainedHead: sha }) })
+    assert.equal(brief.mode, "unchanged")
+    assert.equal(brief.previousHead, sha)
+    assert.deepEqual(brief.commits, [])
+    assert.deepEqual(brief.files, [])
+    assert.equal(brief.changedSince, undefined)
+    assert.deepEqual(brief.actions, [...PULL_ACTIONS])
+  })
+
+  it("offers no action for a closed or merged pull request", () => {
+    const closed = pullExplainBrief({ pull: pull({ state: "closed" }) })
+    assert.deepEqual(closed.actions, [])
+    assert.match(closed.noAction!, /closed[\s\S]*nothing is left to decide/i)
+    const merged = pullExplainBrief({ pull: pull({ state: "closed", merged: true }) })
+    assert.deepEqual(merged.actions, [])
+    assert.match(merged.noAction!, /merged[\s\S]*nothing is left to decide/i)
+  })
+
+  it("keeps the four actions for a draft pull request", () => {
+    const brief = pullExplainBrief({ pull: pull({ draft: true }) })
+    assert.deepEqual(brief.actions, [...PULL_ACTIONS])
+    assert.equal(brief.pull.draft, true)
   })
 })
 

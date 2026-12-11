@@ -129,6 +129,8 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
       async generate() {
         throw new Error("publishing never asks a model")
       },
+      // A plain read explains the pull request: the turn's brief is an instruction entry of the session.
+      instructions: { entry: { put: async () => {} } },
       async wait() {},
       async move() {},
     },

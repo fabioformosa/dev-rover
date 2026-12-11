@@ -1,6 +1,11 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { capturePrompt, extractReport, isWorkerReport, prDecisionInstructions } from "../../src/plugin/prompts.ts"
+import type { PullExplainBrief } from "../../src/engine/pull.ts"
+import {
+  capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain,
+  withoutPullExplainMessages,
+} from "../../src/plugin/prompts.ts"
+import { prDecisionInstructions } from "../../src/plugin/prompts.ts"
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the
@@ -64,5 +69,115 @@ describe("capture prompt", () => {
     assert.ok(declared, withPlacement)
     assert.deepEqual(JSON.parse(declared[1]!), fields)
     assert.match(withPlacement, /"placement":\{"assignee":"<answer>","milestone":"<answer>"\}/)
+  })
+})
+
+describe("pr explain prompt", () => {
+  const head = "a".repeat(40)
+  const brief: PullExplainBrief = {
+    mode: "explain",
+    pull: {
+      number: 7, url: "https://github.com/acme/app/pull/7", title: "Export invoices as CSV",
+      description: "Downloads a month of invoices.", author: "octocat", state: "open", merged: false,
+      draft: false, base: "main", headSha: head, headRef: "46-export", headRepo: "acme/app", fork: false,
+    },
+    commits: [{ sha: head, subject: "Add the button", author: "octocat" }],
+    files: [{ path: "src/export.ts", status: "modified", additions: 12, deletions: 3, read: "diff", patch: "@@ -1 +1 @@" }],
+    filesTruncated: false,
+    actions: ["comment", "review", "accept", "reject"],
+  }
+
+  it("carries the playbook and the brief, patches included", () => {
+    const context = prExplainContext(brief)
+    assert.match(context, /Seven parts,\s+always in this order/)
+    assert.match(context, /## Brief/)
+    assert.match(context, /"number": 7/)
+    assert.match(context, /"headSha": "a{40}"/)
+    assert.match(context, /"patch": "@@ -1 \+1 @@"/)
+  })
+
+  it("starts the turn by naming the pull request to explain", () => {
+    assert.match(prExplainKickoff(brief), /^dev-rover pr #7\./)
+    assert.match(prExplainKickoff(brief), /dev_rover_pr/)
+  })
+
+  it("keeps the seven parts in the required order, the four actions and no stage or command", () => {
+    const text = playbook("phases/pr-explain.md")
+    const parts = ["**Context**", "**Problem**", "**Solution**", "**Approach**", "**Mechanics**", "**Strengths**", "**Limits**"]
+    const positions = parts.map((part) => text.indexOf(part))
+    assert.ok(positions.every((at) => at >= 0), "every part is named")
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the parts are in the required order")
+    assert.match(text, /2 to 6 lines/)
+    assert.match(text, /Never name a stage of the work or a `\/dev-rover` command in the seven parts or in the four actions/)
+    for (const key of ["comment", "review", "accept", "reject"]) assert.match(text, new RegExp("`" + key + "`"))
+    assert.match(text, /closed or merged pull request[\s\S]*no action/i)
+  })
+
+  it("keeps the seven parts and the four actions free of stage names and of `/dev-rover` commands", () => {
+    const text = playbook("phases/pr-explain.md")
+    const between = (from: string, to: string): string => {
+      const start = text.indexOf(from)
+      const end = text.indexOf(to)
+      assert.ok(start >= 0 && end > start, `the playbook carries "${from}" before "${to}"`)
+      return text.slice(start, end)
+    }
+    const stages = ["identified", "explained", "reviewed", "findings agreed", "published", "decided"]
+    const blocks = {
+      "seven parts": between("1. **Context**", "Each part is 2 to 6 lines"),
+      "four actions": between("| The human says |", "These are intents, not executions"),
+    }
+    for (const [name, block] of Object.entries(blocks)) {
+      for (const stage of stages) assert.doesNotMatch(block, new RegExp(`\\b${stage}\\b`, "i"), `the ${name} name the stage "${stage}"`)
+      assert.doesNotMatch(block, /\/dev-rover/, `the ${name} name a /dev-rover command`)
+    }
+  })
+
+  it("says which files were read, which are counts only and which patch the forge omitted", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /Name the files you read from their diff; say which files you\s+know only from their counts[\s\S]*forge sent no patch/)
+    assert.match(text, /Never present a file you did not read as\s+if you had read it/)
+  })
+
+  it("repeats no part of an unchanged head and opens a moved head with the changed-head line", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /When the brief carries `changedSince`, open with that line[\s\S]*all seven parts in full/)
+    assert.match(text, /`unchanged`[\s\S]*nothing changed since that explanation[\s\S]*repeat no part of the seven/)
+  })
+
+  it("tells the turn to say the tool's one line back and that nothing reached the forge", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /The tool answers in one line: say it back to the human,[\s\S]*nothing\s+has been written to the forge\./)
+  })
+
+  it("drops the brief from the system prompt once the turn is over, keeping the other parts", () => {
+    const block = `<context key="${PR_EXPLAIN_KEY}">\n${prExplainContext(brief)}\n</context>`
+    const parts = [{ type: "text", text: "core instructions" }, { type: "text", text: block }, { type: "text", text: "plan instructions" }]
+    const stripped = withoutPullExplain(parts)
+    assert.deepEqual(stripped.map((part) => part.text), ["core instructions", "", "plan instructions"])
+    assert.deepEqual(withoutPullExplain([{ type: "text", text: "core instructions" }]), [{ type: "text", text: "core instructions" }])
+  })
+
+  it("drops the brief's own message and its removal notice once the turn is over, keeping the others", () => {
+    const block = `<context key="${PR_EXPLAIN_KEY}">\n${prExplainContext(brief)}\n</context>`
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "the human's own words" }] },
+      { role: "system", content: [{ type: "text", text: block }] },
+      { role: "system", content: [{ type: "text", text: `The context under "${PR_EXPLAIN_KEY}" no longer applies. Disregard it.` }] },
+      { role: "user", content: prExplainKickoff(brief) },
+    ]
+    assert.deepEqual(withoutPullExplainMessages(messages), [messages[0], messages[3]])
+    assert.deepEqual(withoutPullExplainMessages([{ role: "user", content: "nothing of the turn" }]), [{ role: "user", content: "nothing of the turn" }])
+  })
+
+  it("narrows the explanation turn to the recorder and the read-only tools", () => {
+    const all = {
+      dev_rover_pr: {}, read: {}, glob: {}, grep: {}, list: {},
+      shell: {}, edit: {}, write: {}, webfetch: {}, websearch: {}, task: {}, dev_rover_run: {}, dev_rover_docs: {},
+    }
+    assert.deepEqual(Object.keys(prExplainTools(all)).sort((a, b) => a.localeCompare(b)), ["dev_rover_pr", "glob", "grep", "list", "read"])
+    assert.equal(isPrExplainRequest({ role: "user", metadata: { [PR_EXPLAIN_KEY]: true } }), true)
+    assert.equal(isPrExplainRequest({ role: "user", metadata: {} }), false)
+    assert.equal(isPrExplainRequest({ role: "assistant", metadata: { [PR_EXPLAIN_KEY]: true } }), false)
+    assert.equal(isPrExplainRequest(undefined), false)
   })
 })

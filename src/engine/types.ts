@@ -459,7 +459,7 @@ export interface PullRecord {
   seenAt: string
   /** The head the explanation covered: present once that slice has explained this pull request. */
   lastExplainedHead?: string
-  /** What the human chose after the explanation: the explanation slice writes it. */
+  /** What the human chose after the explanation: an intent, not something written to the forge. */
   nextAction?: PullNextAction
   /** When the human chose `nextAction`, ISO 8601. */
   chosenAt?: string

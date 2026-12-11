@@ -4,8 +4,9 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { refinePrompt } from "../../src/engine/verdict.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
-import type { KeyValue } from "../../src/plugin/store.ts"
+import { COMMAND_REPORT_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY } from "../../src/plugin/prompts.ts"
+import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
+import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 import { git, gitFixture } from "../support/git.ts"
 
@@ -22,6 +23,7 @@ function pull(edit: Partial<ForgePull> = {}): ForgePull {
     number: 7,
     url: "https://github.com/acme/app/pull/7",
     title: "Export invoices as CSV",
+    description: "Adds an export endpoint and a button that downloads the invoices as CSV.",
     author: "octocat",
     state: "open",
     merged: false,
@@ -137,6 +139,8 @@ function mcpServer(answers: Record<string, unknown | ((args: Record<string, unkn
 function projectHarness(directory: string, mcp?: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>) {
   const disk = storage()
   const replies: Array<{ invocation: string; report: string }> = []
+  const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
+  const contexts: string[] = []
   const notices: string[] = []
   const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string }> = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
@@ -156,6 +160,7 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
         notices.push(input.text ?? "")
       },
       async prompt(input: { text: string; metadata?: Record<string, unknown> }) {
+        prompts.push({ text: input.text, ...(input.metadata ? { metadata: input.metadata } : {}) })
         const reply = input.metadata?.[COMMAND_REPORT_KEY] as { report?: unknown } | undefined
         if (typeof reply?.report === "string") replies.push({ invocation: input.text, report: reply.report })
         const decision = input.metadata?.[PR_DECISION_KEY] as (typeof decisions)[number] | undefined
@@ -167,6 +172,13 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
         return { text: generateAnswer() }
       },
       async wait() {},
+      instructions: {
+        entry: {
+          async put(input: { value: string }) {
+            contexts.push(input.value)
+          },
+        },
+      },
     },
     permission: {
       async assert(input: { action: string; resources?: string[]; metadata?: { summary?: string } }) {
@@ -181,16 +193,29 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
-  const tool = (input: Record<string, unknown>) => rover.prTool(input, { sessionID: "ses_pr", messageID: "msg_pr", id: "call_pr" })
+  const tool = (input: unknown) => rover.prTool(input, { sessionID: "ses_pr", messageID: "msg_pr", id: "call_pr" })
   const answer = (answers: Record<string, unknown>) => writeFileSync(path.join(directory, ".dev-rover", "pull.json"), JSON.stringify(answers))
   const pullKeys = () => [...disk.values.keys()].filter((key) => key.includes("/prs/")).sort((a, b) => a.localeCompare(b))
   const stored = (key: string) => disk.values.get(key) as PullRecord
+  /** The turns a `pr` read started: every prompt but the report replies. */
+  const explanations = () => prompts.filter((prompt) => prompt.metadata?.[COMMAND_REPORT_KEY] === undefined)
+  const brief = (): PullExplainBrief => {
+    const context = contexts.at(-1)!
+    const fence = /```json\n([\s\S]*?)\n```/.exec(context.slice(context.indexOf("## Brief")))
+    assert.ok(fence, context)
+    return JSON.parse(fence[1]!) as PullExplainBrief
+  }
+  const projectKey = () => {
+    const match = /^projects\/(.+)\/prs\//.exec(pullKeys()[0] ?? "")
+    assert.ok(match, "a pull request record exists")
+    return match[1]!
+  }
   const verdictCalls = () => {
     const file = path.join(directory, ".dev-rover", "verdicts.json")
     return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Array<Record<string, unknown>> : []
   }
   return {
-    command, tool, replies, notices, decisions, gates, gateAnswers, generated, verdictCalls, disk, answer, pullKeys, stored,
+    command, tool, replies, prompts, contexts, notices, decisions, gates, gateAnswers, generated, verdictCalls, disk, answer, pullKeys, stored, explanations, brief, projectKey,
     script: (answer: () => string) => { generateAnswer = answer },
   }
 }
@@ -311,10 +336,91 @@ describe("/dev-rover pr", () => {
   })
 })
 
+describe("/dev-rover pr explanation turn", () => {
+  it("starts one turn after a successful read, with the playbook and the brief of the new head", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    assert.equal(h.replies.length, 1)
+    assert.equal(h.explanations().length, 1)
+    assert.equal(h.prompts.at(-1)?.metadata?.[PR_EXPLAIN_KEY], true, "the turn is marked, so the plugin narrows its tools")
+    assert.match(h.contexts[0]!, /Seven parts,\s+always in this order/)
+    const brief = h.brief()
+    assert.equal(brief.mode, "explain")
+    assert.equal(brief.pull.headSha, head)
+    assert.equal(brief.pull.description, "Adds an export endpoint and a button that downloads the invoices as CSV.")
+    assert.deepEqual(brief.actions, ["comment", "review", "accept", "reject"])
+    assert.equal(brief.files[0]!.read, "diff")
+    assert.equal(brief.files[0]!.patch, "@@ -1 +1 @@")
+    assert.equal(brief.changedSince, undefined)
+  })
+
+  it("starts no turn when the read failed, writing nothing", async () => {
+    const h = harness({ answers: { "7": { error: "the GitHub CLI is not authenticated: run `gh auth login --hostname github.com`" } } })
+    await h.command("pr 7")
+    assert.match(h.replies[0]!.report, /not authenticated/)
+    assert.deepEqual(h.explanations(), [])
+    assert.deepEqual(h.contexts, [])
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
+  it("says the head is unchanged and carries no patch when the last explanation covered it", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    assert.match(await h.tool({ number: 7, head }), /Recorded the explanation/)
+    await h.command("pr 7")
+    const brief = h.brief()
+    assert.equal(brief.mode, "unchanged")
+    assert.equal(brief.previousHead, head)
+    assert.deepEqual(brief.files, [])
+    assert.deepEqual(brief.commits, [])
+    assert.equal(brief.changedSince, undefined)
+    assert.deepEqual(brief.actions, ["comment", "review", "accept", "reject"])
+  })
+
+  it("opens a moved head with the commits added since and the files the pull request changes now", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const moved = "b".repeat(40)
+    h.answer({
+      "7": pull({
+        headSha: moved,
+        commits: [
+          { sha: "1".repeat(40), subject: "Add the export endpoint", author: "octocat" },
+          { sha: head, subject: "Add the button", author: "octocat" },
+          { sha: moved, subject: "Rework the export", author: "octocat" },
+        ],
+        files: [
+          { path: "src/export.ts", status: "modified", additions: 12, deletions: 3, patch: "@@ -1 +1 @@" },
+          { path: "src/rework.ts", status: "added", additions: 20, deletions: 0, patch: "@@ -0,0 +1 @@" },
+        ],
+      }),
+    })
+    await h.command("pr 7")
+    const brief = h.brief()
+    assert.equal(brief.mode, "explain")
+    assert.equal(brief.previousHead, head)
+    assert.match(brief.changedSince!, /1 new commit/)
+    assert.match(brief.changedSince!, /Rework the export/)
+    // `src/export.ts` was already in the pull request: only the current change set names it.
+    assert.match(brief.changedSince!, /now changes 2 files in all \(`src\/export\.ts`, `src\/rework\.ts`\)/)
+    assert.doesNotMatch(brief.changedSince!, /new files?|files? added/)
+    assert.equal(brief.pull.headSha, moved)
+  })
+
+  it("offers no action and says nothing is left to decide on a closed pull request", async () => {
+    const h = harness({ answers: { "7": pull({ state: "closed" }) } })
+    await h.command("pr 7")
+    const brief = h.brief()
+    assert.deepEqual(brief.actions, [])
+    assert.match(brief.noAction!, /closed[\s\S]*nothing is left to decide/i)
+  })
+})
+
 describe("/dev-rover pr verdict", () => {
   it("offers exactly the adapter's actions and starts the decision turn", async () => {
     const h = harness({ answers: { "7": pull() } })
-    await h.command("pr 7")
+    await h.command("pr 7 decide")
     assert.match(h.replies[0]!.report, /^\*\*Verdict\*\* approve · request changes · comment · merge · close$/m)
     assert.equal(h.decisions.length, 1)
     assert.deepEqual(h.decisions[0]!.actions, ["approve", "request-changes", "comment", "merge", "close"])
@@ -327,7 +433,7 @@ describe("/dev-rover pr verdict", () => {
 
   it("offers only the four actions a stub adapter declares, never merge", async () => {
     const h = harness({ answers: { "7": pull() }, actions: ["approve", "request-changes", "comment", "close"] })
-    await h.command("pr 7")
+    await h.command("pr 7 decide")
     assert.match(h.replies[0]!.report, /^\*\*Verdict\*\* approve · request changes · comment · close$/m)
     assert.doesNotMatch(h.replies[0]!.report, /merge/)
     assert.deepEqual(h.decisions[0]!.actions, ["approve", "request-changes", "comment", "close"])
@@ -545,6 +651,115 @@ describe("/dev-rover pr verdict", () => {
   })
 })
 
+describe("dev_rover_pr", () => {
+  it("refuses an unknown pull request with one actionable line and writes nothing", async () => {
+    // The forge answers for #9, so the missing-record refusal is the only thing between the read and
+    // `savePull`: without it the tool attempts that write instead of stopping with the line below.
+    const h = harness({ answers: { "7": pull(), "9": pull({ number: 9 }) } })
+    const reply = await h.tool({ number: 9, head })
+    assert.match(reply, /no record[\s\S]*\/dev-rover pr 9/)
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
+  it("refuses a head that is not the live head, leaving a stored record byte for byte as it was", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.answer({
+      "7": pull({
+        headSha: "b".repeat(40),
+        commits: [{ sha: "b".repeat(40), subject: "Rework the export", author: "octocat" }],
+      }),
+    })
+    const reply = await h.tool({ number: 7, head })
+    assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("refuses an action outside the four, leaving a stored record byte for byte as it was", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    const reply = await h.tool({ number: 7, head, action: "merge" })
+    assert.match(reply, /one of comment, review, accept, reject/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("records the explained head without an action", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const reply = await h.tool({ number: 7, head })
+    assert.match(reply, /Recorded the explanation[\s\S]*Nothing has been written to the forge/)
+    const record = h.stored(h.pullKeys()[0]!)
+    assert.equal(record.lastExplainedHead, head)
+    assert.equal(record.nextAction, undefined)
+    assert.equal(record.chosenAt, undefined)
+  })
+
+  it("records a chosen action, readable through a second store instance", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const reply = await h.tool({ number: 7, head, action: "comment" })
+    assert.match(reply, /Recorded `comment`[\s\S]*Nothing has been written to the forge/)
+    const record = h.stored(h.pullKeys()[0]!)
+    assert.equal(record.nextAction, "comment")
+    assert.ok(!Number.isNaN(Date.parse(record.chosenAt!)), "chosenAt is an ISO timestamp")
+    const second = new PluginStore(h.disk, h.projectKey())
+    const loaded = await second.loadPull("acme/app", 7)
+    assert.equal(loaded?.nextAction, "comment")
+    assert.equal(loaded?.chosenAt, record.chosenAt)
+  })
+
+  it("records a choice made with no head after the turn, resolving it from the record, for all four actions", async () => {
+    // The answer arrives once the explanation turn has ended, so the brief and its full head are gone
+    // from the session: the tool resolves the head from the record the turn wrote.
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    for (const action of ["comment", "review", "accept", "reject"] as const) {
+      const reply = await h.tool({ number: 7, action })
+      assert.match(reply, new RegExp(`Recorded \`${action}\`[\\s\\S]*Nothing has been written to the forge`))
+      const record = h.stored(key)
+      assert.equal(record.nextAction, action)
+      assert.equal(record.lastExplainedHead, head)
+      assert.ok(!Number.isNaN(Date.parse(record.chosenAt!)), "chosenAt is an ISO timestamp")
+    }
+  })
+
+  it("refuses a head-less choice when no explanation has been recorded, leaving the record as it was", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    const reply = await h.tool({ number: 7, action: "accept" })
+    assert.match(reply, /has not been explained[\s\S]*\/dev-rover pr 7[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("refuses a head-less choice after the head moved, leaving the record as it was", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.answer({ "7": pull({ headSha: "b".repeat(40) }) })
+    const reply = await h.tool({ number: 7, action: "review" })
+    assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("replaces an earlier action with the later choice", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head, action: "comment" })
+    await h.tool({ number: 7, head, action: "accept" })
+    assert.equal(h.stored(h.pullKeys()[0]!).nextAction, "accept")
+  })
+})
+
 describe("/dev-rover pr on Bitbucket Cloud", () => {
   const sha = "a".repeat(40)
   const url = "https://bitbucket.org/acme/app/pull-requests/7"
@@ -582,7 +797,7 @@ describe("/dev-rover pr on Bitbucket Cloud", () => {
       config: { forge: { adapter: "bitbucket", options: { server: "bitbucket" } } },
       mcp,
     })
-    await h.command("pr 7")
+    await h.command("pr 7 decide")
     const key = h.pullKeys()[0]!
     const report = h.replies[0]!.report
     assert.match(report, /^\*\*Pull request #7\*\* — https:\/\/bitbucket\.org\/acme\/app\/pull-requests\/7$/m)

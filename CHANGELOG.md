@@ -9,6 +9,18 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **`/dev-rover pr <number|url>` explains the pull request it read**: after the report, the same
+  session explains it in the chat's language in seven parts — context, problem, solution, approach,
+  mechanics, strengths and limits — each under its own heading, so two pull requests can be compared
+  part by part. The explanation reads at most 4 000 lines of patch, file by file in GitHub's order
+  (`forge.options.explain_max_patch_lines` changes the ceiling), and says which files it read from
+  their diff, which it knows only from their counts, and which patch GitHub omitted. An open or draft
+  pull request ends with four actions — comment, go on with the reviewers, accept, reject — recorded
+  as an intent through the new `dev_rover_pr` tool without writing anything to the forge; a closed or
+  merged one offers no action. A head already explained and unchanged is not repeated: the turn only
+  offers the actions, while a moved head is explained in full, opened by one line naming the new
+  commits and the files the pull request changes now. `dev_rover_pr` refuses an unknown pull request, a
+  head that is no longer live and an action outside the four with one actionable line and no write.
 - **Bitbucket Cloud is a forge for `/dev-rover pr`, with no new command or flag**: select it with
   `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }` and the same command
   reads, explains, reviews, comments on and decides a pull request of the configured origin. The
@@ -133,8 +145,8 @@ release replaces the marker with its version and date.
   on the card. No line carries a credential or a resolved substitution, and nothing is posted after
   the reply. No new command, flag or setting.
 
-- **`/dev-rover pr` ends the review with a verdict on the pull request**: an open pull request now
-  offers exactly the decisions its forge declares — on GitHub `approve`, `request-changes`,
+- **`/dev-rover pr <number|url> decide` ends the review with a verdict on the pull request**: an open
+  pull request offers exactly the decisions its forge declares — on GitHub `approve`, `request-changes`,
   `comment`, `merge` and `close` — asks for the text only where the action takes one (required for
   comment and request changes, optional for approve), and, before sending, offers `verbatim` (the
   default) or `refine with AI`. Refining is one pass of the session's own model in the text's
@@ -215,6 +227,16 @@ release replaces the marker with its version and date.
   container only when its type is in `tracker.hierarchy.container_types` **and** it holds at least
   one child, open or closed. A container-typed work item with no children is an ordinary work item:
   it is planned and developed like any other, including as a child inside a container run.
+
+- **A test file split into several files no longer stops the run**: deleting a test file and moving
+  its tests into new files was reported as "test file deleted", a MUST-FIX, so an agent doing a
+  legitimate one-to-many split could not reach a clean run. Git diffs with `--no-renames`, which
+  reports the split as a deletion plus additions. The guard now accepts the deletion when every
+  `it(...)`/`test(...)` title of the deleted file reappears verbatim in an added line of another test
+  file and the diff adds at least as many assertions as the file removed. A backtick title with
+  `${...}` counts by its raw text, so it moves only when that text is identical. A title that
+  vanishes or is computed through a variable still blocks, and so does a move that re-adds fewer
+  assertions. No configuration change.
 
 ## [0.9.1] - 2026-12-02
 
