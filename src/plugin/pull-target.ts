@@ -19,9 +19,19 @@ export function repositoryFrom(origin: string | undefined): string | undefined {
 }
 
 /**
+ * Whether two `owner/slug` values name the same repository: compared as written, trimmed and
+ * lowercased. Separators are not folded here — GitHub and Bitbucket slugs may contain `.`, `_` and
+ * `-`, so `acme/foo.bar` and `acme-foo/bar` are different repositories, and a url must never be read
+ * as a different one.
+ */
+function sameRepository(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase()
+}
+
+/**
  * The repository a pull request of a command names, decided before the read and in this order: the
- * project's own origin, else the one discovered checkout whose origin normalizes to the url's
- * `owner/repo`, else one refusal. A bare number only ever means the project's own repository.
+ * project's own origin, else the one discovered checkout whose origin names the url's `owner/repo`,
+ * else one refusal. A bare number only ever means the project's own repository.
  */
 export function resolvePullTarget(project: Project, command: { number: number; repository?: string }): PullTarget {
   const own = repositoryOf(project)
@@ -34,13 +44,13 @@ export function resolvePullTarget(project: Project, command: { number: number; r
     }
     return { kind: "resolved", repository: own, catalog: DEFAULT_REPO }
   }
-  if (own !== undefined && normalize(own) === normalize(command.repository)) {
+  const wanted = command.repository
+  if (own !== undefined && sameRepository(own, wanted)) {
     return { kind: "resolved", repository: own, catalog: DEFAULT_REPO }
   }
-  const wanted = normalize(command.repository)
   const matches = project.discovered.filter((hit) => {
     const repository = repositoryFrom(hit.origin)
-    return repository !== undefined && normalize(repository) === wanted
+    return repository !== undefined && sameRepository(repository, wanted)
   })
   if (matches.length === 0) {
     return {
@@ -91,7 +101,7 @@ export function pullRepositories(project: Project): Array<{ repository: string; 
   for (const hit of project.discovered) {
     const repository = repositoryFrom(hit.origin)
     if (repository === undefined) continue
-    if (candidates.some((candidate) => normalize(candidate.repository) === normalize(repository))) continue
+    if (candidates.some((candidate) => sameRepository(candidate.repository, repository))) continue
     candidates.push({ repository, catalog: hit.name })
   }
   return candidates

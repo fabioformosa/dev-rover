@@ -446,6 +446,52 @@ describe("/dev-rover pr in a multi-repository project", () => {
     assert.deepEqual(h.pullKeys(), [])
   })
 
+  it("resolves a mixed-case url to the same checkout", async () => {
+    const h = hubHarness({ answers: { "7": checkoutPull() } })
+
+    await h.command("pr https://github.com/Acme/Other/pull/7")
+
+    assert.equal(h.pullKeys().length, 1)
+    assert.match(h.pullKeys()[0]!, /\/prs\/acme\/other\/7$/)
+    assert.equal(h.stored(h.pullKeys()[0]!).repository.toLowerCase(), "acme/other")
+    assert.equal(h.explanations().length, 1)
+  })
+
+  it("refuses a url whose owner and slug differ only by a separator from a checkout's origin", async () => {
+    const h = hubHarness({
+      checkouts: [{ folder: "checkouts/foo-bar", origin: "https://github.com/acme-foo/bar.git" }],
+      answers: { "7": checkoutPull() },
+    })
+
+    await h.command("pr https://github.com/acme/foo.bar/pull/7")
+
+    assert.match(h.replies[0]!.report, /No checkout owns acme\/foo\.bar/)
+    assert.deepEqual(h.pullKeys(), [])
+    assert.deepEqual(h.explanations(), [])
+  })
+
+  it("refuses a url whose organization and slug are the checkout's, split at a different separator", async () => {
+    const h = hubHarness({
+      checkouts: [{ folder: "checkouts/org-myservice", origin: "https://github.com/my/org-myservice.git" }],
+      answers: { "7": checkoutPull() },
+    })
+
+    await h.command("pr https://github.com/my-org/myservice/pull/7")
+
+    assert.match(h.replies[0]!.report, /No checkout owns my-org\/myservice/)
+    assert.deepEqual(h.pullKeys(), [])
+    assert.deepEqual(h.explanations(), [])
+  })
+
+  it("refuses a url whose owner and slug differ only by a separator from the project's own origin", async () => {
+    const h = harness({ origin: "https://github.com/acme/api_v1.git", answers: { "7": pull() } })
+
+    await h.command("pr https://github.com/acme/api-v1/pull/7")
+
+    assert.match(h.replies[0]!.report, /No checkout owns acme\/api-v1/)
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
   it("refuses a bare number when the project has no origin, naming the url and writing nothing", async () => {
     const h = hubHarness({ answers: { "7": checkoutPull() } })
 
@@ -928,6 +974,28 @@ describe("dev_rover_pr in a multi-repository project", () => {
     assert.match(reply, /acme\/other2/)
     assert.match(reply, /Nothing was recorded/)
     assert.deepEqual(h.pullKeys().map((key) => JSON.stringify(h.stored(key))), before)
+  })
+
+  it("keeps two repositories apart when their origins differ only by a separator", async () => {
+    // `acme/foo.bar` and `acme-foo/bar` are different repositories: folding separators would drop one
+    // candidate and answer "no record" for a number that is stored.
+    const h = hubHarness({
+      checkouts: [
+        { folder: "checkouts/one", origin: "https://github.com/acme/foo.bar.git" },
+        { folder: "checkouts/two", origin: "https://github.com/acme-foo/bar.git" },
+      ],
+      answers: { "7": pull({ url: "https://github.com/acme/foo.bar/pull/7", headRepo: "acme/foo.bar" }) },
+    })
+    await h.command("pr https://github.com/acme/foo.bar/pull/7")
+    h.answer({ "7": pull({ url: "https://github.com/acme-foo/bar/pull/7", headRepo: "acme-foo/bar" }) })
+    await h.command("pr https://github.com/acme-foo/bar/pull/7")
+    assert.equal(h.pullKeys().length, 2, "each read wrote its own record")
+
+    const reply = await h.tool({ number: 7, head })
+
+    assert.match(reply, /stored for 2 repositories/)
+    assert.match(reply, /acme\/foo\.bar/)
+    assert.match(reply, /acme-foo\/bar/)
   })
 })
 

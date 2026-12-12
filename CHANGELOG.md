@@ -17,7 +17,9 @@ release replaces the marker with its version and date.
   whose origin names its `owner/repo`, and the read, the explanation, the fetched head and the review
   all run in it with its own forge and configuration, storing the record under the url's repository.
   A url no checkout owns, two checkouts with the same repository, or two checkouts answering to the
-  same catalog name is refused with one line naming them or their paths, writing nothing.
+  same catalog name is refused with one line naming them or their paths, writing nothing. The url's
+  `owner/repo` is compared with a checkout's origin on owner and slug only, case-insensitively: a
+  mixed-case url resolves, and a url that differs from an origin by `.`, `_` or `-` never selects it.
   `dev_rover_pr` finds the record of a number across the project's own repository and every checkout,
   and refuses a number stored in two instead of guessing. A bare `/dev-rover pr <number>` still means
   the project's own repository, and in a project with no origin it is now refused with a line naming
