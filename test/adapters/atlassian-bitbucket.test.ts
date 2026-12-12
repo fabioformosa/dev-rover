@@ -52,6 +52,37 @@ const DIFF = [
   "",
 ].join("\n")
 
+/** A diff that also removes lines, deletes a file and renames one, so every header branch is read. */
+const RICH_DIFF = [
+  "diff --git a/src/export.ts b/src/export.ts",
+  "--- a/src/export.ts",
+  "+++ b/src/export.ts",
+  "@@ -1,3 +1,3 @@",
+  " line one",
+  "-export const legacy = true",
+  "+export const x = 1",
+  " line two",
+  "diff --git a/docs/old.md b/docs/old.md",
+  "deleted file mode 100644",
+  "--- a/docs/old.md",
+  "+++ /dev/null",
+  "@@ -1,2 +0,0 @@",
+  "-# Old",
+  "-Users read this.",
+  "diff --git a/docs/guide.md b/docs/manual.md",
+  "similarity index 92%",
+  "rename from docs/guide.md",
+  "rename to docs/manual.md",
+  "--- a/docs/guide.md",
+  "+++ b/docs/manual.md",
+  "@@ -1,3 +1,3 @@",
+  " # Guide",
+  "-Old sentence.",
+  "+New sentence.",
+  " Users read this.",
+  "",
+].join("\n")
+
 const COMMENTS = { data: { values: [
   { id: 11, content: { raw: "Looks good to me." }, inline: null },
   { id: 12, content: { raw: "Rename this." }, inline: { path: "src/export.ts" } },
@@ -205,6 +236,29 @@ describe("atlassian-bitbucket: reading a pull request", () => {
       comments: ["comment:11", "comment:12"],
       threads: [{ id: "comment:11" }, { id: "comment:12" }],
     })
+  })
+
+  it("derives removed lines and the deleted and renamed statuses from the diff, with no diffstat call", async () => {
+    const { port, calls } = forge({ ...READ_ANSWERS, getBitbucketRepoPullRequestDiff: { data: { diff: RICH_DIFF } } })
+
+    const pull = await port.pull({ number: 7 })
+
+    assert.ok(calls.every((call) => call.tool === "executeRead"), "the read never writes")
+    assert.ok(calls.every((call) => !String(call.args.name).toLowerCase().includes("diffstat")), "no diffstat call is made")
+    assert.deepEqual(pull.files, [
+      {
+        path: "src/export.ts", status: "modified", additions: 1, deletions: 1,
+        patch: "diff --git a/src/export.ts b/src/export.ts\n--- a/src/export.ts\n+++ b/src/export.ts\n@@ -1,3 +1,3 @@\n line one\n-export const legacy = true\n+export const x = 1\n line two",
+      },
+      {
+        path: "docs/old.md", status: "removed", additions: 0, deletions: 2,
+        patch: "diff --git a/docs/old.md b/docs/old.md\ndeleted file mode 100644\n--- a/docs/old.md\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-# Old\n-Users read this.",
+      },
+      {
+        path: "docs/manual.md", status: "renamed", additions: 1, deletions: 1,
+        patch: "diff --git a/docs/guide.md b/docs/manual.md\nsimilarity index 92%\nrename from docs/guide.md\nrename to docs/manual.md\n--- a/docs/guide.md\n+++ b/docs/manual.md\n@@ -1,3 +1,3 @@\n # Guide\n-Old sentence.\n+New sentence.\n Users read this.",
+      },
+    ])
   })
 
   it("reads a merged pull request whose source branch is gone, without head or merge SHA", async () => {

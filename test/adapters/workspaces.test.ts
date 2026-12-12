@@ -65,6 +65,20 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*").split("\n").length, 4)
   })
 
+  it("reads the target tip from the remote itself, not from the stale local ref", async () => {
+    const { fx, cli } = setup()
+    const first = fx.pushToMain("a.txt", "a\n")
+
+    assert.equal(await cli.remoteTip(".", "main"), first)
+    assert.equal(first, fx.remoteMain())
+
+    const second = fx.pushToMain("b.txt", "b\n")
+    assert.notEqual(second, first, "the second push moved the remote tip")
+    assert.equal(await cli.remoteTip(".", "main"), second, "the tip follows the remote, not the cold local clone")
+
+    await assert.rejects(cli.remoteTip(".", "no-such-branch"), /origin names no no-such-branch branch/)
+  })
+
   it("creates a worktree on a new branch from the remote main", async () => {
     const { fx, workspace } = setup()
 

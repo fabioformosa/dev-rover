@@ -1439,7 +1439,7 @@ Other presets (`gitlab-issues`, `azure-boards`, `linear`, `youtrack`…) are jus
 ### 6.3 The `forge` port
 
 Git stays generic (fetch, worktree, merge, push). The forge handles PRs, links to diffs, branch
-protection detection, and remote branch deletion. `gitlab`, `bitbucket`, and `azure` are presets.
+protection detection, and remote branch deletion. `gitlab`, `bitbucket-community`, `atlassian-bitbucket`, and `azure` are presets.
 The [PR workflow](#26-branch-ci-and-merge-workflows) requires a forge preset
 that can open or reuse a PR from a published task branch to the configured target branch.
 
