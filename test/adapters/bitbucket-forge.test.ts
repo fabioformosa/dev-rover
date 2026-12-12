@@ -573,6 +573,34 @@ describe("bitbucket forge: writing", () => {
   })
 })
 
+describe("bitbucket origin", () => {
+  it("accepts every Bitbucket Cloud shape on both hosts and reads the workspace and the slug", () => {
+    for (const origin of [
+      "https://bitbucket.org/acme/widget-service",
+      "https://bitbucket.org/acme/widget-service.git",
+      "git@bitbucket.org:acme/widget-service.git",
+      "ssh://git@bitbucket.org/acme/widget-service.git",
+      "git@ssh.bitbucket.org:acme/widget-service.git",
+      "ssh://git@ssh.bitbucket.org/acme/widget-service.git",
+    ]) {
+      assert.deepEqual(bitbucketOrigin(origin), { workspace: "acme", repository: "widget-service", name: "acme/widget-service" }, origin)
+    }
+  })
+
+  it("refuses HTTPS on the SSH-only host with one Cloud-only line", () => {
+    assert.throws(
+      () => bitbucketOrigin("https://ssh.bitbucket.org/acme/widget-service"),
+      /Bitbucket Cloud origin \(bitbucket\.org as HTTPS, ssh\.bitbucket\.org as SSH\) naming a workspace and a repository/,
+    )
+  })
+
+  it("refuses a Server or Data Center origin with one line naming the offending host", () => {
+    assert.throws(() => bitbucketOrigin("git@bitbucket.acme.com:acme/widget-service.git"), {
+      message: "the bitbucket forge supports only Bitbucket Cloud (bitbucket.org or ssh.bitbucket.org): bitbucket.acme.com is a Server or Data Center origin",
+    })
+  })
+})
+
 describe("bitbucket preset", () => {
   it("resolves to the mcp base with the default server and the default map", async () => {
     const resolved = resolveAdapter("forge", { adapter: "bitbucket", options: {} }, { projectDir: ".", packages: [] })
@@ -599,13 +627,23 @@ describe("bitbucket preset", () => {
     assert.equal(bitbucketOrigin("https://bitbucket.org/acme/web-app.git").name, "acme/web-app")
   })
 
+  it("creates the forge from a repository migrated to ssh.bitbucket.org, so the first failure can only be the MCP call", async () => {
+    const dir = repo("git@ssh.bitbucket.org:acme/widget-service.git")
+    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket", options: {} } })
+
+    const forgePort = createForge(ctx, ctx.config, dir)
+    assert.ok(forgePort)
+    assert.deepEqual(await forgePort.actions(), ["approve", "request-changes", "comment", "merge", "close"])
+    assert.equal(bitbucketOrigin("git@ssh.bitbucket.org:acme/widget-service.git").name, "acme/widget-service")
+  })
+
   it("refuses a Server or a Data Center origin when the forge is created, naming the Cloud-only limit", () => {
     assert.throws(() => bitbucketOrigin("git@bitbucket.acme.com:billing/billing-service.git"),
-      /supports only Bitbucket Cloud \(bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
+      /supports only Bitbucket Cloud \(bitbucket\.org or ssh\.bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
     const dir = repo("https://bitbucket.acme.com/scm/billing/billing-service.git")
     const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket", options: {} } })
 
-    assert.throws(() => createForge(ctx, ctx.config, dir), /only Bitbucket Cloud \(bitbucket\.org\)/)
+    assert.throws(() => createForge(ctx, ctx.config, dir), /only Bitbucket Cloud \(bitbucket\.org or ssh\.bitbucket\.org\)/)
   })
 })
 

@@ -120,11 +120,11 @@ override its operation mappings. For custom integrations or release logic, see
 The `bitbucket` forge preset reads, reviews, comments on and decides Bitbucket Cloud pull requests
 through the Bitbucket MCP server you configure in OpenCode — there is no CLI to install. Select it
 with `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }`: the workspace and the
-repository slug come from `origin`, which must be a Bitbucket Cloud one (`bitbucket.org`, HTTPS or
-SSH); a Server or Data Center origin is refused when the forge is created. The default map expects
-the documented Bitbucket Cloud API shapes; a server that names its tools differently, or trims the
-payload it returns, is supported by overriding `options.operations` (with `select`/`map` to reshape
-an answer).
+repository slug come from `origin`, which must be a Bitbucket Cloud one (`bitbucket.org` over HTTPS
+or SSH, `ssh.bitbucket.org` over SSH); a Server or Data Center origin is refused when the forge is
+created. The default map expects the documented Bitbucket Cloud API shapes; a server that names its
+tools differently, or trims the payload it returns, is supported by overriding `options.operations`
+(with `select`/`map` to reshape an answer).
 
 The actions the menu offers are exactly the operations you map: leave `merge` out and approve & merge
 does not exist. `merge` approves and then merges, because Bitbucket treats the two separately; when

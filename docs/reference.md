@@ -796,10 +796,11 @@ starts no explanation turn; a record already stored stays exactly as it was. `pr
 
 With `"forge": { "adapter": "bitbucket" }` the same `/dev-rover pr` command reads, explains, reviews,
 comments on and decides a pull request of a Bitbucket Cloud repository. There is no new command and
-no flag. The workspace and slug come from `origin`, which must be on `bitbucket.org` (HTTPS or SSH):
-a Bitbucket Server or Data Center origin is refused when the forge is created, with one line saying
-only Bitbucket Cloud is supported. Reads, comments and decisions go through the MCP server named by
-`forge.options.server` (`bitbucket` by default); credentials belong to that server.
+no flag. The workspace and slug come from `origin`, which must be a Bitbucket Cloud origin —
+`bitbucket.org` as HTTPS or SSH, or `ssh.bitbucket.org` as SSH: a Bitbucket Server or Data Center
+origin is refused when the forge is created, with one line saying only Bitbucket Cloud is supported.
+Reads, comments and decisions go through the MCP server named by `forge.options.server`
+(`bitbucket` by default); credentials belong to that server.
 
 The menu is exactly the actions the preset's `options.operations` map declares. The default map
 expects the documented Bitbucket Cloud API shapes; `bitbucket` and `server` are the only keys a

@@ -3,7 +3,8 @@
 //   "forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }
 //
 // The workspace and the repository slug come from `origin`, which must be a Bitbucket Cloud one
-// (bitbucket.org, HTTPS or SSH): a Server or Data Center origin is refused when the forge is created.
+// (bitbucket.org over HTTPS or SSH, ssh.bitbucket.org over SSH): a Server or Data Center origin is
+// refused when the forge is created.
 // `server` names the MCP server as OpenCode connects it; credentials belong to that server and never
 // reach this file, the per-pull-request record or dev-rover's output.
 //

@@ -482,6 +482,16 @@ describe("doctor: bitbucket forge", () => {
     assert.deepEqual(report.findings.filter((finding) => finding.area === "forge"), [])
   })
 
+  it("reports the Cloud origin of a repository migrated to ssh.bitbucket.org", async () => {
+    const report = await doctor({
+      project: forgeProject("bitbucket", "git@ssh.bitbucket.org:acme/widget-service.git"), models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /Bitbucket Cloud acme\/widget-service/)
+    assert.deepEqual(report.findings.filter((finding) => finding.area === "forge"), [])
+  })
+
   it("names the capability an unmapped operation leaves out of the menu", async () => {
     const p = forgeProject("bitbucket", "git@bitbucket.org:acme/app.git")
     const preset = path.join(p.dir, ".dev-rover", "adapters", "bitbucket-no-merge")
@@ -539,6 +549,6 @@ describe("doctor: bitbucket forge", () => {
     })
 
     const line = report.lines.find((row) => row.startsWith("✗ forge "))!
-    assert.match(line, /supports only Bitbucket Cloud \(bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
+    assert.match(line, /supports only Bitbucket Cloud \(bitbucket\.org or ssh\.bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
   })
 })

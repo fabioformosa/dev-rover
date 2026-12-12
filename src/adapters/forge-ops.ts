@@ -85,23 +85,27 @@ export interface BitbucketOrigin {
 }
 
 const CLOUD = "bitbucket.org"
+const CLOUD_SSH = "ssh.bitbucket.org"
+const CLOUD_HOSTS: ReadonlySet<string> = new Set([CLOUD, CLOUD_SSH])
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
-const CLOUD_REMOTE = /^(?:https:\/\/bitbucket\.org\/|ssh:\/\/git@bitbucket\.org\/|git@bitbucket\.org:)([a-z0-9_.-]+)\/([a-z0-9_.-]+)$/i
+const CLOUD_REMOTE = /^(?:https:\/\/bitbucket\.org\/|ssh:\/\/git@(?:ssh\.)?bitbucket\.org\/|git@(?:ssh\.)?bitbucket\.org:)([a-z0-9_.-]+)\/([a-z0-9_.-]+)$/i
 
 /**
- * The workspace and slug of a Bitbucket Cloud origin. A Server or Data Center origin — any host that
- * is not `bitbucket.org` — is refused when the forge is created, before a run reaches it.
+ * The workspace and slug of a Bitbucket Cloud origin. Both Cloud hosts are accepted — `bitbucket.org`
+ * and the SSH endpoint `ssh.bitbucket.org` — while `https://ssh.bitbucket.org` is refused, because
+ * that host serves Git over SSH only. Any other host is a Server or Data Center origin, refused when
+ * the forge is created, before a run reaches it.
  */
 export function bitbucketOrigin(origin: string | undefined): BitbucketOrigin {
   const remote = cleanRemote(origin)
   const host = remote ? hostOf(remote) : undefined
-  if (!remote || host === undefined) throw new Error("the bitbucket forge requires a Bitbucket Cloud origin (bitbucket.org), as HTTPS or SSH")
-  if (host !== CLOUD) {
-    throw new Error(`the bitbucket forge supports only Bitbucket Cloud (bitbucket.org): ${host} is a Server or Data Center origin`)
+  if (!remote || host === undefined) throw new Error("the bitbucket forge requires a Bitbucket Cloud origin (bitbucket.org as HTTPS, ssh.bitbucket.org as SSH)")
+  if (!CLOUD_HOSTS.has(host.toLowerCase())) {
+    throw new Error(`the bitbucket forge supports only Bitbucket Cloud (bitbucket.org or ssh.bitbucket.org): ${host} is a Server or Data Center origin`)
   }
   const match = CLOUD_REMOTE.exec(remote)
   if (!match) {
-    throw new Error("the bitbucket forge requires a Bitbucket Cloud origin (bitbucket.org) naming a workspace and a repository")
+    throw new Error("the bitbucket forge requires a Bitbucket Cloud origin (bitbucket.org as HTTPS, ssh.bitbucket.org as SSH) naming a workspace and a repository")
   }
   return { workspace: match[1]!, repository: match[2]!, name: `${match[1]}/${match[2]}` }
 }
