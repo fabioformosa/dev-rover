@@ -616,7 +616,7 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Workers that do not hang | `permission.evaluate` hook + turn timeout | ✅ In a worker session (identified by `metadata.devRover`), requests that would prompt a human are denied immediately, with the reason: nobody is watching. A turn lasting over 60 minutes is interrupted and counts as BLOCKED |
 | `dev-rover-*` agents | `ctx.agent.transform` | ❌ The agent editor can only modify or remove agents, not add them. Workers use the default agent with the session's playbook and permissions |
 | Worktree | `git worktree` via the Git adapter, under `vcs.worktrees` (default `../worktrees`) | Chosen over `ctx.worktree.create`, which creates a detached HEAD and chooses the directory itself. The Git adapter controls the branch and path and is tested with real repositories |
-| Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata })` | ✅ But OpenCode's baseline policy **allows everything** (`* * allow`): without a rule, `assert` passes without asking. The plugin registers a `permission.evaluate` hook that turns `allow` into `ask` for `dev-rover.*` actions; an explicit `deny` remains final |
+| Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata, save: ["*"] })` | ✅ The gates are ordinary OpenCode permissions: the agent's baseline policy allows every action, so **no rule or an `allow` proceeds without asking**, `ask` prompts, and `deny` refuses with no prompt. The plugin no longer rewrites the effect: OpenCode's evaluation event carries no rule provenance, so an `allow`→`ask` rewrite could not tell a configured `allow` from the baseline, and it made "allow always" useless. `save: ["*"]` records an "always" for the whole action; the `approval needed` line and the `waiting` beacon are posted by a `permission.asked` subscription, so they appear only when a prompt really appears. `doctor` warns when no `opencode.json(c)` declares a gate |
 | Startup, explore, and plan gates (`dev-rover.run`, `.explore`, `.plan`) with text | `ctx.permission.assert` with the text in metadata; for run, also a message containing the text | ✅ (plan and run in plugin tests) |
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, run, or bot) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ The bot conversation binds its session too: `explore`, `plan`, `run` and `resume` are refused in it, and `bot` is refused in a phase session |
@@ -1835,9 +1835,14 @@ All under `run` in the configuration (formerly `policy`, §5.11); the flags keep
 
 The drive mode (`drive_mode.default`, `--drive-mode`) is not a run setting: it is the model profile (§8).
 
-Human gates use `ctx.permission.assert` with `dev-rover.merge` / `dev-rover.push` actions.
-This lets you also express `human_review_point` as OpenCode permission rules, and “always allow”
-approvals work as they do for other permissions.
+Human gates use `ctx.permission.assert` with `dev-rover.merge` / `dev-rover.push` actions (and the
+seven other gates). They behave as any other OpenCode permission: with no rule, or an `allow` rule,
+the gate proceeds and nothing asks; `ask` prompts and `deny` refuses with no prompt, and a `deny` wins.
+"Always allow" saves the action for every resource. An installation that declares no `dev-rover.*`
+rule therefore runs without confirmations: `docs/getting-started.md` carries the nine `ask` rules that
+restore them, `docs/reference.md` lists each action and its resource, and `doctor` warns when no
+`opencode.json(c)` declares one. What a human gate shows while it waits — the `approval needed` line
+and the `waiting` beacon — hangs off the `permission.asked` event, never off the gate call.
 
 Finding classification: **MUST-FIX** = bug, unmet acceptance criterion, security issue, missing
 test for required behavior, or integrity guard violation. **NOTE-SMALL** = local issue requiring

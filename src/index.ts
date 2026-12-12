@@ -382,8 +382,23 @@ export default Plugin.define({
     await ctx.tool.hook("execute.before", (event) => rover.replay.before(event))
     await ctx.tool.hook("execute.after", (event) => rover.replay.after(event as never))
 
-    // OpenCode allows every action unless a rule says otherwise. A dev-rover gate is requested by the
-    // policy of the run, so it always asks; a team can still deny one with an explicit rule.
+    // A gate is an ordinary OpenCode permission: with no rule or an `allow` it proceeds without a
+    // prompt, `ask` asks and `deny` refuses, and a `deny` wins over both. The plugin never rewrites
+    // the effect, so a project that allows a gate is not asked anyway and "Allow always" sticks.
+    // What the session shows while a human is asked belongs to the prompt, not to the gate: the
+    // `approval needed` line and the `waiting` beacon are posted here, from the event that only a
+    // real prompt emits.
+    const prompts = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ types: ["permission.asked"], signal: prompts.signal })) {
+          await rover.approvals.asked(event.data).catch((error) => console.error("[dev-rover] could not announce a permission prompt:", error))
+        }
+      } catch (error) {
+        if (!prompts.signal.aborted) console.error("[dev-rover] the permission prompt subscription ended:", error)
+      }
+    })()
+
     // Nobody watches a worker session: a request that would wait for an answer is denied at once,
     // with the reason, instead of blocking the run forever. That includes the dev-rover gates.
     // A review is also read-only on the shell: it reads the diff, the code and the brief's green
@@ -394,9 +409,8 @@ export default Plugin.define({
       return roles.get(sessionID) ?? undefined
     }
     await ctx.permission.hook("evaluate", async (event) => {
-      const gate = event.action.startsWith("dev-rover.")
       const shell = event.action === "shell"
-      if (!gate && !shell && event.effect !== "ask") return
+      if (!shell && event.effect !== "ask") return
       const role = shell || event.effect === "ask" ? await roleOf(event.sessionID) : undefined
       if (role && isReviewRole(role) && shell) {
         if (event.effect !== "deny" && event.resources.length > 0 && event.resources.every(readOnlyGit)) {
@@ -410,13 +424,11 @@ export default Plugin.define({
       if (role && event.effect === "ask") {
         event.effect = "deny"
         event.message = `dev-rover worker sessions run unattended: nobody can approve "${event.action}" here. If the work needs it, allow it in the OpenCode permissions; otherwise report BLOCKED with what is missing.`
-        return
       }
-      if (role) return
-      if (gate && event.effect === "allow") event.effect = "ask"
     })
 
     return async () => {
+      prompts.abort()
       await comms()
       rover.dispose()
     }

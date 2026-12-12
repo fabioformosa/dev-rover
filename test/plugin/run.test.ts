@@ -60,7 +60,10 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
     try {
       await launch(sessionID, command)
       const approval = await gate("run")
-      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · launch confirmation · Say hello`)
+      assert.equal(await until("the launch beacon", async () => {
+        const title = (await host.session.get({ sessionID })).title
+        return title === `🟥 ${id} · launch confirmation · Say hello` ? title : undefined
+      }, WAIT_TIMEOUT), `🟥 ${id} · launch confirmation · Say hello`)
       assert.equal((await host.session.active())[sessionID]?.type, "running", "the session stays busy while the run works")
       assert.deepEqual(await childrenOf(sessionID), [])
       await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
@@ -82,7 +85,10 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       holdDev.resolve()
 
       const merge = await gate("merge")
-      assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · merge approval · Say hello`)
+      assert.equal(await until("the merge beacon", async () => {
+        const title = (await host.session.get({ sessionID })).title
+        return title === `🟥 ${id} · merge approval · Say hello` ? title : undefined
+      }, WAIT_TIMEOUT), `🟥 ${id} · merge approval · Say hello`)
       assert.equal(fx.remoteMain(), remoteBefore, "the automatic parent turn did not approve the merge")
       assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
       assert.equal(existsSync(path.join(fx.project, "greeting.txt")), false)

@@ -11,6 +11,7 @@ import { LocalMdTracker } from "../../src/adapters/local-md.ts"
 import type { Brief } from "../../src/engine/types.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { startFakeLlm, type LlmAnswer, type LlmRequest } from "./fake-llm.ts"
+import { hostConfig } from "./host-config.ts"
 import { commitFile, git, gitFixture } from "./git.ts"
 import { tempDir } from "./temp.ts"
 
@@ -212,6 +213,7 @@ before(async () => {
         snapshots: false,
         model: "fake/fast",
         worktree: { directory: "../worktrees" },
+        permissions: hostConfig.permissions,
         policies: [{ action: "provider.use", resource: "*", effect: "deny" }, { action: "provider.use", resource: "fake", effect: "allow" }],
       }),
     },

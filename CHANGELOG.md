@@ -42,6 +42,19 @@ release replaces the marker with its version and date.
 
 ### Changed
 
+- **The human gates are ordinary OpenCode permissions: they no longer ask by default.** A plugin hook
+  used to rewrite every `allow` into `ask` for `dev-rover.*`, so a project that explicitly allowed a
+  gate still got the prompt, and "Allow always" never stuck because the rewrite could not tell a
+  configured `allow` from OpenCode's baseline. The rewrite is gone: with no rule, or an `allow` rule,
+  a gate proceeds and no prompt is raised; `ask` prompts; `deny` refuses without a prompt, and a
+  `deny` wins. **An installation that declares no `dev-rover.*` rule loses every gate on upgrade** —
+  runs, merges and pushes proceed unannounced. Add the nine `ask` rules shown in
+  `docs/getting-started.md` (and listed, action by action with its resource, in `docs/reference.md`)
+  to keep the previous behaviour. "Always" now saves the action for every resource, so one answer
+  covers the next work item; the `approval needed` line and the waiting beacon appear only when a
+  prompt really appears; `/dev-rover doctor` warns when neither the project's nor the global
+  `opencode.json(c)` declares a gate. The worker-session deny and the read-only review shell are
+  unchanged.
 - **The Bitbucket Cloud preset is renamed `bitbucket-community`, and `bitbucket` no longer resolves.**
   It describes a third-party MCP server that mirrors the Bitbucket Cloud API — one tool per API
   operation, returning the API objects untrimmed — and behaves exactly as before. Setup offers both
