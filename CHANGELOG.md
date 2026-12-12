@@ -9,6 +9,19 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **`/dev-rover pr <url>` reads the pull request of any clone in a multi-repository project**: the
+  command resolved the repository from the project folder's own `origin` alone, so a project that is
+  a folder of clones — and therefore is not itself a clone — refused every pull request of every
+  checkout with "This project has no origin naming a repository", making the whole pull-request flow
+  (explanation, review, publication, conversation) unusable there. The url now selects the checkout
+  whose origin names its `owner/repo`, and the read, the explanation, the fetched head and the review
+  all run in it with its own forge and configuration, storing the record under the url's repository.
+  A url no checkout owns, two checkouts with the same repository, or two checkouts answering to the
+  same catalog name is refused with one line naming them or their paths, writing nothing.
+  `dev_rover_pr` finds the record of a number across the project's own repository and every checkout,
+  and refuses a number stored in two instead of guessing. A bare `/dev-rover pr <number>` still means
+  the project's own repository, and in a project with no origin it is now refused with a line naming
+  the url.
 - **A repository migrated to `ssh.bitbucket.org` works again with `/dev-rover pr` and the
   pull-request mode of `/dev-rover run`**: Bitbucket Cloud moved its SSH endpoint, but the forge
   recognised only `bitbucket.org` and refused the new origin as if it were a self-hosted Bitbucket

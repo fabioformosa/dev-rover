@@ -46,18 +46,19 @@ function record(edit: Partial<PullRecord> = {}): PullRecord {
   }
 }
 
-function harness(options: { reviewers?: ReviewerKind[]; record?: Partial<PullRecord>; pull?: Partial<ForgePull> } = {}) {
+function harness(options: { reviewers?: ReviewerKind[]; record?: Partial<PullRecord>; pull?: Partial<ForgePull>; repo?: string } = {}) {
   const config = testConfig((draft) => { draft.run.reviewers = options.reviewers ?? ["code", "security", "test"] })
   const live = pull(options.pull)
+  const repo = options.repo ?? "."
   const git = new FakeGit([])
   // The worktree the fetch materialises holds the head the pull names: a test moves one without the other.
-  git.heads["."] = live.headSha
+  git.heads[repo] = live.headSha
   const worker = new ScriptedWorker([])
   const store = new MemoryStore()
   const seeded = record({ headSha: live.headSha, ...options.record })
   store.pulls.set("acme/app/7", structuredClone(seeded))
   const deps = { config, git, worker, store, directory: "/project", now: () => new Date("2026-02-01T00:00:00.000Z") }
-  const run = () => reviewPull(deps, { pull: live, record: seeded })
+  const run = () => reviewPull(deps, { pull: live, record: seeded, repo })
   const stored = () => store.pulls.get("acme/app/7")
   return { deps, git, worker, store, live, seeded, run, stored }
 }
@@ -194,6 +195,27 @@ describe("pull review — the head and the delta", () => {
     assert.deepEqual(brief.previousReview, { heads: { ".": sha }, findings: [note("The empty invoice list has no test")] })
     assert.ok(h.git.diffQueries.some((query) => query.from === sha), "the touched files come from the delta")
     assert.doesNotMatch(result.text, /full review/)
+  })
+
+  it("fetches the head of the resolved checkout and names it in the brief and the previous-review heads", async () => {
+    const previous: PullRecord = record({
+      headSha: next,
+      lastExplainedHead: next,
+      lastReviewedHead: sha,
+      review: { headSha: sha, at: "2026-01-15T09:00:00.000Z", verdict: "GO", roles: [], findings: [note("The empty invoice list has no test")] },
+    })
+    const h = harness({ record: previous, pull: { headSha: next }, repo: "billing-service" })
+    h.git.reachable = [sha]
+
+    const result = await h.run()
+
+    assert.equal(result.wrote, true)
+    assert.deepEqual(h.git.pullCheckouts, [{ number: 7, repo: "billing-service", mainBranch: "main" }], "the head is fetched from the checkout the read resolved")
+    const brief = h.worker.calls[0]!.brief
+    assert.equal(brief.repos[0]!.repo, "billing-service")
+    assert.equal(brief.repos[0]!.path, "/worktrees/pr-7/billing-service", "the worktree is named by the catalog name")
+    assert.deepEqual(brief.previousReview?.heads, { "billing-service": sha })
+    assert.equal((h.stored()!.review as PullReview).headSha, next)
   })
 
   it("reads a force-pushed head in full, and says so", async () => {

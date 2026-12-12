@@ -60,7 +60,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the configured origin — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, turns them into a development turn on the pull requests dev-rover opened, and gives one verdict behind a confirmation. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the project's own origin or of a discovered checkout — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, turns them into a development turn on the pull requests dev-rover opened, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -447,7 +447,30 @@ If the session model returns no text, dev-rover posts the result as a session no
 
 Use `/dev-rover pr <number>` or `/dev-rover pr <url>` — `https://github.com/<owner>/<repo>/pull/<number>` or
 `https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>` — to read one pull request of the
-configured origin, whoever opened it and wherever the head branch lives.
+project's own origin or of a checkout discovery found under `repos.discovery.roots`, whoever opened
+it and wherever the head branch lives.
+
+The url decides which repository, before anything is read, and the whole flow then runs in that
+checkout: its forge and its effective configuration (the project's merged with its own
+`.dev-rover/repo.jsonc`), its head fetched into `<vcs.worktrees>/pr-<number>/<repo>` under its
+catalog name. In a multi-repository project — a folder of clones that is not itself a clone — this is
+how a pull request of any of them is read. In order:
+
+1. the url's `owner/repo` is the project's own origin → the project's repository, as always;
+2. otherwise the one discovered checkout whose **origin** names that `owner/repo` (compared
+   case-insensitively on owner and slug) → that checkout's catalog name. Matching on the origin, not
+   on the folder name, is deliberate: a clone named like the repository but connected to another
+   remote does not pass, and a clone in a differently named folder does;
+3. otherwise the read is refused with one line naming the repository and the discovery roots,
+   writing nothing;
+4. two or more checkouts whose origin names the same repository are refused as ambiguous, listing
+   their paths and writing nothing. The same happens when two checkouts answer to the same catalog
+   name: the read is refused listing both rather than guessing one.
+
+A bare number keeps meaning the project's own repository: `/dev-rover pr 7`. In a project with no
+origin — a multi-repository hub — a bare number is refused with one line naming the url, because the
+url is the only thing that carries a repository; dev-rover never searches the clones for a number.
+
 The read itself is deterministic — no model turn — and writes nothing to the pull request or to the
 tracker. It first prints a report and then explains the pull request in the chat. The report names the
 number and url, the title, the author, `base ← head` (naming the head repository when the pull request
@@ -516,11 +539,15 @@ and not a placeholder. The next step is a label, not a command.
 `dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
 is the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`.
 The turn writes both; a choice made after the turn, when the brief has left the session, carries the
-action alone and the tool takes the head from the last explanation recorded. It refuses, with one
-actionable line and no write, when the pull request has no record, when no head was ever explained,
-when that head is no longer the live head (the pull request moved), or when `action` is outside the
-four; a stored record is left exactly as it was. The stage raises to `explained` once
-`lastExplainedHead` is the live head; each later slice raises it with its own evidence.
+action alone and the tool takes the head from the last explanation recorded. The tool receives only
+the number, never the url: it finds the record in the project's own repository and in every
+discovered checkout, and takes the only match — in a multi-repository project this is how it reaches
+a pull request read from a checkout. It refuses, with one actionable line and no write, when no
+repository holds a record for that number, when two do (naming both, because a bare number cannot
+say which one), when no head was ever explained, when that head is no longer the live head (the pull
+request moved), or when `action` is outside the four; a stored record is left exactly as it was. The
+stage raises to `explained` once `lastExplainedHead` is the live head; each later slice raises it with
+its own evidence.
 
 #### Reviewing the head
 
@@ -786,11 +813,14 @@ The verdict path of `dev_rover_pr` takes `{ number, action, text?, delivery }`: 
 declared verdicts, `text` the human's own words for comment and request changes (optional for
 approve), and `delivery` is `verbatim` to confirm and send once or `refine` to only rewrite the text.
 
-The repository identity comes from the configured `origin`: a url naming another repository is
-refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an
-authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or unreachable forge, a
-missing pull request, another repository's url — stops with one actionable line, writes no record and
-starts no explanation turn; a record already stored stays exactly as it was. `pr` takes no flags.
+The repository identity comes from the url, resolved as described above: the project's own origin or a
+discovered checkout's origin, and nothing else. The command needs a forge in that repository's
+effective configuration — `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, or in the
+checkout's own `.dev-rover/repo.jsonc` — and an authenticated `gh`. Every failure — no checkout owning
+the url, two of them (or two catalog names alike), no forge, no `gh`, an unauthenticated or
+unreachable forge, a missing pull request, a bare number in a project with no origin — stops with one
+actionable line, writes no record and starts no explanation turn; a record already stored stays
+exactly as it was. `pr` takes no flags.
 
 #### Bitbucket Cloud
 

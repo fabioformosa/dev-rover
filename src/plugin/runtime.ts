@@ -30,7 +30,6 @@ import {
   VERDICT_ACTIONS, verdictLines, verdictStep, type ExecuteVerdictResult,
 } from "../engine/verdict.ts"
 import { isContainer } from "../engine/work-items.ts"
-import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
@@ -42,6 +41,7 @@ import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { pullRepositories, resolvePullTarget } from "./pull-target.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
 import { RunStatuses } from "./run-status.ts"
@@ -212,8 +212,9 @@ export class DevRover {
   }
 
   /**
-   * `/dev-rover pr`: read one pull request of the configured origin — whoever opened it, wherever the
-   * head branch lives — remember the evidence, and report where the work stands. `publish <selection>`
+   * `/dev-rover pr`: read one pull request of the checkout its url names — the project's own origin
+   * or a discovered one, whoever opened it, wherever the head branch lives — remember the evidence,
+   * and report where the work stands. `publish <selection>`
    * approves the exact texts of the reviewed head's must-fix findings and posts them as one review,
    * behind the `dev-rover.publish` gate: deterministic, one forge call, and a record written only after
    * it returned. `reply [<selection>]` reads the conversation, shows each new comment with what it
@@ -230,7 +231,7 @@ export class DevRover {
   private async dispatchPull(sessionID: string, command: Extract<Command, { kind: "pr" }>, notifier: Notifier, ack: Acknowledgement, reply: CommandReply, trackSubstitution: (value: string) => void): Promise<void> {
     const read = await this.readPullTarget(sessionID, command, ack, trackSubstitution)
     if (read.kind === "error") return reply(read.message, true)
-    const { project, forge, store, repository, live, record, readReport } = read
+    const { project, forge, store, repository, catalog, live, record, readReport } = read
     // The approval of the exact texts: the answer comes with the command, so the invocation is
     // deterministic. Every stop — a stale head, an already published one, an empty selection, a
     // declined confirmation — writes nothing, and the one forge call happens after the confirmation.
@@ -270,7 +271,7 @@ export class DevRover {
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
       return this.dispatchPullReview(
-        sessionID, command.number, repository,
+        sessionID, command.number, repository, catalog,
         { project, store, live, record, readReport },
         ack, reply,
       )
@@ -316,14 +317,14 @@ export class DevRover {
         number: read.number,
         headSha: read.live.headSha,
         actions: step.actions,
-        mergeMethod: read.forge.mergeMethod?.() ?? mergeMethodOf(read.project.config.forge.options),
+        mergeMethod: read.forge.mergeMethod?.() ?? mergeMethodOf(read.project.repoConfig(read.catalog).forge.options),
         warnNoReview: !hasReviewOn(read.record, read.live.headSha),
         report,
       })
       return
     }
     await ack.step("starting the explanation turn")
-    await this.startPullExplain(read.sessionID, read.project, read.live, read.previous)
+    await this.startPullExplain(read.sessionID, read.project, read.catalog, read.live, read.previous)
   }
 
   /**
@@ -332,11 +333,11 @@ export class DevRover {
    * the actions without repeating the seven parts; a moved head carries the one line that says what
    * changed.
    */
-  private async startPullExplain(sessionID: string, project: Project, live: ForgePull, previous: PullRecord | undefined): Promise<void> {
+  private async startPullExplain(sessionID: string, project: Project, catalog: string, live: ForgePull, previous: PullRecord | undefined): Promise<void> {
     const brief = pullExplainBrief({
       pull: live,
       ...(previous ? { previous } : {}),
-      options: project.repoConfig(DEFAULT_REPO).forge.options,
+      options: project.repoConfig(catalog).forge.options,
     })
     await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief) })
     // The entry is the turn: while it exists the plugin withdraws every tool but the recorder and the
@@ -346,9 +347,9 @@ export class DevRover {
   }
 
   /**
-   * The read every `/dev-rover pr` step starts from: the project, the forge of the configured origin,
-   * the live pull request and the record it writes. A stop is one line, and a failed read leaves the
-   * previous record alone.
+   * The read every `/dev-rover pr` step starts from: the project, the checkout the url names and its
+   * forge, the live pull request and the record it writes. A stop is one line, and a failed read
+   * leaves the previous record alone.
    */
   private async readPullTarget(
     sessionID: string,
@@ -358,17 +359,14 @@ export class DevRover {
   ): Promise<PullRead> {
     await ack.step("resolving the project")
     const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
-    const forge = project.forgeFor(DEFAULT_REPO)
-    if (!forge) {
-      return { kind: "error", message: 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.' }
-    }
-    const target = repositoryOf(project)
-    if ("error" in target) return { kind: "error", message: target.error }
-    // The configured origin decides the repository: a url of another one names a pull request this project cannot read.
+    // A url names its repository: the project's own origin, or the one discovered checkout whose
+    // origin does. A bare number only ever means the project's own. Anything else is one line.
+    const target = resolvePullTarget(project, command)
+    if (target.kind === "error") return target
+    const forge = project.forgeFor(target.catalog)
+    if (!forge) return { kind: "error", message: noForgeLine(target.catalog, target.repository) }
+    // The record stays keyed by the url's `owner/repo`: the catalog name is only how the checkout is reached.
     const repository = target.repository
-    if (command.repository && command.repository.toLowerCase() !== repository.toLowerCase()) {
-      return { kind: "error", message: `Pull request #${command.number} belongs to ${command.repository}, not to this project's ${repository}: run the command in the repository that owns it.` }
-    }
     await ack.step("reading the pull request")
     let live
     try {
@@ -395,7 +393,7 @@ export class DevRover {
     if (command.reply === undefined && command.address === undefined) await store.savePull(record)
     const readReport = pullReport({ pull: live, record, ...(previous ? { previous } : {}) })
     return {
-      kind: "read", sessionID, number: command.number, project, forge, store, repository, live, record, readReport,
+      kind: "read", sessionID, number: command.number, project, forge, store, repository, catalog: target.catalog, live, record, readReport,
       ...(previous ? { previous } : {}),
     }
   }
@@ -405,6 +403,7 @@ export class DevRover {
     sessionID: string,
     number: number,
     repository: string,
+    catalog: string,
     input: { project: Project; store: StorePort; live: ForgePull; record: PullRecord; readReport: string },
     ack: Acknowledgement,
     reply: CommandReply,
@@ -414,7 +413,7 @@ export class DevRover {
     const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
     const outcome = await reviewPull(
       { config: input.project.config, git: input.project.git, worker, store: input.store, directory: input.project.dir },
-      { pull: input.live, record: input.record },
+      { pull: input.live, record: input.record, repo: catalog },
     )
     // The review report, then what the human can do with its findings: the numbered texts to
     // publish, or the review that already holds them.
@@ -895,25 +894,45 @@ export class DevRover {
         return "dev_rover_pr cannot run in a dev-rover worker session: nobody is there to confirm a verdict."
       }
       const project = await this.project(call.sessionID)
-      const forge = project.forgeFor(DEFAULT_REPO)
-      if (!forge) {
-        return 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.'
-      }
-      const place = repositoryOf(project)
-      if ("error" in place) return place.error
       const store = this.store(project)
-      const record = await store.loadPull(place.repository, parsed.number)
-      if (!record) {
+      // The tool receives a number, never a url: the stored records of the project's own repository
+      // and of every discovered checkout say which one it is. None and two are refusals, never a guess.
+      const found = await this.storedPull(project, store, parsed.number)
+      if (found.kind === "none") {
         return parsed.kind === "explain"
           ? `Pull request #${parsed.number} has no record in this project: read and explain it first with \`/dev-rover pr ${parsed.number}\`. Nothing was recorded.`
           : `Pull request #${parsed.number} has not been read in this project: run \`/dev-rover pr ${parsed.number}\` first, then decide.`
       }
+      if (found.kind === "ambiguous") {
+        return `Pull request #${parsed.number} is stored for ${found.repositories.length} repositories (${found.repositories.join(", ")}): a bare number cannot say which one. Read the pull request's url again with \`/dev-rover pr <the pull request url>\` to refresh the one you mean. Nothing was recorded.`
+      }
+      const forge = project.forgeFor(found.catalog)
+      if (!forge) return noForgeLine(found.catalog, found.repository)
       return parsed.kind === "explain"
-        ? this.recordExplanation(forge, store, record, parsed)
-        : this.sendVerdict(project, forge, store, record, parsed, call)
+        ? this.recordExplanation(forge, store, found.record, parsed)
+        : this.sendVerdict(project.repoConfig(found.catalog), forge, store, found.record, parsed, call)
     } catch (error) {
       return describeError(error)
     }
+  }
+
+  /**
+   * The record one number names, across the project's own repository and the discovered checkouts:
+   * exactly one, or none, or the two repositories of an ambiguity.
+   */
+  private async storedPull(project: Project, store: PluginStore, number: number): Promise<
+    | { kind: "record"; repository: string; catalog: string; record: PullRecord }
+    | { kind: "none" }
+    | { kind: "ambiguous"; repositories: string[] }
+  > {
+    const found: Array<{ repository: string; catalog: string; record: PullRecord }> = []
+    for (const candidate of pullRepositories(project)) {
+      const record = await store.loadPull(candidate.repository, number)
+      if (record) found.push({ ...candidate, record })
+    }
+    if (found.length === 1) return { kind: "record", ...found[0]! }
+    if (found.length === 0) return { kind: "none" }
+    return { kind: "ambiguous", repositories: found.map((entry) => entry.repository) }
   }
 
   /** Records the explained head, and the intent the human chose, in dev-rover's own memory. */
@@ -946,7 +965,7 @@ export class DevRover {
   }
 
   /** The verdict the human chose: one refinement, or one confirmation and one forge call. */
-  private async sendVerdict(project: Project, forge: ForgePort, store: PluginStore, record: PullRecord, parsed: VerdictToolInput, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
+  private async sendVerdict(config: DevRoverConfig, forge: ForgePort, store: PluginStore, record: PullRecord, parsed: VerdictToolInput, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
     const actions = await forge.actions()
     if (!actions.includes(parsed.action)) {
       return `The configured forge performs ${actions.join(", ") || "no verdict action"}, not "${parsed.action}".`
@@ -959,7 +978,7 @@ export class DevRover {
     const source = call.messageID !== undefined && call.id !== undefined ? { messageID: call.messageID, id: call.id } : undefined
     const result = await executeVerdict({
       forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, ...(source ? { source } : {}) }), store, record,
-      action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(project.config.forge.options),
+      action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(config.forge.options),
       ...(parsed.text !== undefined ? { text: parsed.text } : {}),
       warnNoReview: !hasReviewOn(record, record.headSha),
       at: new Date().toISOString(),
@@ -1439,7 +1458,7 @@ type PullRead =
   | { kind: "error"; message: string }
   | {
     kind: "read"; sessionID: string; number: number; project: Project; forge: ForgePort; store: StorePort
-    repository: string; live: ForgePull; record: PullRecord; previous?: PullRecord; readReport: string
+    repository: string; catalog: string; live: ForgePull; record: PullRecord; previous?: PullRecord; readReport: string
   }
 
 interface RunRequest {
@@ -1861,15 +1880,11 @@ function textProblem(action: VerdictAction, text: string | undefined): string | 
   return undefined
 }
 
-/** The repository the configured origin names, or the one step that fixes the absence. */
-function repositoryOf(project: Project): { repository: string } | { error: string } {
-  const origin = originOf(project.repoDir(DEFAULT_REPO))
-  const owner = origin ? ownerOf(origin) : undefined
-  const repo = origin ? slugOf(origin) : undefined
-  if (!owner || !repo) {
-    return { error: "This project has no origin naming a repository: add one with `git remote add origin https://github.com/<owner>/<repo>.git`, then run the command again." }
-  }
-  return { repository: `${owner}/${repo}` }
+/** The one line naming the repository whose forge is missing, and the file that declares it. */
+function noForgeLine(catalog: string, repository: string): string {
+  return catalog === DEFAULT_REPO
+    ? 'No forge is configured for this project: add `"forge": { "adapter": "github" }` to `.dev-rover/config.jsonc`, then run the command again.'
+    : `No forge is configured for the checkout ${catalog} (${repository}): add \`"forge": { "adapter": "github" }\` to its .dev-rover/repo.jsonc, then run the command again.`
 }
 
 /** What the model reads after a verdict: refused, failed, or sent and remembered. */

@@ -499,7 +499,7 @@ async function reviewHead(
 ): Promise<{ text: string; record: PullRecord; wrote: boolean; skipped?: "no-reviewers" }> {
   const review = await reviewPull(
     { config: owned.config, git: deps.git, worker: deps.worker, store: deps.store, directory: deps.directory },
-    { pull: fresh, record },
+    { pull: fresh, record, repo: owned.repo },
   )
   const stored = await deps.store.loadPull(record.repository, input.pull.number) ?? record
   return { text: review.text, record: stored, wrote: review.wrote, ...(review.skipped !== undefined ? { skipped: review.skipped } : {}) }

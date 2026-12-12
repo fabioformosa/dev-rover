@@ -9,6 +9,7 @@ import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 import { git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 
 /**
  * The fake project and port harness: a real project directory whose origin is a GitHub repository,
@@ -134,6 +135,44 @@ function mcpServer(answers: Record<string, unknown | ((args: Record<string, unkn
     },
   }))
   return { list: async () => tools }
+}
+
+/**
+ * A multi-repository project: the project folder is not itself a clone, and each checkout inside it
+ * owns its settings. The checkout's `repo.jsonc` declares the script forge, whose module resolves
+ * against the project folder, so the fake module lives at the hub root. Only the checkout sets the
+ * patch budget the read obeys, which is how a test tells its options from the project's.
+ */
+function hubHarness(options: {
+  checkouts?: Array<{ folder: string; origin: string }>
+  answers?: Record<string, unknown>
+  config?: Record<string, unknown>
+} = {}) {
+  const hub = tempDir("dev-rover-pr-hub-")
+  const answers = path.join(hub, ".dev-rover", "pull.json")
+  mkdirSync(path.join(hub, ".dev-rover"), { recursive: true })
+  writeFileSync(path.join(hub, "fake-forge.mjs"), fakeForge(answers))
+  writeFileSync(answers, JSON.stringify(options.answers ?? {}))
+  writeFileSync(path.join(hub, ".dev-rover", "config.jsonc"), JSON.stringify({
+    tracker: { adapter: "local-md" },
+    repos: { discovery: { roots: ["."], exclude: [".dev-rover"] } },
+    ...(options.config ?? {}),
+  }))
+  const checkouts: string[] = []
+  const source = gitFixture("checkout")
+  for (const checkout of options.checkouts ?? [{ folder: "checkouts/other", origin: "https://github.com/acme/other.git" }]) {
+    const dir = path.join(hub, checkout.folder)
+    mkdirSync(path.dirname(dir), { recursive: true })
+    // Cloned from a local bare repository, then pointed at the forge URL the test names: no network.
+    git(hub, "clone", "--quiet", source.origin, dir)
+    git(dir, "remote", "set-url", "origin", checkout.origin)
+    mkdirSync(path.join(dir, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(dir, ".dev-rover", "repo.jsonc"), JSON.stringify({
+      forge: { adapter: "script", options: { module: "./fake-forge.mjs", explain_max_patch_lines: 0 } },
+    }))
+    checkouts.push(dir)
+  }
+  return { ...projectHarness(hub), hub, checkouts }
 }
 
 function projectHarness(directory: string, mcp?: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>) {
@@ -298,10 +337,11 @@ describe("/dev-rover pr", () => {
     assert.match(h.replies[0]!.report, /^- \*\*State\*\* closed$/m)
   })
 
-  it("stops when the url names another repository, writing nothing", async () => {
+  it("stops when no checkout owns the url's repository, naming it and the discovery roots, writing nothing", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr https://github.com/acme/other/pull/7")
-    assert.match(h.replies[0]!.report, /belongs to acme\/other, not to this project's acme\/app/)
+    assert.match(h.replies[0]!.report, /No checkout owns acme\/other/)
+    assert.match(h.replies[0]!.report, /repos\.discovery\.roots \(\.\)/)
     assert.deepEqual(h.pullKeys(), [])
   })
 
@@ -333,6 +373,88 @@ describe("/dev-rover pr", () => {
     assert.match(h.replies[1]!.report, /the GitHub CLI is not authenticated/)
     assert.equal(JSON.stringify(h.stored(key)), before)
     assert.equal(h.pullKeys().length, 1)
+  })
+})
+
+describe("/dev-rover pr in a multi-repository project", () => {
+  const url = "https://github.com/acme/other/pull/7"
+  const checkoutPull = () => pull({ url, headRepo: "acme/other" })
+
+  it("reads the pull request of a discovered checkout and stores it under the url's repository", async () => {
+    const h = hubHarness({ answers: { "7": checkoutPull() } })
+
+    await h.command(`pr ${url}`)
+
+    assert.match(h.replies[0]!.report, /^\*\*Pull request #7\*\* — https:\/\/github\.com\/acme\/other\/pull\/7$/m)
+    assert.match(h.replies[0]!.report, /^\*\*Stage\*\* identified · \*\*Next\*\* explained$/m)
+    assert.equal(h.pullKeys().length, 1)
+    assert.match(h.pullKeys()[0]!, /\/prs\/acme\/other\/7$/)
+    const record = h.stored(h.pullKeys()[0]!)
+    assert.equal(record.repository, "acme/other")
+    assert.equal(record.headSha, head)
+    // The explanation brief carries the checkout's forge options, not another repository's: only the
+    // checkout sets the patch budget, so a budget of 0 leaves the patch known by its counts alone.
+    assert.equal(h.brief().files[0]!.read, "counts")
+    assert.equal(h.explanations().length, 1)
+  })
+
+  it("refuses a url whose repository no checkout owns, naming it and the discovery roots and writing nothing", async () => {
+    const h = hubHarness()
+
+    await h.command("pr https://github.com/acme/missing/pull/7")
+
+    assert.match(h.replies[0]!.report, /No checkout owns acme\/missing/)
+    assert.match(h.replies[0]!.report, /repos\.discovery\.roots \(\.\)/)
+    assert.deepEqual(h.pullKeys(), [])
+    assert.deepEqual(h.explanations(), [])
+  })
+
+  it("refuses two checkouts whose origin names the same repository, listing both paths and writing nothing", async () => {
+    const h = hubHarness({
+      checkouts: [
+        { folder: "checkouts/one", origin: "https://github.com/acme/other.git" },
+        { folder: "checkouts/two", origin: "https://github.com/acme/other.git" },
+      ],
+      answers: { "7": checkoutPull() },
+    })
+
+    await h.command(`pr ${url}`)
+
+    const report = h.replies[0]!.report
+    assert.match(report, /2 checkouts have the origin acme\/other/)
+    assert.ok(report.includes(path.join(h.hub, "checkouts", "one")), report)
+    assert.ok(report.includes(path.join(h.hub, "checkouts", "two")), report)
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
+  it("refuses a catalog name two checkouts answer to, listing both paths and writing nothing", async () => {
+    const h = hubHarness({
+      checkouts: [
+        { folder: "checkouts/one", origin: "https://github.com/acme/other.git" },
+        // Another origin whose slug is the same word: the catalog name cannot tell them apart.
+        { folder: "checkouts/other", origin: "https://github.com/elsewhere/other.git" },
+      ],
+      answers: { "7": checkoutPull() },
+    })
+
+    await h.command(`pr ${url}`)
+
+    const report = h.replies[0]!.report
+    assert.match(report, /catalog name "other"/)
+    assert.ok(report.includes(path.join(h.hub, "checkouts", "one")), report)
+    assert.ok(report.includes(path.join(h.hub, "checkouts", "other")), report)
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
+  it("refuses a bare number when the project has no origin, naming the url and writing nothing", async () => {
+    const h = hubHarness({ answers: { "7": checkoutPull() } })
+
+    await h.command("pr 7")
+
+    assert.match(h.replies[0]!.report, /cannot be resolved without a url/)
+    assert.match(h.replies[0]!.report, /\/dev-rover pr <the pull request url>/)
+    assert.deepEqual(h.pullKeys(), [])
+    assert.deepEqual(h.explanations(), [])
   })
 })
 
@@ -757,6 +879,46 @@ describe("dev_rover_pr", () => {
     await h.tool({ number: 7, head, action: "comment" })
     await h.tool({ number: 7, head, action: "accept" })
     assert.equal(h.stored(h.pullKeys()[0]!).nextAction, "accept")
+  })
+})
+
+describe("dev_rover_pr in a multi-repository project", () => {
+  const checkoutPull = (repo: string) => pull({ url: `https://github.com/acme/${repo}/pull/7`, headRepo: `acme/${repo}` })
+
+  it("records the explanation and the chosen action on the resolved checkout's record", async () => {
+    const h = hubHarness({ answers: { "7": checkoutPull("other") } })
+    await h.command("pr https://github.com/acme/other/pull/7")
+
+    assert.match(await h.tool({ number: 7, head }), /Recorded the explanation/)
+    const key = h.pullKeys()[0]!
+    assert.match(key, /\/prs\/acme\/other\/7$/)
+    assert.equal(h.stored(key).lastExplainedHead, head)
+
+    assert.match(await h.tool({ number: 7, action: "accept" }), /Recorded `accept`/)
+    assert.equal(h.stored(key).nextAction, "accept")
+  })
+
+  it("refuses a number stored in two checkouts, naming both and writing nothing", async () => {
+    const h = hubHarness({
+      checkouts: [
+        { folder: "checkouts/one", origin: "https://github.com/acme/other.git" },
+        { folder: "checkouts/two", origin: "https://github.com/acme/other2.git" },
+      ],
+      answers: { "7": checkoutPull("other") },
+    })
+    await h.command("pr https://github.com/acme/other/pull/7")
+    h.answer({ "7": checkoutPull("other2") })
+    await h.command("pr https://github.com/acme/other2/pull/7")
+    const before = h.pullKeys().map((key) => JSON.stringify(h.stored(key)))
+    assert.equal(before.length, 2, "each read wrote its own record")
+
+    const reply = await h.tool({ number: 7, head })
+
+    assert.match(reply, /stored for 2 repositories/)
+    assert.match(reply, /acme\/other/)
+    assert.match(reply, /acme\/other2/)
+    assert.match(reply, /Nothing was recorded/)
+    assert.deepEqual(h.pullKeys().map((key) => JSON.stringify(h.stored(key))), before)
   })
 })
 

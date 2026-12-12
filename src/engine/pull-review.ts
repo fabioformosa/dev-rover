@@ -7,7 +7,6 @@ import type {
   Brief, Finding, ForgePull, GitPort, LastReview, PullCheckout, PullRecord, PullReview, PullRoleVerdict, ReviewReport, StorePort,
   WorkerPort, WorkerRole, Workspace,
 } from "./types.ts"
-import { DEFAULT_REPO } from "./types.ts"
 
 /**
  * The review of an inbound pull request: the selected reviewers read the head in a throw-away
@@ -34,6 +33,12 @@ export interface PullReviewInput {
   pull: ForgePull
   /** The record as the read left it: its evidence and the fields the earlier slices wrote. */
   record: PullRecord
+  /**
+   * Catalog name of the checkout that owns the pull request: what `repoDir`, `repoConfig` and
+   * `forgeFor` accept. The record's `owner/repo` cannot serve here — the fetch and the brief need the
+   * name the git port resolves.
+   */
+  repo: string
 }
 
 export interface PullReviewResult {
@@ -53,7 +58,7 @@ export interface PullReviewResult {
  * skipped without a worktree or a worker turn, a closed or merged pull request and a configuration
  * with no reviewer are one line each, and a blocked reviewer or coordinator writes nothing.
  */
-export async function reviewPull(deps: PullReviewDeps, { pull, record }: PullReviewInput): Promise<PullReviewResult> {
+export async function reviewPull(deps: PullReviewDeps, { pull, record, repo }: PullReviewInput): Promise<PullReviewResult> {
   if (pull.merged || pull.state === "closed") return { text: closedPullLine(pull), wrote: false }
   const roles = rolesOf(deps.config)
   if (roles.length === 0) return { text: noReviewersLine(), wrote: false, skipped: "no-reviewers" }
@@ -62,7 +67,7 @@ export async function reviewPull(deps: PullReviewDeps, { pull, record }: PullRev
   }
   let checkout: PullCheckout
   try {
-    checkout = await deps.git.fetchPull({ number: pull.number, repo: DEFAULT_REPO, mainBranch: pull.base })
+    checkout = await deps.git.fetchPull({ number: pull.number, repo, mainBranch: pull.base })
   } catch (error) {
     return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
   }
@@ -78,7 +83,7 @@ export async function reviewPull(deps: PullReviewDeps, { pull, record }: PullRev
     if (headSha !== pull.headSha) {
       return { text: failedReviewLine(pull, `the fetch checked out \`${shortSha(headSha)}\`, not the pull request head \`${shortSha(pull.headSha)}\`: run the command again`), wrote: false }
     }
-    return await runReview(deps, { pull, record }, checkout, roles, headSha)
+    return await runReview(deps, { pull, record, repo }, checkout, roles, headSha)
   } finally {
     // The worktree is throw-away on every path; a leftover from a crash is pruned by the next invocation.
     try {
@@ -94,7 +99,7 @@ function rolesOf(config: DevRoverConfig): WorkerRole[] {
   return config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)
 }
 
-async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput, checkout: PullCheckout, roles: WorkerRole[], headSha: string): Promise<PullReviewResult> {
+async function runReview(deps: PullReviewDeps, { pull, record, repo }: PullReviewInput, checkout: PullCheckout, roles: WorkerRole[], headSha: string): Promise<PullReviewResult> {
   const workspace = checkout.workspace
   const previousHead = record.lastReviewedHead
   let reachable = false
@@ -106,7 +111,7 @@ async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput
   // The previous head is the delta when it is still readable; a force-pushed head makes this a full review, said so.
   const reviewFrom = reachable ? previousHead : undefined
   const fullReview = previousHead !== undefined && previousHead !== headSha && !reachable ? { droppedHead: previousHead } : undefined
-  const previous = previousReviewOf(record)
+  const previous = previousReviewOf(record, repo)
   const model = reviewModel(deps.config)
   const limits = { idle: duration(deps.config.run.turn_idle_timeout), ceiling: duration(deps.config.run.turn_ceiling) }
   let answered: Array<{ role: WorkerRole; report: ReviewReport }>
@@ -116,14 +121,14 @@ async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput
       role,
       report: parseReviewReport(await deps.worker.run({
         role, name: `${role} PR #${pull.number}`, model, workspaces: [workspace], directory: deps.directory,
-        brief: briefOf(role, pull, workspace, reviewFrom, previous), limits,
+        brief: briefOf(role, repo, pull, workspace, reviewFrom, previous), limits,
       })),
     })))
     const blocked = answered.find((entry) => entry.report.status === "BLOCKED")
     if (blocked) return blockerOf(blocked.report)
     coordinator = parseReviewReport(await deps.worker.run({
       role: "coordinator", name: `coordinator PR #${pull.number}`, model, workspaces: [workspace], directory: deps.directory,
-      brief: { ...briefOf("coordinator", pull, workspace, reviewFrom, previous), reviews: answered }, limits,
+      brief: { ...briefOf("coordinator", repo, pull, workspace, reviewFrom, previous), reviews: answered }, limits,
     }))
   } catch (error) {
     if (error instanceof MalformedReportError) return { text: failedReviewLine(pull, `the report is malformed: ${error.message}`), wrote: false }
@@ -146,10 +151,10 @@ async function runReview(deps: PullReviewDeps, { pull, record }: PullReviewInput
 }
 
 /** The review that opened this one: what to verify and the files it touched. */
-function previousReviewOf(record: PullRecord): LastReview | undefined {
+function previousReviewOf(record: PullRecord, repo: string): LastReview | undefined {
   if (!record.review) return undefined
   const head = record.lastReviewedHead ?? record.review.headSha
-  return { heads: { [DEFAULT_REPO]: head }, findings: record.review.findings }
+  return { heads: { [repo]: head }, findings: record.review.findings }
 }
 
 /** A re-opened note stays a note when the delta did not cover its line; an unreadable delta demotes nothing. */
@@ -172,7 +177,7 @@ function reviewModel(config: DevRoverConfig): ModelRef | "inherit" {
 }
 
 /** The brief of one turn: the pull request is the requirement, and an empty `verified` block says no check ran. */
-function briefOf(role: WorkerRole, pull: ForgePull, workspace: Workspace, reviewFrom: string | undefined, previous: LastReview | undefined): Brief {
+function briefOf(role: WorkerRole, repo: string, pull: ForgePull, workspace: Workspace, reviewFrom: string | undefined, previous: LastReview | undefined): Brief {
   return {
     role,
     task: { id: `PR-${pull.number}`, title: pull.title, description: pull.description ?? "", acceptanceCriteria: [] },
@@ -183,7 +188,7 @@ function briefOf(role: WorkerRole, pull: ForgePull, workspace: Workspace, review
     ...(previous ? { previousReview: previous } : {}),
     pull: { number: pull.number, url: pull.url, base: pull.base, ...(pull.headRepo !== undefined ? { headRepo: pull.headRepo } : {}) },
     repos: [{
-      repo: DEFAULT_REPO,
+      repo,
       path: workspace.path,
       branch: workspace.branch,
       baseSha: workspace.baseSha,
