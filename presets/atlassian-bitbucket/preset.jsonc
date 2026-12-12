@@ -54,8 +54,7 @@
               "name": "listBitbucketRepoCommits",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "number": "{number}",
-                "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
+                "workspace": "{workspace}", "repository": "{repository}", "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
               }
             },
             "as": "refs"
@@ -91,8 +90,7 @@
               "name": "listBitbucketRepoCommits",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "number": "{number}",
-                "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
+                "workspace": "{workspace}", "repository": "{repository}", "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
               }
             },
             "as": "refs"
@@ -166,7 +164,7 @@
               "name": "listBitbucketRepoCommits",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "number": "{created.data.id}",
+                "workspace": "{workspace}", "repository": "{repository}",
                 "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
               }
             },

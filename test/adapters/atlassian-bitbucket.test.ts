@@ -170,7 +170,7 @@ describe("atlassian-bitbucket: reading a pull request", () => {
     const refsCall = calls.find((call) => call.args.name === "listBitbucketRepoCommits")!
     assert.deepEqual(refsCall.args, {
       name: "listBitbucketRepoCommits", cloudId: SITE,
-      inputs: { workspace: "acme", repository: "app", number: 7, include: "46-export", exclude: "main" },
+      inputs: { workspace: "acme", repository: "app", include: "46-export", exclude: "main" },
     })
     assert.deepEqual(calls.find((call) => call.args.name === "getBitbucketRepoPullRequest")!.args, {
       name: "getBitbucketRepoPullRequest", cloudId: SITE,

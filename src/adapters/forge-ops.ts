@@ -443,7 +443,9 @@ export class OperationForge implements ForgePort {
       ...input, options: this.options, workspace: this.origin.workspace, repository: this.origin.repository,
     }, this.invoker).catch((error: unknown) => {
       // A failed call names where it came from: the adapter, the server, the site and the operation.
-      throw new Error(`${this.where(name)}${messageOf(error)}`)
+      // runOperation already names the operation, so it is not repeated.
+      const detail = messageOf(error)
+      throw new Error(detail.startsWith(`operation "${name}"`) ? `${this.where()}${detail}` : `${this.where(name)}${detail}`)
     })
   }
 
@@ -453,10 +455,11 @@ export class OperationForge implements ForgePort {
   }
 
   /** The location of one operation, prefixed to what failed inside it. */
-  private where(name: string): string {
+  private where(name?: string): string {
     const server = this.server ? ` via MCP server "${this.server}"` : ""
     const site = this.site ? ` at site "${this.site}"` : ""
-    return `forge adapter "${this.adapter}"${server}${site}, operation "${name}": `
+    const operation = name !== undefined ? `, operation "${name}"` : ""
+    return `forge adapter "${this.adapter}"${server}${site}${operation}: `
   }
 }
 
