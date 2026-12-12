@@ -2,6 +2,7 @@ import "./permissions-allow-deny.rules.ts"
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
+  WAIT_TIMEOUT,
   commandReport,
   fx,
   host,
@@ -24,7 +25,7 @@ describe("plugin in OpenCode — an allow and a deny rule", { timeout: 600_000 }
     const reply = await until("the capture reply", async () => {
       const all = await messages(sessionID)
       return all.find((text) => text.includes("Created **DR-"))
-    }, 120_000)
+    }, WAIT_TIMEOUT)
 
     const id = /DR-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
@@ -60,7 +61,7 @@ describe("plugin in OpenCode — an allow and a deny rule", { timeout: 600_000 }
     const refused = await until("the refused plan", async () => {
       const seen = JSON.stringify(requestsOf(sessionID).map((request) => request.body.messages))
       return seen.includes("did not approve what would be written") ? seen : undefined
-    }, 120_000)
+    }, WAIT_TIMEOUT)
 
     assert.match(refused, /did not approve what would be written/, "the model reads the refusal")
     assert.deepEqual(await host.permission.list({ sessionID }), [], "a `deny` refuses without a prompt")

@@ -6,6 +6,7 @@ import {
   type PermissionRequest,
   REPORT,
   type SessionInfo,
+  WAIT_TIMEOUT,
   commandReport,
   fx,
   host,
@@ -55,7 +56,7 @@ describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 9
     const reply = await until("the capture reply", async () => {
       const all = await messages(sessionID)
       return all.find((text) => text.includes("Created **DR-"))
-    }, 120_000)
+    }, WAIT_TIMEOUT)
 
     const id = /DR-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
@@ -71,17 +72,17 @@ describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 9
 
     void host.session.command({ sessionID: sessionA, name: "dev-rover", text: `plan ${first}` })
     const request = await until("the plan prompt", async () => (await host.permission.list({ sessionID: sessionA }))
-      .find((entry: PermissionRequest) => entry.action === "dev-rover.plan"), 120_000)
+      .find((entry: PermissionRequest) => entry.action === "dev-rover.plan"), WAIT_TIMEOUT)
     assert.deepEqual(request.resources, [first])
     await host.permission.reply({ sessionID: sessionA, requestID: request.id, decision: "always" })
-    await until("the first plan to be written", async () => ((await tracker.markers(first)).some((marker) => marker.marker === "Planned") ? true : undefined), 120_000)
+    await until("the first plan to be written", async () => ((await tracker.markers(first)).some((marker) => marker.marker === "Planned") ? true : undefined), WAIT_TIMEOUT)
 
     // A second work item, another resource and another session: the saved `always` covers it, so
     // nobody is asked again. Without `save: ["*"]` the prompt would hold this plan here forever.
     const second = await draft("Say hello again")
     const sessionB = await mainSession(fx.project, "main", false)
     void host.session.command({ sessionID: sessionB, name: "dev-rover", text: `plan ${second}` })
-    await until("the second plan to be written", async () => ((await tracker.markers(second)).some((marker) => marker.marker === "Planned") ? true : undefined), 120_000)
+    await until("the second plan to be written", async () => ((await tracker.markers(second)).some((marker) => marker.marker === "Planned") ? true : undefined), WAIT_TIMEOUT)
 
     assert.deepEqual(await host.permission.list({ sessionID: sessionB }), [], "the `always` answered for the other resource too")
   })
@@ -106,7 +107,7 @@ describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 9
 
     // The run's own gates have no rule here: the run starts and merges without asking.
     await launch(sessionID, `run ${id} --reviewers=none`)
-    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)), 600_000)
+    await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)), WAIT_TIMEOUT)
 
     assert.ok(dev, "the dev worker ran")
     const results = (requestsOf(dev.id).at(-1)?.body.messages ?? [])
