@@ -107,6 +107,7 @@ describe("git adapter — a pull request head", { concurrency: true }, () => {
     assert.equal(git(checkout.workspace.path, "rev-parse", "HEAD"), head)
     assert.equal(git(checkout.workspace.path, "branch", "--show-current"), "")
     assert.equal(existsSync(checkout.workspace.path), true)
+    assert.deepEqual(checkout.refs, ["refs/dev-rover/pulls/7/pull"], "the pull ref materialises a fork's head")
   })
 
   it("refuses a pull ref that now serves another commit, naming the ref, both shas and no checkout", async () => {
