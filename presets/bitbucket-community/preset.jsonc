@@ -1,6 +1,10 @@
-// Bitbucket Cloud through the Bitbucket MCP server the operator configures in OpenCode.
+// Bitbucket Cloud through a third-party MCP server that mirrors the Bitbucket Cloud API.
 //
-//   "forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }
+//   "forge": { "adapter": "bitbucket-community", "options": { "server": "bitbucket" } }
+//
+// This is not Atlassian's own MCP server: it is a community server that exposes one tool per Cloud
+// API operation and returns the API objects untrimmed. For Atlassian's official server use
+// `atlassian-bitbucket`, which calls its meta-tools and composes a trimmed payload.
 //
 // The workspace and the repository slug come from `origin`, which must be a Bitbucket Cloud one
 // (bitbucket.org over HTTPS or SSH, ssh.bitbucket.org over SSH): a Server or Data Center origin is

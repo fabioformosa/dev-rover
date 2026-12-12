@@ -117,21 +117,33 @@ override its operation mappings. For custom integrations or release logic, see
 
 ### Bitbucket Cloud
 
-The `bitbucket` forge preset reads, reviews, comments on and decides Bitbucket Cloud pull requests
-through the Bitbucket MCP server you configure in OpenCode — there is no CLI to install. Select it
-with `"forge": { "adapter": "bitbucket", "options": { "server": "bitbucket" } }`: the workspace and the
-repository slug come from `origin`, which must be a Bitbucket Cloud one (`bitbucket.org` over HTTPS
-or SSH, `ssh.bitbucket.org` over SSH); a Server or Data Center origin is refused when the forge is
-created. The default map expects the documented Bitbucket Cloud API shapes; a server that names its
-tools differently, or trims the payload it returns, is supported by overriding `options.operations`
-(with `select`/`map` to reshape an answer).
+Two presets read, review, comment on and decide Bitbucket Cloud pull requests through an MCP server
+configured in OpenCode — there is no CLI to install.
 
-The actions the menu offers are exactly the operations you map: leave `merge` out and approve & merge
-does not exist. `merge` approves and then merges, because Bitbucket treats the two separately; when
-the merge fails, the line says the approval stands and the record keeps it. A merge follows
+`atlassian-bitbucket` uses Atlassian's official MCP server (the Atlassian Rovo server), which
+exposes pull requests through three meta-tools and returns a trimmed payload. Select it with
+`"forge": { "adapter": "atlassian-bitbucket", "options": { "cloudId": "your-site" } }`: `cloudId` is
+required and `server` defaults to `atlassian-jira`. It composes the pull request from the pull
+request and the branch ref list, derives the changed files from the diff (there is no diffstat), and
+reads a merged pull request without its head or merge commit — the run then lands the commit it
+recorded before the merge. The menu is approve, request changes, comment, merge and close; revoking
+an approval or a request-changes is not offered because the server has no such operation. A merged
+pull request whose source branch was deleted is refused by `/dev-rover pr` (no operation exposes its
+head commit), an existing inline comment reads back without its line, and a fork reads as non-fork.
+
+`bitbucket-community` uses a third-party MCP server that mirrors the Bitbucket Cloud API — one tool
+per API operation, returning the API objects untrimmed. Select it with
+`"forge": { "adapter": "bitbucket-community", "options": { "server": "bitbucket" } }`. This is the
+preset earlier versions shipped as `bitbucket`, which no longer resolves.
+
+For both, the workspace and the repository slug come from `origin`, which must be a Bitbucket Cloud
+one (`bitbucket.org` over HTTPS or SSH, `ssh.bitbucket.org` over SSH); a Server or Data Center origin
+is refused when the forge is created. The actions the menu offers are exactly the operations the map
+declares. Approve and merge stay two primitives, because Bitbucket treats them separately: `merge`
+approves and then merges, and when the merge fails the line says the approval stands. A merge follows
 `vcs.merge.strategy` — `ff-or-merge` is a merge commit and `squash` a squash; `rebase` is refused
-because Bitbucket Cloud has no rebase merge. Doctor reports the server, the Cloud origin and the
-actions the mapped operations declare, and names a capability the server does not provide.
+because Bitbucket Cloud has no rebase merge. Doctor reports the server, the site, the Cloud origin,
+the declared actions and the meta-operations, and names a capability the server does not provide.
 Credentials belong to the MCP server.
 
 [Configure Bitbucket Cloud in the reference](reference.md#bitbucket-cloud).

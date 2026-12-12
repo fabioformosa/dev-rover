@@ -1,6 +1,6 @@
 import { isPlainObject } from "../config/jsonc.ts"
 import type {
-  ForgeCommit, ForgeFile, ForgePort, ForgePull, ForgeReview, ForgeReviewInput, ForgeThread, ForgeVerdictInput,
+  ForgeCommit, ForgeFile, ForgePort, ForgePull, ForgeReadResult, ForgeReview, ForgeReviewInput, ForgeThread, ForgeVerdictInput,
   MergeMethod, PullRequest, VerdictAction,
 } from "../engine/types.ts"
 import { ForgePartialVerdictError } from "../engine/types.ts"
@@ -26,8 +26,12 @@ const ACTION_CAPABILITY: ReadonlyArray<{ action: VerdictAction; capability: Forg
   { action: "close", capability: "decline" },
 ]
 
-/** The read operations the port's pull request payload needs: a forge without one cannot answer it. */
-const READ_OPERATIONS = ["pull", "commits", "diffstat", "diff", "comments"] as const
+/**
+ * The read operations the port's pull request payload needs: a forge without one cannot answer it.
+ * `diffstat` is not one of them: without it the changed files are derived from the diff, which the
+ * payload already carries.
+ */
+const READ_OPERATIONS = ["pull", "commits", "diff", "comments"] as const
 
 /**
  * The operation a map declares under this name, or undefined when it declares none. Only an
@@ -173,6 +177,9 @@ export interface OperationForgeInput {
   origin?: string
 }
 
+/** What a state-only read answers: the forge may report a merged pull request without its commits. */
+export type ForgeRead = ForgeReadResult
+
 /**
  * A forge described as configuration over the tools of an MCP server (the `mcp` base, or a preset of
  * it). The operations receive the workspace, the repository slug, the pull request number and
@@ -182,19 +189,21 @@ export interface OperationForgeInput {
  * |---|---|---|
  * | pull | number | the pull request, as the Bitbucket Cloud API returns it |
  * | commits | number | its commits, a list or `{ values }` |
- * | diffstat | number | its changed files, a list or `{ values }` |
+ * | diffstat (optional) | number | its changed files, a list or `{ values }`: without it the files are derived from the diff |
  * | diff | number | its unified diff, with `diff --git` headers |
  * | comments | number | its existing comments |
- * | find (optional) | head, base | the repository's open pull requests |
+ * | read (optional) | number | the pull request's state, without its head commit; a forge that maps it may report a merge without a merge commit |
+ * | find (optional) | head, base | the repository's open pull requests: a full object, or a light `{ id, state, source, destination }` resolved with one `pull` |
  * | open (optional) | head, base, title, body | the pull request it created |
  * | approve, unapprove, request-changes, remove-request-changes, merge, decline | number (text for request-changes) | `{ id?, url? }` |
  * | comment | number, text | `{ id, url? }`: a general comment |
  * | inline-comment | number, path, line, text | `{ id, url? }`: a comment on a line of the new file |
  *
  * The read validates the identity it gets back — same workspace and repository, same number — before
- * returning anything, and never guesses: a merged pull request without a merge commit is refused.
- * A merge is the compound Bitbucket treats as one gesture: it approves, then merges, and when the
- * merge fails it reports that the approval stands and records it, without retrying.
+ * returning anything, and never guesses: a merged pull request without a merge commit is refused when
+ * the map reads it through `pull`, which is the API object the full payload needs. A merge is the
+ * compound Bitbucket treats as one gesture: it approves, then merges, and when the merge fails it
+ * reports that the approval stands and records it, without retrying.
  */
 export class OperationForge implements ForgePort {
   private readonly operations: Record<string, Operation>
@@ -203,6 +212,9 @@ export class OperationForge implements ForgePort {
   private readonly adapter: string
   private readonly origin: BitbucketOrigin
   private readonly mergeStrategy: MergeStrategy
+  /** The MCP server and site, for the line an error carries: both absent in a test that names neither. */
+  private readonly server: string | undefined
+  private readonly site: string | undefined
 
   constructor(input: OperationForgeInput) {
     const operations = input.options.operations
@@ -218,6 +230,8 @@ export class OperationForge implements ForgePort {
     this.adapter = input.adapter
     this.mergeStrategy = input.mergeStrategy ?? "ff-or-merge"
     this.origin = bitbucketOrigin(input.origin ?? originOf(input.repoDir))
+    this.server = typeof input.options.server === "string" && input.options.server ? input.options.server : undefined
+    this.site = typeof input.options.cloudId === "string" && input.options.cloudId ? input.options.cloudId : undefined
   }
 
   async actions(): Promise<readonly VerdictAction[]> {
@@ -238,10 +252,15 @@ export class OperationForge implements ForgePort {
     return { number: pr.number, url: pr.url }
   }
 
-  async read({ number, url, head, base }: { number: number; url: string; head: string; base: string }): Promise<
-    { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string }
-  > {
-    const identity = identityOf(await this.run("pull", { number: validNumber(number) }), this.origin, this.adapter, number)
+  async read({ number, url, head, base }: { number: number; url: string; head: string; base: string }): Promise<ForgeRead> {
+    const id = validNumber(number)
+    // A preset that maps `read` reports the state without the head commit: it is the only map that
+    // may answer a merge without a merge SHA, because `pull` keeps the full API object's guarantees.
+    const stateOnly = mappedOperation(this.operations, "read") !== undefined
+    const answer = await this.run(stateOnly ? "read" : "pull", { number: id })
+    const identity = stateOnly
+      ? identityOf(answer, this.origin, this.adapter, id, { headRequired: false, mergeRequired: false })
+      : identityOf(answer, this.origin, this.adapter, id)
     if (identity.headRef !== head || identity.base !== base) throw new Error("Bitbucket returned an unexpected pull request for the configured repository and branches")
     if (identity.url !== url) throw new Error("Bitbucket returned an unexpected pull request identity")
     return stateOf(identity)
@@ -252,14 +271,17 @@ export class OperationForge implements ForgePort {
     const [pullAnswer, commitsAnswer, diffstatAnswer, diffAnswer, commentsAnswer] = await Promise.all([
       this.run("pull", { number: id }),
       this.run("commits", { number: id }),
-      this.run("diffstat", { number: id }),
+      this.runIfMapped("diffstat", { number: id }),
       this.run("diff", { number: id }),
       this.run("comments", { number: id }),
     ])
     const identity = identityOf(pullAnswer, this.origin, this.adapter, id)
+    if (identity.headSha === undefined) throw shapeError(this.adapter, id)
     const patches = diffPatches(diffText(diffAnswer))
     const { comments, threads } = threadsOf(commentsAnswer, this.adapter)
-    const changedFiles = valuesOf(diffstatAnswer, this.adapter, "changed files")
+    const files = diffstatAnswer !== undefined
+      ? valuesOf(diffstatAnswer, this.adapter, "changed files").map((file) => fileOf(file, patches, this.adapter))
+      : diffFiles(diffText(diffAnswer))
     return {
       number: identity.number,
       url: identity.url,
@@ -275,8 +297,8 @@ export class OperationForge implements ForgePort {
       ...(identity.headRepo !== undefined ? { headRepo: identity.headRepo } : {}),
       fork: identity.fork,
       commits: valuesOf(commitsAnswer, this.adapter, "commits").map((commit) => commitOf(commit, this.adapter)),
-      files: changedFiles.map((file) => fileOf(file, patches, this.adapter)),
-      filesTruncated: truncated(diffstatAnswer, changedFiles),
+      files,
+      filesTruncated: diffstatAnswer !== undefined ? truncated(diffstatAnswer, files) : false,
       comments,
       ...(threads.length > 0 ? { threads } : {}),
     }
@@ -379,6 +401,7 @@ export class OperationForge implements ForgePort {
   /** The live head is the one the human confirmed: Bitbucket's merge and inline comments name no commit. */
   private async assertHead(number: number, headSha: string, doing: string): Promise<void> {
     const identity = identityOf(await this.run("pull", { number }), this.origin, this.adapter, number)
+    if (identity.headSha === undefined) throw shapeError(this.adapter, number)
     if (identity.headSha !== headSha) {
       throw new Error(`Bitbucket reports pull request #${number} at ${identity.headSha.slice(0, 7)}, not the confirmed ${headSha.slice(0, 7)}: read it again before ${doing}`)
     }
@@ -388,8 +411,12 @@ export class OperationForge implements ForgePort {
   private async find(head: string, base: string): Promise<PullIdentity | undefined> {
     if (mappedOperation(this.operations, "find") === undefined) return undefined
     for (const raw of valuesOf(await this.run("find", { head, base }), this.adapter, "pull request")) {
-      const identity = identityOf(raw, this.origin, this.adapter)
-      if (identity.state === "OPEN" && identity.headRef === head && identity.base === base) return identity
+      const candidate = candidateOf(raw, this.origin, this.adapter)
+      if (candidate.state !== "OPEN" || candidate.headRef !== head || candidate.base !== base) continue
+      // A full API object answers at once; a light candidate (number, state, branches) is resolved
+      // with one `pull`, which is where the head commit and the rest of the payload come from.
+      if (candidate.headSha !== undefined) return identityOf(raw, this.origin, this.adapter, candidate.number)
+      return identityOf(await this.run("pull", { number: candidate.number }), this.origin, this.adapter, candidate.number)
     }
     return undefined
   }
@@ -414,7 +441,22 @@ export class OperationForge implements ForgePort {
     if (!operation) throw new Error(`the ${this.adapter} forge has no "${name}" operation: add options.operations.${name}`)
     return runOperation(name, operation, {
       ...input, options: this.options, workspace: this.origin.workspace, repository: this.origin.repository,
-    }, this.invoker)
+    }, this.invoker).catch((error: unknown) => {
+      // A failed call names where it came from: the adapter, the server, the site and the operation.
+      throw new Error(`${this.where(name)}${messageOf(error)}`)
+    })
+  }
+
+  private runIfMapped(name: string, input: Record<string, unknown>): Promise<unknown> {
+    if (mappedOperation(this.operations, name) === undefined) return Promise.resolve(undefined)
+    return this.run(name, input)
+  }
+
+  /** The location of one operation, prefixed to what failed inside it. */
+  private where(name: string): string {
+    const server = this.server ? ` via MCP server "${this.server}"` : ""
+    const site = this.site ? ` at site "${this.site}"` : ""
+    return `forge adapter "${this.adapter}"${server}${site}, operation "${name}": `
   }
 }
 
@@ -429,21 +471,37 @@ interface PullIdentity {
   merged: boolean
   draft: boolean
   base: string
-  headSha: string
+  headSha?: string
   headRef: string
   headRepo?: string
   fork: boolean
   mergeSha?: string
 }
 
-function identityOf(value: unknown, origin: BitbucketOrigin, adapter: string, expected?: number): PullIdentity {
+/** What a list answer must name to be matched, before its full object is read. */
+interface PullCandidate {
+  number: number
+  state: PullIdentity["state"]
+  base: string
+  headRef: string
+  /** Absent on a light answer: the head commit is what one `pull` adds. */
+  headSha?: string
+}
+
+function identityOf(
+  value: unknown, origin: BitbucketOrigin, adapter: string, expected?: number,
+  options: { headRequired?: boolean; mergeRequired?: boolean } = {},
+): PullIdentity {
+  const headRequired = options.headRequired ?? true
+  // A state-only read may report a merge without its commit; every other parse of the API object may not.
+  const mergeRequired = options.mergeRequired ?? headRequired
   const raw = isPlainObject(value) ? value : undefined
   if (!raw) throw shapeError(adapter, expected)
   const number = pullRequestNumber(raw.id, expected, adapter)
   const title = raw.title
   if (typeof title !== "string") throw shapeError(adapter, number)
   const state = pullState(raw.state, origin, number)
-  const branches = branchesOf(raw, origin, adapter, number)
+  const branches = branchesOf(raw, origin, adapter, number, headRequired)
   return {
     number,
     url: pullUrl(raw, origin, number, adapter),
@@ -454,7 +512,36 @@ function identityOf(value: unknown, origin: BitbucketOrigin, adapter: string, ex
     merged: state === "MERGED",
     draft: raw.draft === true,
     ...branches,
-    ...(state === "MERGED" ? { mergeSha: mergeShaOf(raw, number, origin) } : {}),
+    ...(state === "MERGED" ? present(mergeShaOf(raw, number, origin, mergeRequired)) : {}),
+  }
+}
+
+/** A field present only when it has a value. */
+function present(mergeSha: string | undefined): { mergeSha?: string } {
+  return mergeSha !== undefined ? { mergeSha } : {}
+}
+
+/**
+ * The number, state and branches a list answer names, without the fields only the pull request's own
+ * object carries: a light candidate is matched on these and resolved with one `pull`.
+ */
+function candidateOf(value: unknown, origin: BitbucketOrigin, adapter: string): PullCandidate {
+  const raw = isPlainObject(value) ? value : undefined
+  if (!raw) throw shapeError(adapter)
+  const number = pullRequestNumber(raw.id, undefined, adapter)
+  const state = pullState(raw.state, origin, number)
+  const source = isPlainObject(raw.source) ? raw.source : undefined
+  const destination = isPlainObject(raw.destination) ? raw.destination : undefined
+  const base = isPlainObject(destination?.branch) ? destination.branch.name : undefined
+  const headRef = isPlainObject(source?.branch) ? source.branch.name : undefined
+  if (typeof base !== "string" || typeof headRef !== "string") throw shapeError(adapter, number)
+  const head = isPlainObject(source?.commit) ? source.commit.hash : undefined
+  return {
+    number,
+    state,
+    base,
+    headRef,
+    ...(typeof head === "string" && SHA.test(head) ? { headSha: head } : {}),
   }
 }
 
@@ -471,15 +558,15 @@ function pullState(value: unknown, origin: BitbucketOrigin, number: number): Pul
 }
 
 /** The branches, the reviewed head and the repository it lives in, validated against the configured origin. */
-function branchesOf(raw: Record<string, unknown>, origin: BitbucketOrigin, adapter: string, number: number): Pick<PullIdentity, "base" | "headSha" | "headRef" | "headRepo" | "fork"> {
+function branchesOf(
+  raw: Record<string, unknown>, origin: BitbucketOrigin, adapter: string, number: number, headRequired = true,
+): Pick<PullIdentity, "base" | "headSha" | "headRef" | "headRepo" | "fork"> {
   const source = isPlainObject(raw.source) ? raw.source : undefined
   const destination = isPlainObject(raw.destination) ? raw.destination : undefined
   const base = isPlainObject(destination?.branch) ? destination.branch.name : undefined
   const headRef = isPlainObject(source?.branch) ? source.branch.name : undefined
-  const headSha = isPlainObject(source?.commit) ? source.commit.hash : undefined
-  if (typeof base !== "string" || typeof headRef !== "string" || typeof headSha !== "string" || !SHA.test(headSha)) {
-    throw shapeError(adapter, number)
-  }
+  if (typeof base !== "string" || typeof headRef !== "string") throw shapeError(adapter, number)
+  const headSha = validatedHead(isPlainObject(source?.commit) ? source.commit.hash : undefined, adapter, number, headRequired)
   const destinationRepo = isPlainObject(destination?.repository) ? destination.repository.full_name : undefined
   if (typeof destinationRepo !== "string" || destinationRepo.toLowerCase() !== origin.name.toLowerCase()) {
     throw new Error(`Bitbucket returned pull request #${number} of ${typeof destinationRepo === "string" ? destinationRepo : "an unnamed repository"}, not of ${origin.name}`)
@@ -487,11 +574,21 @@ function branchesOf(raw: Record<string, unknown>, origin: BitbucketOrigin, adapt
   const headRepo = isPlainObject(source?.repository) && typeof source.repository.full_name === "string" ? source.repository.full_name : undefined
   return {
     base,
-    headSha,
+    ...(headSha !== undefined ? { headSha } : {}),
     headRef,
     ...(headRepo !== undefined ? { headRepo } : {}),
     fork: headRepo !== undefined && headRepo.toLowerCase() !== origin.name.toLowerCase(),
   }
+}
+
+/** The head commit, required for the payload and optional for a state-only read; a malformed one never passes. */
+function validatedHead(value: unknown, adapter: string, number: number, required: boolean): string | undefined {
+  if (typeof value !== "string") {
+    if (required) throw shapeError(adapter, number)
+    return undefined
+  }
+  if (!SHA.test(value)) throw shapeError(adapter, number)
+  return value
 }
 
 /** The state as the report names it: a merged pull request is closed too. */
@@ -499,14 +596,23 @@ function payloadState(identity: PullIdentity): "open" | "closed" {
   return identity.state === "OPEN" && !identity.merged ? "open" : "closed"
 }
 
-/** The decision a read reports; a merged pull request always has the merge commit it was validated with. */
-function stateOf(identity: PullIdentity): { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string } {
-  if (identity.merged) return { status: "merged", headSha: identity.headSha, mergeSha: identity.mergeSha! }
-  if (identity.state !== "OPEN") return { status: "closed", headSha: identity.headSha }
-  return { status: "open", headSha: identity.headSha }
+/**
+ * The decision a read reports. A merge names its commit when the map read the API object; a
+ * state-only `read` answers without it, and the run resolves the landing commit from git.
+ */
+function stateOf(identity: PullIdentity): ForgeRead {
+  const head = identity.headSha !== undefined ? { headSha: identity.headSha } : {}
+  if (identity.merged) return { status: "merged", ...head, ...(identity.mergeSha !== undefined ? { mergeSha: identity.mergeSha } : {}) }
+  if (identity.state !== "OPEN") return { status: "closed", ...head }
+  return { status: "open", ...head }
 }
 
-function mergeShaOf(raw: Record<string, unknown>, number: number, origin: BitbucketOrigin): string {
+/** The merge commit the API object names; a state-only answer may omit it, a malformed one never passes. */
+function mergeShaOf(raw: Record<string, unknown>, number: number, origin: BitbucketOrigin, required: boolean): string | undefined {
+  if (raw.merge_commit === undefined || raw.merge_commit === null) {
+    if (!required) return undefined
+    throw new Error(`Bitbucket reports pull request #${number} of ${origin.name} as merged but names no merge commit: open it on Bitbucket and read it again`)
+  }
   const commit = isPlainObject(raw.merge_commit) ? raw.merge_commit : undefined
   const hash = commit?.hash
   if (typeof hash !== "string" || !SHA.test(hash)) {
@@ -610,6 +716,17 @@ function sidePath(side: Record<string, unknown> | undefined): string | undefined
   return typeof side?.path === "string" ? side.path : undefined
 }
 
+/** One `diff --git` section: the names it goes by, what it does, and its hunks. */
+interface DiffSection {
+  /** Every name the section goes by: the new path, and the old one of a rename or deletion. */
+  paths: string[]
+  path: string
+  status: ForgeFile["status"]
+  additions: number
+  deletions: number
+  patch: string
+}
+
 /**
  * The per-file patches of a unified diff: each `diff --git` section belongs to the file its `+++`
  * line names, and to the old path of a deletion. A diff without those headers leaves the patches
@@ -617,19 +734,44 @@ function sidePath(side: Record<string, unknown> | undefined): string | undefined
  */
 export function diffPatches(text: string): Map<string, string> {
   const patches = new Map<string, string>()
-  let current: { paths: string[]; body: string[]; hunks: boolean } | undefined
+  for (const section of diffSections(text)) for (const path of section.paths) patches.set(path, section.patch)
+  return patches
+}
+
+/**
+ * The changed files of a unified diff, for a forge that exposes no diffstat: the path and status
+ * from the section headers, and the added and removed lines counted in the hunks. The patch is the
+ * section body, so the engine can resolve an inline anchor from the same answer.
+ */
+export function diffFiles(text: string): ForgeFile[] {
+  return diffSections(text).map(({ path, status, additions, deletions, patch }) => ({ path, status, additions, deletions, patch }))
+}
+
+/** A section while it is being read: the names it goes by, what it does and the rows so far. */
+interface SectionDraft {
+  paths: string[]
+  newPath?: string
+  oldPath?: string
+  status: ForgeFile["status"]
+  additions: number
+  deletions: number
+  body: string[]
+  hunks: boolean
+}
+
+function diffSections(text: string): DiffSection[] {
+  const sections: DiffSection[] = []
+  let current: SectionDraft | undefined
   const flush = () => {
-    if (!current) return
-    // The split leaves the diff's own trailing newline as an empty last row, not a content line.
-    if (current.body.length > 1 && current.body[current.body.length - 1] === "") current.body.pop()
-    const body = current.body.join("\n")
-    for (const path of current.paths) patches.set(path, body)
+    const done = current !== undefined ? finishedSection(current) : undefined
+    if (done !== undefined) sections.push(done)
+    current = undefined
   }
   for (const row of text.split(/\r?\n/)) {
     const started = diffHeaderPath(row)
     if (started !== undefined) {
       flush()
-      current = { paths: [started], body: [row], hunks: false }
+      current = { paths: [started], newPath: started, status: "modified", additions: 0, deletions: 0, body: [row], hunks: false }
       continue
     }
     if (!current) continue
@@ -638,12 +780,51 @@ export function diffPatches(text: string): Map<string, string> {
       current.hunks = true
       continue
     }
-    if (current.hunks) continue
-    const path = fileHeaderPath(row)
-    if (path !== undefined) current.paths.push(path)
+    if (!current.hunks) readSectionHeader(current, row)
+    else countLine(current, row)
   }
   flush()
-  return patches
+  return sections
+}
+
+/** The header rows before the first hunk: what the file is, and whether it was added, removed or renamed. */
+function readSectionHeader(draft: SectionDraft, row: string): void {
+  if (row.startsWith("new file mode")) {
+    draft.status = "added"
+    return
+  }
+  if (row.startsWith("deleted file mode")) {
+    draft.status = "removed"
+    return
+  }
+  if (row.startsWith("rename from ") || row.startsWith("rename to ")) {
+    const target = row.startsWith("rename from ") ? "oldPath" : "newPath"
+    draft[target] = row.slice(row.startsWith("rename from ") ? "rename from ".length : "rename to ".length)
+    draft.paths.push(draft[target]!)
+    draft.status = "renamed"
+    return
+  }
+  const path = fileHeaderPath(row)
+  if (path !== undefined) draft.paths.push(path)
+}
+
+/** One hunk row: an added or removed line, never the file headers a content line may resemble. */
+function countLine(draft: SectionDraft, row: string): void {
+  if (row.startsWith("+++") || row.startsWith("---")) return
+  if (row.startsWith("+")) draft.additions++
+  else if (row.startsWith("-")) draft.deletions++
+}
+
+/** The finished section, or undefined for a header that named no file. */
+function finishedSection(draft: SectionDraft): DiffSection | undefined {
+  // The split leaves the diff's own trailing newline as an empty last row, not a content line.
+  if (draft.body.length > 1 && draft.body[draft.body.length - 1] === "") draft.body.pop()
+  const path = draft.newPath ?? draft.oldPath
+  if (path === undefined) return undefined
+  return {
+    paths: [...new Set(draft.paths)], path, status: draft.status,
+    additions: draft.additions, deletions: draft.deletions, patch: draft.body.join("\n"),
+  }
 }
 
 /** The new path of a `diff --git a/<old> b/<new>` row, or undefined for another row. */

@@ -91,14 +91,15 @@ Current: true (default).
 ### Pull request forge
 
 ```text
-Select GitHub for GitHub.com repositories using pull-request mode (authenticate with gh auth login), Bitbucket for Bitbucket Cloud through an MCP server configured in OpenCode, or GitLab for GitLab.com merge requests through the GitLab MCP server.
+Select GitHub for GitHub.com repositories using pull-request mode (authenticate with gh auth login), atlassian-bitbucket for Bitbucket Cloud through Atlassian's official MCP server, bitbucket-community for a third-party MCP server that mirrors the Cloud API, or GitLab for GitLab.com merge requests through the GitLab MCP server.
 Current: "none" (default).
 ```
 
 1. ▸ **Keep current: "none"** — Do not open pull requests.
 2. 🔀 **github** — Open and track pull requests using GitHub CLI.
-3. ▸ **bitbucket** — Read, review, comment on and decide Bitbucket Cloud pull requests through the Bitbucket MCP server.
-4. ▸ **gitlab** — Read, review, comment on and decide GitLab.com merge requests through the GitLab MCP server.
+3. ▸ **atlassian-bitbucket** — Read, review, comment on and decide Bitbucket Cloud pull requests through Atlassian's official MCP server.
+4. ▸ **bitbucket-community** — Read, review, comment on and decide Bitbucket Cloud pull requests through a third-party MCP server that mirrors the Cloud API.
+5. ▸ **gitlab** — Read, review, comment on and decide GitLab.com merge requests through the GitLab MCP server.
 
 **What do I do now?**
 

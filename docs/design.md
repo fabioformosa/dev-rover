@@ -969,7 +969,7 @@ the defaults.
     "comments": "summary",
     "language": "en"
   },
-  "forge": { "adapter": "bitbucket", "options": { "base_url": "https://bitbucket.acme.com" } },
+  "forge": { "adapter": "bitbucket-community", "options": { "server": "bitbucket" } },
   "ci":    { "adapter": "jenkins", "options": { "url": "https://jenkins.acme.com",
                                                 "token": "{env:JENKINS_TOKEN}",
                                                 "pipelines": ["Platform/{repo}"],   // multibranch jobs

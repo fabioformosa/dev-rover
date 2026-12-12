@@ -109,9 +109,9 @@ function forge(
   options: { mergeStrategy?: MergeStrategy; origin?: string } = {},
 ) {
   const recorded = recorder(answers)
-  const resolved = resolveAdapter("forge", { adapter: "bitbucket", options: {} }, { projectDir: ".", packages: [] })
+  const resolved = resolveAdapter("forge", { adapter: "bitbucket-community", options: {} }, { projectDir: ".", packages: [] })
   const port = new OperationForge({
-    adapter: "bitbucket", options: resolved.options, invoker: new McpInvoker(recorded.caller, "bitbucket"),
+    adapter: "bitbucket-community", options: resolved.options, invoker: new McpInvoker(recorded.caller, "bitbucket"),
     repoDir: ".", origin: options.origin ?? "https://bitbucket.org/acme/app.git",
     ...(options.mergeStrategy ? { mergeStrategy: options.mergeStrategy } : {}),
   })
@@ -308,7 +308,7 @@ describe("bitbucket forge: capabilities", () => {  const mapped = {
 
   it("refuses an action whose operation is not an operation object instead of reaching the forge", async () => {
     const port = new OperationForge({
-      adapter: "bitbucket", repoDir: ".", origin: "https://bitbucket.org/acme/app.git",
+      adapter: "bitbucket-community", repoDir: ".", origin: "https://bitbucket.org/acme/app.git",
       options: {
         operations: {
           pull: { tool: "get_pull_request" }, commits: { tool: "get_pull_request_commits" },
@@ -438,7 +438,7 @@ describe("bitbucket forge: verdicts", () => {
 
   it("refuses an action the map does not declare", async () => {
     const port = new OperationForge({
-      adapter: "bitbucket", repoDir: ".", origin: "https://bitbucket.org/acme/app.git",
+      adapter: "bitbucket-community", repoDir: ".", origin: "https://bitbucket.org/acme/app.git",
       options: {
         operations: {
           pull: { tool: "get_pull_request" }, commits: { tool: "get_pull_request_commits" },
@@ -603,7 +603,7 @@ describe("bitbucket origin", () => {
 
 describe("bitbucket preset", () => {
   it("resolves to the mcp base with the default server and the default map", async () => {
-    const resolved = resolveAdapter("forge", { adapter: "bitbucket", options: {} }, { projectDir: ".", packages: [] })
+    const resolved = resolveAdapter("forge", { adapter: "bitbucket-community", options: {} }, { projectDir: ".", packages: [] })
 
     assert.equal(resolved.base, "mcp")
     assert.equal(resolved.options.server, "bitbucket")
@@ -612,14 +612,14 @@ describe("bitbucket preset", () => {
 
   it("needs the MCP server name it is configured with", () => {
     const dir = repo("https://bitbucket.org/acme/app.git")
-    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket", options: { server: "" } } })
+    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket-community", options: { server: "" } } })
 
     assert.throws(() => createForge(ctx, ctx.config, dir), /options\.server must name the MCP server/)
   })
 
   it("creates the forge from a Bitbucket Cloud origin and reads the workspace and the slug", async () => {
     const dir = repo("git@bitbucket.org:acme/web-app.git")
-    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket", options: {} } })
+    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket-community", options: {} } })
 
     const forgePort = createForge(ctx, ctx.config, dir)
     assert.ok(forgePort)
@@ -629,7 +629,7 @@ describe("bitbucket preset", () => {
 
   it("creates the forge from a repository migrated to ssh.bitbucket.org, so the first failure can only be the MCP call", async () => {
     const dir = repo("git@ssh.bitbucket.org:acme/widget-service.git")
-    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket", options: {} } })
+    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket-community", options: {} } })
 
     const forgePort = createForge(ctx, ctx.config, dir)
     assert.ok(forgePort)
@@ -641,7 +641,7 @@ describe("bitbucket preset", () => {
     assert.throws(() => bitbucketOrigin("git@bitbucket.acme.com:billing/billing-service.git"),
       /supports only Bitbucket Cloud \(bitbucket\.org or ssh\.bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
     const dir = repo("https://bitbucket.acme.com/scm/billing/billing-service.git")
-    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket", options: {} } })
+    const ctx = context(dir, (c) => { c.forge = { adapter: "bitbucket-community", options: {} } })
 
     assert.throws(() => createForge(ctx, ctx.config, dir), /only Bitbucket Cloud \(bitbucket\.org or ssh\.bitbucket\.org\)/)
   })

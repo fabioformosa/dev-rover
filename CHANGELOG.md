@@ -7,6 +7,47 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Added
+
+- **Bitbucket Cloud through Atlassian's official MCP server: the `atlassian-bitbucket` forge preset.**
+  Atlassian's Rovo server exposes pull requests through three meta-tools (`executeRead`,
+  `executeWrite`, `executeDestructive`, called with a `name`, a site `cloudId` and `inputs`) and
+  returns a trimmed payload: no diffstat, no head commit, no merge commit. Select it with
+  `"forge": { "adapter": "atlassian-bitbucket", "options": { "cloudId": "your-site" } }` — `cloudId`
+  is required and `server` defaults to `atlassian-jira`. The preset builds the pull request the
+  engine uses from the pull request and the branch ref list (description from `summary.raw`, head SHA
+  from the commits between the head and base branches), derives the changed files — path, status,
+  added and removed lines, patch — from the diff, and reads a merged pull request whose source branch
+  was deleted as a state without head or merge commit. The menu is approve, request changes, comment,
+  merge and close; revoking an approval or a request-changes is left out because the server has no
+  such operation, and doctor names both as not offered by the server. Request changes posts your text
+  as a comment first, then sets the state, so a refused state call leaves the comment and says so.
+  Known limits, documented: a merged pull request with a deleted source branch is refused by
+  `/dev-rover pr`, an existing inline comment reads back without its line, a fork reads as non-fork,
+  and the diff arrives as one answer with no truncation signal.
+- **A run in pull-request mode lands the manual merge even when the forge does not name the merge
+  commit.** The run records the target tip it opened the pull request on, and when a merge comes
+  back without a merge SHA it fetches the target branch and proves the landing commit from git: the
+  reviewed head itself for a fast-forward, the merge commit whose second parent is exactly that
+  head, or — for a squash — the single commit after the recorded tip whose patch equals the reviewed
+  range. Zero, several, a rebase or a branch that moved after the review stop the run with one
+  actionable line and land nothing. The fallback runs only when the forge omits the merge SHA, so
+  GitHub, GitLab and `bitbucket-community` keep their behaviour.
+- **MCP forge presets can read and derive more from fewer operations.** `diffstat` is now optional:
+  when it is unmapped the changed files come from the diff's per-file headers. A new optional `read`
+  operation reports a pull request's state without its head commit, and only a preset that maps it
+  may answer a merge without a merge commit. A light `find` answer that names only number, state and
+  branches is matched and resolved with one `pull`.
+
+### Changed
+
+- **The Bitbucket Cloud preset is renamed `bitbucket-community`, and `bitbucket` no longer resolves.**
+  It describes a third-party MCP server that mirrors the Bitbucket Cloud API — one tool per API
+  operation, returning the API objects untrimmed — and behaves exactly as before. Setup offers both
+  this preset and `atlassian-bitbucket`, and the docs describe each and its limits. A failed MCP
+  forge call now names the adapter, the MCP server, the site (`cloudId`, when the preset has one) and
+  the operation, and doctor's forge line names the site and the meta-operations the preset resolves.
+
 ### Fixed
 
 - **`/dev-rover pr <url>` reads the pull request of any clone in a multi-repository project**: the

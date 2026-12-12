@@ -1416,31 +1416,54 @@ class Run {
       const base = this.mainBranch(repo)
       if (!progress.pullRequest) {
         const sha = progress.prHeadSha!
+        // The target tip the pull request is opened on: a merge later resolved from git needs it.
+        const baseSha = await this.deps.git.remoteTip(repo, base)
         const { id, title } = this.state.task
         const opened = await forge.open({ head, base, sha, title: `${id}: ${title}`, body: `Work item: ${id}\n\nMerge manually, then run \`/dev-rover resume ${id}\`.` })
-        progress.pullRequest = { ...opened, headSha: sha }
+        progress.pullRequest = { ...opened, headSha: sha, baseSha }
         await this.deps.store.save(this.state)
         await this.comment("Merge ready", `Pull request${this.where(repo)}: ${opened.url}. Merge it manually, then resume.`, `pull request opened${this.where(repo)}`)
       }
       const pr = progress.pullRequest
       const result = await forge.read({ number: pr.number, url: pr.url, head, base })
-      if (result.headSha !== pr.headSha) return this.stop(`pull request head changed${this.where(repo)}: ${pr.url}; expected ${pr.headSha}, got ${result.headSha}. Verify the reviewed commit before resuming.`)
+      // A forge that reports the state only has no head to compare: the recorded head is the reviewed one.
+      if (result.headSha !== undefined && result.headSha !== pr.headSha) return this.stop(`pull request head changed${this.where(repo)}: ${pr.url}; expected ${pr.headSha}, got ${result.headSha}. Verify the reviewed commit before resuming.`)
       if (result.status === "closed") return this.stop(`pull request closed without merging${this.where(repo)}: ${pr.url}. Reopen it and merge it manually, then resume.`)
       if (result.status !== "merged") {
         waiting.push(pr.url)
         continue
       }
-      progress.workspace = await this.deps.git.restoreWorkspace(this.workspace(repo), this.mainBranch(repo), result.mergeSha)
-      progress.mergedSha = result.mergeSha
-      progress.pushedSha = result.mergeSha
+      const landed = result.mergeSha ?? await this.landingCommit(repo, pr)
+      if (landed === undefined) return
+      progress.workspace = await this.deps.git.restoreWorkspace(this.workspace(repo), this.mainBranch(repo), landed)
+      progress.mergedSha = landed
+      progress.pushedSha = landed
       delete progress.alignment
-      await this.land(repo, result.mergeSha)
-      await this.comment("Merged", `Pull request merged manually${this.where(repo)}: ${pr.url} (${result.mergeSha})`, `pull request merged${this.where(repo)}`)
+      await this.land(repo, landed)
+      await this.comment("Merged", `Pull request merged manually${this.where(repo)}: ${pr.url} (${landed})`, `pull request merged${this.where(repo)}`)
     }
     if (waiting.length > 0) return this.stop(`waiting for a manual pull request merge: ${waiting.join(", ")}`)
     const unmerged = this.activeRepos().some((repo) => !this.repo(repo).pushedSha)
     if (unmerged) this.s.step = "merge"
     else this.advanceAfterPush()
+  }
+
+  /**
+   * The commit a merge landed, when the forge reported the merge without naming it: read from the
+   * local repository between the recorded base tip and the reviewed head. A resolver that cannot
+   * prove one landing commit stops the run with its own line, and nothing is restored or recorded.
+   */
+  private async landingCommit(repo: string, pr: { headSha: string; baseSha?: string; url: string }): Promise<string | undefined> {
+    if (pr.baseSha === undefined) {
+      await this.stop(`the run did not record the target tip this pull request opened on${this.where(repo)}: ${pr.url}. Merge it manually into ${this.mainBranch(repo)} and resume on a machine that has it, or read the pull request again from a forge that names the merge commit.`)
+      return undefined
+    }
+    try {
+      return await this.deps.git.integratedCommit({ repo, mainBranch: this.mainBranch(repo), baseSha: pr.baseSha, headSha: pr.headSha })
+    } catch (error) {
+      await this.stop(`cannot tell which commit landed the reviewed head${this.where(repo)}: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
+    }
   }
 
   private async push() {

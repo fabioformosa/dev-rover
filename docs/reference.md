@@ -824,23 +824,59 @@ exactly as it was. `pr` takes no flags.
 
 #### Bitbucket Cloud
 
-With `"forge": { "adapter": "bitbucket" }` the same `/dev-rover pr` command reads, explains, reviews,
-comments on and decides a pull request of a Bitbucket Cloud repository. There is no new command and
-no flag. The workspace and slug come from `origin`, which must be a Bitbucket Cloud origin —
-`bitbucket.org` as HTTPS or SSH, or `ssh.bitbucket.org` as SSH: a Bitbucket Server or Data Center
-origin is refused when the forge is created, with one line saying only Bitbucket Cloud is supported.
-Reads, comments and decisions go through the MCP server named by `forge.options.server`
-(`bitbucket` by default); credentials belong to that server.
+Two presets read, explain, review, comment on and decide a Bitbucket Cloud pull request from
+`/dev-rover pr`, and open and track one from a run in pull-request mode. There is no new command and
+no flag, and no CLI to install. Both take the workspace and the slug from `origin`, which must be a
+Bitbucket Cloud origin — `bitbucket.org` as HTTPS or SSH, or `ssh.bitbucket.org` as SSH: a Bitbucket
+Server or Data Center origin is refused when the forge is created, with one line saying only
+Bitbucket Cloud is supported. Credentials belong to the MCP server; `server` names it as OpenCode
+connects it.
 
-The menu is exactly the actions the preset's `options.operations` map declares. The default map
-expects the documented Bitbucket Cloud API shapes; `bitbucket` and `server` are the only keys a
-project normally sets, and `options.operations` overrides any tool name — and, with `select`/`map`,
-reshapes any answer — for a server that names or returns them differently. An operation left out is
-an action that does not exist, never a runtime failure. Doctor reports the server, the origin and
-the declared actions, and names a capability whose operation is unmapped or whose tool the server
-does not provide.
+##### `atlassian-bitbucket`: Atlassian's official server
 
-| Action | Bitbucket request |
+Atlassian's own MCP server (the Atlassian Rovo server) exposes Bitbucket Cloud through three
+meta-tools — `executeRead`, `executeWrite` and `executeDestructive`, called with a tool `name`, the
+site `cloudId` and its `inputs` — and answers `{ data: … }`. Select it with
+`"forge": { "adapter": "atlassian-bitbucket", "options": { "cloudId": "your-site" } }`: `cloudId` is
+required, and `server` defaults to `atlassian-jira`, the server many OpenCode setups already have.
+
+The payload is trimmed: no diffstat, no head commit and no merge commit. The preset composes what
+the forge needs from the answers it gets. A pull request is read as the Cloud API object: the
+description comes from `summary.raw`, and the head SHA from the commit list between the head and base
+branches. The changed files — path, status, added and removed lines and the patch — are derived from
+the diff, because the server exposes no diffstat. A state-only `read` reports a merge that deleted
+its source branch, and the run then lands the commit it recorded before the merge (see
+[the landing commit](#the-landing-commit)).
+
+| Action | Official-server request |
+|---|---|
+| approve | `addBitbucketRepoPullRequestComment` with your text when you wrote one, then `approveBitbucketRepoPullRequest` |
+| request-changes | `addBitbucketRepoPullRequestComment` with your text, then `requestChangesOnBitbucketRepoPullRequest` |
+| comment | `addBitbucketRepoPullRequestComment` with your text |
+| merge | `approveBitbucketRepoPullRequest`, then `mergeBitbucketRepoPullRequest` with `merge_strategy` and `closeSourceBranch: false` |
+| close | `declineBitbucketRepoPullRequest` |
+
+The server offers no diffstat, no revoke of an approval or a request for changes, and no way to
+remove a request-changes state: `unapprove` and `remove-request-changes` are not offered, and doctor
+names them as not offered by the server. Request changes posts your text as a comment first and then
+sets the state, so a refused state call leaves the comment and says so. An inline comment carries
+the path and the new-side line. Known limits: `/dev-rover pr` on a merged pull request whose source
+branch was deleted is refused, because no operation exposes its head commit; an existing inline
+comment is read back with its id and path but without its line, so it shows as unanchored; a fork
+pull request reads as non-fork because the head repository is not reported; and the diff is one
+answer with no truncation signal.
+
+##### `bitbucket-community`: a third-party server
+
+A third-party MCP server that mirrors the Cloud API — one tool per operation, returning the API
+objects untrimmed — is used with `"forge": { "adapter": "bitbucket-community", "options": { "server":
+"bitbucket" } }`. This is the preset an earlier version shipped as `bitbucket`; `bitbucket` no
+longer resolves. Its default map expects the documented Bitbucket Cloud API shapes; `server` is the
+only key a project normally sets, and `options.operations` overrides any tool name — and, with
+`select`/`map`, reshapes any answer — for a server that names or returns them differently. An
+operation left out is an action that does not exist, never a runtime failure.
+
+| Action | Cloud API request |
 |---|---|
 | approve | `approve_pull_request`, preceded by `add_pull_request_comment` when you wrote a text |
 | request-changes | `request_changes_pull_request` with your text |
@@ -848,24 +884,34 @@ does not provide.
 | merge | `approve_pull_request`, then `merge_pull_request` |
 | close | `decline_pull_request` |
 
-Approve and merge stay two primitives because Bitbucket treats them separately: choosing merge
-approves, then merges. When the merge fails, the single line says the approval stands, the
-per-pull-request record keeps it, and nothing is retried — a later attempt needs
-`/dev-rover pr <number> decide`. A merge follows `vcs.merge.strategy`: `ff-or-merge` is a merge
-commit, `squash` a squash, and `rebase` is refused before anything is sent because Bitbucket Cloud
-has no rebase merge. A pull request Bitbucket reports as merged without a merge commit is refused
-with one line rather than guessed.
+##### Both
 
-Publishing is the same review, built from two Bitbucket primitives: a general comment for the
-summary and one `add_inline_comment` per anchored finding. dev-rover posts the inline comments first
-and the summary last, so a refused anchor never leaves a summary claiming findings that are not
-there; the record holds the summary comment id and the inline ids, and a failure records nothing. A
-finding whose line is not in the diff is named in the summary, exactly as on GitHub.
+The menu is exactly the actions the preset's `options.operations` map declares: an operation left
+out is an action that does not exist. Approve and merge stay two primitives because Bitbucket treats
+them separately: choosing merge approves, then merges. When the merge fails, the single line says
+the approval stands, the per-pull-request record keeps it, and nothing is retried — a later attempt
+needs `/dev-rover pr <number> decide`. A merge follows `vcs.merge.strategy`: `ff-or-merge` is a
+merge commit, `squash` a squash, and `rebase` is refused before anything is sent because Bitbucket
+Cloud has no rebase merge. Publishing is a general comment for the summary and one inline comment per
+anchored finding; dev-rover posts the inline comments first and the summary last, so a refused anchor
+never leaves a summary claiming findings that are not there.
 
-The default operation tools are those of the server above; a server with different tool names (for
-example Atlassian's own MCP) is used by overriding the operation that names each one. Response shapes
-are the documented Bitbucket Cloud API: a live check on your own workspace is what confirms them
-against your server.
+A failed MCP call names the adapter, the MCP server, the site (`cloudId`, when the preset has one)
+and the operation. Doctor reports the server, the site, the origin, the declared actions and the
+meta-operations the preset resolves, and names a capability that is unmapped, that the server does
+not offer, or whose tool the server does not provide.
+
+##### The landing commit
+
+In pull-request mode a run records the target tip it opened the pull request on. When the forge
+later reports the merge without a merge commit — as the official server does — the run does not
+guess it: it fetches the target branch, walks its first-parent chain from the recorded tip, and
+proves the reviewed head's landing commit. It is the reviewed head itself for a fast-forward, or a
+merge commit whose second parent is exactly the reviewed head. When the head is not on the target
+branch at all, a squash lands only if exactly one commit after the recorded tip carries the same
+patch as the reviewed range. Zero, several, a rebase or a head that moved stop the run with one
+actionable line, and nothing is landed. The fallback runs only when the forge omits the merge SHA:
+GitHub, GitLab and `bitbucket-community` are unchanged.
 
 #### GitLab.com
 

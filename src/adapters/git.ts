@@ -157,6 +157,81 @@ export class GitCli implements GitPort {
     })
   }
 
+  async remoteTip(repo: string, branch: string): Promise<string> {
+    if (!executableRef(branch)) throw new GitError("ls-remote", `invalid branch name ${JSON.stringify(branch)}`)
+    const repoDir = this.options.repoDir(repo)
+    await this.requireRemote(repoDir)
+    const result = await this.run(repoDir, ["ls-remote", this.remote, `refs/heads/${branch}`])
+    if (result.code !== 0) throw new GitError("ls-remote", tail(result.stderr || result.stdout, 3))
+    const sha = result.stdout.trim().split(/\s+/)[0]
+    if (sha === undefined || !COMMIT.test(sha)) throw new GitError("ls-remote", `${this.remote} names no ${branch} branch for ${repoDir}`)
+    return sha
+  }
+
+  async integratedCommit(input: { repo: string; mainBranch: string; baseSha: string; headSha: string }): Promise<string> {
+    return this.locked(input.repo, () => this.landingCommit(input))
+  }
+
+  /**
+   * The landing commit, proved from git instead of guessed from the forge: a merge commit's second
+   * parent is the reviewed head, a fast-forward leaves the head itself at the tip, and a squash is
+   * the one commit after the recorded base whose patch equals the reviewed range. Anything else is
+   * refused in one line, so a run lands nothing it cannot prove.
+   */
+  private async landingCommit(input: { repo: string; mainBranch: string; baseSha: string; headSha: string }): Promise<string> {
+    const { mainBranch, baseSha, headSha } = input
+    if (!COMMIT.test(baseSha) || !COMMIT.test(headSha)) {
+      throw new GitError("integrated-commit", "the recorded base or the reviewed head is not a commit hash")
+    }
+    const repoDir = this.options.repoDir(input.repo)
+    await this.checkMainBranch(repoDir, mainBranch)
+    await this.requireRemote(repoDir)
+    const fetched = await this.run(repoDir, ["fetch", "--quiet", this.remote, mainBranch])
+    if (fetched.code !== 0) throw new GitError("fetch", tail(fetched.stderr || fetched.stdout, 3))
+    const main = this.remoteRef(mainBranch)
+    if (!(await this.isAncestor(repoDir, baseSha, main))) {
+      throw new GitError("integrated-commit", `${this.remote}/${mainBranch} no longer contains the recorded base ${short(baseSha)}: read the pull request again before landing`)
+    }
+    const chain = (await this.git(repoDir, ["rev-list", "--first-parent", `${baseSha}..${main}`])).split("\n").filter(Boolean)
+    // The merge commit whose second parent is exactly the reviewed head, even if main moved since.
+    for (const commit of chain) {
+      const parents = (await this.git(repoDir, ["rev-list", "--parents", "-n", "1", commit])).split(" ")
+      if (parents[2] === headSha) return commit
+    }
+    if (chain[0] === headSha) return headSha
+    if (await this.isAncestor(repoDir, headSha, main)) {
+      throw new GitError("integrated-commit", `${short(headSha)} is already on ${this.remote}/${mainBranch}, but no longer as the landing commit: the branch moved after the review. Read the pull request again and land nothing`)
+    }
+    // A squash: exactly one commit after the base whose patch equals merge-base(base, head)..head.
+    const mergeBase = await this.run(repoDir, ["merge-base", baseSha, headSha])
+    if (mergeBase.code !== 0) {
+      throw new GitError("merge-base", `${short(headSha)} shares no history with ${short(baseSha)}: the reviewed branch was rewritten. Land nothing`)
+    }
+    const wanted = await this.patchId(repoDir, mergeBase.stdout.trim(), headSha)
+    if (wanted === undefined || wanted === "") {
+      throw new GitError("integrated-commit", `the change reviewed at ${short(headSha)} has no patch to match on ${this.remote}/${mainBranch}: land nothing`)
+    }
+    const matches: string[] = []
+    for (const commit of chain) {
+      if (await this.patchId(repoDir, `${commit}^`, commit) === wanted) matches.push(commit)
+    }
+    if (matches.length === 1) return matches[0]!
+    if (matches.length === 0) {
+      throw new GitError("integrated-commit", `no commit on ${this.remote}/${mainBranch} after ${short(baseSha)} carries the change reviewed at ${short(headSha)} (a rebase, or the branch moved): land nothing and check the pull request`)
+    }
+    throw new GitError("integrated-commit", `${matches.length} commits on ${this.remote}/${mainBranch} carry the change reviewed at ${short(headSha)}: land nothing and record the landing commit by hand`)
+  }
+
+  /** The stable patch id of a diff range: equal patches, whatever line numbers they sit at. */
+  private async patchId(cwd: string, from: string, to: string): Promise<string | undefined> {
+    const diff = await this.run(cwd, ["diff", "--no-ext-diff", "--no-color", from, to])
+    if (diff.code !== 0) return undefined
+    const result = await exec("git", ["patch-id", "--stable"], {
+      cwd, input: diff.stdout, env: UNATTENDED, timeout: this.options.timeout ?? 10 * 60_000,
+    })
+    return result.code === 0 ? result.stdout.trim().split(/\s+/)[0] ?? "" : undefined
+  }
+
   /**
    * The head and the base branch in one fetch, the head in a ref of our own so the detached worktree
    * has something to check out. A leftover worktree from a crash is removed before a fresh one is
@@ -521,3 +596,19 @@ function samePath(a: string, b: string): boolean {
   const [x, y] = [real(a), real(b)]
   return process.platform === "win32" ? x.toLowerCase() === y.toLowerCase() : x === y
 }
+
+/** A commit git wrote: only these may reach an argv position. */
+const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
+
+/** A branch name safe to put in `refs/heads/`: a ref never starts with a dash. */
+const BRANCH_REF = /^\w[\w.\/-]*$/
+
+function executableRef(branch: string): boolean {
+  return BRANCH_REF.test(branch)
+}
+
+/** The short form a message uses for a commit. */
+function short(sha: string): string {
+  return sha.slice(0, 7)
+}
+

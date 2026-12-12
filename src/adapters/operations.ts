@@ -19,6 +19,8 @@ export interface Step {
   timeout?: number
   /** Name under which the result joins the scope of the next steps. */
   as?: string
+  /** When this step fails: what the failure means, carried by the error instead of a bare cause. */
+  onError?: string
   /** JSONata on the result: the part to keep. An array is mapped item by item. */
   select?: string
   /** JSONata per field, on the selected value (or on each item). */
@@ -49,7 +51,9 @@ export async function runOperation(name: string, operation: Operation, scope: Re
       result = await invokeStep(step, local, invoker, cwd)
     } catch (error) {
       const where = steps.length > 1 ? ` (step ${index + 1})` : ""
-      throw new OperationError(`operation "${name}"${where}: ${error instanceof Error ? error.message : String(error)}`)
+      // A step that says what its failure means replaces the bare cause: the earlier steps already ran.
+      const meaning = step.onError ? `${step.onError}: ` : ""
+      throw new OperationError(`operation "${name}"${where}: ${meaning}${error instanceof Error ? error.message : String(error)}`)
     }
   }
   return "steps" in operation ? shape(result, operation, local) : result

@@ -300,6 +300,26 @@ export class FakeGit implements GitPort {
     return this.reachable.includes(sha)
   }
 
+  /** The target tip each pull request was opened on, by repository; "base0" when unlisted. */
+  remoteTips: Record<string, string> = {}
+  remoteTipCalls: Array<{ repo: string; branch: string }> = []
+
+  async remoteTip(repo: string, branch: string): Promise<string> {
+    this.remoteTipCalls.push({ repo, branch })
+    return this.remoteTips[repo] ?? "base0"
+  }
+
+  /** Each entry answers one integrated-commit resolution; an Error refuses it, as an ambiguous landing does. */
+  integrated: Array<string | Error> = []
+  integratedCalls: Array<{ repo: string; mainBranch: string; baseSha: string; headSha: string }> = []
+
+  async integratedCommit(input: { repo: string; mainBranch: string; baseSha: string; headSha: string }): Promise<string> {
+    this.integratedCalls.push(input)
+    const next = this.integrated.shift()
+    if (next instanceof Error) throw next
+    return next ?? input.headSha
+  }
+
   async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
     const files = (this.files[workspace.repo] ??= {})
     const next = update(files[file])

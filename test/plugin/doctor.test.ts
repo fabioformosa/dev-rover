@@ -470,11 +470,11 @@ describe("doctor: bitbucket forge", () => {
 
   it("reports the server, the Cloud origin and the actions its map declares", async () => {
     const report = await doctor({
-      project: forgeProject("bitbucket", "git@bitbucket.org:acme/app.git"), models: [], skills: [], tools: async () => tools,
+      project: forgeProject("bitbucket-community", "git@bitbucket.org:acme/app.git"), models: [], skills: [], tools: async () => tools,
     })
 
     const line = report.lines.find((row) => row.startsWith("✓ forge "))!
-    assert.match(line, /bitbucket → mcp/)
+    assert.match(line, /bitbucket-community → mcp/)
     assert.match(line, /MCP server bitbucket/)
     assert.match(line, /Bitbucket Cloud acme\/app/)
     assert.match(line, /actions approve, request-changes, comment, merge, close/)
@@ -484,7 +484,7 @@ describe("doctor: bitbucket forge", () => {
 
   it("reports the Cloud origin of a repository migrated to ssh.bitbucket.org", async () => {
     const report = await doctor({
-      project: forgeProject("bitbucket", "git@ssh.bitbucket.org:acme/widget-service.git"), models: [], skills: [], tools: async () => tools,
+      project: forgeProject("bitbucket-community", "git@ssh.bitbucket.org:acme/widget-service.git"), models: [], skills: [], tools: async () => tools,
     })
 
     const line = report.lines.find((row) => row.startsWith("✓ forge "))!
@@ -493,7 +493,7 @@ describe("doctor: bitbucket forge", () => {
   })
 
   it("names the capability an unmapped operation leaves out of the menu", async () => {
-    const p = forgeProject("bitbucket", "git@bitbucket.org:acme/app.git")
+    const p = forgeProject("bitbucket-community", "git@bitbucket.org:acme/app.git")
     const preset = path.join(p.dir, ".dev-rover", "adapters", "bitbucket-no-merge")
     mkdirSync(preset, { recursive: true })
     writeFileSync(path.join(preset, "preset.jsonc"), JSON.stringify({
@@ -523,7 +523,7 @@ describe("doctor: bitbucket forge", () => {
 
   it("treats a value that is not an operation object as an unmapped capability, not one the server provides", async () => {
     const report = await doctor({
-      project: forgeProject("bitbucket", "git@bitbucket.org:acme/app.git", { operations: { merge: false } }),
+      project: forgeProject("bitbucket-community", "git@bitbucket.org:acme/app.git", { operations: { merge: false } }),
       models: [], skills: [], tools: async () => tools,
     })
 
@@ -534,7 +534,7 @@ describe("doctor: bitbucket forge", () => {
 
   it("names the capability whose tool the configured server does not provide", async () => {
     const report = await doctor({
-      project: forgeProject("bitbucket", "git@bitbucket.org:acme/app.git"), models: [], skills: [],
+      project: forgeProject("bitbucket-community", "git@bitbucket.org:acme/app.git"), models: [], skills: [],
       tools: async () => tools.filter((tool) => tool !== "merge_pull_request"),
     })
 
@@ -545,10 +545,41 @@ describe("doctor: bitbucket forge", () => {
 
   it("refuses a Server or Data Center origin, naming the Cloud-only limit", async () => {
     const report = await doctor({
-      project: forgeProject("bitbucket", "git@bitbucket.acme.com:billing/billing-service.git"), models: [], skills: [], tools: async () => tools,
+      project: forgeProject("bitbucket-community", "git@bitbucket.acme.com:billing/billing-service.git"), models: [], skills: [], tools: async () => tools,
     })
 
     const line = report.lines.find((row) => row.startsWith("✗ forge "))!
     assert.match(line, /supports only Bitbucket Cloud \(bitbucket\.org or ssh\.bitbucket\.org\): bitbucket\.acme\.com is a Server or Data Center origin/)
+  })
+})
+
+describe("doctor: Atlassian's official Bitbucket server", () => {
+  const site = "11111111-2222-3333-4444-555555555555"
+  const tools = ["executeRead", "executeWrite", "executeDestructive", "discover"]
+
+  it("names the site, the meta-operations and the two capabilities the server does not offer", async () => {
+    const report = await doctor({
+      project: forgeProject("atlassian-bitbucket", "git@bitbucket.org:acme/app.git", { cloudId: site }),
+      models: [], skills: [], tools: async () => tools,
+    })
+
+    const line = report.lines.find((row) => row.startsWith("✓ forge "))!
+    assert.match(line, /atlassian-bitbucket → mcp/)
+    assert.match(line, /MCP server atlassian-jira/)
+    assert.match(line, new RegExp(`site ${site}`))
+    assert.match(line, /meta-tools executeRead, executeWrite, executeDestructive/)
+    assert.match(line, /actions approve, request-changes, comment, merge, close/)
+    assert.match(line, /unapprove \(not offered by the server\)/)
+    assert.match(line, /remove-request-changes \(not offered by the server\)/)
+    assert.deepEqual(report.findings.filter((finding) => finding.area === "forge"), [])
+  })
+
+  it("needs cloudId when the forge is created, and names it in the error", async () => {
+    const report = await doctor({
+      project: forgeProject("atlassian-bitbucket", "git@bitbucket.org:acme/app.git"),
+      models: [], skills: [], tools: async () => tools,
+    })
+
+    assert.match(report.lines.find((row) => row.startsWith("✗ forge "))!, /needs options\.cloudId/)
   })
 })

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
-import { absentActions, bitbucketOrigin, capabilityTools, forgeActions } from "../adapters/forge-ops.ts"
+import { absentActions, bitbucketOrigin, capabilityTools, forgeActions, forgeCapabilities } from "../adapters/forge-ops.ts"
 import { gitlabOrigin } from "../adapters/gitlab-forge.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
@@ -401,12 +401,16 @@ async function describeForges(project: Project, repos: string[], tools: DoctorIn
 async function describeMcpForge(project: Project, repo: string, label: string, resolved: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck> {
   const head = adapterHead(label, resolved)
   const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
+  const site = typeof resolved.options.cloudId === "string" && resolved.options.cloudId ? resolved.options.cloudId : undefined
   const kind = resolved.name === "gitlab" ? "gitlab" : "bitbucket"
   const actions = forgeActions(resolved.options.operations)
-  const absent = absentActions(resolved.options.operations)
+  // A server without the operation at all (the official Bitbucket server has no revoke) is named as
+  // such; a capability an operator left out of the map is named as unmapped.
+  const unavailable = Array.isArray(resolved.options.not_offered) ? resolved.options.not_offered.map(String) : []
   const declaredActions = actions.join(", ") || "none"
-  const notOffered = absent.map(({ action, capability }) => `${action} (options.operations.${capability} is not mapped)`).join(", ")
-  const declared = absent.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
+  const notOffered = notOfferedList(resolved.options.operations, unavailable)
+  const declared = notOffered.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
+  const metas = [...new Set(toolsOf(resolved))].filter((tool) => tool.startsWith("execute"))
   let origin: string
   try {
     origin = forgeOrigin(kind, project.repoDir(repo))
@@ -419,10 +423,25 @@ async function describeMcpForge(project: Project, repo: string, label: string, r
       : "Point `origin` at a Bitbucket Cloud repository (bitbucket.org) and complete `forge.options.operations`"
     return issue("error", "forge", `${head} · ${errorText(error)}`, `**The forge cannot serve this repository.** ${where}, then run doctor again.`)
   }
-  const line = `${head} · MCP server ${server} · ${origin} · ${declared}`
+  const siteLine = site ? ` · site ${site}` : ""
+  const metaLine = metas.length > 0 ? ` · meta-tools ${metas.join(", ")}` : ""
+  const line = `${head} · MCP server ${server}${siteLine} · ${origin} · ${declared}${metaLine}`
   if (!tools) return ok(line)
-  const offered = await tools(server)
+  return forgeToolCheck({ head, line, server, kind, resolved, tools })
+}
+
+/** The tools the configured server offers, checked against the ones the preset needs. */
+async function forgeToolCheck(input: {
+  head: string
+  line: string
+  server: string
+  kind: "gitlab" | "bitbucket"
+  resolved: ResolvedAdapter
+  tools: (server: string) => Promise<string[]>
+}): Promise<DoctorCheck> {
+  const { head, line, server, kind, resolved, tools } = input
   const retry = "Then run `/reload` and `/dev-rover doctor` again."
+  const offered = await tools(server)
   if (offered.length === 0) {
     return issue("error", "forge", `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
       `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in for the ${kind === "gitlab" ? "GitLab" : "Bitbucket"} server, or check its name in \`/dev-rover setup\`. ${retry}`)
@@ -443,6 +462,18 @@ async function describeMcpForge(project: Project, repo: string, label: string, r
     : ""
   return issue("error", "forge", `${head} · MCP server "${server}" lacks: ${named.join(", ")}`,
     `**MCP server \`${server}\` is missing tools.** Enable the tools listed above, or remove from \`forge.options.operations\` the operation that needs one, so that capability is not offered.${toolset} ${retry}`)
+}
+
+/** The capabilities absent from the menu: unmapped, or declared as not offered by the server itself. */
+function notOfferedList(operations: unknown, unavailable: string[]): string {
+  const mapped = forgeCapabilities(operations)
+  const entries = [
+    ...absentActions(operations).map(({ action, capability }) => `${action} (options.operations.${capability} is not mapped)`),
+    ...unavailable
+      .filter((capability) => !mapped.some((one) => one === capability))
+      .map((capability) => `${capability} (not offered by the server)`),
+  ]
+  return entries.join(", ")
 }
 
 /** The origin line doctor prints: the project a GitLab.com origin names, or the Bitbucket Cloud one. */

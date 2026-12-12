@@ -241,6 +241,22 @@ it("offers GitLab as a pull request forge in setup", async () => {
   assert.equal(fx.resolve().config.forge.adapter, "gitlab")
 })
 
+it("offers both Bitbucket Cloud presets in setup, the official one and the third-party one", async () => {
+  const fx = fixture(JSON.stringify({ tracker: { adapter: "local-md" } }))
+  await fx.run([
+    ["dev-rover setup", ["Repository"]],
+    ["Task branch name", [undefined, undefined, "Keep current", "pull-request", undefined, "atlassian-bitbucket"], ([, , , , , forge]) => {
+      const labels = forge!.options.map(({ label }) => label)
+      assert.ok(labels.includes("atlassian-bitbucket"), labels.join(", "))
+      assert.ok(labels.includes("bitbucket-community"), labels.join(", "))
+      assert.ok(!labels.includes("bitbucket"), "the old name is not offered")
+    }],
+    ["Unsaved changes", ["✓ Save and run doctor"]],
+  ])
+
+  assert.equal(fx.resolve().config.forge.adapter, "atlassian-bitbucket")
+})
+
 it("stores a quoted free-text answer without the quotes", async () => {
   const fx = fixture(JSON.stringify({
     tracker: { adapter: "local-md" },

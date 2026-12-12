@@ -180,6 +180,18 @@ export interface GitPort {
   releasePull(checkout: PullCheckout): Promise<void>
   /** Whether `sha` is an ancestor of the commit checked out in the workspace: a previous review's base is still readable. */
   contains(workspace: Workspace, sha: string): Promise<boolean>
+  /**
+   * The current commit of `branch` on the configured remote, without touching the local refs: the
+   * target tip a pull request is opened on, recorded so a merge's landing commit can be found later.
+   */
+  remoteTip(repo: string, branch: string): Promise<string>
+  /**
+   * The commit the target branch landed for a reviewed head, read from the local repository when the
+   * forge reported a merge without naming it: the head itself for a fast-forward, the merge commit
+   * whose second parent is exactly the head, or the single squash commit whose patch matches the
+   * reviewed range. Zero, several or a moved head throw one actionable line and land nothing.
+   */
+  integratedCommit(input: { repo: string; mainBranch: string; baseSha: string; headSha: string }): Promise<string>
 }
 
 export interface CheckResult {
@@ -409,6 +421,15 @@ export interface ForgeReply {
   url?: string
 }
 
+/**
+ * What `read` answers: the pull request's state, and the commits a merge landed when the forge
+ * reports them. A preset that reports state only (Bitbucket through Atlassian's server) omits both
+ * SHAs; the engine then reads the landing commit from the local repository.
+ */
+export type ForgeReadResult =
+  | { status: "open" | "closed"; headSha?: string }
+  | { status: "merged"; headSha?: string; mergeSha?: string }
+
 export interface ForgePort {
   /** The verdict actions this forge can perform, in presentation order: the engine offers exactly these. */
   actions(): Promise<readonly VerdictAction[]>
@@ -419,9 +440,7 @@ export interface ForgePort {
   mergeMethod?(): MergeMethod
   /** Opens or recovers a PR for this branch, base, and reviewed SHA. */
   open(input: { head: string; base: string; sha: string; title: string; body: string }): Promise<PullRequest>
-  read(input: { number: number; url: string; head: string; base: string }): Promise<
-    { status: "open" | "closed"; headSha: string } | { status: "merged"; headSha: string; mergeSha: string }
-  >
+  read(input: { number: number; url: string; head: string; base: string }): Promise<ForgeReadResult>
   /**
    * Reads one pull request of the configured repository: whoever opened it, wherever the head branch
    * lives. Absent on a forge that cannot read them.
@@ -875,7 +894,11 @@ export interface RepoProgress {
   branchGreenSha?: string
   /** The reviewed SHA saved before contacting the forge, for idempotent PR recovery. */
   prHeadSha?: string
-  pullRequest?: PullRequest & { headSha: string }
+  /**
+   * The pull request this run opened: the reviewed head, and the target tip it was opened on, which
+   * is where a landing commit is searched from when the forge reports a merge without it.
+   */
+  pullRequest?: PullRequest & { headSha: string; baseSha?: string }
   /** The CI went green on `pushedSha` (or there is no CI). */
   green?: boolean
   publication?: Publication

@@ -114,6 +114,77 @@ it("opens a PR, waits for a human merge, then resumes using its actual target SH
   assert.equal(opened, 1)
   assert.deepEqual(other.git.pushes, [])
   assert.deepEqual(other.ci.calls, ["squash1"])
+  assert.deepEqual(other.git.integratedCalls, [], "a forge that names the merge commit is not resolved from git")
+})
+
+it("lands the merge a forge reports without a merge commit, from the base tip recorded at open", async () => {
+  const config = testConfig((c) => {
+    c.vcs.merge.mode = "pull-request"
+    c.forge.adapter = "atlassian-bitbucket"
+  })
+  const h = harness({ config })
+  const link = "https://bitbucket.org/acme/app/pull-requests/42"
+  h.git.publish = async () => "task1"
+  h.git.remoteTips["."] = "base-tip"
+  h.git.integrated = ["landed1"]
+  let opened = 0
+  let merged = false
+  const forgeFor = () => ({
+    async actions() { return [] as const },
+    async open() { opened++; return { number: 42, url: link } },
+    async read() { return merged ? { status: "merged" as const } : { status: "open" as const, headSha: "task1" } },
+    async verdict() { throw new Error("the fake gives no verdict") },
+  })
+
+  const stopped = await startRun({ ...h.deps, forgeFor }, "ABC-1")
+
+  assert.equal(stopped.status, "stopped")
+  assert.match(stopped.stopReason ?? "", /waiting for a manual pull request merge/)
+  assert.equal(opened, 1)
+  assert.deepEqual(h.git.remoteTipCalls, [{ repo: ".", branch: "main" }], "the target tip is recorded at open")
+  assert.deepEqual(h.git.integratedCalls, [], "nothing is resolved before the forge reports the merge")
+
+  merged = true
+  const other = harness({ config, tracker: h.tracker })
+  other.git.integrated = ["landed1"]
+  const done = await resumeRun({ ...other.deps, forgeFor }, "ABC-1")
+
+  assert.equal(done.status, "done")
+  assert.deepEqual(other.git.integratedCalls, [{ repo: ".", mainBranch: "main", baseSha: "base-tip", headSha: "task1" }])
+  assert.deepEqual(other.ci.calls, ["landed1"], "the run follows main CI on the commit it landed")
+  assert.deepEqual(other.git.pushes, [], "the merge is never pushed: the human landed it")
+})
+
+it("stops without landing anything when the landing commit cannot be proved", async () => {
+  const config = testConfig((c) => {
+    c.vcs.merge.mode = "pull-request"
+    c.forge.adapter = "atlassian-bitbucket"
+  })
+  const h = harness({ config })
+  const link = "https://bitbucket.org/acme/app/pull-requests/42"
+  h.git.publish = async () => "task1"
+  h.git.remoteTips["."] = "base-tip"
+  h.git.integrated = [new Error("2 commits on origin/main carry the change reviewed at aaaaaaa: land nothing and record the landing commit by hand")]
+  let merged = false
+  const forgeFor = () => ({
+    async actions() { return [] as const },
+    async open() { return { number: 42, url: link } },
+    async read() { return merged ? { status: "merged" as const } : { status: "open" as const, headSha: "task1" } },
+    async verdict() { throw new Error("the fake gives no verdict") },
+  })
+
+  await startRun({ ...h.deps, forgeFor }, "ABC-1")
+  merged = true
+  const other = harness({ config, tracker: h.tracker })
+  other.git.integrated = [new Error("2 commits on origin/main carry the change reviewed at aaaaaaa: land nothing and record the landing commit by hand")]
+  const stopped = await resumeRun({ ...other.deps, forgeFor }, "ABC-1")
+
+  assert.equal(stopped.status, "stopped")
+  assert.match(stopped.stopReason ?? "", /cannot tell which commit landed the reviewed head/)
+  assert.match(stopped.stopReason ?? "", /land nothing and record the landing commit by hand/)
+  assert.deepEqual(other.ci.calls, [])
+  assert.deepEqual(other.git.pushes, [])
+  assert.deepEqual(other.git.restored, [])
 })
 
 it("does not push a direct fix for red CI after a manually merged PR", async () => {
