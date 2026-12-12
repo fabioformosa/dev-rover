@@ -1033,7 +1033,7 @@ describe("/dev-rover pr on Bitbucket Cloud", () => {
   it("prints the approval that outlived a failed merge, and keeps it in the record", async () => {
     const h = harness({
       origin: "https://bitbucket.org/acme/app.git",
-      config: { forge: { adapter: "bitbucket", options: { server: "bitbucket" } } },
+      config: { forge: { adapter: "bitbucket-community", options: { server: "bitbucket" } } },
       mcp,
     })
     await h.command("pr 7 decide")
