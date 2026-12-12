@@ -898,6 +898,15 @@ describe("dev_rover_pr in a multi-repository project", () => {
     assert.equal(h.stored(key).nextAction, "accept")
   })
 
+  it("refuses a number no checkout stored, naming the command that writes the record", async () => {
+    const h = hubHarness({ answers: { "8": pull({ number: 8, url: "https://github.com/acme/other/pull/8", headRepo: "acme/other" }) } })
+
+    const reply = await h.tool({ number: 8, head })
+
+    assert.match(reply, /no record[\s\S]*\/dev-rover pr 8/)
+    assert.deepEqual(h.pullKeys(), [])
+  })
+
   it("refuses a number stored in two checkouts, naming both and writing nothing", async () => {
     const h = hubHarness({
       checkouts: [
