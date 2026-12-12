@@ -272,7 +272,7 @@ export class FakeGit implements GitPort {
   commits: Array<{ repo: string; file: string; message: string }> = []
 
   /** Every pull-request checkout opened, in order. */
-  pullCheckouts: Array<{ number: number; repo: string; mainBranch: string }> = []
+  pullCheckouts: Array<{ number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }> = []
   /** Every pull-request worktree removed, in order. */
   released: Workspace[] = []
   /** The next fetchPull refuses with this message. */
@@ -280,14 +280,14 @@ export class FakeGit implements GitPort {
   /** Commits the pull-request worktree contains; anything else was dropped by a force-push. */
   reachable: string[] = []
 
-  async fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout> {
+  async fetchPull(input: { number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }): Promise<PullCheckout> {
     if (this.pullFailure !== undefined) throw new Error(this.pullFailure)
     this.pullCheckouts.push(input)
     this.journal.push(`pull:${input.number}`)
     const repo = input.repo === "." ? "repo" : input.repo
     return {
       workspace: { repo: input.repo, path: `/worktrees/pr-${input.number}/${repo}`, branch: `pull/${input.number}/head`, baseSha: "base0" },
-      ref: `refs/dev-rover/pulls/${input.number}`,
+      refs: [`refs/dev-rover/pulls/${input.number}/pull`],
     }
   }
 
@@ -483,7 +483,11 @@ export class MemoryStore implements StorePort {
     return record ? structuredClone(record) : undefined
   }
 
+  /** Every record a review saved: a test proves that a path wrote none. */
+  pullSaves: PullRecord[] = []
+
   async savePull(record: PullRecord): Promise<void> {
+    this.pullSaves.push(structuredClone(record))
     this.pulls.set(`${record.repository.toLowerCase()}/${record.number}`, structuredClone(record))
   }
 }

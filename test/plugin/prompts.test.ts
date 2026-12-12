@@ -132,6 +132,21 @@ describe("pr explain prompt", () => {
     }
   })
 
+  it("states that each action records the choice and what it triggers, and repeats the tool's line without claiming an execution", () => {
+    const text = playbook("phases/pr-explain.md")
+    const rows = text.slice(text.indexOf("| The human says |"), text.indexOf("These are intents, not executions"))
+    assert.match(rows, /\| Comment \| `comment` \| Records the choice: nothing is posted to the pull request yet\. \|/)
+    assert.match(rows, /\| Go on with the reviewers \| `review` \| Records the choice: the reviewers read this head the next time this pull request is read\. \|/)
+    assert.match(rows, /\| Accept \| `accept` \| Records the choice: nothing is sent to the pull request yet\. \|/)
+    assert.match(rows, /\| Reject \| `reject` \| Records the choice: nothing is sent to the pull request yet\. \|/)
+    assert.doesNotMatch(rows, /\/dev-rover/, "the four rows name no command")
+  })
+
+  it("tells the turn to repeat the tool's line and claim no execution", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /[Rr]epeat the tool's line[\s\S]*adds? no claim (?:that|of) a review, a comment or a verdict/)
+  })
+
   it("says which files were read, which are counts only and which patch the forge omitted", () => {
     const text = playbook("phases/pr-explain.md")
     assert.match(text, /Name the files you read from their diff; say which files you\s+know only from their counts[\s\S]*forge sent no patch/)

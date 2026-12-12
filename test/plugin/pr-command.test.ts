@@ -845,6 +845,44 @@ describe("dev_rover_pr", () => {
     assert.equal(JSON.stringify(h.stored(key)), before)
   })
 
+  it("accepts a seven-character prefix of the live head and stores the full sha", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const reply = await h.tool({ number: 7, head: head.slice(0, 7) })
+    assert.match(reply, /Recorded the explanation of pull request #7 at `aaaaaaa`[\s\S]*Nothing has been written to the forge/)
+    assert.equal(h.stored(h.pullKeys()[0]!).lastExplainedHead, head)
+  })
+
+  it("accepts a longer, mixed-case prefix of the live head and stores the full sha", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const reply = await h.tool({ number: 7, head: "AAAAAAAAAAAA" })
+    assert.match(reply, /Recorded the explanation of pull request #7 at `aaaaaaa`/)
+    assert.equal(h.stored(h.pullKeys()[0]!).lastExplainedHead, head)
+  })
+
+  it("refuses a head shorter than seven characters, naming the live head and leaving the record byte-identical", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    const reply = await h.tool({ number: 7, head: "aaaaaa" })
+    assert.match(reply, /is at `aaaaaaa`[\s\S]*at least 7 characters[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("refuses a value that is not a prefix of the live head, naming the value and the live head, leaving the record byte-identical", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    const reply = await h.tool({ number: 7, head: "bbbbbbb" })
+    assert.match(reply, /is at `aaaaaaa`/)
+    assert.match(reply, /`bbbbbbb` is not a prefix of it/)
+    assert.match(reply, /Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
   it("refuses an action outside the four, leaving a stored record byte for byte as it was", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
@@ -917,6 +955,24 @@ describe("dev_rover_pr", () => {
     const reply = await h.tool({ number: 7, action: "review" })
     assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
     assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("states what each choice triggers and that nothing was written to the forge", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const expected: Record<string, RegExp> = {
+      comment: /posting a comment is not wired to an invocation yet/,
+      review: /reviewers read this head the next time this pull request is read[\s\S]*next `\/dev-rover pr 7`/,
+      accept: /`\/dev-rover pr 7 decide` asks the verdict/,
+      reject: /`\/dev-rover pr 7 decide` asks the verdict/,
+    }
+    for (const [action, trigger] of Object.entries(expected)) {
+      const reply = await h.tool({ number: 7, action })
+      assert.match(reply, new RegExp(`Recorded \`${action}\``))
+      assert.match(reply, trigger)
+      assert.match(reply, /Nothing has been written to the forge\.$/)
+    }
   })
 
   it("replaces an earlier action with the later choice", async () => {

@@ -170,13 +170,14 @@ export interface GitPort {
    */
   log(workspace: Workspace, to: string, from?: string): Promise<Commit[]>
   /**
-   * Materialises a pull request's head in a throw-away worktree: fetches `pull/<number>/head` and the
-   * base branch from the configured remote, checks the head out detached, and returns the merge-base
-   * of the base branch and the head. A fork adds no remote: `pull/<number>/head` of the base
-   * repository already is the head.
+   * Materialises a pull request's head in a throw-away worktree. Candidates are tried in order: the
+   * forge's `refs/pull/<number>/head`, the source branch `refs/heads/<headRef>` when the head is not a
+   * fork, and the `headSha` itself. Each is fetched into a ref of its own and checked against the
+   * forge's `headSha` before anything is checked out; only an exact match is. The returned merge-base
+   * is of the base branch and that head, so `git diff baseSha` is exactly the pull request's change.
    */
-  fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout>
-  /** Removes the throw-away worktree of a pull request and the ref the fetch left; never throws for one already gone. */
+  fetchPull(input: { number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }): Promise<PullCheckout>
+  /** Removes the throw-away worktree of a pull request and every ref the fetch left; never throws for one already gone. */
   releasePull(checkout: PullCheckout): Promise<void>
   /** Whether `sha` is an ancestor of the commit checked out in the workspace: a previous review's base is still readable. */
   contains(workspace: Workspace, sha: string): Promise<boolean>
@@ -598,8 +599,8 @@ export interface PullReview {
  */
 export interface PullCheckout {
   workspace: Workspace
-  /** The local ref the fetch wrote; deleted with the worktree. */
-  ref: string
+  /** Every local ref the fetch wrote; deleted with the worktree. */
+  refs: string[]
 }
 
 /** What a release adapter receives. dev-rover knows nothing of the technology behind it. */

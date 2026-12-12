@@ -23,7 +23,7 @@ const reviewReport = {
   findings: [{ severity: "MUST-FIX", title: "The header row is missing", location: "src/export.ts:12", detail: "Prove it with the `npm test` check on `export.spec.ts`." }],
 }
 
-function repositoryFixture(options: { headFiles?: Record<string, string> } = {}) {
+function repositoryFixture(options: { headFiles?: Record<string, string>; branchOnly?: boolean } = {}) {
   const root = tempDir("dev-rover-pr-review-")
   const origin = path.join(root, "acme", "app.git")
   mkdirSync(origin, { recursive: true })
@@ -38,7 +38,8 @@ function repositoryFixture(options: { headFiles?: Record<string, string> } = {})
   git(seed, "commit", "--quiet", "-m", "init")
   git(seed, "push", "--quiet", "origin", "HEAD:main")
   git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
-  // The pull head: a branch that exists on the origin only as refs/pull/7/head.
+  // The pull head: a branch that exists on the origin only as refs/pull/7/head, or, on a forge that
+  // exposes no pull ref (Bitbucket Cloud), only as its source branch.
   git(seed, "checkout", "--quiet", "-b", "pr-7")
   mkdirSync(path.join(seed, "src"), { recursive: true })
   writeFileSync(path.join(seed, "src", "export.ts"), "export const rows: string[] = []\n")
@@ -49,7 +50,7 @@ function repositoryFixture(options: { headFiles?: Record<string, string> } = {})
   git(seed, "add", ".")
   git(seed, "commit", "--quiet", "-m", "Add the export endpoint")
   const head = git(seed, "rev-parse", "HEAD")
-  git(seed, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
+  git(seed, "push", "--quiet", "origin", options.branchOnly ? `${head}:refs/heads/pr-7` : `${head}:refs/pull/7/head`)
   // The base branch moves on after the fork: baseSha is the fork point, not this tip.
   git(seed, "checkout", "--quiet", "main")
   writeFileSync(path.join(seed, "CHANGELOG.md"), "next\n")
@@ -115,8 +116,12 @@ function harness(options: {
   reviewers?: string[]
   scripts?: Record<string, unknown>
   headFiles?: Record<string, string>
+  branchOnly?: boolean
 }) {
-  const fx = repositoryFixture({ ...(options.headFiles ? { headFiles: options.headFiles } : {}) })
+  const fx = repositoryFixture({
+    ...(options.headFiles ? { headFiles: options.headFiles } : {}),
+    ...(options.branchOnly ? { branchOnly: true } : {}),
+  })
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answersFile = path.join(roverDir, "pull.json")
@@ -288,6 +293,44 @@ describe("/dev-rover pr — the review of the head", () => {
     assert.equal(existsSync(h.worktree), false, "the throw-away worktree is removed")
     assert.equal(existsSync(h.callsFile), false, "nothing was written to the forge")
     assert.deepEqual(h.roverFiles(), before, "nothing was written to the tracker or the repository")
+  })
+
+  it("starts the reviewers on a remote that serves the head only as a branch, as Bitbucket Cloud does", async () => {
+    const h = harness({
+      branchOnly: true,
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": reviewReport, coordinator: reviewReport },
+    })
+    h.answer({ "7": pullAnswer(h.head) })
+
+    await h.command("pr 7")
+    h.chooseReview()
+    await h.command("pr 7")
+
+    assert.match(h.replies.at(-1)!.report, /^\*\*Review of pull request #7\*\* — head `[0-9a-f]{7}`$/m)
+    assert.equal(h.children.length, 4, "the reviewers and the coordinator ran")
+    assert.equal(existsSync(h.worktree), false, "the throw-away worktree is removed")
+    assert.equal(h.stored().lastReviewedHead, h.head, "the review read exactly the forge's head")
+  })
+
+  it("prints the single line when no candidate serves the head and writes no review record", async () => {
+    const h = harness({ branchOnly: true, answers: { "7": pullAnswer("placeholder") } })
+    h.answer({ "7": pullAnswer("f".repeat(40), { headRef: "gone" }) })
+
+    await h.command("pr 7")
+    h.chooseReview()
+    await h.command("pr 7")
+
+    assert.equal(
+      h.replies.at(-1)!.report,
+      "Pull request #7 could not be read as a git change: origin served neither `refs/pull/7/head`, nor "
+        + "`refs/heads/gone`, nor the head commit `fffffff`. Check that the source branch still exists and "
+        + "that origin is reachable, then run `/dev-rover pr 7` again.",
+    )
+    assert.equal(h.children.length, 0, "no reviewer runs")
+    assert.equal(existsSync(h.worktree), false, "no worktree is left behind")
+    assert.equal(h.stored().review, undefined, "no review record is written")
+    assert.equal(h.stored().lastReviewedHead, undefined)
   })
 
   it("skips a head already reviewed: no child turn, no worktree, no review write", async () => {

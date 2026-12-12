@@ -67,7 +67,9 @@ export async function reviewPull(deps: PullReviewDeps, { pull, record, repo }: P
   }
   let checkout: PullCheckout
   try {
-    checkout = await deps.git.fetchPull({ number: pull.number, repo, mainBranch: pull.base })
+    checkout = await deps.git.fetchPull({
+      number: pull.number, repo, mainBranch: pull.base, headSha: pull.headSha, headRef: pull.headRef, fork: pull.fork,
+    })
   } catch (error) {
     return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
   }

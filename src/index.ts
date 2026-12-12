@@ -67,11 +67,11 @@ const WORK_ITEM = {
   additionalProperties: false,
 } as const
 
-const PR_INPUT = {
+export const PR_INPUT = {
   type: "object",
   properties: {
     number: { type: "integer", minimum: 1, description: "The pull request the human decided on or explained." },
-    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha. Include it to record the explanation; omit it, and the head of the last recorded explanation is used, which is how a choice made after the turn is recorded." },
+    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha, or any prefix of at least 7 characters (case-insensitive). Include it to record the explanation; omit it, and the head of the last recorded explanation is used, which is how a choice made after the turn is recorded." },
     action: {
       type: "string",
       enum: [...new Set([...PULL_ACTIONS, ...VERDICT_ACTIONS])],

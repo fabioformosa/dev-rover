@@ -87,7 +87,7 @@ describe("pull review — first review", () => {
     assert.equal(result.wrote, true)
     assert.deepEqual(h.worker.roles(), ["reviewer.code", "reviewer.security", "reviewer.test", "coordinator"])
     assert.deepEqual(h.worker.calls.map((call) => call.name), ["reviewer.code PR #7", "reviewer.security PR #7", "reviewer.test PR #7", "coordinator PR #7"])
-    assert.deepEqual(h.git.pullCheckouts, [{ number: 7, repo: ".", mainBranch: "main" }])
+    assert.deepEqual(h.git.pullCheckouts, [{ number: 7, repo: ".", mainBranch: "main", headSha: sha, headRef: "46-export", fork: false }])
     assert.equal(h.git.released.length, 1, "the throw-away worktree is removed")
 
     const brief = h.worker.calls[0]!.brief
@@ -210,12 +210,21 @@ describe("pull review — the head and the delta", () => {
     const result = await h.run()
 
     assert.equal(result.wrote, true)
-    assert.deepEqual(h.git.pullCheckouts, [{ number: 7, repo: "billing-service", mainBranch: "main" }], "the head is fetched from the checkout the read resolved")
+    assert.deepEqual(h.git.pullCheckouts, [{ number: 7, repo: "billing-service", mainBranch: "main", headSha: next, headRef: "46-export", fork: false }], "the head is fetched from the checkout the read resolved")
     const brief = h.worker.calls[0]!.brief
     assert.equal(brief.repos[0]!.repo, "billing-service")
     assert.equal(brief.repos[0]!.path, "/worktrees/pr-7/billing-service", "the worktree is named by the catalog name")
     assert.deepEqual(brief.previousReview?.heads, { "billing-service": sha })
     assert.equal((h.stored()!.review as PullReview).headSha, next)
+  })
+
+  it("passes the live head's sha, branch and fork to the fetch", async () => {
+    const h = harness({ pull: { headRef: "feature/export", fork: true, headRepo: "fork/app" } })
+
+    const result = await h.run()
+
+    assert.equal(result.wrote, true)
+    assert.deepEqual(h.git.pullCheckouts, [{ number: 7, repo: ".", mainBranch: "main", headSha: sha, headRef: "feature/export", fork: true }])
   })
 
   it("reads a force-pushed head in full, and says so", async () => {
@@ -314,6 +323,7 @@ describe("pull review — what stops it", () => {
     assert.match(result.text, /^Pull request #7 could not be read as a git change: git fetch failed/)
     assert.equal(h.worker.calls.length, 0)
     assert.deepEqual(h.git.released, [])
+    assert.deepEqual(h.store.pullSaves, [], "no review record is written when the head cannot be fetched")
   })
 })
 

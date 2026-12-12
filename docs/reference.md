@@ -494,14 +494,18 @@ the ceiling — taken file by file in GitHub's order; the files the budget leave
 from their counts. The description, the commits with their first line and author, the files with
 status and counts, the patches that fit and the head repository of a fork all come from the read.
 
-An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with
-the **reviewers**, **accept**, **reject**. They are intents, not executions: choosing one records
+An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with the
+**reviewers**, **accept**, **reject**. They are intents, not executions: choosing one records
 `nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
 records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
-one. Nothing is written to the pull request here: choosing the reviewers makes the next `/dev-rover pr`
-run them on that head (see [Reviewing the head](#reviewing-the-head)), while commenting and the verdict
-are later slices. A closed or merged pull request is still explained but offers no action and says that
-nothing is left to decide.
+one. Each action now says what it records and what it makes happen, and nothing is written to the pull
+request at the choice itself: **comment**, **accept** and **reject** are recorded and wait for their own
+slices, while **review** makes the reviewers read that head the next time the pull request is read
+(see [Reviewing the head](#reviewing-the-head)). The tool's answer after a choice is the turn's single
+source of truth: `review` names the next `/dev-rover pr <number>`, `comment` says that posting is not
+wired to an invocation yet, and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the
+verdict. Every answer ends by saying that nothing has been written to the forge. A closed or merged
+pull request is still explained but offers no action and says that nothing is left to decide.
 
 A head the last explanation already covered is not explained again: the report says nothing changed
 and the turn offers the four actions without repeating the seven parts. After a push, the full
@@ -538,6 +542,12 @@ and not a placeholder. The next step is a label, not a command.
 
 `dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
 is the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`.
+The `head` may be the full sha or any case-insensitive hexadecimal prefix of the live head of at least
+seven characters — the seven-character form the reports print and a human or a model copies. The
+record always stores the full sha in `lastExplainedHead`, never the abbreviation. A value shorter than
+seven characters is refused with one line naming the live head; a value that is not a prefix is refused
+with one line naming both the value given and the live head, and neither refusal changes the record
+byte for byte.
 The turn writes both; a choice made after the turn, when the brief has left the session, carries the
 action alone and the tool takes the head from the last explanation recorded. The tool receives only
 the number, never the url: it finds the record in the project's own repository and in every
@@ -555,17 +565,32 @@ The review runs in the same `/dev-rover pr <number>` invocation, after the repor
 says the live head was explained and the human chose to go on with the reviewers (`nextAction` is
 `review`; a moved head is explained again first, and another choice starts nothing).
 
-- The head is materialised, not read from the API: dev-rover fetches `pull/<number>/head` and the base
-  branch from `origin` and checks the head out detached in a throw-away worktree at
-  `<vcs.worktrees>/pr-<number>/<repo>`. A fork adds no remote, because `pull/<number>/head` of the
-  base repository already is the head. The worktree's `baseSha` is the merge-base of the base branch
-  and the head, so `git diff baseSha` is exactly the pull request's change and not whatever the base
-  branch received meanwhile. The worktree is removed at the end of every invocation, success or
-  failure; a leftover from a crash is reused or pruned by the next one.
-- The head is read, not attested: before any turn dev-rover compares the commit the fetch checked out
-  with the `headSha` the forge read named. A push between the read and the fetch makes them differ,
-  and the invocation says so and writes nothing rather than marking a commit reviewed that no
-  reviewer saw; the record keeps the sha that was actually read.
+- The head is materialised, not read from the API. dev-rover fetches the base branch and then, in
+  order: the pull ref `refs/pull/<number>/head`; the source branch `refs/heads/<headRef>` when the head
+  is not a fork; and the `headSha` itself. A fork is never matched against a same-named branch of the
+  base repository, because that branch is another commit. Each candidate lands in a ref of its own
+  (`refs/dev-rover/pulls/<number>/<kind>`), is resolved and compared with the `headSha` the forge read
+  **before** anything is checked out; the first exact match is checked out detached in a throw-away
+  worktree at `<vcs.worktrees>/pr-<number>/<repo>`. The worktree's `baseSha` is the merge-base of the
+  base branch and the head, so `git diff baseSha` is exactly the pull request's change and not whatever
+  the base branch received meanwhile. GitHub and GitHub forks behave as before: the pull ref is tried
+  first and wins when the origin serves it. The worktree is removed at the end of every invocation,
+  success or failure, together with every ref the attempt wrote; a leftover from a crash is reused or
+  pruned by the next one.
+- A head no candidate serves stops the invocation with one line naming the refs and commit it tried,
+  with no raw git stderr and no review record, and asks the human to check that the source branch still
+  exists and that the origin is reachable. For pull request #7 whose source branch is `feature/x`:
+
+  ```text
+  Pull request #7 could not be read as a git change: origin served neither `refs/pull/7/head`, nor `refs/heads/feature/x`, nor the head commit `72a8a09`. Check that the source branch still exists and that origin is reachable, then run `/dev-rover pr 7` again.
+  ```
+
+  A candidate that resolved to another commit is reported as a moved head, naming the ref, the commit
+  it served and the forge's head.
+- The checked-out commit is compared again with the `headSha` the forge read before any turn: a push
+  between the fetch and the checkout makes them differ, and the invocation says so and writes nothing
+  rather than marking a commit reviewed that no reviewer saw; the record keeps the sha that was
+  actually read.
 - The reviewer sessions run in the project directory, never in the head's checkout: a session's
   location decides which OpenCode configuration, plugins, agents and `AGENTS.md` load, and whoever
   opened the pull request is not trusted. The brief points at the head's worktree and every git read

@@ -56,17 +56,18 @@ actions, or to the line that says nothing is left to decide.
 ## The four actions
 
 An open or draft pull request ends with these four actions, in the human's language, each with a short
-label and the one-line meaning beside it:
+label and the one line that says what it records and what it makes happen:
 
 | The human says | The key | What it means |
 |---|---|---|
-| Comment | `comment` | A comment will be written on the pull request. |
-| Go on with the reviewers | `review` | The reviewers will read this head. |
-| Accept | `accept` | The pull request will be accepted. |
-| Reject | `reject` | The pull request will be rejected. |
+| Comment | `comment` | Records the choice: nothing is posted to the pull request yet. |
+| Go on with the reviewers | `review` | Records the choice: the reviewers read this head the next time this pull request is read. |
+| Accept | `accept` | Records the choice: nothing is sent to the pull request yet. |
+| Reject | `reject` | Records the choice: nothing is sent to the pull request yet. |
 
-These are intents, not executions: nothing is written to the forge now. The human answers with one of
-the four; you do not need a stage name or a command from them.
+These are intents, not executions: choosing one records it and starts nothing now — no command runs and
+nothing is written to the forge. The human answers with one of the four; you do not need a stage name
+or a command from them.
 
 When the brief's `actions` is empty (a closed or merged pull request), write the brief's `noAction`
 line in the human's language and offer no action at all.
@@ -89,10 +90,12 @@ head the last explanation covered in its own record:
 ```
 
 The tool answers in one line: say it back to the human, in their language, and make clear that nothing
-has been written to the forge. A later choice replaces the earlier one. If the tool refuses — the pull
-request has no record, nothing was explained yet, the head it speaks about is no longer the live head,
-or the action is not one of the four — say its line and stop: never invent a record and never claim an
-action was saved.
+has been written to the forge. Repeat the tool's line — what was recorded and what it makes happen —
+translated into the human's language, and add no claim that a review, a comment or a verdict has run:
+the line is the single source of truth for this turn. A later choice replaces the earlier one. If the
+tool refuses — the pull request has no record, nothing was explained yet, the head it speaks about is
+no longer the live head, or the action is not one of the four — say its line and stop: never invent a
+record and never claim an action was saved.
 
 ## Guardrails
 

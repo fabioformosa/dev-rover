@@ -51,6 +51,20 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **`/dev-rover pr` starts the review when the forge exposes no `pull/<n>/head` ref, accepts the short
+  head its report prints, and says what each closing choice defers.** Bitbucket Cloud serves the head
+  only as a source branch, so the fetch failed and no reviewer ran although the preset advertised
+  review. The head is now materialised from the first candidate that serves exactly the forge's
+  `headSha`: the pull ref, the source branch (never for a fork, whose same-named base branch is another
+  commit), then the commit itself. A candidate that serves another commit is reported as a moved head
+  naming the ref, the commit it served and the forge's head; a head nothing serves prints one line
+  naming the refs and commit tried, with no raw git stderr and no review record. `dev_rover_pr` accepts
+  any case-insensitive hexadecimal prefix of the live head of at least seven characters — the
+  seven-character form the reports print — and stores the full sha; a shorter value or one that is not
+  a prefix is refused in one line naming the live head and leaves the record byte-identical. The four
+  closing actions now state what the choice records and what it defers: `review` makes the reviewers
+  read that head the next time the pull request is read, while `comment`, `accept` and `reject` are
+  recorded only and say that nothing was sent to the forge.
 - **`/dev-rover pr <url>` reads the pull request of any clone in a multi-repository project**: the
   command resolved the repository from the project folder's own `origin` alone, so a project that is
   a folder of clones — and therefore is not itself a clone — refused every pull request of every

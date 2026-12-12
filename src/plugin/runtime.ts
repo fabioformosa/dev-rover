@@ -18,7 +18,7 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, type PullAction } from "../engine/pull.ts"
+import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, shortSha, type PullAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { developPull } from "../engine/pull-develop.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
@@ -950,18 +950,29 @@ export class DevRover {
       return describeError(error)
     }
     if (live === undefined) return "The configured forge cannot read pull requests: its module implements open and read only. Point `forge.adapter` at a forge that reads them, such as \"github\". Nothing was recorded."
+    const current = live.headSha
+    // The reports print seven characters, so that is what a human or a model copies: any hex prefix of
+    // at least seven is accepted and the full live sha is stored, never the abbreviation.
+    const given = head.trim()
+    if (given.length < 7) {
+      return `Pull request #${parsed.number} is at \`${shortSha(current)}\`: a head is any prefix of at least 7 characters, and \`${given}\` is too short. Nothing was recorded.`
+    }
+    const isCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(given)
+    const prefixOfLive = /^[0-9a-f]+$/i.test(given) && current.toLowerCase().startsWith(given.toLowerCase())
     // The head the brief carried must still be the live one: a pull request that moved is explained again, not claimed.
-    if (live.headSha !== head) {
-      return `Pull request #${parsed.number} moved to \`${live.headSha.slice(0, 7)}\` since this explanation: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
+    if (!prefixOfLive) {
+      return isCommit
+        ? `Pull request #${parsed.number} moved to \`${shortSha(current)}\` from \`${shortSha(given)}\`: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
+        : `Pull request #${parsed.number} is at \`${shortSha(current)}\`, and \`${given}\` is not a prefix of it: give the head the explanation covered, any prefix of at least 7 characters, or omit it. Nothing was recorded.`
     }
     await store.savePull({
       ...record,
-      lastExplainedHead: head,
+      lastExplainedHead: current,
       ...(parsed.action !== undefined ? { nextAction: parsed.action, chosenAt: new Date().toISOString() } : {}),
     })
     return parsed.action === undefined
-      ? `Recorded the explanation of pull request #${parsed.number} at \`${head.slice(0, 7)}\`. Nothing has been written to the forge.`
-      : `Recorded \`${parsed.action}\` as the next action for pull request #${parsed.number} at \`${head.slice(0, 7)}\`. Nothing has been written to the forge.`
+      ? `Recorded the explanation of pull request #${parsed.number} at \`${shortSha(current)}\`. Nothing has been written to the forge.`
+      : actionRecorded(parsed.number, parsed.action, current)
   }
 
   /** The verdict the human chose: one refinement, or one confirmation and one forge call. */
@@ -1652,7 +1663,7 @@ function explanationInput(number: number, value: Record<string, unknown>): PrToo
       : undefined
   }
   if (typeof head !== "string" || head.trim() === "") {
-    return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha." }
+    return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha, or any prefix of at least 7 characters." }
   }
   if (value.action !== undefined && !isPullAction(value.action)) {
     return { error: `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${String(value.action)}" is not one of them. Nothing was recorded.` }
@@ -1673,6 +1684,17 @@ export function prToolInput(input: unknown): PrToolInput {
   }
   const text = typeof value.text === "string" && value.text.trim().length > 0 ? value.text : undefined
   return { kind: "verdict", number, action: value.action as VerdictAction, ...(text !== undefined ? { text } : {}), refine: value.delivery === "refine" }
+}
+
+/** What a recorded choice makes happen, in the tool's own words the explanation turn repeats. */
+function actionRecorded(number: number, action: PullAction, headSha: string): string {
+  const next: Record<PullAction, string> = {
+    comment: "posting a comment is not wired to an invocation yet",
+    review: `the reviewers read this head the next time this pull request is read, with the next \`/dev-rover pr ${number}\``,
+    accept: `\`/dev-rover pr ${number} decide\` asks the verdict`,
+    reject: `\`/dev-rover pr ${number} decide\` asks the verdict`,
+  }
+  return `Recorded \`${action}\` for pull request #${number} at \`${shortSha(headSha)}\`: ${next[action]}. Nothing has been written to the forge.`
 }
 
 /** What the human reads after a typed capture: the item, what it is not, and the plan/explore block. */

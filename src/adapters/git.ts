@@ -24,6 +24,17 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * The forge's head could not be materialised: the message is the whole sentence, so the review's
+ * `failedReviewLine` adds only its standard prefix and no raw git stderr reaches the human.
+ */
+export class PullHeadError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "PullHeadError"
+  }
+}
+
 /** Never prompt: a run is unattended, and a credential window would block it forever. */
 const UNATTENDED = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
 
@@ -140,7 +151,7 @@ export class GitCli implements GitPort {
     })
   }
 
-  async fetchPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout> {
+  async fetchPull(input: { number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }): Promise<PullCheckout> {
     return this.locked(input.repo, () => this.openPull(input))
   }
 
@@ -233,35 +244,62 @@ export class GitCli implements GitPort {
   }
 
   /**
-   * The head and the base branch in one fetch, the head in a ref of our own so the detached worktree
-   * has something to check out. A leftover worktree from a crash is removed before a fresh one is
-   * added; a leftover that no longer exists is pruned.
+   * The head and the base branch in one invocation, each candidate in a ref of our own so the detached
+   * worktree has something to check out. Nothing is checked out before a candidate is proven to serve
+   * exactly the forge's head: a moved ref is remembered, and a fetch that leaves no exact match throws
+   * one sentence naming what was tried. A leftover worktree from a crash is removed before a fresh one
+   * is added; a leftover that no longer exists is pruned.
    */
-  private async openPull(input: { number: number; repo: string; mainBranch: string }): Promise<PullCheckout> {
+  private async openPull(input: { number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }): Promise<PullCheckout> {
     const repoDir = this.options.repoDir(input.repo)
     await this.checkMainBranch(repoDir, input.mainBranch)
     await this.requireRemote(repoDir)
-    const ref = `refs/dev-rover/pulls/${input.number}`
-    await this.git(repoDir, ["fetch", "--quiet", this.remote,
-      `+refs/pull/${input.number}/head:${ref}`,
-      `+refs/heads/${input.mainBranch}:${this.remoteRef(input.mainBranch)}`])
-    const baseSha = await this.git(repoDir, ["merge-base", ref, this.remoteRef(input.mainBranch)])
-    const dir = this.worktreePath(`pr-${input.number}`, input.repo, repoDir)
-    // A leftover worktree of the same head is reused; one of another head, or no worktree at all, is pruned first.
-    if (await this.owns(dir, repoDir) && await this.git(dir, ["rev-parse", "HEAD"]) === await this.git(repoDir, ["rev-parse", ref])) {
-      return { workspace: { repo: input.repo, path: dir, branch: `pull/${input.number}/head`, baseSha }, ref }
+    await this.git(repoDir, ["fetch", "--quiet", this.remote, `+refs/heads/${input.mainBranch}:${this.remoteRef(input.mainBranch)}`])
+    const candidates = pullHeadCandidates(input)
+    const written: string[] = []
+    let moved: { ref: string; sha: string } | undefined
+    let matched: string | undefined
+    try {
+      for (const candidate of candidates) {
+        const fetched = await this.run(repoDir, ["fetch", "--quiet", this.remote, `+${candidate.source}:${candidate.ref}`])
+        if (fetched.code !== 0) continue
+        written.push(candidate.ref)
+        const served = (await this.run(repoDir, ["rev-parse", "--verify", `${candidate.ref}^{commit}`])).stdout.trim()
+        if (served.toLowerCase() === input.headSha.toLowerCase()) {
+          matched = candidate.ref
+          break
+        }
+        moved ??= { ref: candidate.shown, sha: served }
+      }
+      if (matched === undefined) throw new PullHeadError(moved ? movedHeadSentence(input, moved) : unavailableHeadSentence(input, candidates))
+      const ref = matched
+      const headSha = (await this.run(repoDir, ["rev-parse", "--verify", `${ref}^{commit}`])).stdout.trim()
+      const baseSha = await this.git(repoDir, ["merge-base", ref, this.remoteRef(input.mainBranch)])
+      const dir = this.worktreePath(`pr-${input.number}`, input.repo, repoDir)
+      const workspace: Workspace = { repo: input.repo, path: dir, branch: `pull/${input.number}/head`, baseSha }
+      // A leftover worktree of the same head is reused; one of another head, or no worktree at all, is pruned first.
+      if (await this.owns(dir, repoDir) && await this.git(dir, ["rev-parse", "HEAD"]) === headSha) {
+        return { workspace, refs: written }
+      }
+      if (await this.owns(dir, repoDir)) await this.removeWorktree(repoDir, dir)
+      else await this.git(repoDir, ["worktree", "prune"])
+      mkdirSync(path.dirname(dir), { recursive: true })
+      await this.git(repoDir, ["worktree", "add", "--quiet", "--detach", dir, ref])
+      return { workspace, refs: written }
+    } catch (error) {
+      // No checkout was handed over, so nothing else would ever delete what the attempt wrote.
+      for (const ref of written) await this.run(repoDir, ["update-ref", "-d", ref])
+      throw error
     }
-    if (await this.owns(dir, repoDir)) await this.removeWorktree(repoDir, dir)
-    else await this.git(repoDir, ["worktree", "prune"])
-    mkdirSync(path.dirname(dir), { recursive: true })
-    await this.git(repoDir, ["worktree", "add", "--quiet", "--detach", dir, ref])
-    return { workspace: { repo: input.repo, path: dir, branch: `pull/${input.number}/head`, baseSha }, ref }
   }
 
   private async removePull(checkout: PullCheckout): Promise<void> {
     const repoDir = this.options.repoDir(checkout.workspace.repo)
-    if (await this.owns(checkout.workspace.path, repoDir)) await this.removeWorktree(repoDir, checkout.workspace.path)
-    await this.run(repoDir, ["update-ref", "-d", checkout.ref])
+    try {
+      if (await this.owns(checkout.workspace.path, repoDir)) await this.removeWorktree(repoDir, checkout.workspace.path)
+    } finally {
+      for (const ref of checkout.refs) await this.run(repoDir, ["update-ref", "-d", ref])
+    }
   }
 
   private async removeWorktree(repoDir: string, dir: string): Promise<void> {
@@ -599,6 +637,44 @@ function samePath(a: string, b: string): boolean {
 
 /** A commit git wrote: only these may reach an argv position. */
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
+
+/** One place the forge's head may be found: what is fetched, the ref it lands in, how a failure names it. */
+interface PullHeadCandidate {
+  source: string
+  ref: string
+  shown: string
+}
+
+/**
+ * The candidates, in the order they are tried: the pull ref of both forges, the source branch when
+ * the head is not a fork — a fork's same-named branch of the base repository is another commit — and
+ * the head commit itself when the forge named a valid git object.
+ */
+function pullHeadCandidates(input: { number: number; headSha: string; headRef: string; fork: boolean }): PullHeadCandidate[] {
+  const pull = `refs/dev-rover/pulls/${input.number}`
+  const candidates: PullHeadCandidate[] = [
+    { source: `refs/pull/${input.number}/head`, ref: `${pull}/pull`, shown: `\`refs/pull/${input.number}/head\`` },
+  ]
+  if (!input.fork && executableRef(input.headRef)) {
+    candidates.push({ source: `refs/heads/${input.headRef}`, ref: `${pull}/branch`, shown: `\`refs/heads/${input.headRef}\`` })
+  }
+  if (COMMIT.test(input.headSha)) {
+    candidates.push({ source: input.headSha, ref: `${pull}/commit`, shown: `the head commit \`${short(input.headSha)}\`` })
+  }
+  return candidates
+}
+
+/** No candidate served anything: one sentence naming what was tried and the one step left. */
+function unavailableHeadSentence(input: { number: number }, candidates: PullHeadCandidate[]): string {
+  const labels = candidates.map((candidate) => candidate.shown)
+  const served = labels.length === 1 ? `origin served no ${labels[0]}` : `origin served neither ${labels.join(", nor ")}`
+  return `${served}. Check that the source branch still exists and that origin is reachable, then run \`/dev-rover pr ${input.number}\` again.`
+}
+
+/** A candidate served another commit than the forge named: the ref, the commit it served, the forge's head. */
+function movedHeadSentence(input: { number: number; headSha: string }, moved: { ref: string; sha: string }): string {
+  return `the head moved since the read: ${moved.ref} now serves \`${short(moved.sha)}\`, not the \`${short(input.headSha)}\` the forge read. Run \`/dev-rover pr ${input.number}\` again.`
+}
 
 /** A branch name safe to put in `refs/heads/`: a ref never starts with a dash. */
 const BRANCH_REF = /^\w[\w.\/-]*$/
