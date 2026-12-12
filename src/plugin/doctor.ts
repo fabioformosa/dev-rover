@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
@@ -14,7 +15,7 @@ import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { originOf } from "../repos/index.ts"
 import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
-import { hubRepoFile } from "../config/load.ts"
+import { configSourceLabel, hubRepoFile } from "../config/load.ts"
 import { actionsBlock, type Action } from "./presentation.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
@@ -30,6 +31,8 @@ export interface DoctorInput {
   skills: string[]
   /** The tools an MCP server offers in this OpenCode. */
   tools?: (server: string) => Promise<string[]>
+  /** Where the global OpenCode configuration lives: `XDG_CONFIG_HOME` decides it. */
+  env?: Record<string, string | undefined>
 }
 
 export interface DoctorFinding {
@@ -181,14 +184,47 @@ async function describeAdapter(port: AdapterPort, label: string, resolved: Resol
     `**MCP server \`${server}\` is missing tools.** ${fix}`)
 }
 
+/** Every OpenCode configuration that can carry permission rules: the project's and the global one. */
+function permissionFiles(projectDir: string, env: Record<string, string | undefined>): string[] {
+  const base = env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config")
+  return [projectDir, path.join(projectDir, ".opencode"), path.join(base, "opencode")]
+    .flatMap((dir) => ["opencode.json", "opencode.jsonc"].map((name) => path.join(dir, name)))
+}
+
+/**
+ * Whether one OpenCode configuration declares a dev-rover gate. A scan of the file, not a merged
+ * ruleset: the plugin API exposes no rules, so a rule supplied by another layer stays invisible.
+ */
+function declaresGate(file: string): boolean {
+  if (!existsSync(file)) return false
+  try {
+    return /"action"\s*:\s*"dev-rover\.[^"]*"/.test(readFileSync(file, "utf8"))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The gates are ordinary permissions now: with no rule they proceed without asking. Doctor cannot
+ * read the merged rules, so it says when neither configuration it can see declares one.
+ */
+function describeGatePermissions(projectDir: string, env: Record<string, string | undefined>): DoctorCheck {
+  const files = permissionFiles(projectDir, env)
+  const declared = files.filter(declaresGate).map((file) => configSourceLabel(file, projectDir))
+  if (declared.length > 0) return ok(`permissions   gates declared in ${declared.join(", ")}`)
+  return issue("warning", "permission", "permissions   no dev-rover.* permission in the project's or the global opencode.json(c): every gate proceeds without asking",
+    "**The dev-rover gates are not configured.** A run then merges and pushes without asking. Add `\"permissions\"` with an `ask` rule for the gates you want to confirm — in the project's `opencode.json(c)` (the root or `.opencode/`) or the global one (`~/.config/opencode/`): the nine `ask` rules in `docs/getting-started.md` reproduce the previous behaviour, and `docs/reference.md` lists every action and its resource. Then run `/dev-rover doctor` again.")
+}
+
 /** What would stop a run, checked before a run finds it. */
-export async function doctor({ project, models, skills, tools }: DoctorInput): Promise<DoctorReport> {
+export async function doctor({ project, models, skills, tools, env = process.env }: DoctorInput): Promise<DoctorReport> {
   const { config } = project
   const results = [ok(`config        ${path.join(project.dir, ".dev-rover", "config.jsonc")}`)]
   for (const warning of project.warnings) results.push(issue("warning", "config", `config        ${warning}`,
     "**A configuration value could not be loaded.** Set the missing environment variable or restore the referenced file listed above."))
   const templates = Object.entries(config.plan.templates).map(([type, ref]) => `${type === "*" ? "any" : type}: ${ref}`)
   results.push(ok(`work item templates: ${templates.join(" · ")}`))
+  results.push(describeGatePermissions(project.dir, env))
 
   const tracker = resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters })
   results.push(...await describeTracker(project, tracker, tools), describeCaptureFields(tracker))

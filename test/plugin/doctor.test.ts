@@ -255,6 +255,47 @@ describe("doctor: work item templates", () => {
   })
 })
 
+describe("doctor: the human gates", () => {
+  it("warns when neither the project nor the global opencode.json(c) declares a dev-rover permission", async () => {
+    const p = project({})
+    const xdg = tempDir("dev-rover-doctor-xdg-")
+
+    const missing = await doctor({ project: p, models: [], skills: [], env: { XDG_CONFIG_HOME: xdg } })
+    assert.ok(missing.lines.some((line) => /^⚠ permissions +no dev-rover\.\* permission/.test(line)), missing.lines.join("\n"))
+    assert.ok(missing.findings.some((finding) => finding.severity === "warning" && finding.area === "permission"), "the finding is actionable")
+    assert.match(renderDoctorReport(missing), /gates are not configured[\s\S]+`ask`/)
+
+    // The project root: one declared gate is enough, in either file name.
+    writeFileSync(path.join(p.dir, "opencode.json"), JSON.stringify({ permissions: [{ action: "dev-rover.merge", resource: "*", effect: "ask" }] }))
+    const project_ = await doctor({ project: p, models: [], skills: [], env: { XDG_CONFIG_HOME: xdg } })
+    assert.equal(project_.findings.some((finding) => finding.area === "permission"), false)
+    assert.ok(project_.lines.some((line) => /^✓ permissions +gates declared in opencode\.json$/.test(line)), project_.lines.join("\n"))
+  })
+
+  it("reads the global opencode.jsonc too", async () => {
+    const p = project({})
+    const xdg = tempDir("dev-rover-doctor-xdg-")
+    mkdirSync(path.join(xdg, "opencode"), { recursive: true })
+    writeFileSync(path.join(xdg, "opencode", "opencode.jsonc"), `{
+      // A gate the global configuration asks about.
+      "permissions": [{ "action": "dev-rover.merge", "resource": "*", "effect": "ask" }]
+    }`)
+
+    const { findings, lines } = await doctor({ project: p, models: [], skills: [], env: { XDG_CONFIG_HOME: xdg } })
+    assert.equal(findings.some((finding) => finding.area === "permission"), false)
+    assert.ok(lines.some((line) => /^✓ permissions +gates declared in .+opencode\.jsonc$/.test(line)), lines.join("\n"))
+  })
+
+  it("does not count a permission that is not a dev-rover gate", async () => {
+    const p = project({})
+    const xdg = tempDir("dev-rover-doctor-xdg-")
+    writeFileSync(path.join(p.dir, "opencode.jsonc"), JSON.stringify({ permissions: [{ action: "tool.use", resource: "*", effect: "ask" }] }))
+
+    const { findings } = await doctor({ project: p, models: [], skills: [], env: { XDG_CONFIG_HOME: xdg } })
+    assert.ok(findings.some((finding) => finding.area === "permission"), "a rule for another action is not a gate")
+  })
+})
+
 describe("doctor: models and router", () => {
   const modes = { drive_mode: { default: "cruise", eco: "p/cheap#low", cruise: "p/strong#medium" } }
   const routerLine = (lines: string[]) => lines.find((line) => line.includes(" router "))!

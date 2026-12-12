@@ -31,9 +31,10 @@ import {
 } from "../engine/verdict.ts"
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
+import { ApprovalPrompts } from "./approvals.ts"
 import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
-import { PermissionGate, type ToolSource } from "./gate.ts"
+import { PermissionGate, type GateOptions, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
@@ -96,11 +97,18 @@ export class DevRover {
 
   /** Shared by every run of this process: the worker sessions it watches carry their run's ledger. */
   readonly replay: CheckReplay
+  /** The prompts the gates of this process expect: the `permission.asked` subscription announces them. */
+  readonly approvals = new ApprovalPrompts()
 
   constructor(ctx: Context, replay: CheckReplay = sharedReplay, statuses = new RunStatuses()) {
     this.ctx = ctx
     this.replay = replay
     this.statuses = statuses
+  }
+
+  /** A gate of this plugin: `permission.asked` announces its prompt, the gate itself only asserts. */
+  private gate(options: Omit<GateOptions, "prompts">): PermissionGate {
+    return new PermissionGate(this.ctx, { ...options, prompts: this.approvals })
   }
 
   async command(sessionID: string, text: string, delivery?: "steer" | "queue"): Promise<void> {
@@ -241,7 +249,7 @@ export class DevRover {
       const outcome = await publishFindings(
         {
           config: project.config, forge, store,
-          gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+          gate: this.gate({ sessionID, announce: (text) => notifier.display(text) }),
         },
         { pull: live, record, answer: command.publish },
       )
@@ -445,7 +453,7 @@ export class DevRover {
     const outcome = await converseReplies(
       {
         config: input.config, forge: input.forge, store: input.store,
-        gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        gate: this.gate({ sessionID, announce: (text) => notifier.display(text) }),
         draft: async (entries, language) => {
           const { text } = await this.ctx.session.generate({
             sessionID,
@@ -491,7 +499,7 @@ export class DevRover {
         checks: input.project.checks,
         worker,
         store: input.store,
-        gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+        gate: this.gate({ sessionID, announce: (text) => notifier.display(text) }),
         forge: input.forge,
         ...(input.project.ci ? { ci: input.project.ci } : {}),
         directory: input.project.dir,
@@ -532,7 +540,7 @@ export class DevRover {
     await ack.step("validating and writing")
     const result = await capture({
       config: project.config, tracker: project.tracker,
-      gate: new PermissionGate(this.ctx, { sessionID, announce: (text) => notifier.display(text) }),
+      gate: this.gate({ sessionID, announce: (text) => notifier.display(text) }),
       trackerOptions: resolved.options, adapter: resolved.name,
       async prepare(input) {
         // Transient generation uses this session's model without adding a turn.
@@ -845,7 +853,7 @@ export class DevRover {
       // with no declared fields yields the same empty placement as before.
       const result = await capture(
         {
-          config: project.config, tracker: project.tracker, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, source: call }),
+          config: project.config, tracker: project.tracker, gate: this.gate({ sessionID: call.sessionID, source: call }),
           trackerOptions: resolved.options, adapter: resolved.name, placement: placement ?? {},
         },
         description,
@@ -988,7 +996,7 @@ export class DevRover {
     }
     const source = call.messageID !== undefined && call.id !== undefined ? { messageID: call.messageID, id: call.id } : undefined
     const result = await executeVerdict({
-      forge, gate: new PermissionGate(this.ctx, { sessionID: call.sessionID, ...(source ? { source } : {}) }), store, record,
+      forge, gate: this.gate({ sessionID: call.sessionID, ...(source ? { source } : {}) }), store, record,
       action: parsed.action, mergeMethod: forge.mergeMethod?.() ?? mergeMethodOf(config.forge.options),
       ...(parsed.text !== undefined ? { text: parsed.text } : {}),
       warnNoReview: !hasReviewOn(record, record.headSha),
@@ -1021,14 +1029,14 @@ export class DevRover {
       config: project.config, templates: project.templates, tracker: project.tracker, store: this.store(project), sessionId: sessionID,
       repos: project.repos,
       readiness: (repo) => this.readiness(project, repo),
-      gate: new PermissionGate(this.ctx, { sessionID, ...(source ? { source } : {}) }),
+      gate: this.gate({ sessionID, ...(source ? { source } : {}) }),
     }
   }
 
   private exploreDeps(project: Project, sessionID: string, source?: ToolSource): ExploreDeps {
     return {
       config: project.config, templates: project.exploreTemplates, tracker: project.tracker, store: this.store(project), sessionId: sessionID,
-      gate: new PermissionGate(this.ctx, { sessionID, ...(source ? { source } : {}) }),
+      gate: this.gate({ sessionID, ...(source ? { source } : {}) }),
     }
   }
 
@@ -1168,7 +1176,7 @@ export class DevRover {
       directory: project.dir,
       hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)),
       signal,
-      gate: new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) }),
+      gate: this.gate({ sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) }),
       worker,
       router: new ModelRouter(this.ctx, await this.resolveInherit(routerModel(project.config), sessionID), { parentID: sessionID, directory: project.dir, signal }),
       observe: (event) => {
@@ -1236,7 +1244,7 @@ export class DevRover {
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
         templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), store, sessionId: sessionID, directory: project.dir, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
-        gate: new PermissionGate(this.ctx, {
+        gate: this.gate({
           sessionID, source, signal: child.signal, announce: (text) => notifier.say(text),
           asking: (action) => notifier.beacon(id, "waiting", `${taskId} ${gateDetail(action)}`),
         }),
@@ -1304,7 +1312,7 @@ export class DevRover {
     if (plan.done.length > 0) lines.push("", `Already done: ${plan.done.join(", ")}`)
     if (plan.skipped.length > 0) lines.push("", "Left out:", ...plan.skipped.map((s) => `- ${s.id}: ${s.reason}`))
     lines.push("", "Every work item stops at its own merge gate, as the policy says.")
-    const gate = new PermissionGate(this.ctx, { sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) })
+    const gate = this.gate({ sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) })
     if (!(await gate.approve({ action: "run", taskId: container.id, summary: preview(lines) }))) throw this.unstarted(signal, `${container.id} not started: the launch was not confirmed`)
   }
 

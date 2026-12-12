@@ -424,7 +424,9 @@ configured separately.
 Use `doctor` after setup or a configuration change to check settings, integrations, and
 prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
 numbered row per problem, with the severity icon (⚠️ warning, ❌ error) and the action to take.
-`setup` includes the same report and rows after saving.
+`setup` includes the same report and rows after saving. It also warns when the project's and the
+global `opencode.json(c)` declare no `dev-rover.*` permission: the gates would then proceed without
+asking — see [Permissions](#permissions).
 
 | Arguments | Flags |
 |---|---|
@@ -1027,6 +1029,72 @@ or setting and saying that the documents do not cover it.
 works in a directory where dev-rover is not set up yet. It does not check npm or GitHub for a newer
 version and does not read runs, configuration, tracker items or checks; `status`, `config` and
 `doctor` remain the commands for the project.
+
+## Permissions
+
+Every confirmation dev-rover asks for is an OpenCode permission, so the rules go in the
+`opencode.json(c)` you already use. The gates are ordinary permissions: **with no rule, or with an
+`allow` rule, a gate proceeds and nothing is asked**; `ask` shows the prompt; `deny` refuses without a
+prompt. A `deny` wins over an `allow` or an `ask`.
+
+| Action | Resource | What it stops |
+|---|---|---|
+| `dev-rover.capture` | the new work item (`new`) | writing the captured work item |
+| `dev-rover.explore` | the work item or container id, or `new` | writing what the exploration shaped |
+| `dev-rover.plan` | the work item id | writing the refined work item |
+| `dev-rover.run` | the work item or container id | launching the run |
+| `dev-rover.pr` | `#<number>` of the pull request | recording the explanation, and sending a verdict other than a merge |
+| `dev-rover.publish` | `#<number>` | publishing the review findings on the pull request |
+| `dev-rover.reply` | `#<number>` | posting the replies of `/dev-rover pr <n> reply` |
+| `dev-rover.merge` | the work item id | merging the pull request or the branch |
+| `dev-rover.push` | the work item id | pushing to the target branch |
+
+The rules live in the project's `opencode.json(c)` — the project root or its `.opencode/` directory —
+or in the global one, `~/.config/opencode/opencode.json(c)` (`%USERPROFILE%\.config\opencode\` on
+Windows). The last matching rule wins, so a specific exception follows a broad rule:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "dev-rover.capture", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.explore", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.plan",    "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.run",     "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.pr",      "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.publish", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.reply",   "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.merge",   "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.push",    "resource": "*", "effect": "ask" }
+  ]
+}
+```
+
+`getting-started.md` shows the same block as the recommended starting point. To forbid an action
+instead of confirming it:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "dev-rover.merge", "resource": "*", "effect": "deny" }
+  ]
+}
+```
+
+**No rule means no prompt.** An installation that declares nothing runs, merges and pushes without
+asking: the gates are then only a way to add a rule. `/dev-rover doctor` warns when neither the
+project's nor the global `opencode.json(c)` declares a `dev-rover.*` permission; it scans those files
+only, because OpenCode exposes no merged ruleset to a plugin, and a rule supplied by another layer is
+outside the scan.
+
+**"Always" is per action, not per resource.** Answering *always* at a gate saves the rule for every
+resource of that action, for the project: an `always` given on work item 73 also covers 74 and the
+next pull request. *Once* answers that prompt only. The `approval needed` line and the `waiting`
+beacon of `/dev-rover status` appear only while a prompt is open, so a project that allows a gate sees
+neither.
+
+A worker session runs unattended: a request that would ask is denied at once with the reason the
+model reads, and a review session's shell accepts only read-only git. Those two are policy for
+sessions nobody watches, not gates, and no permission rule changes them.
 
 ## Workflow configuration
 
