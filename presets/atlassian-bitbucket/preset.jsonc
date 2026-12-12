@@ -14,6 +14,27 @@
 // reads. Credentials belong to the server and never reach this file, the generated record or
 // dev-rover's output.
 //
+// Input names below are the ones the server declares, checked with the `discover` operation of the
+// `atlassian-jira` connection on 12 December 2026. Re-read them with
+// `discover({ query: "Bitbucket pull request tools and their input schemas" })`, then open each
+// tool's schema; a key this file guesses is rejected before the call reaches Bitbucket.
+//
+//   getBitbucketRepoPullRequest                read         workspaceId, repoId, prId
+//   getBitbucketRepoPullRequestDiff            read         workspaceId, repoId, prId
+//   listBitbucketRepoCommits                   read         workspaceId, repoId, include?, exclude?, page?, pagelen? (max 100, default 30)
+//   listBitbucketRepoPullRequestComments       read         workspaceId, repoId, prId, page?, pagelen? (max 100, default 10)
+//   listBitbucketRepoPullRequests              read         workspaceId, repoId, state?, q?, page?, pagelen? (max 50, default 10)
+//   createBitbucketRepoPullRequest             write        workspaceId, repoId, title, sourceBranch, targetBranch?, description?, reviewers?, closeSourceBranch?, draft?
+//   addBitbucketRepoPullRequestComment         write        workspaceId, repoId, prId, content, parentCommentId?, pending?, inlinePath?, inlineToLine?, inlineFromLine?, inlineToLineStart?, inlineFromLineStart?
+//   approveBitbucketRepoPullRequest            write        workspaceId, repoId, prId
+//   requestChangesOnBitbucketRepoPullRequest   write        workspaceId, repoId, prId
+//   mergeBitbucketRepoPullRequest              destructive  workspaceId, repoId, prId, message?, mergeStrategy?, closeSourceBranch?
+//   declineBitbucketRepoPullRequest            destructive  workspaceId, repoId, prId, message?
+//
+// `prId` is a number: the template alone in the string keeps the JSON type, so `{number}` is sent
+// as a number, never quoted. The list calls read one page at the server's maximum — 50 pull
+// requests, 100 commits, 100 comments — and do not page further.
+//
 // The server offers no diffstat, no per-pull-request commits endpoint and no way to revoke an
 // approval or a request for changes: `unapprove` and `remove-request-changes` are left out on
 // purpose, so doctor names them as not offered rather than as a misconfiguration.
@@ -44,7 +65,7 @@
             "args": {
               "name": "getBitbucketRepoPullRequest",
               "cloudId": "{options.cloudId}",
-              "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+              "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
             },
             "as": "pr"
           },
@@ -54,7 +75,7 @@
               "name": "listBitbucketRepoCommits",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
+                "workspaceId": "{workspace}", "repoId": "{repository}", "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}", "pagelen": 100
               }
             },
             "as": "refs"
@@ -69,7 +90,7 @@
         "args": {
           "name": "getBitbucketRepoPullRequest",
           "cloudId": "{options.cloudId}",
-          "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+          "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
         },
         "select": "{\"id\": data.id, \"title\": data.title, \"state\": data.state, \"draft\": data.draft, \"author\": {\"display_name\": data.author.display_name}, \"links\": data.links, \"source\": {\"branch\": data.source.branch}, \"destination\": {\"branch\": data.destination.branch, \"repository\": {\"full_name\": $workspace & \"/\" & $repository}}}"
       },
@@ -80,7 +101,7 @@
             "args": {
               "name": "getBitbucketRepoPullRequest",
               "cloudId": "{options.cloudId}",
-              "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+              "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
             },
             "as": "pr"
           },
@@ -90,7 +111,7 @@
               "name": "listBitbucketRepoCommits",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
+                "workspaceId": "{workspace}", "repoId": "{repository}", "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}", "pagelen": 100
               }
             },
             "as": "refs"
@@ -105,7 +126,7 @@
         "args": {
           "name": "getBitbucketRepoPullRequestDiff",
           "cloudId": "{options.cloudId}",
-          "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+          "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
         },
         "select": "{\"diff\": data.diff}"
       },
@@ -115,7 +136,7 @@
         "args": {
           "name": "listBitbucketRepoPullRequestComments",
           "cloudId": "{options.cloudId}",
-          "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+          "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}", "pagelen": 100 }
         },
         "select": "data.values",
         "map": { "id": "id", "inline": "inline", "deleted": "deleted" }
@@ -127,7 +148,7 @@
         "args": {
           "name": "listBitbucketRepoPullRequests",
           "cloudId": "{options.cloudId}",
-          "inputs": { "workspace": "{workspace}", "repository": "{repository}", "state": "OPEN" }
+          "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "state": "OPEN", "pagelen": 50 }
         },
         "select": "data.values",
         "map": { "id": "id", "state": "state", "source": "source", "destination": "destination" }
@@ -142,9 +163,8 @@
               "name": "createBitbucketRepoPullRequest",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "title": "{title}",
-                "summary": { "raw": "{body}" },
-                "source": { "branch": { "name": "{head}" } }, "destination": { "branch": { "name": "{base}" } }
+                "workspaceId": "{workspace}", "repoId": "{repository}", "title": "{title}",
+                "sourceBranch": "{head}", "targetBranch": "{base}", "description": "{body}"
               }
             },
             "as": "created"
@@ -154,7 +174,7 @@
             "args": {
               "name": "getBitbucketRepoPullRequest",
               "cloudId": "{options.cloudId}",
-              "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{created.data.id}" }
+              "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{created.data.id}" }
             },
             "as": "pr"
           },
@@ -164,8 +184,8 @@
               "name": "listBitbucketRepoCommits",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}",
-                "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}"
+                "workspaceId": "{workspace}", "repoId": "{repository}",
+                "include": "{pr.data.source.branch.name}", "exclude": "{pr.data.destination.branch.name}", "pagelen": 100
               }
             },
             "as": "refs"
@@ -178,7 +198,7 @@
         "args": {
           "name": "approveBitbucketRepoPullRequest",
           "cloudId": "{options.cloudId}",
-          "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+          "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
         },
         "select": "data"
       },
@@ -192,8 +212,8 @@
               "name": "addBitbucketRepoPullRequestComment",
               "cloudId": "{options.cloudId}",
               "inputs": {
-                "workspace": "{workspace}", "repository": "{repository}", "number": "{number}",
-                "content": { "raw": "{text}" }
+                "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}",
+                "content": "{text}"
               }
             },
             "select": "data"
@@ -203,7 +223,7 @@
             "args": {
               "name": "requestChangesOnBitbucketRepoPullRequest",
               "cloudId": "{options.cloudId}",
-              "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+              "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
             },
             "onError": "the review text was posted as a comment and still stands; the request-changes state was not set",
             "select": "data"
@@ -211,13 +231,13 @@
         ]
       },
       "merge": {
-        "tool": "executeWrite",
+        "tool": "executeDestructive",
         "args": {
           "name": "mergeBitbucketRepoPullRequest",
           "cloudId": "{options.cloudId}",
           "inputs": {
-            "workspace": "{workspace}", "repository": "{repository}", "number": "{number}",
-            "merge_strategy": "{strategy}", "closeSourceBranch": false
+            "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}",
+            "mergeStrategy": "{strategy}", "closeSourceBranch": false
           }
         },
         "select": "data"
@@ -227,7 +247,7 @@
         "args": {
           "name": "declineBitbucketRepoPullRequest",
           "cloudId": "{options.cloudId}",
-          "inputs": { "workspace": "{workspace}", "repository": "{repository}", "number": "{number}" }
+          "inputs": { "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}" }
         },
         "select": "data"
       },
@@ -237,8 +257,8 @@
           "name": "addBitbucketRepoPullRequestComment",
           "cloudId": "{options.cloudId}",
           "inputs": {
-            "workspace": "{workspace}", "repository": "{repository}", "number": "{number}",
-            "content": { "raw": "{text}" }
+            "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}",
+            "content": "{text}"
           }
         },
         "select": "data"
@@ -249,8 +269,8 @@
           "name": "addBitbucketRepoPullRequestComment",
           "cloudId": "{options.cloudId}",
           "inputs": {
-            "workspace": "{workspace}", "repository": "{repository}", "number": "{number}",
-            "content": { "raw": "{text}" }, "inlinePath": "{path}", "inlineToLine": "{line}"
+            "workspaceId": "{workspace}", "repoId": "{repository}", "prId": "{number}",
+            "content": "{text}", "inlinePath": "{path}", "inlineToLine": "{line}"
           }
         },
         "select": "data"

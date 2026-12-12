@@ -24,7 +24,8 @@ release replaces the marker with its version and date.
   as a comment first, then sets the state, so a refused state call leaves the comment and says so.
   Known limits, documented: a merged pull request with a deleted source branch is refused by
   `/dev-rover pr`, an existing inline comment reads back without its line, a fork reads as non-fork,
-  and the diff arrives as one answer with no truncation signal.
+  the diff arrives as one answer with no truncation signal, and the list calls read one page only —
+  50 pull requests, 100 commits, 100 comments.
 - **A run in pull-request mode lands the manual merge even when the forge does not name the merge
   commit.** The run records the target tip it opened the pull request on, and when a merge comes
   back without a merge SHA it fetches the target branch and proves the landing commit from git: the

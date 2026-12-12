@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { McpInvoker, type ToolCaller } from "../../src/adapters/invokers.ts"
+import { runOperation, type Operation } from "../../src/adapters/operations.ts"
 import { capabilityTools, forgeActions, OperationForge } from "../../src/adapters/forge-ops.ts"
 import { createForge, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
 import { loadTemplates } from "../../src/template/index.ts"
@@ -201,11 +202,11 @@ describe("atlassian-bitbucket: reading a pull request", () => {
     const refsCall = calls.find((call) => call.args.name === "listBitbucketRepoCommits")!
     assert.deepEqual(refsCall.args, {
       name: "listBitbucketRepoCommits", cloudId: SITE,
-      inputs: { workspace: "acme", repository: "app", include: "46-export", exclude: "main" },
+      inputs: { workspaceId: "acme", repoId: "app", include: "46-export", exclude: "main", pagelen: 100 },
     })
     assert.deepEqual(calls.find((call) => call.args.name === "getBitbucketRepoPullRequest")!.args, {
       name: "getBitbucketRepoPullRequest", cloudId: SITE,
-      inputs: { workspace: "acme", repository: "app", number: 7 },
+      inputs: { workspaceId: "acme", repoId: "app", prId: 7 },
     })
     assert.deepEqual(pull, {
       number: 7,
@@ -331,15 +332,16 @@ describe("atlassian-bitbucket: writing", () => {
     await port.verdict({ number: 7, action: "merge", headSha: SHA })
     const writes = calls.filter((call) => call.tool !== "executeRead")
     assert.deepEqual(writes.map((call) => call.args.name), ["approveBitbucketRepoPullRequest", "mergeBitbucketRepoPullRequest"])
+    assert.equal(writes[1]!.tool, "executeDestructive")
     assert.deepEqual(writes[1]!.args, {
       name: "mergeBitbucketRepoPullRequest", cloudId: SITE,
-      inputs: { workspace: "acme", repository: "app", number: 7, merge_strategy: "merge_commit", closeSourceBranch: false },
+      inputs: { workspaceId: "acme", repoId: "app", prId: 7, mergeStrategy: "merge_commit", closeSourceBranch: false },
     })
 
     const recorded = forge(ANSWERS, { mergeStrategy: "squash" })
     await recorded.port.verdict({ number: 7, action: "merge", headSha: SHA })
     const merge = recorded.calls.find((call) => call.args.name === "mergeBitbucketRepoPullRequest")!
-    assert.equal((merge.args.inputs as Record<string, unknown>).merge_strategy, "squash")
+    assert.equal((merge.args.inputs as Record<string, unknown>).mergeStrategy, "squash")
   })
 
   it("requests changes as a comment first, and says the comment stands when the state call fails", async () => {
@@ -368,7 +370,7 @@ describe("atlassian-bitbucket: writing", () => {
     const comment = calls.find((call) => call.args.name === "addBitbucketRepoPullRequestComment")!
     assert.deepEqual(comment.args, {
       name: "addBitbucketRepoPullRequestComment", cloudId: SITE,
-      inputs: { workspace: "acme", repository: "app", number: 7, content: { raw: "One note" } },
+      inputs: { workspaceId: "acme", repoId: "app", prId: 7, content: "One note" },
     })
 
     const inline = forge()
@@ -379,7 +381,7 @@ describe("atlassian-bitbucket: writing", () => {
     assert.deepEqual(review, { reviewId: 11, commentIds: [11] })
     const inlineCall = inline.calls.find((call) => String(call.args.name) === "addBitbucketRepoPullRequestComment" && (call.args.inputs as Record<string, unknown>).inlinePath !== undefined)!
     assert.deepEqual((inlineCall.args.inputs as Record<string, unknown>), {
-      workspace: "acme", repository: "app", number: 7, content: { raw: "Explain this" },
+      workspaceId: "acme", repoId: "app", prId: 7, content: "Explain this",
       inlinePath: "src/export.ts", inlineToLine: 2,
     })
 
@@ -408,8 +410,8 @@ describe("atlassian-bitbucket: opening a pull request", () => {
     assert.deepEqual(create.args, {
       name: "createBitbucketRepoPullRequest", cloudId: SITE,
       inputs: {
-        workspace: "acme", repository: "app", title: "70: Export", summary: { raw: "Work item: 70" },
-        source: { branch: { name: "46-export" } }, destination: { branch: { name: "main" } },
+        workspaceId: "acme", repoId: "app", title: "70: Export",
+        sourceBranch: "46-export", targetBranch: "main", description: "Work item: 70",
       },
     })
   })
@@ -421,7 +423,7 @@ describe("atlassian-bitbucket: opening a pull request", () => {
       createBitbucketRepoPullRequest: { data: {} },
       // The created pull request has no id to read, so only the open list can name it.
       getBitbucketRepoPullRequest: (call: Record<string, unknown>) => {
-        if ((call.inputs as Record<string, unknown>).number !== 7) throw new Error("a pull request number is required")
+        if ((call.inputs as Record<string, unknown>).prId !== 7) throw new Error("a pull request number is required")
         return { data: PULL }
       },
       listBitbucketRepoPullRequests: () => ({ data: { values: listed++ === 0 ? [] : [
@@ -436,6 +438,154 @@ describe("atlassian-bitbucket: opening a pull request", () => {
     assert.equal(recorded.calls.filter((call) => call.args.name === "createBitbucketRepoPullRequest").length, 1, "creation is not retried")
     assert.deepEqual(callNames(recorded.calls).filter((name) => name === "listBitbucketRepoPullRequests").length, 2)
   })
+})
+
+describe("atlassian-bitbucket: every call the preset makes", () => {
+  /** One call as the server receives it: the meta-tool, the operation name and the inputs. */
+  interface ExpectedCall {
+    tool: string
+    name: string
+    inputs: Record<string, unknown>
+  }
+
+  const identifiers = { workspaceId: "acme", repoId: "app" }
+  const pr = { ...identifiers, prId: 7 }
+  const branches = { ...identifiers, include: "46-export", exclude: "main", pagelen: 100 }
+
+  /** Every tool the table reaches, including the create and the open list the other blocks answer locally. */
+  const TABLE_ANSWERS: Record<string, Answer> = {
+    ...ANSWERS,
+    createBitbucketRepoPullRequest: { data: { id: 7 } },
+    listBitbucketRepoPullRequests: { data: { values: [] } },
+  }
+
+  /**
+   * The complete call of each operation, read from the server's own schemas with `discover` on
+   * 12 December 2026. The inputs are asserted whole, so a renamed or extra key fails here.
+   */
+  const CALLS: Array<{ operation: string; scope: Record<string, unknown>; calls: ExpectedCall[] }> = [
+    {
+      operation: "pull",
+      scope: { number: 7 },
+      calls: [
+        { tool: "executeRead", name: "getBitbucketRepoPullRequest", inputs: pr },
+        { tool: "executeRead", name: "listBitbucketRepoCommits", inputs: branches },
+      ],
+    },
+    {
+      operation: "read",
+      scope: { number: 7 },
+      calls: [{ tool: "executeRead", name: "getBitbucketRepoPullRequest", inputs: pr }],
+    },
+    {
+      operation: "commits",
+      scope: { number: 7 },
+      calls: [
+        { tool: "executeRead", name: "getBitbucketRepoPullRequest", inputs: pr },
+        { tool: "executeRead", name: "listBitbucketRepoCommits", inputs: branches },
+      ],
+    },
+    {
+      operation: "diff",
+      scope: { number: 7 },
+      calls: [{ tool: "executeRead", name: "getBitbucketRepoPullRequestDiff", inputs: pr }],
+    },
+    {
+      operation: "comments",
+      scope: { number: 7 },
+      calls: [{ tool: "executeRead", name: "listBitbucketRepoPullRequestComments", inputs: { ...pr, pagelen: 100 } }],
+    },
+    {
+      operation: "find",
+      scope: { head: "46-export", base: "main" },
+      calls: [{ tool: "executeRead", name: "listBitbucketRepoPullRequests", inputs: { ...identifiers, state: "OPEN", pagelen: 50 } }],
+    },
+    {
+      operation: "open",
+      scope: { head: "46-export", base: "main", title: "70: Export", body: "Work item: 70" },
+      calls: [
+        {
+          tool: "executeWrite", name: "createBitbucketRepoPullRequest",
+          inputs: {
+            ...identifiers, title: "70: Export", sourceBranch: "46-export", targetBranch: "main", description: "Work item: 70",
+          },
+        },
+        { tool: "executeRead", name: "getBitbucketRepoPullRequest", inputs: pr },
+        { tool: "executeRead", name: "listBitbucketRepoCommits", inputs: branches },
+      ],
+    },
+    {
+      operation: "approve",
+      scope: { number: 7 },
+      calls: [{ tool: "executeWrite", name: "approveBitbucketRepoPullRequest", inputs: pr }],
+    },
+    {
+      operation: "request-changes",
+      scope: { number: 7, text: "Rename the file" },
+      calls: [
+        { tool: "executeWrite", name: "addBitbucketRepoPullRequestComment", inputs: { ...pr, content: "Rename the file" } },
+        { tool: "executeWrite", name: "requestChangesOnBitbucketRepoPullRequest", inputs: pr },
+      ],
+    },
+    {
+      operation: "merge",
+      scope: { number: 7, strategy: "merge_commit" },
+      calls: [
+        {
+          tool: "executeDestructive", name: "mergeBitbucketRepoPullRequest",
+          inputs: { ...pr, mergeStrategy: "merge_commit", closeSourceBranch: false },
+        },
+      ],
+    },
+    {
+      operation: "decline",
+      scope: { number: 7 },
+      calls: [{ tool: "executeDestructive", name: "declineBitbucketRepoPullRequest", inputs: pr }],
+    },
+    {
+      operation: "comment",
+      scope: { number: 7, text: "One note" },
+      calls: [{ tool: "executeWrite", name: "addBitbucketRepoPullRequestComment", inputs: { ...pr, content: "One note" } }],
+    },
+    {
+      operation: "inline-comment",
+      scope: { number: 7, path: "src/export.ts", line: 2, text: "Explain this" },
+      calls: [
+        {
+          tool: "executeWrite", name: "addBitbucketRepoPullRequestComment",
+          inputs: { ...pr, content: "Explain this", inlinePath: "src/export.ts", inlineToLine: 2 },
+        },
+      ],
+    },
+  ]
+
+  /** Runs one operation of the resolved preset and returns the calls as the server receives them. */
+  async function callsOf(operation: string, scope: Record<string, unknown>): Promise<unknown> {
+    const recorded = recorder(TABLE_ANSWERS)
+    const resolved = resolveAdapter("forge", { adapter: "atlassian-bitbucket", options: { cloudId: SITE } }, { projectDir: ".", packages: [] })
+    const operations = resolved.options.operations as Record<string, Operation>
+    await runOperation(operation, operations[operation]!, {
+      ...scope, options: resolved.options, workspace: "acme", repository: "app",
+    }, new McpInvoker(recorded.caller, "atlassian-jira"))
+    return recorded.calls
+  }
+
+  it("covers all thirteen operations", () => {
+    assert.equal(CALLS.length, 13)
+    assert.deepEqual(CALLS.map((entry) => entry.operation).sort((a, b) => a.localeCompare(b)), [
+      "approve", "comment", "comments", "commits", "decline", "diff", "find", "inline-comment", "merge", "open", "pull", "read", "request-changes",
+    ])
+  })
+
+  for (const entry of CALLS) {
+    it(`${entry.operation}: every call names server, tool, operation, site and the complete inputs`, async () => {
+      const expected = entry.calls.map((call) => ({
+        server: "atlassian-jira", tool: call.tool,
+        args: { name: call.name, cloudId: SITE, inputs: call.inputs },
+      }))
+      assert.deepEqual(await callsOf(entry.operation, entry.scope), expected)
+    })
+  }
 })
 
 /** A repository whose `origin` is the given remote, for the origin checks at creation. */
