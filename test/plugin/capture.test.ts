@@ -80,8 +80,8 @@ function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "A
     try {
       assert.equal(permission.action, "dev-rover.capture")
       assert.equal(permission.metadata?.summary, summary)
-      await until("the approval line", async () => (await pendingNotices(sessionID)).some((notice) =>
-        notice.payload.description === `**dev-rover · approval needed: capture**\n\n${summary}`) ? true : undefined, WAIT_TIMEOUT)
+      assert.ok(await until("the approval line", async () => (await pendingNotices(sessionID)).some((notice) =>
+        notice.payload.description === `**dev-rover · approval needed: capture**\n\n${summary}`)))
       const generation = requestsOf(sessionID).find((call) => JSON.stringify(call.body.messages).includes(request))
       assert.equal(generation?.body.model, "alternate")
       const prompt = generation?.body.messages?.at(-1)?.content
@@ -164,7 +164,7 @@ function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "A
     const command = host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
     const permission = await until("capture approval", async () => (await host.permission.list({ sessionID }))[0], WAIT_TIMEOUT)
     try {
-      await until("the approval line", async () => (await pendingNotices(sessionID)).some(({ payload }) => payload.description?.includes(draft.description)) ? true : undefined, WAIT_TIMEOUT)
+      assert.ok(await until("the approval line", async () => (await pendingNotices(sessionID)).some(({ payload }) => payload.description?.includes(draft.description))))
     } finally {
       await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
       await command
