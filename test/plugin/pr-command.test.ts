@@ -868,10 +868,11 @@ describe("dev_rover_pr", () => {
     const before = JSON.stringify(h.stored(key))
     const reply = await h.tool({ number: 7, head: "aaaaaa" })
     assert.match(reply, /is at `aaaaaaa`[\s\S]*at least 7 characters[\s\S]*Nothing was recorded/)
+    assert.doesNotMatch(reply, /\n/, "the refusal is one line")
     assert.equal(JSON.stringify(h.stored(key)), before)
   })
 
-  it("refuses a value that is not a prefix of the live head, naming the value and the live head, leaving the record byte-identical", async () => {
+  it("refuses in one line a value that is not a prefix of the live head, naming the value and the live head, leaving the record byte-identical", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
     const key = h.pullKeys()[0]!
@@ -880,6 +881,7 @@ describe("dev_rover_pr", () => {
     assert.match(reply, /is at `aaaaaaa`/)
     assert.match(reply, /`bbbbbbb` is not a prefix of it/)
     assert.match(reply, /Nothing was recorded/)
+    assert.doesNotMatch(reply, /\n/, "the refusal is one line")
     assert.equal(JSON.stringify(h.stored(key)), before)
   })
 
