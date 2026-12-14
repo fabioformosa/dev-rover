@@ -76,6 +76,9 @@ describe("worker report settle — strict validation in the retry loop", () => {
     for (const field of ["status", "summary", "proofs", "criterion", "test", "mutation", "none", "answers", "comment:<id>", "addressed", "what", "blocker", "action", "DONE", "BLOCKED"]) {
       assert.ok(nudge.includes(field), `the nudge names ${field}`)
     }
+    assert.match(nudge, /only when the change request names a pull-request comment source "comment:<id>"/, "answers is conditional on a pull-request comment source")
+    assert.match(nudge, /omit "answers" otherwise/, "the nudge says to omit answers when no comment source exists")
+    assert.ok(!nudge.includes('"repos"'), "dev is not told about the recon-only repos field")
     assert.deepEqual(report, {
       status: "DONE",
       summary: "ok",
@@ -90,6 +93,7 @@ describe("worker report settle — strict validation in the retry loop", () => {
     await recon.run()
     const reconNudge = recon.prompts[1]!
     assert.match(reconNudge, /repos must be an array of repository names/)
+    assert.match(reconNudge, /"repos": an array of repository names/, "the recon nudge carries the repos field rule itself, not only the echoed rejection")
     for (const field of ["status", "summary", "proofs", "answers", "repos", "blocker", "action"]) {
       assert.ok(reconNudge.includes(field), `the recon nudge names ${field}`)
     }
@@ -111,6 +115,7 @@ describe("worker report settle — strict validation in the retry loop", () => {
       assert.ok(reviewerNudge.includes(field), `the reviewer nudge names ${field}`)
     }
     assert.ok(!reviewerNudge.includes("dropped"), "a reviewer is not told about the coordinator's dropped list")
+    assert.ok(!reviewerNudge.includes('"repos"'), "a reviewer is not told about the recon-only repos field")
 
     const coordinator = scripted("coordinator", [
       reviewDone({ dropped: "everything" }),
@@ -122,6 +127,7 @@ describe("worker report settle — strict validation in the retry loop", () => {
     for (const field of ["verdict", "findings", "dropped", "role", "title", "reason"]) {
       assert.ok(coordinatorNudge.includes(field), `the coordinator nudge names ${field}`)
     }
+    assert.ok(!coordinatorNudge.includes('"repos"'), "the coordinator is not told about the recon-only repos field")
   })
 
   it("validates every role using the nudge with its report kind's parser and accepts a corrected report", async () => {
@@ -140,6 +146,7 @@ describe("worker report settle — strict validation in the retry loop", () => {
       const report = await script.run()
       assert.equal(script.prompts.length, 2, `${role} was nudged once`)
       assert.match(script.prompts[1]!, rejection, `${role} echoes the parser's rejection`)
+      if (role !== "recon") assert.ok(!script.prompts[1]!.includes('"repos"'), `${role} is not told about the recon-only repos field`)
       assert.deepEqual(report, JSON.parse(good), `${role} accepts the corrected report without change`)
       assert.equal(script.notices.filter((notice) => notice.type === "nudged").length, 1, `${role} was nudged once`)
     }

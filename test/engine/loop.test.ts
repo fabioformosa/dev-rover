@@ -290,6 +290,16 @@ describe("loop — review and rework", () => {
     assert.match(state.stopReason!, /malformed report from dev: proofs\[0\]/)
   })
 
+  it("stops on a malformed reviewer findings entry", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", { status: "DONE", summary: "changes needed", verdict: "NO-GO", findings: [{ severity: "UNKNOWN", title: "x" }] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /malformed report from reviewer\.code: findings\[0\]\.severity must be MUST-FIX, NOTE-SMALL or NOTE-LARGE/)
+  })
+
   it("tells the dev brief to omit answers when the change request carries no comment source", async () => {
     const h = harness()
     h.worker.script("coordinator", findings(mustFix("Missing header row")), go())

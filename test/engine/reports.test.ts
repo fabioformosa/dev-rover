@@ -165,6 +165,24 @@ describe("review report", () => {
     )
   })
 
+  it("still rejects malformed findings entries in lenient and strict mode", () => {
+    const base = { status: "DONE", summary: "changes needed", verdict: "NO-GO" }
+    for (const options of [{}, { strict: true }]) {
+      assert.throws(
+        () => parseReviewReport({ ...base, findings: [{ severity: "UNKNOWN", title: "x" }] }, options),
+        MalformedReportError,
+      )
+      assert.throws(
+        () => parseReviewReport({ ...base, findings: [{ severity: "MUST-FIX" }] }, options),
+        MalformedReportError,
+      )
+      assert.throws(
+        () => parseReviewReport({ ...base, findings: ["not a finding"] }, options),
+        MalformedReportError,
+      )
+    }
+  })
+
   it("forwards strict validation of answers to review reports and stays lenient by default", () => {
     const review = {
       status: "DONE",
