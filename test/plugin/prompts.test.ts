@@ -29,6 +29,24 @@ describe("worker reports", () => {
   })
 })
 
+describe("developer playbook — answers are conditional", () => {
+  const dev = playbook("roles/dev.md")
+
+  it("says answers applies only when the change request names comment:<id> and is omitted otherwise", () => {
+    assert.match(dev, /`answers` applies only when the change request names a pull-request comment \(`comment:<id>`\)/)
+    assert.match(dev, /omit `answers`/)
+  })
+
+  it("does not show answers in the unconditional DONE report example", () => {
+    const start = dev.indexOf("Your **last message is only this JSON**")
+    const end = dev.indexOf('or `{ "status": "BLOCKED"')
+    assert.ok(start >= 0 && end > start, "the DONE example precedes the BLOCKED line")
+    const sample = dev.slice(start, end)
+    assert.match(sample, /"proofs":/)
+    assert.doesNotMatch(sample, /"answers"/)
+  })
+})
+
 describe("verdict decision prompt", () => {
   it("lists exactly the declared actions, asks the text only where it belongs, and names the tool", () => {
     const text = prDecisionInstructions({

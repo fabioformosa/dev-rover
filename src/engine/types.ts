@@ -755,6 +755,8 @@ export interface Brief {
   parallel?: { repos: string[] }
   /** The repositories discovery found, for the `recon` role: it names what the change modifies. */
   catalog?: string[]
+  /** Role-specific notes the worker must follow in its report, such as omitting inapplicable fields. */
+  reportNotes?: string[]
 }
 
 export interface WorkerInput {
@@ -876,6 +878,8 @@ export interface WorkReport {
    * keyed by its `comment:<id>` source, saying whether the comment was addressed and what changed.
    */
   answers?: Array<{ source: string; addressed: boolean; what: string }>
+  /** Dropped or ignored parts of the report the engine accepted; present only when non-empty. */
+  warnings?: string[]
 }
 
 export interface ReviewReport extends WorkReport {

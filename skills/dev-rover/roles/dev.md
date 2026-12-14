@@ -82,6 +82,8 @@ When a change request names a pull-request comment (`comment:<id>`), answer it: 
 `answers` per finding, keyed by its source, saying whether you addressed it in code and what
 changed — or why you deliberately did not. The chat prints one line per comment from these
 answers, and the answer-only comments keep theirs for the reply.
+`answers` applies only when the change request names a pull-request comment (`comment:<id>`). When
+the change request names no such source, omit `answers` from the report entirely.
 
 When a decision is missing, or something outside the worktree blocks you, stop and report BLOCKED
 with the question: the run stops and the human answers it in the work item.
@@ -89,10 +91,13 @@ with the question: the run stops and the human answers it in the work item.
 Your **last message is only this JSON**, without anything around it:
 
 ```json
-{ "status": "DONE", "summary": "what changed, in a few lines", "proofs": [{ "criterion": 1, "test": "test/export.test.ts:10", "mutation": "remove the button in src/export.ts:4 and this test fails" }], "answers": [{ "source": "comment:11", "addressed": true, "what": "added the header row in src/export.ts" }] }
+{ "status": "DONE", "summary": "what changed, in a few lines", "proofs": [{ "criterion": 1, "test": "test/export.test.ts:10", "mutation": "remove the button in src/export.ts:4 and this test fails" }] }
 ```
 
 or `{ "status": "BLOCKED", "summary": "…", "blocker": "the question or what is missing", "action": "the one step the human must take, without the resume command" }`.
+
+Only when the change request names a pull-request comment (`comment:<id>` source), add `"answers"` to the
+DONE report — one entry per comment, for example `[{ "source": "comment:11", "addressed": true, "what": "added the header row in src/export.ts" }]`; omit `answers` otherwise.
 
 `action` is shown verbatim to the human in the card that ends the turn: one concrete step, never a
 diagnosis or "see the log".

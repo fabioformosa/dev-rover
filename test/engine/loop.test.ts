@@ -260,6 +260,50 @@ describe("loop — review and rework", () => {
     assert.equal(state.status, "stopped")
     assert.match(state.stopReason!, /malformed report from coordinator/)
   })
+
+  it("emits a warning run event for dropped answers while keeping summary and proofs", async () => {
+    const h = harness()
+    const proofs = [{ criterion: 1, test: "test/a.test.ts:1", mutation: "remove the check and this test fails" }]
+    h.worker.script("dev", {
+      status: "DONE",
+      summary: "the change is done",
+      proofs,
+      answers: [{ source: "src/export.ts", addressed: true, what: "fixed it" }],
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(state.proofs, proofs)
+    const warnings = h.events.filter((event) => event.type === "warning").map((event) => event.message)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0]!, /answers\[0\].*src\/export\.ts.*comment:<id>/)
+  })
+
+  it("stops on a non-answer malformed field even when answers are lenient", async () => {
+    const h = harness()
+    h.worker.script("dev", { status: "DONE", summary: "the change is done", proofs: [{ criterion: 1, mutation: "remove it and this test fails" }] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /malformed report from dev: proofs\[0\]/)
+  })
+
+  it("tells the dev brief to omit answers when the change request carries no comment source", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const dev = h.worker.callsOf("dev")
+    assert.equal(dev.length, 2, "the first turn and the rework turn")
+    for (const call of dev) {
+      const notes = call.brief.reportNotes ?? []
+      assert.ok(notes.some((note) => /comment:<id>/.test(note) && /answers.*omitted/.test(note)), `the dev brief carries the omit-answers note: ${JSON.stringify(notes)}`)
+    }
+  })
 })
 
 describe("loop — checks", () => {

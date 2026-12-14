@@ -7,7 +7,7 @@ import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatu
 import { demoteReopenedNotes, describeFinding, describeTally, findingPath, mergeReviewFindings, tallyOf } from "./findings.ts"
 import { changedLineRanges, integrityFindings, type LineRange } from "./integrity.ts"
 import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
-import { MalformedReportError, parseReviewReport, parseWorkReport } from "./reports.ts"
+import { hasCommentSource, MalformedReportError, OMIT_ANSWERS_NOTE, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
@@ -1957,6 +1957,7 @@ class Run {
       if (this.state.status !== "active") return undefined
       try {
         const report = kind === "review" ? parseReviewReport(raw) : parseWorkReport(raw)
+        for (const message of report.warnings ?? []) this.emit({ type: "warning", message })
         // The coordinator's verdict is the review's own event.
         const review = kind === "review" && role !== "coordinator" && report.status === "DONE" ? tallyOf((report as ReviewReport).findings, (report as ReviewReport).verdict) : undefined
         this.emit({ type: "worker", role, name, model, status: report.status, durationMs, ...(review ? { review } : {}) })
@@ -2090,6 +2091,8 @@ class Run {
     if (reviewing) brief.verified = this.verifiedChecks()
     // A review judges the proofs too: a MUST-FIX on a missing proof is read from the ledger, not a diff.
     if (reviewing) brief.proofs = this.proofsForReview()
+    // A dev turn answers only findings that carry a pull-request comment source: say when none exists.
+    if (role === "dev" && !hasCommentSource(brief.changeRequest)) brief.reportNotes = [OMIT_ANSWERS_NOTE]
     if (this.multiLeg) {
       brief.leg = { number: this.at + 1, of: this.state.route.length, summary: this.leg.summary, release: this.leg.release }
       const upstream = this.upstream()

@@ -1,10 +1,11 @@
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
+import { MalformedReportError, parseReviewReport, parseWorkReport } from "../engine/reports.ts"
 import type { WorkerInput, WorkerPort, WorkerRole, Workspace } from "../engine/types.ts"
 import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
-import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
+import { extractReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
 import { ROLE_SKILLS, skillsSection } from "./skills.ts"
 import { Watchdog, type Stall } from "./watchdog.ts"
 
@@ -151,6 +152,47 @@ const REPORT_NUDGE = "Your last message is not the JSON report the engine waits 
 /** Two more chances, then the malformed report stops the run as before. */
 const MAX_NUDGES = 2
 
+/** The complete field rules of a role's report, for the nudge that follows a strict validation error. */
+function reportFieldRules(role: WorkerRole): string {
+  const rules = [
+    'one JSON object with "status" ("DONE" or "BLOCKED") and "summary"',
+    'optional "proofs": an array of { "criterion": positive integer, "test": string, "mutation": string } or { "criterion": positive integer, "none": reason }',
+    'optional "answers": an array of { "source": "comment:<id>", "addressed": true or false, "what": string }, only when the change request names a pull-request comment source "comment:<id>"; omit "answers" otherwise',
+    'a BLOCKED report also carries "blocker" (why) and "action" (the one step the human must take)',
+  ]
+  if (role === "recon") rules.push('"repos": an array of repository names')
+  if (isReviewRole(role)) {
+    rules.push(
+      '"verdict": "GO" or "NO-GO"',
+      '"findings": an array of { "severity": "MUST-FIX", "NOTE-SMALL" or "NOTE-LARGE", "title": string, optional "detail", "location" and "needsCheck" }',
+    )
+  }
+  if (role === "coordinator") {
+    rules.push('"dropped": an array of { "role": string, "title": string, "reason": string } entries for reviewer MUST-FIX findings it dropped')
+  }
+  return rules.join("; ")
+}
+
+function reportNudge(role: WorkerRole, rejection: string): string {
+  return `Your last message is not a valid JSON report: ${rejection}. Stop any background work, finish the turn and answer with the JSON report only: ${reportFieldRules(role)}.`
+}
+
+/** Accepts a worker's last message only when its role's parser validates it in strict mode. */
+export function reportSettle(role: WorkerRole): (text: string) => { ok: true } | { ok: false; nudge: string } {
+  const parse = isReviewRole(role) ? parseReviewReport : parseWorkReport
+  return (text) => {
+    const extracted = extractReport(text)
+    if (typeof extracted !== "object" || extracted === null || Array.isArray(extracted)) return { ok: false, nudge: REPORT_NUDGE }
+    try {
+      parse(extracted, { strict: true })
+      return { ok: true }
+    } catch (error) {
+      if (!(error instanceof MalformedReportError)) throw error
+      return { ok: false, nudge: reportNudge(role, error.message) }
+    }
+  }
+}
+
 /** A turn that produces nothing for this long is a stall: a provider that stopped, a session stuck. */
 const IDLE_TIMEOUT = 15 * 60_000
 /** The guard against an agent that is active and useless: it ends the turn whatever it is doing. */
@@ -215,8 +257,8 @@ interface Turn {
   kickoff: string
   /** The turn as the human reads it: "dev #2", "releaser publish". */
   name: string
-  /** What the turn must end with. While the last message is not it, the nudge is sent and the turn waits again. */
-  settle?: { ok: (text: string) => boolean; nudge: string }
+  /** What the turn must end with. While the last message is not accepted, the returned nudge is sent and the turn waits again. */
+  settle?: (text: string) => { ok: true } | { ok: false; nudge: string }
   /** The run's checks, for the time of the turn: see CheckReplay. */
   checks?: Omit<WorkerChecks, "directory">
   /** Silence tolerated, and the ceiling on the whole turn: see Watchdog. */
@@ -256,7 +298,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       idle,
       ceiling,
       name,
-      settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
+      settle: reportSettle(role),
       // A review never runs the checks: its brief carries the green evidence instead.
       ...(input.ledger && CHECK_ROLES.has(role) ? { checks: { ledger: input.ledger, workspaces } } : {}),
     })
@@ -362,9 +404,11 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     let text = lastAssistantText(await this.ctx.session.context({ sessionID }))
     const settle = turn.settle
     if (!settle) return { text }
-    for (let nudge = 0; !settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
+    for (let nudge = 0; nudge < MAX_NUDGES; nudge++) {
+      const checked = settle(text)
+      if (checked.ok) break
       tell({ type: "nudged", name: turn.name, attempt: nudge + 1, max: MAX_NUDGES })
-      await this.ctx.session.prompt({ sessionID, text: settle.nudge })
+      await this.ctx.session.prompt({ sessionID, text: checked.nudge })
       await this.ctx.session.wait({ sessionID })
       if (this.options.signal?.aborted) return { stopped: true }
       const stall = stalled()

@@ -53,12 +53,76 @@ describe("work report", () => {
     assert.deepEqual(report.answers, [{ source: "comment:11", addressed: true, what: "added the header row" }])
   })
 
-  it("rejects an answer that names no comment, no verdict or no words", () => {
+  it("rejects in strict mode an answer that names no comment, no verdict or no words", () => {
     const base = { status: "DONE", summary: "ok" }
-    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "review:1", addressed: true, what: "x" }] }), MalformedReportError)
-    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: "yes", what: "x" }] }), MalformedReportError)
-    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: false, what: "  " }] }), MalformedReportError)
-    assert.throws(() => parseWorkReport({ ...base, answers: "all of them" }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "review:1", addressed: true, what: "x" }] }, { strict: true }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: "yes", what: "x" }] }, { strict: true }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: false, what: "  " }] }, { strict: true }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ ...base, answers: "all of them" }, { strict: true }), MalformedReportError)
+  })
+
+  it("strict mode rejects every unusable answers entry and a non-array answers", () => {
+    const base = { status: "DONE", summary: "ok" }
+    for (const answers of [
+      ["not an object"],
+      [{ source: "src/export.ts", addressed: true, what: "x" }],
+      [{ source: "comment:1", addressed: "yes", what: "x" }],
+      [{ source: "comment:1", addressed: true, what: "" }],
+      "all of them",
+    ]) {
+      assert.throws(() => parseWorkReport({ ...base, answers }, { strict: true }), MalformedReportError)
+    }
+    assert.throws(
+      () => parseWorkReport({ ...base, answers: [{ source: "src/export.ts", addressed: true, what: "x" }] }, { strict: true }),
+      /answers\[0\]\.source must be comment:<id>/,
+    )
+    assert.deepEqual(parseWorkReport({ ...base, answers: [{ source: "comment:1", addressed: true, what: "x" }] }, { strict: true }), {
+      ...base,
+      answers: [{ source: "comment:1", addressed: true, what: "x" }],
+    })
+  })
+
+  it("drops unusable answers entries with a warning while keeping summary, proofs and valid answers", () => {
+    const proofs = [{ criterion: 1, test: "test/a.test.ts:1", mutation: "remove the call and this test fails" }]
+    const report = parseWorkReport({
+      status: "DONE",
+      summary: "ok",
+      proofs,
+      answers: [
+        { source: "comment:11", addressed: true, what: " added the row " },
+        "not an object",
+        { source: "src/export.ts", addressed: true, what: "x" },
+        { source: "comment:12", addressed: "yes", what: "x" },
+        { source: "comment:13", addressed: false, what: "  " },
+      ],
+    })
+
+    assert.equal(report.summary, "ok")
+    assert.deepEqual(report.proofs, proofs)
+    assert.deepEqual(report.answers, [{ source: "comment:11", addressed: true, what: "added the row" }])
+    assert.equal(report.warnings?.length, 4)
+    assert.match(report.warnings![0]!, /answers\[1\].*not an object/)
+    assert.match(report.warnings![1]!, /answers\[2\].*src\/export\.ts.*comment:<id>/)
+    assert.match(report.warnings![2]!, /answers\[3\].*addressed.*true or false/)
+    assert.match(report.warnings![3]!, /answers\[4\].*what must say what changed/)
+  })
+
+  it("ignores a non-array answers with a warning and leaves a valid report without warnings", () => {
+    const ignored = parseWorkReport({ status: "DONE", summary: "ok", answers: "all of them" })
+    assert.equal(ignored.summary, "ok")
+    assert.equal(ignored.answers, undefined)
+    assert.equal(ignored.warnings?.length, 1)
+    assert.match(ignored.warnings![0]!, /answers.*ignored.*array/)
+
+    const clean = parseWorkReport({ status: "DONE", summary: "ok", answers: [{ source: "comment:1", addressed: true, what: "x" }] })
+    assert.equal(clean.warnings, undefined)
+  })
+
+  it("still rejects other malformed fields in lenient mode", () => {
+    assert.throws(() => parseWorkReport({ summary: "ok" }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ status: "DONE" }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ status: "DONE", summary: "ok", proofs: "bad" }), MalformedReportError)
+    assert.throws(() => parseWorkReport({ status: "DONE", summary: "ok", proofs: [{ criterion: 1, mutation: "x" }] }), MalformedReportError)
   })
 })
 
@@ -99,5 +163,21 @@ describe("review report", () => {
       () => parseReviewReport({ status: "DONE", summary: "go", verdict: "GO", findings: [], dropped: "everything" }),
       MalformedReportError,
     )
+  })
+
+  it("forwards strict validation of answers to review reports and stays lenient by default", () => {
+    const review = {
+      status: "DONE",
+      summary: "go",
+      verdict: "GO",
+      findings: [],
+      answers: [{ source: "src/export.ts", addressed: true, what: "x" }],
+    }
+    assert.throws(() => parseReviewReport(review, { strict: true }), MalformedReportError)
+    const lenient = parseReviewReport(review)
+    assert.deepEqual(lenient.findings, [])
+    assert.deepEqual(lenient.answers, [])
+    assert.match(lenient.warnings![0]!, /answers\[0\].*src\/export\.ts.*comment:<id>/)
+    assert.throws(() => parseReviewReport({ status: "DONE", summary: "go", verdict: "GO" }), MalformedReportError)
   })
 })

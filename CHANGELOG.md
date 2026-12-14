@@ -64,6 +64,21 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **A malformed worker report is retried with its exact rejection and field rules instead of ending
+  the run after one bad field.** A turn whose last message was a JSON report that failed strict
+  field validation (for example a file path in `answers[0].source` instead of `comment:<id>`) was
+  charged, discarded with all its proofs and stopped the run. Every role that uses the report nudge
+  (`dev`, `check-fixer`, `ci-fixer`, `reviewer.*`, `coordinator`, `recon`) now validates its report
+  strictly inside the same-session retry loop, up to two retries; the nudge echoes the parser's exact
+  rejection and the complete field rules for that report kind, and a report corrected within the
+  retries is accepted with no warning. After the retries, `answers` is parsed leniently: unusable
+  entries (non-object, `source` not `comment:<id>`, non-boolean `addressed`, missing or empty `what`)
+  are dropped and a non-array `answers` is ignored, each with a warning naming the dropped entry and
+  reason, while `summary`, `proofs` and the remaining valid answers are kept and the run continues.
+  Warnings appear as `warning` run events and as `**Warning** — …` lines in the `/dev-rover pr
+  address` reply; other malformed fields (`status`, `summary`, `proofs`, `findings`, `dropped`) still
+  stop or block as before. The dev brief and playbook now state that `answers` applies only when the
+  change request names a pull-request comment (`comment:<id>`) and must be omitted otherwise.
 - **`/dev-rover pr` starts the review when the forge exposes no `pull/<n>/head` ref, accepts the short
   head its report prints, and says what each closing choice defers.** Bitbucket Cloud serves the head
   only as a source branch, so the fetch failed and no reviewer ran although the preset advertised

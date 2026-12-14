@@ -3,7 +3,7 @@ import { frozenConfig, fromCheckpoint, latestCheckpoint, toCheckpoint } from "./
 import { selectConversation, type ConversationEntry } from "./pull-converse.ts"
 import { nextPullRecord, shortSha } from "./pull.ts"
 import { reviewPull } from "./pull-review.ts"
-import { MalformedReportError, parseWorkReport } from "./reports.ts"
+import { hasCommentSource, MalformedReportError, OMIT_ANSWERS_NOTE, parseWorkReport } from "./reports.ts"
 import type {
   Brief, CheckResult, Checkpoint, ChecksPort, CiPort, Finding, ForgeConversation, ForgePort, ForgePull, GatePort, GitPort, LegRun,
   PullAnswer, PullDevTurn, PullDevelopment, PullRecord, RepoProgress, RunEvent, RunState, StorePort, Task, TrackerPort, WorkerPort,
@@ -428,12 +428,20 @@ async function pushedTurn(
 ): Promise<TurnResult & { fresh?: ForgePull }> {
   const loop = loopOf(owned.state, owned.leg)
   const result = await runTurn(deps, owned, progress.findings, loop.turnNo)
-  if (result.kind === "blocked") return result
+  if (result.kind === "blocked") {
+    const warnings = warningLines(result.warnings)
+    if (warnings.length > 0) progress.blocks.push(warnings.join("\n"))
+    return result
+  }
   adoptHead(owned, result.head)
   appendTurn(owned, progress.base, progress.commentIds, result.head, result.report)
   const fresh = await reread(deps, input.pull)
   progress.base = await savePullRecord(deps, fresh ?? { ...input.pull, headSha: result.head }, progress.base)
-  const lines = [...(progress.first ? answerOnlyLines(answerOnly) : []), ...developmentLines(progress.findings, result.report)]
+  const lines = [
+    ...(progress.first ? answerOnlyLines(answerOnly) : []),
+    ...developmentLines(progress.findings, result.report),
+    ...warningLines(result.warnings),
+  ]
   if (lines.length > 0) progress.blocks.push(lines.join("\n"))
   progress.blocks.push(`**Pushed** — head \`${shortSha(result.head)}\` on \`${owned.workspace.branch}\`.`)
   await saveCheckpoint(deps, owned, "Change request", changeBody(owned, input.pull.number, loop.turnNo, result.head))
@@ -555,8 +563,8 @@ function findingOf(entry: ConversationEntry): Finding {
 }
 
 type TurnResult =
-  | { kind: "blocked"; reason: string; action?: string }
-  | { kind: "pushed"; head: string; report: WorkReport; ci?: Finding }
+  | { kind: "blocked"; reason: string; action?: string; warnings?: string[] }
+  | { kind: "pushed"; head: string; report: WorkReport; ci?: Finding; warnings?: string[] }
 
 /**
  * One development turn: the dev worker on the owned branch, the declared checks with the
@@ -596,20 +604,30 @@ async function runTurn(deps: PullDevelopDeps, owned: OwnedPull, changeRequest: F
     pull: { number: owned.progress.pullRequest!.number, url: owned.progress.pullRequest!.url, base: main },
     repos: [{ repo, path: workspace.path, branch: workspace.branch, baseSha: workspace.baseSha }],
   }
+  if (!hasCommentSource(changeRequest)) brief.reportNotes = [OMIT_ANSWERS_NOTE]
   const report = await devReport(deps, config, workspace, brief, turn)
   if (report.kind === "blocked") return report
   const checked = await runChecks(deps, owned, workspace, brief, turn)
-  if (checked !== undefined) return checked
+  if (checked.kind === "blocked") {
+    const warnings = [...(report.report.warnings ?? []), ...(checked.warnings ?? [])]
+    return withWarnings<TurnResult>(checked, warnings)
+  }
+  const warnings = [...(report.report.warnings ?? []), ...checked.warnings]
   let head: string
   try {
     head = await deps.git.publish(workspace, main)
   } catch (error) {
-    return { kind: "blocked", reason: `the branch could not be pushed: ${messageOf(error)}` }
+    return withWarnings<TurnResult>({ kind: "blocked", reason: `the branch could not be pushed: ${messageOf(error)}` }, warnings)
   }
   deps.observe?.({ type: "publish", repo, branch: workspace.branch, sha: head, why: `pull request #${owned.progress.pullRequest!.number}` })
   const ci = await waitForBranchCi(deps, owned, head, workspace.branch)
-  if (ci.kind === "blocked") return ci
-  return { kind: "pushed", head, report: report.report, ...(ci.kind === "rework" ? { ci: ci.finding } : {}) }
+  if (ci.kind === "blocked") return withWarnings<TurnResult>(ci, warnings)
+  return withWarnings<TurnResult>({ kind: "pushed", head, report: report.report, ...(ci.kind === "rework" ? { ci: ci.finding } : {}) }, warnings)
+}
+
+/** Attaches the report warnings when there are any, leaving the result untouched otherwise. */
+function withWarnings<T extends { warnings?: string[] }>(result: T, warnings: readonly string[]): T {
+  return warnings.length > 0 ? { ...result, warnings: [...warnings] } : result
 }
 
 /** The dev worker's report, or the one line that stops the run. */
@@ -626,7 +644,12 @@ async function devReport(
       brief, limits: { idle: duration(config.run.turn_idle_timeout ?? "15m"), ceiling: duration(config.run.turn_ceiling ?? "6h") },
     }))
     if (report.status === "BLOCKED") {
-      return { kind: "blocked", reason: `dev is blocked: ${report.blocker ?? report.summary}`, ...(report.action !== undefined ? { action: report.action } : {}) }
+      return {
+        kind: "blocked",
+        reason: `dev is blocked: ${report.blocker ?? report.summary}`,
+        ...(report.action !== undefined ? { action: report.action } : {}),
+        ...(report.warnings !== undefined ? { warnings: report.warnings } : {}),
+      }
     }
     return { kind: "ok", report }
   } catch (error) {
@@ -635,33 +658,39 @@ async function devReport(
   }
 }
 
-/** The declared checks, each blocking failure through the check-fixer: undefined when they end green. */
+/** The declared checks, each blocking failure through the check-fixer: ok with any warnings, or the stop. */
 async function runChecks(
   deps: PullDevelopDeps,
   owned: OwnedPull,
   workspace: Workspace,
   brief: Brief,
   turn: number,
-): Promise<{ kind: "blocked"; reason: string; action?: string } | undefined> {
+): Promise<{ kind: "blocked"; reason: string; action?: string; warnings?: string[] } | { kind: "ok"; warnings: string[] }> {
   const { config, repo } = owned
-  if (config.run.local_checks === "off") return undefined
+  if (config.run.local_checks === "off") return { kind: "ok", warnings: [] }
   const fixes = config.run.max_check_fixes
   const timeouts = Object.fromEntries(config.checks.map((check) => [check.id, positiveDuration(config.run.check_timeout ?? "30m")]))
+  const warnings: string[] = []
   for (let attempt = 0; ; attempt++) {
     const results = await deps.checks.run(workspace, config.checks, timeouts)
     deps.observe?.({ type: "checks", repo, results })
     const failing = results.filter((result) => !result.ok && result.blocking)
-    if (failing.length === 0) return undefined
+    if (failing.length === 0) return { kind: "ok", warnings }
     if (attempt >= fixes) {
-      return { kind: "blocked", reason: `checks still failing after ${fixes} fix attempts: ${failing.map(describeCheck).join("; ")}` }
+      return {
+        kind: "blocked",
+        reason: `checks still failing after ${fixes} fix attempts: ${failing.map(describeCheck).join("; ")}`,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      }
     }
     deps.observe?.({ type: "check-fix", repo, attempt: attempt + 1, max: fixes, failing: failing.map((result) => result.id) })
-    const blocked = await runFixer(deps, config, workspace, brief, turn, attempt + 1, failing)
-    if (blocked !== undefined) return blocked
+    const fixed = await runFixer(deps, config, workspace, brief, turn, attempt + 1, failing)
+    warnings.push(...(fixed.warnings ?? []))
+    if (fixed.kind === "blocked") return { ...fixed, ...(warnings.length > 0 ? { warnings } : {}) }
   }
 }
 
-/** One check-fixer turn: its BLOCKED report or failure stops the run. */
+/** One check-fixer turn: its BLOCKED report or failure stops the run; its warnings pass up. */
 async function runFixer(
   deps: PullDevelopDeps,
   config: DevRoverConfig,
@@ -670,16 +699,21 @@ async function runFixer(
   turn: number,
   attempt: number,
   failing: CheckResult[],
-): Promise<{ kind: "blocked"; reason: string; action?: string } | undefined> {
+): Promise<{ kind: "blocked"; reason: string; action?: string; warnings?: string[] } | { kind: "ok"; warnings?: string[] }> {
   try {
     const fix = parseWorkReport(await deps.worker.run({
       role: "check-fixer", name: `check-fixer #${attempt}`, model: turnModel(config), workspaces: [workspace],
       brief: { ...brief, role: "check-fixer", turn, failingChecks: failing },
     }))
     if (fix.status === "BLOCKED") {
-      return { kind: "blocked", reason: `check-fixer is blocked: ${fix.blocker ?? fix.summary}`, ...(fix.action !== undefined ? { action: fix.action } : {}) }
+      return {
+        kind: "blocked",
+        reason: `check-fixer is blocked: ${fix.blocker ?? fix.summary}`,
+        ...(fix.action !== undefined ? { action: fix.action } : {}),
+        ...(fix.warnings !== undefined ? { warnings: fix.warnings } : {}),
+      }
     }
-    return undefined
+    return { kind: "ok", ...(fix.warnings !== undefined ? { warnings: fix.warnings } : {}) }
   } catch (error) {
     if (error instanceof MalformedReportError) return { kind: "blocked", reason: `malformed report from check-fixer: ${error.message}` }
     return { kind: "blocked", reason: `check-fixer failed: ${messageOf(error)}` }
@@ -809,6 +843,11 @@ async function saveCheckpoint(deps: PullDevelopDeps, owned: OwnedPull, marker: "
 /** The change-request checkpoint body: the turn, its head and the findings it addressed. */
 function changeBody(owned: OwnedPull, number: number, turn: number, head: string): string {
   return `Pull request #${number}: development turn ${turn} pushed \`${shortSha(head)}\` on \`${owned.workspace.branch}\`.`
+}
+
+/** One visible line per report warning the engine accepted: names what was dropped or ignored and why. */
+function warningLines(warnings: readonly string[] | undefined): string[] {
+  return (warnings ?? []).map((message) => `**Warning** — ${message}`)
 }
 
 /** One line per change-request comment: addressed or deliberately not, with what changed. */

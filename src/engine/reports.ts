@@ -4,42 +4,112 @@ export class MalformedReportError extends Error {}
 
 const SEVERITIES = new Set(["MUST-FIX", "NOTE-SMALL", "NOTE-LARGE"])
 
-/** Workers answer with JSON; anything else is treated as a failed assignment, never interpreted. */
-export function parseWorkReport(raw: unknown): WorkReport {
+/** The note a dev brief carries when no finding has a pull-request comment source. */
+export const OMIT_ANSWERS_NOTE = "The change request names no `comment:<id>` source, so `answers` must be omitted from the report."
+
+/** Whether a change request names at least one pull-request comment source the developer answers. */
+export function hasCommentSource(changeRequest: ReadonlyArray<{ source?: string }>): boolean {
+  return changeRequest.some((finding) => typeof finding.source === "string" && /^comment:\d+$/.test(finding.source.trim()))
+}
+
+export interface ReportParseOptions {
+  /** For retry validation: reject an unusable answers entry or non-array answers instead of warning. */
+  strict?: boolean
+}
+
+function isStrict(options: ReportParseOptions | boolean): boolean {
+  return typeof options === "boolean" ? options : options.strict === true
+}
+
+/**
+ * Workers answer with JSON; anything else is treated as a failed assignment, never interpreted.
+ * Lenient by default on `answers`: unusable entries are dropped with a warning, every other field stays strict.
+ */
+export function parseWorkReport(raw: unknown, options: ReportParseOptions | boolean = {}): WorkReport {
   const value = asObject(raw)
+  assertWorkFields(value)
+  const warnings: string[] = []
+  const proofs = value.proofs !== undefined ? parseProofs(value.proofs) : undefined
+  const answers = value.answers !== undefined ? parseAnswers(value.answers, isStrict(options), warnings) : undefined
+  const repos = Array.isArray(value.repos) ? (value.repos as string[]).map((repo) => repo.trim()).filter(Boolean) : undefined
+  return {
+    status: value.status as WorkReport["status"],
+    summary: value.summary as string,
+    ...(value.blocker ? { blocker: value.blocker as string } : {}),
+    ...(value.action ? { action: value.action as string } : {}),
+    ...(repos !== undefined ? { repos } : {}),
+    // A report without proofs is accepted: the brief then reads every criterion as unproven.
+    ...(proofs !== undefined ? { proofs } : {}),
+    ...(answers !== undefined ? { answers } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  }
+}
+
+/** Validates the work-report fields other than answers; every one of them stays strict. */
+function assertWorkFields(value: Record<string, unknown>): void {
   if (value.status !== "DONE" && value.status !== "BLOCKED") throw new MalformedReportError("status must be DONE or BLOCKED")
   if (typeof value.summary !== "string") throw new MalformedReportError("summary must be a string")
   if (value.blocker !== undefined && typeof value.blocker !== "string") throw new MalformedReportError("blocker must be a string")
   if (value.action !== undefined && typeof value.action !== "string") throw new MalformedReportError("action must be a string")
-  if (value.repos !== undefined && (!Array.isArray(value.repos) || !value.repos.every((repo) => typeof repo === "string"))) {
-    throw new MalformedReportError("repos must be an array of repository names")
-  }
-  return {
-    status: value.status,
-    summary: value.summary,
-    ...(value.blocker ? { blocker: value.blocker } : {}),
-    ...(value.action ? { action: value.action } : {}),
-    ...(Array.isArray(value.repos) ? { repos: (value.repos as string[]).map((repo) => repo.trim()).filter(Boolean) } : {}),
-    // A report without proofs is accepted: the brief then reads every criterion as unproven.
-    ...(value.proofs !== undefined ? { proofs: parseProofs(value.proofs) } : {}),
-    ...(value.answers !== undefined ? { answers: parseAnswers(value.answers) } : {}),
-  }
+  if (value.repos !== undefined && !isStringList(value.repos)) throw new MalformedReportError("repos must be an array of repository names")
 }
 
-/** One answer per change-request finding, keyed by its source: only `comment:<id>` sources are answers. */
-function parseAnswers(raw: unknown): NonNullable<WorkReport["answers"]> {
-  if (!Array.isArray(raw)) throw new MalformedReportError("answers must be an array")
-  return raw.map((item, index) => {
-    const answer = asObject(item)
-    if (typeof answer.source !== "string" || !/^comment:\d+$/.test(answer.source.trim())) {
-      throw new MalformedReportError(`answers[${index}].source must be comment:<id>`)
-    }
-    if (typeof answer.addressed !== "boolean") throw new MalformedReportError(`answers[${index}].addressed must be true or false`)
-    if (typeof answer.what !== "string" || !answer.what.trim()) {
-      throw new MalformedReportError(`answers[${index}].what must say what changed, or why the comment was not addressed`)
-    }
-    return { source: answer.source.trim(), addressed: answer.addressed, what: answer.what.trim() }
-  })
+function isStringList(raw: unknown): raw is string[] {
+  return Array.isArray(raw) && raw.every((item) => typeof item === "string")
+}
+
+/**
+ * One answer per change-request finding, keyed by its source: only `comment:<id>` sources are answers.
+ * Strict mode rejects any unusable value; lenient mode drops unusable entries and ignores a non-array,
+ * recording one warning per dropped entry or ignored value.
+ */
+function parseAnswers(raw: unknown, strict: boolean, warnings: string[]): NonNullable<WorkReport["answers"]> | undefined {
+  if (!Array.isArray(raw)) {
+    if (strict) throw new MalformedReportError("answers must be an array")
+    warnings.push("answers: ignored because answers must be an array")
+    return undefined
+  }
+  const answers: NonNullable<WorkReport["answers"]> = []
+  for (const [index, item] of raw.entries()) {
+    const answer = parseAnswerEntry(item, index, strict, warnings)
+    if (answer !== undefined) answers.push(answer)
+  }
+  return answers
+}
+
+function parseAnswerEntry(
+  item: unknown,
+  index: number,
+  strict: boolean,
+  warnings: string[],
+): NonNullable<WorkReport["answers"]>[number] | undefined {
+  if (!isRecord(item)) {
+    if (strict) throw new MalformedReportError(`answers[${index}] must be an object`)
+    warnings.push(`answers[${index}]: dropped because the entry is not an object`)
+    return undefined
+  }
+  const answer = item
+  const named = typeof answer.source === "string" ? ` (source ${JSON.stringify(answer.source)})` : ""
+  if (typeof answer.source !== "string" || !/^comment:\d+$/.test(answer.source.trim())) {
+    if (strict) throw new MalformedReportError(`answers[${index}].source must be comment:<id>`)
+    warnings.push(`answers[${index}]${named}: dropped because source must be comment:<id>`)
+    return undefined
+  }
+  if (typeof answer.addressed !== "boolean") {
+    if (strict) throw new MalformedReportError(`answers[${index}].addressed must be true or false`)
+    warnings.push(`answers[${index}]${named}: dropped because addressed must be true or false`)
+    return undefined
+  }
+  if (typeof answer.what !== "string" || !answer.what.trim()) {
+    if (strict) throw new MalformedReportError(`answers[${index}].what must say what changed, or why the comment was not addressed`)
+    warnings.push(`answers[${index}]${named}: dropped because what must say what changed, or why the comment was not addressed`)
+    return undefined
+  }
+  return { source: answer.source.trim(), addressed: answer.addressed, what: answer.what.trim() }
+}
+
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw)
 }
 
 /** One proof per acceptance criterion: `{ criterion, test, mutation }`, or `{ criterion, none }`. */
@@ -67,8 +137,8 @@ function parseProofs(raw: unknown): Proof[] {
   })
 }
 
-export function parseReviewReport(raw: unknown): ReviewReport {
-  const base = parseWorkReport(raw)
+export function parseReviewReport(raw: unknown, options: ReportParseOptions | boolean = {}): ReviewReport {
+  const base = parseWorkReport(raw, options)
   const value = asObject(raw)
   if (value.verdict !== undefined && value.verdict !== "GO" && value.verdict !== "NO-GO") {
     throw new MalformedReportError("verdict must be GO or NO-GO")
@@ -120,6 +190,6 @@ function asObject(raw: unknown): Record<string, unknown> {
       throw new MalformedReportError("the report is not JSON")
     }
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new MalformedReportError("the report must be a JSON object")
-  return value as Record<string, unknown>
+  if (!isRecord(value)) throw new MalformedReportError("the report must be a JSON object")
+  return value
 }

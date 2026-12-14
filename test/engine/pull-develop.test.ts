@@ -426,6 +426,7 @@ describe("the charged development turn", () => {
     })
     assert.match(result.text, /- comment `11`: \*\*addressed\*\* — added the header row in src\/export\.ts/)
     assert.match(result.text, /- comment `12`: \*\*answer only\*\* — no development turn\./)
+    assert.doesNotMatch(result.text, /\*\*Warning\*\*/)
     assert.match(result.text, /\*\*Pushed\*\* — head `bbbbbbb` on `dev-rover\/ABC-1-export-invoices-as-csv`\./)
     assert.match(result.text, /\*\*Waiting\*\* — the run is stopped at `pullRequest`/)
     assert.equal(h.checks.calls, 1, "the declared checks run")
@@ -686,6 +687,22 @@ describe("the re-review", () => {
     assert.equal(h.worker.callsOf("dev").length, 1, "an earlier head's review charges no second turn")
   })
 
+  it("adds the omit-answers note only to dev turns whose change request carries no comment source", async () => {
+    const h = harness({ answer: "1", pushes: [pushed, again] })
+    h.worker.script("reviewer.code", WOULD_FIX, { status: "DONE", summary: "green", verdict: "GO", findings: [] })
+    h.worker.script("coordinator", WOULD_FIX, { status: "DONE", summary: "green", verdict: "GO", findings: [] })
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    const dev = h.worker.callsOf("dev")
+    assert.equal(dev.length, 2)
+    assert.equal(dev[0]!.brief.changeRequest.some((finding) => finding.source === "comment:11"), true)
+    assert.equal(dev[0]!.brief.reportNotes, undefined, "the comment-driven turn keeps answers")
+    const notes = dev[1]!.brief.reportNotes ?? []
+    assert.ok(notes.some((note) => /comment:<id>/.test(note) && /answers.*omitted/.test(note)), `the rework brief carries the omit-answers note: ${JSON.stringify(notes)}`)
+  })
+
   it("stops instead of waiting for the merge when the re-review did not run", async () => {
     const h = harness({ answer: "1" })
     h.worker.script("reviewer.code", { status: "BLOCKED", summary: "no access", blocker: "the worktree is missing", action: "check the repository", findings: [] })
@@ -703,6 +720,52 @@ describe("the re-review", () => {
 })
 
 describe("the report of the turn", () => {
+  it("surfaces dropped answers as warnings next to the comment lines and keeps the turn going", async () => {
+    const h = harness({ answer: "1" })
+    const proofs = [{ criterion: 1, test: "test/a.test.ts:1", mutation: "remove the line and this test fails" }]
+    h.worker.script("dev", {
+      status: "DONE",
+      summary: "done",
+      proofs,
+      answers: [{ source: "src/export.ts", addressed: true, what: "fixed the export" }],
+    })
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    assert.match(result.text, /\*\*Warning\*\* — answers\[0\].*src\/export\.ts.*comment:<id>/)
+    assert.match(result.text, /- comment `11`: \*\*not addressed\*\* — the developer reported no answer for it/)
+    assert.match(result.text, /\*\*Pushed\*\*/)
+    assert.equal(h.git.published, 1)
+    assert.equal(h.stored()?.development?.answers, undefined)
+  })
+
+  it("surfaces check-fixer warnings in the address reply too", async () => {
+    const h = harness({ answer: "1" })
+    h.checks.failing = [["test"]]
+    h.worker.script("check-fixer", {
+      status: "DONE",
+      summary: "fixed the test",
+      answers: [{ source: "review:1", addressed: true, what: "fixed it" }],
+    })
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    assert.match(result.text, /\*\*Warning\*\* — answers\[0\].*comment:<id>/)
+  })
+
+  it("stops on a malformed non-answer field from dev", async () => {
+    const h = harness({ answer: "1" })
+    h.worker.script("dev", { status: "DONE", summary: "done", proofs: "every criterion" })
+
+    const result = await h.run("1")
+
+    assert.equal(result.wrote, true)
+    assert.match(result.text, /\*\*Stopped\*\* — malformed report from dev: proofs must be an array/)
+    assert.equal(h.git.published, 0)
+  })
+
   it("reads a work item marker with CRLF and trailing text", () => {
     assert.equal(workItemOf("Work item: ABC-1\r\n\r\nMerge manually."), "ABC-1")
     assert.equal(workItemOf("Some text\nWork item: XYZ-9\nmore"), "XYZ-9")
