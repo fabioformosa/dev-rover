@@ -25,8 +25,12 @@ describe("presentation signatures - headers", () => {
 
   it("neutralizes Markdown and HTML metacharacters so the signature cannot break the header or inject markup", () => {
     const signature = "*[Acme] <b>**"
+    const rendered = "\\*\\[Acme\\] &lt;b&gt;\\*\\*"
     const header = trackerMarkerHeader(signature, "Planned")
 
+    assert.equal(header, `**[${rendered}] Planned**`, "the escaped signature is displayed literally inside the header")
+    assert.equal(reviewHeader(signature), `**${rendered}** · automated review`)
+    assert.equal(replyHeader("octocat", signature), `**${rendered}** · on behalf of @octocat`)
     assert.ok(header.startsWith("**"), "the header keeps its Markdown bold wrapper")
     assert.ok(header.endsWith("Planned**"), "the marker label stays intact at the end")
     assert.doesNotMatch(header, /<b>/, "HTML tags are escaped")
@@ -142,5 +146,53 @@ describe("configurable tracker marker headers", () => {
     assert.equal(parsed?.marker, "Planned")
     assert.equal(parsed?.data, undefined)
     assert.equal(parsed?.body, "**[Acme Bot] Planned**\n\nReady.")
+  })
+
+  it("round-trips a marker written with a markup-containing signature, displaying it literally and keeping data unchanged", async () => {
+    const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
+    const tools: Invoker = {
+      async invoke(step: Step, call: { args: unknown }) {
+        const args = call.args as Record<string, unknown>
+        calls.push({ tool: step.tool!, args })
+        if (step.tool === "add_comment") return { url: "https://tracker.test/1#c1" }
+        if (step.tool === "list_comments") return { comments: calls.filter((c) => c.tool === "add_comment").map((c) => ({ body: String(c.args.text) })) }
+        throw new Error(`unexpected ${step.tool}`)
+      },
+    }
+    const operations = {
+      fetch: { tool: "get_issue" },
+      transition: { tool: "set_state" },
+      comment: { tool: "add_comment", args: { key: "{id}", text: "{body}" } },
+      comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
+    }
+    const templates = loadTemplates({ "*": "builtin:work-item" }, { projectDir: ".", requireAcceptanceCriteria: true })
+    const tracker = new OperationTracker({ adapter: "fake", options: { operations }, invoker: tools, templates })
+    const signature = "*[Acme] <b>**"
+    const escaped = "\\*\\[Acme\\] &lt;b&gt;\\*\\*"
+    const header = `**[${escaped}] Started**`
+    const data = { seq: 3, step: "dev" }
+
+    await tracker.comment("ABC-1", "Started", `${trackerMarkerHeader(signature, "Started")}\n\nGo.`, data)
+    const posted = String(calls[0]!.args.text)
+    assert.ok(posted.startsWith(`${header}\n\nGo.\n\n\`\`\`dev-rover-data\n`), posted)
+    const payload = JSON.parse(/```dev-rover-data\n(.*)\n```$/s.exec(posted)![1]!) as Record<string, unknown>
+    assert.equal(payload["dev-rover-marker"], "Started")
+
+    const markers = await tracker.markers("ABC-1")
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0]!.marker, "Started")
+    assert.deepEqual(markers[0]!.data, data, "the machine marker is not leaked into the marker data")
+    assert.equal(markers[0]!.body, `${header}\n\nGo.`)
+  })
+
+  it("rejects crafted non-matching headers in linear time", () => {
+    const crafted = [
+      `**[${"] ".repeat(50_000)}x`,
+      `<strong>[${"] ".repeat(50_000)}x`,
+    ]
+    const started = performance.now()
+    for (const text of crafted) assert.equal(parseMarker(text), undefined)
+    const elapsed = performance.now() - started
+    assert.ok(elapsed < 500, `parseMarker took ${elapsed.toFixed(1)}ms on crafted non-matching comments`)
   })
 })

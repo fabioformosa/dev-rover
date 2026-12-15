@@ -507,6 +507,7 @@ describe("the model's drafts and the composed text", () => {
     const h = harness({ config: (config) => { config.pr["dev-rover-signature"] = "*[Acme]<b>" } })
     await h.converse("1")
     const body = h.calls[0]!.body
+    assert.ok(body.startsWith(`${REPLY_MARKER}\n**\\*\\[Acme\\]&lt;b&gt;** · on behalf of @dev-rover-bot\n\n`), body)
     assert.ok(body.startsWith(`${REPLY_MARKER}\n**`))
     assert.match(body, /\*\* · on behalf of @dev-rover-bot\n\n/)
     assert.doesNotMatch(body, /<b>/)

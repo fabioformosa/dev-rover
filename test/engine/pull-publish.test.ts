@@ -408,7 +408,9 @@ describe("publish with a configured signature", () => {
     h.config.pr["dev-rover-signature"] = "*[Acme]<b>"
     await h.run()
     const call = h.forge.calls[0]!
-    assert.ok(call.comments[0]!.body.startsWith("<!-- dev-rover:review -->\n**"))
+    const header = "**\\*\\[Acme\\]&lt;b&gt;** · automated review"
+    assert.ok(call.comments[0]!.body.startsWith(`<!-- dev-rover:review -->\n${header}\n\n`), call.comments[0]!.body)
+    assert.ok(call.body.startsWith(`<!-- dev-rover:review -->\n${header}\n\n`), call.body)
     assert.match(call.comments[0]!.body, /\*\* · automated review\n\n/)
     assert.doesNotMatch(call.comments[0]!.body, /<b>/)
     assert.doesNotMatch(call.body, /<b>/)

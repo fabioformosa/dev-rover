@@ -211,10 +211,6 @@ function isWarnings(value: unknown): value is string[] {
 const DATA = /```dev-rover-data[^\n]*\n([\s\S]*?)\n```\s*$/
 /** Stable marker of a marker comment inside its data block, independent of the visible signature. */
 const MACHINE_MARKER = "dev-rover-marker"
-/** The marker line; the visible signature is free (escaped brackets and other names included). */
-const HEADER = /^\s*\*\*\\?\[([^\n]*)\\?\] ([^*\n]+)\*\*/
-/** The same comment given back as HTML (some trackers do, for some comments). */
-const HTML_HEADER = /^\s*(?:<p>\s*)?<strong>\[([^<]*)\] ([^<]+)<\/strong>/
 const HTML_DATA = /<code[^>]*>(\{[\s\S]*?\})<\/code>\s*<\/pre>\s*$/
 
 /** The marker's data in a code block at the end of the comment: readable, and left alone by every tracker. */
@@ -226,17 +222,71 @@ export function withData(body: string, data?: Record<string, unknown>, marker?: 
 
 /** A dev-rover marker comment, or undefined for any other comment. */
 export function parseMarker(text: string): MarkerComment | undefined {
-  const markdownHeader = HEADER.exec(text)
-  const htmlHeader = markdownHeader ? null : HTML_HEADER.exec(text)
-  const html = htmlHeader !== null
-  const header = markdownHeader ?? htmlHeader
+  const markdownVisible = readMarkdownHeader(text)
+  const header = markdownVisible !== undefined ? { marker: markdownVisible, html: false } : readHtmlHeader(text)
+  const html = header?.html ?? false
   const block = (html ? HTML_DATA.exec(text) ?? DATA.exec(text) : DATA.exec(text) ?? HTML_DATA.exec(text))
   const parsed = block ? readDataBlock(block[1]!, html) : undefined
-  const visible = header?.[2]?.trim()
+  const visible = header?.marker.trim()
   const marker = parsed?.marker ?? (isMarker(visible) ? visible as Marker : undefined)
   if (!marker) return undefined
   const body = (block ? text.slice(0, block.index) : text).trim().replace(/^(\s*\*\*)\\\[([^\n]*)\\\]/, "$1[$2]")
   return { marker, body, ...(parsed?.data ? { data: parsed.data } : {}) }
+}
+
+/**
+ * The visible marker label of a Markdown header (`**[signature] Marker**`, escaped brackets
+ * included), read with a linear scan: crafted comments cannot trigger quadratic regex backtracking.
+ */
+function readMarkdownHeader(text: string): string | undefined {
+  let i = 0
+  while (i < text.length && isWhitespace(text[i]!)) i++
+  if (!text.startsWith("**", i)) return undefined
+  i += 2
+  if (text[i] === "\\") i++
+  if (text[i] !== "[") return undefined
+  i++
+  const newline = text.indexOf("\n", i)
+  const end = newline === -1 ? text.length : newline
+  while (i < end) {
+    const close = text.indexOf("]", i)
+    if (close === -1 || close >= end) return undefined
+    if (text[close + 1] !== " ") {
+      i = close + 1
+      continue
+    }
+    let j = close + 2
+    while (j < end && text[j] !== "*") j++
+    if (j >= end) return undefined
+    if (text[j + 1] === "*" && j > close + 2) {
+      const separator = text.lastIndexOf("] ", j - 3)
+      return text.slice(separator + 2, j)
+    }
+    i = j + 1
+  }
+  return undefined
+}
+
+/** The visible marker label of the same header rendered as HTML, read with a linear scan. */
+function readHtmlHeader(text: string): { marker: string; html: true } | undefined {
+  let i = 0
+  while (i < text.length && isWhitespace(text[i]!)) i++
+  if (text.startsWith("<p>", i)) {
+    i += 3
+    while (i < text.length && isWhitespace(text[i]!)) i++
+  }
+  const opening = "<strong>["
+  if (!text.startsWith(opening, i)) return undefined
+  const start = i + opening.length
+  const lt = text.indexOf("<", start)
+  if (lt === -1 || !text.startsWith("</strong>", lt)) return undefined
+  const separator = text.lastIndexOf("] ", lt - 3)
+  if (separator < start) return undefined
+  return { marker: text.slice(separator + 2, lt), html: true }
+}
+
+function isWhitespace(char: string): boolean {
+  return /\s/.test(char)
 }
 
 /** The data block's payload, with its machine marker read and removed so the caller sees its data unchanged. */
