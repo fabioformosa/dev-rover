@@ -105,7 +105,7 @@ export class OperationTracker implements TrackerPort {
   }
 
   async comment(id: string, marker: Marker, body: string, data?: Record<string, unknown>): Promise<{ url?: string }> {
-    const answer = (await this.run("comment", { id, marker, body: withData(body, data) })) as { url?: unknown } | undefined
+    const answer = (await this.run("comment", { id, marker, body: withData(body, data, marker) })) as { url?: unknown } | undefined
     return typeof answer?.url === "string" ? { url: answer.url } : {}
   }
 
@@ -209,35 +209,57 @@ function isWarnings(value: unknown): value is string[] {
 }
 
 const DATA = /```dev-rover-data[^\n]*\n([\s\S]*?)\n```\s*$/
-/** The marker line; a tracker that renders markdown back may escape the brackets: `**\[dev-rover\] …**`. */
-const HEADER = /^\s*\*\*\\?\[dev-rover\\?\] ([^*\n]+)\*\*/
+/** Stable marker of a marker comment inside its data block, independent of the visible signature. */
+const MACHINE_MARKER = "dev-rover-marker"
+/** The marker line; the visible signature is free (escaped brackets and other names included). */
+const HEADER = /^\s*\*\*\\?\[([^\n]*)\\?\] ([^*\n]+)\*\*/
 /** The same comment given back as HTML (some trackers do, for some comments). */
-const HTML_HEADER = /^\s*(?:<p>\s*)?<strong>\[dev-rover\] ([^<]+)<\/strong>/
+const HTML_HEADER = /^\s*(?:<p>\s*)?<strong>\[([^<]*)\] ([^<]+)<\/strong>/
 const HTML_DATA = /<code[^>]*>(\{[\s\S]*?\})<\/code>\s*<\/pre>\s*$/
 
 /** The marker's data in a code block at the end of the comment: readable, and left alone by every tracker. */
-export function withData(body: string, data?: Record<string, unknown>): string {
-  if (!data) return body
-  return `${body.trimEnd()}\n\n\`\`\`dev-rover-data\n${JSON.stringify(data)}\n\`\`\``
+export function withData(body: string, data?: Record<string, unknown>, marker?: Marker): string {
+  if (!data && !marker) return body
+  const payload: Record<string, unknown> = { ...(data ?? {}), ...(marker ? { [MACHINE_MARKER]: marker } : {}) }
+  return `${body.trimEnd()}\n\n\`\`\`dev-rover-data\n${JSON.stringify(payload)}\n\`\`\``
 }
 
 /** A dev-rover marker comment, or undefined for any other comment. */
 export function parseMarker(text: string): MarkerComment | undefined {
-  const html = !HEADER.test(text) && HTML_HEADER.test(text)
-  const header = (html ? HTML_HEADER : HEADER).exec(text)
-  const marker = header?.[1]?.trim() as Marker | undefined
-  if (!marker || !MARKERS.includes(marker)) return undefined
-  const block = (html ? HTML_DATA : DATA).exec(text)
-  let data: Record<string, unknown> | undefined
-  if (block) {
-    try {
-      data = JSON.parse(html ? decodeEntities(block[1]!) : block[1]!) as Record<string, unknown>
-    } catch {
-      data = undefined
-    }
+  const markdownHeader = HEADER.exec(text)
+  const htmlHeader = markdownHeader ? null : HTML_HEADER.exec(text)
+  const html = htmlHeader !== null
+  const header = markdownHeader ?? htmlHeader
+  const block = (html ? HTML_DATA.exec(text) ?? DATA.exec(text) : DATA.exec(text) ?? HTML_DATA.exec(text))
+  const parsed = block ? readDataBlock(block[1]!, html) : undefined
+  const visible = header?.[2]?.trim()
+  const marker = parsed?.marker ?? (isMarker(visible) ? visible as Marker : undefined)
+  if (!marker) return undefined
+  const body = (block ? text.slice(0, block.index) : text).trim().replace(/^(\s*\*\*)\\\[([^\n]*)\\\]/, "$1[$2]")
+  return { marker, body, ...(parsed?.data ? { data: parsed.data } : {}) }
+}
+
+/** The data block's payload, with its machine marker read and removed so the caller sees its data unchanged. */
+function readDataBlock(raw: string, html: boolean): { marker?: Marker; data?: Record<string, unknown> } | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(html ? decodeEntities(raw) : raw)
+  } catch {
+    return undefined
   }
-  const body = (block ? text.slice(0, block.index) : text).trim().replace(/^(\s*\*\*)\\\[dev-rover\\\]/, "$1[dev-rover]")
-  return { marker, body, ...(data ? { data } : {}) }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
+  const object = parsed as Record<string, unknown>
+  const machine = object[MACHINE_MARKER]
+  let marker: Marker | undefined
+  if (isMarker(machine)) {
+    marker = machine as Marker
+    delete object[MACHINE_MARKER]
+  }
+  return { ...(marker ? { marker } : {}), ...(Object.keys(object).length > 0 ? { data: object } : {}) }
+}
+
+function isMarker(value: unknown): boolean {
+  return typeof value === "string" && (MARKERS as readonly string[]).includes(value)
 }
 
 function decodeEntities(text: string): string {

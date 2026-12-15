@@ -5,6 +5,7 @@ import { runStatus } from "./checkpoint.ts"
 import { bindSession, checkSession } from "./sessions.ts"
 import { DEFAULT_REPO, type GatePort, type Marker, type PlanEvent, type RepoRef, type StorePort, type Task, type TrackerPort } from "./types.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
+import { trackerMarkerHeader } from "./presentation.ts"
 import { isContainer, lastIndexOf, stateName, stateNames } from "./work-items.ts"
 
 /**
@@ -231,7 +232,8 @@ function planSummary(input: { heading: string; title: string; repos: string[]; r
 
 /** Plan records are written even with tracker.comments "none": run and resume depend on them. */
 async function comment(deps: PlanDeps, id: string, marker: Marker, body: string, data?: Record<string, unknown>) {
-  const { url } = await deps.tracker.comment(id, marker, `**[dev-rover] ${marker}**\n\n${body}`, data)
+  const header = trackerMarkerHeader(deps.config.tracker["dev-rover-signature"], marker)
+  const { url } = await deps.tracker.comment(id, marker, `${header}\n\n${body}`, data)
   deps.observe?.({ type: "comment", id, marker, ...(url ? { url } : {}) })
 }
 

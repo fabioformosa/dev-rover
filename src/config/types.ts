@@ -35,6 +35,8 @@ export interface TrackerConfig extends PortConfig {
   require_acceptance_criteria: boolean
   comments: "full" | "summary" | "none"
   language: string
+  /** Name that signs tracker marker headers, shown as `**[<signature>] <Marker>**`. Default: "dev-rover". */
+  "dev-rover-signature": string
   hierarchy: {
     /** Work item types that hold other work items and are never developed (case-insensitive). */
     container_types: string[]
@@ -147,6 +149,8 @@ export type DriveModeConfig = {
 export interface PrConfig {
   /** The language of dev-rover's own prose on a pull request: "en" by default, "it" supported. */
   language: string
+  /** Name that signs pull-request review, finding and reply headers. Default: "dev-rover". */
+  "dev-rover-signature": string
 }
 
 export interface DevRoverConfig {

@@ -145,7 +145,7 @@ describe("generic tracker", () => {
     await tracker.comment("ABC-1", "Planned", "**[dev-rover] Planned**\n\nReady.")
     tools.calls.length = 0
     await tracker.comment("ABC-1", "Started", "**[dev-rover] Started**\n\nGo.", { seq: 1, step: "dev" })
-    assert.match(String(tools.calls[0]!.args.text), /```dev-rover-data\n\{"seq":1,"step":"dev"\}\n```$/)
+    assert.match(String(tools.calls[0]!.args.text), /```dev-rover-data\n\{"seq":1,"step":"dev","dev-rover-marker":"Started"\}\n```$/)
     const markers = await tracker.markers("ABC-1")
     assert.deepEqual(markers.map((m) => m.marker), ["Planned", "Started"])
     assert.deepEqual(markers[1]!.data, { seq: 1, step: "dev" })

@@ -232,8 +232,9 @@ a container. Pass the work item or container ID, followed by any overrides for t
 ID is a container, the flags apply to each work item it starts or resumes.
 
 `run` accepts only a work item whose plan was submitted: its tracker carries the
-`[dev-rover] Planned` comment that `plan` writes. An interview that ended before submitting leaves
-no comment, and the run answers in chat that the work item has not been planned.
+`[dev-rover] Planned` comment that `plan` writes (with `tracker.dev-rover-signature`, the configured
+name appears in place of `dev-rover` and recognition still works). An interview that ended before
+submitting leaves no comment, and the run answers in chat that the work item has not been planned.
 
 Before the native launch approval, chat shows the work item or container title and the effective
 run parameters as `--flag=value`, with their sources, including defaults. When the run starts, and
@@ -631,8 +632,8 @@ says the live head was explained and the human chose to go on with the reviewers
 #### Publishing the agreed findings
 
 A review that kept MUST-FIX findings leaves a numbered offer in the chat. Each entry shows the exact
-text that would be published — the fixed marker `<!-- dev-rover:review -->`, the fixed header
-`**dev-rover** · automated review`, then the finding's title and detail — and where it would go: an
+text that would be published - the fixed marker `<!-- dev-rover:review -->`, the header
+`**<signature>** · automated review` (`pr.dev-rover-signature`, default `dev-rover`), then the finding's title and detail - and where it would go: an
 inline comment on `path:line`, or the review body. Nothing has been written to the forge yet; a review
 is read and published on a later invocation.
 
@@ -726,7 +727,7 @@ dev-rover post, one call per selected entry in report order:
 | general | `POST /repos/<owner>/<repo>/issues/<n>/comments`, preceded by one line naming the comment it answers |
 
 Every reply starts with the marker `<!-- dev-rover:reply -->` and the header
-`**dev-rover** · on behalf of @<login>`, where the login is the account the forge call authenticated
+`**<signature>** · on behalf of @<login>` (`pr.dev-rover-signature`, default `dev-rover`), where the login is the account the forge call authenticated
 as, never a configured value; a login that cannot be read stops the invocation before any write. The
 prose around them follows `pr.language`. Reading the conversation works in any state of the pull
 request; writing to a closed or merged one is refused with one line.
@@ -1121,8 +1122,10 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
+| `tracker.dev-rover-signature` | Name that signs every tracker marker comment, shown as `**[<signature>] <Marker>**` (default `dev-rover`). Independent of `pr.dev-rover-signature`; settable in user, project and local layers, not repository files. Plain single-line text: outer whitespace is trimmed, Unicode and emoji are allowed, blank/whitespace-only values and line breaks are rejected, and Markdown/HTML characters display literally. Recognition uses a stable machine marker in the comment data, so comments written under another signature remain readable. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
-| `pr.language` | Language of the sentences dev-rover writes on a pull request — the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
+| `pr.language` | Language of the sentences dev-rover writes on a pull request - the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
+| `pr.dev-rover-signature` | Name that signs pull-request review, inline finding and reply headers, shown as `**<signature>** · automated review` and `**<signature>** · on behalf of @<login>` (default `dev-rover`). Independent of `tracker.dev-rover-signature`; settable in user, project and local layers, not repository files. Same single-line, trimming, Unicode/emoji, blank/line-break and literal-display rules as the tracker signature; hidden markers `<!-- dev-rover:review -->` and `<!-- dev-rover:reply -->` do not change. |
 | `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines an explanation reads. Use `atlassian-bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through Atlassian's official MCP server named by `forge.options.server` (default `atlassian-jira`), with `forge.options.cloudId` required; its merge method follows `vcs.merge.strategy` (`merge_commit` or `squash`), and `rebase` is refused because Bitbucket Cloud has none. Use `bitbucket-community` to do the same through a third-party MCP server that mirrors the Bitbucket Cloud API, named by `forge.options.server` (default `bitbucket`). Use `gitlab` to read, review, comment on and decide GitLab.com merge requests through the MCP server named by `forge.options.server` (default `gitlab`) with its `merge_requests` and `core` toolsets; only gitlab.com origins are accepted, its `forge.options.merge_method` is `merge` (no squash, the default) or `squash`, and `rebase` is refused when the adapter is created. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |

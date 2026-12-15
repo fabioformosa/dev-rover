@@ -1,5 +1,6 @@
 import type { DevRoverConfig } from "../config/index.ts"
 import { isPlainObject } from "../config/jsonc.ts"
+import { replyHeader as formatReplyHeader } from "./presentation.ts"
 import { REVIEW_MARKER } from "./pull-publish.ts"
 import { fencedText } from "./verdict.ts"
 import type {
@@ -9,8 +10,8 @@ import type {
 /** The marker every reply carries: a later read recognises dev-rover's own words by it. Fixed English. */
 export const REPLY_MARKER = "<!-- dev-rover:reply -->"
 /** The header naming the account the reply is posted on behalf of. */
-export function replyHeader(login: string): string {
-  return `**dev-rover** · on behalf of @${login}`
+export function replyHeader(login: string, signature?: string): string {
+  return formatReplyHeader(login, signature)
 }
 
 /** The markers dev-rover writes: a comment carrying one is its own, whoever the forge says wrote it. */
@@ -153,8 +154,9 @@ export function composedReply(input: {
   form: ConversationForm
   entry: Pick<ConversationEntry, "commentId" | "author" | "location">
   language: string
+  signature?: string
 }): string {
-  const head = `${REPLY_MARKER}\n${replyHeader(input.login)}\n\n`
+  const head = `${REPLY_MARKER}\n${replyHeader(input.login, input.signature)}\n\n`
   if (input.form === "thread") return head + input.reply
   // A general comment is not attached to the thread: one line names the comment it answers.
   return `${head}${converseTexts(input.language).answeringComment(input.entry.commentId, input.entry.author, input.entry.location)}\n\n${input.reply}`
@@ -168,6 +170,7 @@ export function conversationOffer(input: {
   drafts: readonly ConversationDraft[]
   resolved: number
   language: string
+  signature?: string
 }): string {
   const texts = converseTexts(input.language)
   const lines = [texts.offerTitle(input.number, input.entries.length), "", texts.offerIntro]
@@ -178,7 +181,7 @@ export function conversationOffer(input: {
     lines.push(draft.answers === undefined ? texts.answersNone : texts.answers(draft.answers))
     if (entry.answeredFinding !== undefined) lines.push(texts.answeredFinding(entry.answeredFinding))
     lines.push("", entry.form === "thread" ? texts.replyFormThread : texts.replyFormGeneral, "",
-      fencedText(composedReply({ reply: draft.reply, login: input.login, form: entry.form, entry, language: input.language })))
+      fencedText(composedReply({ reply: draft.reply, login: input.login, form: entry.form, entry, language: input.language, ...(input.signature !== undefined ? { signature: input.signature } : {}) })))
   }
   if (input.resolved > 0) lines.push("", texts.resolvedNote(input.resolved))
   lines.push("", texts.instructions(input.number))
@@ -509,6 +512,7 @@ export interface PullConverseResult {
  */
 export async function converseReplies(deps: PullConverseDeps, input: PullConverseInput): Promise<PullConverseResult> {
   const language = deps.config.pr.language
+  const signature = deps.config.pr["dev-rover-signature"]
   const texts = converseTexts(language)
   if (input.conversation === undefined) return { text: texts.noConversation, wrote: false }
   const login = input.conversation.login.trim()
@@ -521,12 +525,12 @@ export async function converseReplies(deps: PullConverseDeps, input: PullConvers
     if ("error" in drafts) return { text: drafts.error, wrote: false }
     return {
       text: conversationOffer({
-        number: input.pull.number, login, entries: selection.entries, drafts: drafts.drafts, resolved: selection.resolved, language,
+        number: input.pull.number, login, entries: selection.entries, drafts: drafts.drafts, resolved: selection.resolved, language, signature,
       }),
       wrote: false,
     }
   }
-  return answerReplies(deps, input, selection, login, language, texts)
+  return answerReplies(deps, input, selection, login, language, signature, texts)
 }
 
 /** The confirmed answer: the parse, the gate, one post per entry and the one record write. */
@@ -536,6 +540,7 @@ async function answerReplies(
   selection: ConversationSelection,
   login: string,
   language: string,
+  signature: string,
   texts: ConverseTexts,
 ): Promise<PullConverseResult> {
   const parsed = parseAnswer(input.answer, selection.entries, language)
@@ -544,7 +549,7 @@ async function answerReplies(
   if (stop !== undefined) return { text: stop, wrote: false }
   const drafts = await draftForAnswer(deps, selection, parsed.choices, language, texts)
   if ("error" in drafts) return { text: drafts.error, wrote: false }
-  const items = replyItems(selection, parsed, drafts.drafts, login, language, texts)
+  const items = replyItems(selection, parsed, drafts.drafts, login, language, signature, texts)
   const dismissed = parsed.dismissed.map((number) => selection.entries[number - 1]!)
   const dismissedAt = dismissedWatermarks(input, dismissed, login)
   const approved = await deps.gate.approve({
@@ -584,13 +589,14 @@ function replyItems(
   drafts: readonly ConversationDraft[],
   login: string,
   language: string,
+  signature: string,
   texts: ConverseTexts,
 ): Array<{ entry: ConversationEntry; form: ConversationForm; text: string }> {
   return parsed.choices.map((choice) => {
     const entry = selection.entries[choice.number - 1]!
     const form = choice.form ?? entry.form
     const words = choice.text ?? draftOf(drafts, entry, texts).reply
-    return { entry, form, text: composedReply({ reply: words, login, form, entry, language }) }
+    return { entry, form, text: composedReply({ reply: words, login, form, entry, language, signature }) }
   })
 }
 

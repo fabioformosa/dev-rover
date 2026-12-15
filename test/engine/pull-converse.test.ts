@@ -487,6 +487,30 @@ describe("the model's drafts and the composed text", () => {
     assert.match(offer, /^3\. \*\*@carol\*\* on `general` · general comment$/m)
     assert.match(offer, /Answering comment `4` by @carol\./)
   })
+
+  it("uses pr.dev-rover-signature in the offer and posted replies, keeping the hidden marker and prose unchanged", async () => {
+    const h = harness({ config: (config) => { config.pr["dev-rover-signature"] = "Acme PR" } })
+    const offer = await h.converse("")
+    assert.match(offer.text, /\*\*Acme PR\*\* · on behalf of @dev-rover-bot/)
+    assert.doesNotMatch(offer.text, /\*\*dev-rover\*\*/)
+
+    await h.converse("1,2")
+    assert.equal(h.calls.length, 2)
+    for (const call of h.calls) {
+      assert.ok(call.body.startsWith(`${REPLY_MARKER}\n**Acme PR** · on behalf of @${login}\n\n`), call.body.slice(0, 100))
+    }
+    assert.ok(h.calls[0]!.body.endsWith("\n\nreply 1"))
+    assert.ok(h.calls[1]!.body.endsWith("\n\nreply 2"))
+  })
+
+  it("neutralizes markup in the reply signature", async () => {
+    const h = harness({ config: (config) => { config.pr["dev-rover-signature"] = "*[Acme]<b>" } })
+    await h.converse("1")
+    const body = h.calls[0]!.body
+    assert.ok(body.startsWith(`${REPLY_MARKER}\n**`))
+    assert.match(body, /\*\* · on behalf of @dev-rover-bot\n\n/)
+    assert.doesNotMatch(body, /<b>/)
+  })
 })
 
 describe("the answer grammar", () => {

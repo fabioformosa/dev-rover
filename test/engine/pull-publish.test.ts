@@ -381,3 +381,37 @@ describe("publish selection", () => {
     assert.equal(parseSelection("2:", 3).kind, "error")
   })
 })
+
+describe("publish with a configured signature", () => {
+  it("uses pr.dev-rover-signature on inline findings, the summary body and the offer, keeping markers and prose unchanged", async () => {
+    const h = harness({ answer: "1,2" })
+    h.config.pr["dev-rover-signature"] = "Acme PR"
+    const result = await h.run()
+
+    assert.equal(result.wrote, true)
+    const call = h.forge.calls[0]!
+    assert.equal(call.comments[0]!.body, `<!-- dev-rover:review -->\n**Acme PR** · automated review\n\nThe header row is missing\n\nAdd the header before the first row.`)
+    assert.ok(call.body.startsWith("<!-- dev-rover:review -->\n**Acme PR** · automated review\n\nAutomated review of head `aaaaaaa`."))
+    assert.match(call.body, /^A second one$/m)
+    assert.doesNotMatch(call.body, /\*\*dev-rover\*\*/)
+    assert.equal((await h.saved())!.agreed?.findings[0]?.text, call.comments[0]!.body)
+
+    const offer = harness({ answer: "" })
+    offer.config.pr["dev-rover-signature"] = "Acme PR"
+    const text = (await offer.run()).text
+    assert.match(text, /\*\*Acme PR\*\* · automated review/)
+    assert.doesNotMatch(text, /\*\*dev-rover\*\*/)
+  })
+
+  it("renders a markup-containing signature literally in both headers and recognizes the hidden marker", async () => {
+    const h = harness({ answer: "1,2" })
+    h.config.pr["dev-rover-signature"] = "*[Acme]<b>"
+    await h.run()
+    const call = h.forge.calls[0]!
+    assert.ok(call.comments[0]!.body.startsWith("<!-- dev-rover:review -->\n**"))
+    assert.match(call.comments[0]!.body, /\*\* · automated review\n\n/)
+    assert.doesNotMatch(call.comments[0]!.body, /<b>/)
+    assert.doesNotMatch(call.body, /<b>/)
+    assert.ok(call.body.includes("<!-- dev-rover:review -->"))
+  })
+})

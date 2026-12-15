@@ -1,6 +1,7 @@
 import { allowedLayers, duration, layerModel, positiveDuration, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { frozenConfig, fromCheckpoint, latestCheckpoint, toCheckpoint } from "./checkpoint.ts"
 import { selectConversation, type ConversationEntry } from "./pull-converse.ts"
+import { trackerMarkerHeader } from "./presentation.ts"
 import { nextPullRecord, shortSha } from "./pull.ts"
 import { reviewPull } from "./pull-review.ts"
 import { hasCommentSource, MalformedReportError, OMIT_ANSWERS_NOTE, parseWorkReport } from "./reports.ts"
@@ -837,7 +838,8 @@ async function saveCheckpoint(deps: PullDevelopDeps, owned: OwnedPull, marker: "
   await deps.store.save(owned.state)
   // The frozen settings are the checkpoint's, never this machine's current configuration.
   const data = toCheckpoint(owned.state, owned.config) as unknown as Record<string, unknown>
-  await deps.tracker.comment(owned.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${body}`, data)
+  const header = trackerMarkerHeader(owned.config.tracker["dev-rover-signature"], marker)
+  await deps.tracker.comment(owned.state.taskId, marker, `${header}\n\n${body}`, data)
 }
 
 /** The change-request checkpoint body: the turn, its head and the findings it addressed. */

@@ -3,6 +3,7 @@ import { conform, renderWorkItem, type DescriptionFormat, type SectionContent, t
 import { runStatus } from "./checkpoint.ts"
 import { isSections, parseJson } from "./plan.ts"
 import { bindSession, checkSession } from "./sessions.ts"
+import { trackerMarkerHeader } from "./presentation.ts"
 import type { ExploreProgress, ExploreSource, GatePort, Marker, PlanEvent, SessionRecord, StorePort, Task, TrackerPort } from "./types.ts"
 import { isContainerType, stateName, stateNames } from "./work-items.ts"
 
@@ -359,7 +360,8 @@ function indexLine(item: Prepared["items"][number], idOf: (ref: string) => strin
 
 /** Exploration records are written even with tracker.comments "none": plan reads them. */
 async function comment(deps: ExploreDeps, id: string, marker: Marker, body: string, data?: Record<string, unknown>) {
-  const { url } = await deps.tracker.comment(id, marker, `**[dev-rover] ${marker}**\n\n${body}`, data)
+  const header = trackerMarkerHeader(deps.config.tracker["dev-rover-signature"], marker)
+  const { url } = await deps.tracker.comment(id, marker, `${header}\n\n${body}`, data)
   deps.observe?.({ type: "comment", id, marker, ...(url ? { url } : {}) })
 }
 
