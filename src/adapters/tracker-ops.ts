@@ -248,6 +248,12 @@ function readMarkdownHeader(text: string): string | undefined {
   i++
   const newline = text.indexOf("\n", i)
   const end = newline === -1 ? text.length : newline
+  return scanMarkdownMarker(text, i, end)
+}
+
+/** Finds the marker label after the opening `[` of a Markdown header, up to the line end. */
+function scanMarkdownMarker(text: string, start: number, end: number): string | undefined {
+  let i = start
   while (i < end) {
     const close = text.indexOf("]", i)
     if (close === -1 || close >= end) return undefined
@@ -255,16 +261,25 @@ function readMarkdownHeader(text: string): string | undefined {
       i = close + 1
       continue
     }
-    let j = close + 2
-    while (j < end && text[j] !== "*") j++
-    if (j >= end) return undefined
-    if (text[j + 1] === "*" && j > close + 2) {
-      const separator = text.lastIndexOf("] ", j - 3)
-      return text.slice(separator + 2, j)
-    }
-    i = j + 1
+    const star = starAfterSeparator(text, close + 2, end)
+    if (star === -1) return undefined
+    const marker = markerAt(text, close, star)
+    if (marker !== undefined) return marker
+    i = star + 1
   }
   return undefined
+}
+
+function starAfterSeparator(text: string, start: number, end: number): number {
+  let j = start
+  while (j < end && text[j] !== "*") j++
+  return j >= end ? -1 : j
+}
+
+function markerAt(text: string, close: number, star: number): string | undefined {
+  if (text[star + 1] !== "*" || star <= close + 2) return undefined
+  const separator = text.lastIndexOf("] ", star - 3)
+  return text.slice(separator + 2, star)
 }
 
 /** The visible marker label of the same header rendered as HTML, read with a linear scan. */
