@@ -119,15 +119,21 @@ describe("configuration - worktree hook", () => {
     }
   })
 
-  it("rejects unknown keys inside the worktree object", () => {
+  it("rejects unknown keys inside the worktree object at their exact path", () => {
     const ws = workspace()
     ws.project(minimalProject)
     ws.repo({ worktree: { run: "echo ok", shell: true } })
 
-    expectConfigError(
+    assert.throws(
       () => loadConfig({ projectDir: ws.projectDir, repoDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-      "worktree",
-      'unknown key "shell"',
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError, `expected ConfigError, got ${String(error)}`)
+        assert.ok(
+          error.issues.some((issue) => issue.path === "worktree.shell" && issue.message === 'unknown key "shell"'),
+          JSON.stringify(error.issues),
+        )
+        return true
+      },
     )
   })
 
@@ -141,7 +147,7 @@ describe("configuration - worktree hook", () => {
     assert.deepEqual(config.worktree, { run: "echo ok", watch: [] })
   })
 
-  it("rejects worktree in the project, user and local configuration layers", () => {
+  it("rejects worktree in the project, user and local configuration layers at the exact path", () => {
     for (const layer of ["project", "user", "local"] as const) {
       const ws = workspace()
       const worktree = { run: "echo ok" }
@@ -149,10 +155,16 @@ describe("configuration - worktree hook", () => {
       if (layer === "user") ws.user({ worktree })
       if (layer === "local") ws.local({ worktree })
 
-      expectConfigError(
+      assert.throws(
         () => loadConfig({ projectDir: ws.projectDir, repoDir: ws.projectDir, userConfigPath: ws.userConfigPath }),
-        "worktree",
-        'unknown key "worktree"',
+        (error: unknown) => {
+          assert.ok(error instanceof ConfigError, `expected ConfigError, got ${String(error)}`)
+          assert.ok(
+            error.issues.some((issue) => issue.path === "worktree" && issue.message === 'unknown key "worktree"'),
+            JSON.stringify(error.issues),
+          )
+          return true
+        },
       )
     }
   })

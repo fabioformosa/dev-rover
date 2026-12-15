@@ -1413,14 +1413,7 @@ class Run {
       return false
     }
     if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
-      const startedAt = Date.now()
-      const results = await this.checkOnce(repo, this.repoConfig(repo).checks)
-      this.emit({ type: "checks", repo, results, durationMs: Date.now() - startedAt })
-      const failing = blockingFailures(results)
-      if (failing.length > 0) {
-        await this.stop(`checks fail on the merge with ${main}${this.where(repo)}: ${failing.map(describeCheck).join("; ")}`)
-        return false
-      }
+      if (!(await this.runChecks(repo, this.repoConfig(repo).checks))) return false
     }
     this.repo(repo).mergedSha = result.sha
     if (result.base) this.repo(repo).mergedOn = result.base

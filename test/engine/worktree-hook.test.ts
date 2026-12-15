@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { WorktreeHooks } from "../../src/adapters/worktree-hook.ts"
+import { toCheckpoint } from "../../src/engine/checkpoint.ts"
 import { resumeRun, startRun } from "../../src/engine/engine.ts"
+import { developPull, type PullDevelopDeps } from "../../src/engine/pull-develop.ts"
 import { reviewPull } from "../../src/engine/pull-review.ts"
-import type { WorkerInput, WorktreeHookContext } from "../../src/engine/types.ts"
-import { FakeGit, MemoryStore, ScriptedWorker, done, harness, testConfig } from "../support/fakes.ts"
+import type { ForgeConversation, ForgePort, ForgePull, PullRecord, RunState, WorkerInput, WorktreeHookContext } from "../../src/engine/types.ts"
+import { FakeChecks, FakeCi, FakeGate, FakeGit, FakeTracker, MemoryStore, ScriptedWorker, done, harness, testConfig, testTask } from "../support/fakes.ts"
 import { tempDir } from "../support/temp.ts"
 
 interface Fixture {
@@ -107,10 +109,11 @@ describe("engine — worktree hook lifecycle", () => {
     assert.ok(second.git.restored.length === 1)
   })
 
-  it("passes hook descriptors to dev and check-fixer turns, never to reviewers or recon", async () => {
+  it("passes hook descriptors to dev, check-fixer and ci-fixer turns, never to reviewers", async () => {
     const f = fixture()
     const h = f.harness()
     h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }, { kind: "fast-forward", sha: "merged1" }]
+    h.ci.queue = [{ result: "failure", url: "https://ci.test/1", logTail: "ci-red-marker" }]
     f.setControl({ prepareFail: true })
     h.worker.script("check-fixer", () => {
       f.setControl({})
@@ -122,6 +125,7 @@ describe("engine — worktree hook lifecycle", () => {
     assert.equal(state.status, "done", state.stopReason ?? "")
     assert.equal(h.worker.callsOf("dev")[0]!.worktreeHooks?.length, 1)
     assert.equal(h.worker.callsOf("check-fixer")[0]!.worktreeHooks?.length, 1)
+    assert.equal(h.worker.callsOf("ci-fixer")[0]!.worktreeHooks?.length, 1)
     assert.equal(h.worker.callsOf("dev")[0]!.worktreeHooks![0]!.context.baseSha, "base0")
     for (const call of [...h.worker.callsOf("reviewer.code"), ...h.worker.callsOf("coordinator")]) {
       assert.equal(call.worktreeHooks, undefined)
@@ -194,6 +198,41 @@ describe("engine — worktree hook lifecycle", () => {
     assert.match(state.stopReason!, /worktree-hook/)
     assert.match(state.stopReason!, /exit code 9/)
     assert.ok(state.stopReason!.includes(logPath), state.stopReason ?? "")
+  })
+
+  it("routes a failing preparation on a merge-commit check through the check-fixer loop as worktree-hook", async () => {
+    const f = fixture()
+    const h = f.harness()
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+    const runChecks = h.checks.run.bind(h.checks)
+    let localChecksRun = 0
+    h.checks.run = async (workspace, checks, timeouts) => {
+      const results = await runChecks(workspace, checks, timeouts)
+      if (++localChecksRun === 1) {
+        writeFileSync(path.join(workspace.path, "watched.txt"), "changed-by-merge")
+        f.setControl({ prepareFail: true })
+      }
+      return results
+    }
+    h.worker.script("check-fixer", () => {
+      f.setControl({})
+      return done()
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done", state.stopReason ?? "")
+    const fix = h.worker.callsOf("check-fixer")[0]!
+    const failing = fix.brief.failingChecks![0]!
+    assert.equal(failing.id, "worktree-hook")
+    assert.equal(failing.blocking, true)
+    assert.ok(failing.logPath && existsSync(failing.logPath), "the full log exists")
+    assert.match(failing.tail!, /hook-output-marker/)
+    assert.match(failing.tail!, /hook-tail-marker/)
+    assert.match(failing.tail!, /exit code 9/)
+    assert.ok(failing.tail!.includes(failing.logPath!))
+    assert.equal(h.checks.calls, 2, "the local check ran before the merge and only after the merge hook was fixed")
+    assert.equal(h.git.pushes.at(-1), "mc1")
   })
 
   it("stops with the hook failure and log path when the check-fixer reports BLOCKED", async () => {
@@ -277,5 +316,132 @@ describe("engine — worktree hook lifecycle", () => {
     )
     assert.equal(worker.callsOf("reviewer.code")[0]!.worktreeHooks, undefined)
     assert.equal(existsSync(reviewEvents), false, "PR review never invoked the hook")
+  })
+
+  it("never runs the hook or passes hook descriptors during pull-request development", async () => {
+    const root = tempDir("dev-rover-pull-develop-hook-")
+    const events = path.join(root, "pull-develop-hook-events.jsonl")
+    const script = path.join(root, "pull-develop-marker-hook.cjs")
+    writeFileSync(script, `require("node:fs").appendFileSync(${JSON.stringify(events)}, "invoked\\n");\n`)
+    const config = testConfig((draft) => {
+      draft.run.reviewers = ["code"]
+      draft.worktree = { run: `node ${JSON.stringify(script)}` }
+    })
+    const journal: string[] = []
+    const tracker = new FakeTracker(testTask(), journal)
+    const store = new MemoryStore()
+    const git = new FakeGit(journal, { workspaceRoot: path.join(root, "worktrees") })
+    const checks = new FakeChecks(journal)
+    checks.failing = [["test"]]
+    const ci = new FakeCi(journal)
+    const gate = new FakeGate(journal)
+    const worker = new ScriptedWorker(journal)
+    const sha = "a".repeat(40)
+    const pushed = "b".repeat(40)
+    const branch = "dev-rover/ABC-1-export-invoices-as-csv"
+    const url = "https://github.com/acme/app/pull/7"
+    const seeded: RunState = {
+      taskId: "ABC-1",
+      task: testTask(),
+      status: "stopped",
+      step: "pullRequest",
+      phase: "pre-merge",
+      devTurn: 1,
+      turnNo: 1,
+      fixTurns: 0,
+      mergeAttempts: 0,
+      seq: 3,
+      route: [{ repos: ["."], release: false, summary: "the change" }],
+      leg: 0,
+      legs: [{
+        status: "active",
+        repos: {
+          ".": {
+            workspace: { repo: ".", path: path.join(root, "worktrees", "ABC-1"), branch, baseSha: "base0" },
+            prHeadSha: sha,
+            pullRequest: { number: 7, url, headSha: sha },
+          },
+        },
+      }],
+      releaseParams: {},
+      workflows: { ".": { pushBranch: true, mergeMode: "pull-request", mainBranch: "main", ciAdapter: "none", ciTargets: [] } },
+      changeRequest: [],
+      integrity: [],
+    }
+    tracker.log.set("ABC-1", [{ marker: "Stopped", body: "**[dev-rover] Stopped**", data: toCheckpoint(seeded, config) as unknown as Record<string, unknown> }])
+    const live: ForgePull = {
+      number: 7,
+      url,
+      title: "ABC-1: Export invoices as CSV",
+      description: "Work item: ABC-1\n\nMerge manually, then run `/dev-rover resume ABC-1`.",
+      author: "octocat",
+      state: "open",
+      merged: false,
+      draft: false,
+      base: "main",
+      headSha: sha,
+      headRef: branch,
+      headRepo: "acme/app",
+      fork: false,
+      commits: [{ sha, subject: "the change", author: "octocat" }],
+      files: [],
+      filesTruncated: false,
+      comments: [],
+    }
+    let published = 0
+    git.publish = async () => {
+      const head = pushed
+      live.headSha = head
+      git.heads["."] = head
+      git.published++
+      published++
+      return head
+    }
+    git.heads["."] = sha
+    const conversation: ForgeConversation = {
+      login: "dev-rover-bot",
+      threads: [{
+        id: "T1",
+        resolved: false,
+        path: "src/export.ts",
+        line: 12,
+        comments: [{ id: 11, author: "octocat", body: "Please add the header row.", createdAt: "2026-01-02T00:00:00.000Z" }],
+      }],
+      general: [],
+    }
+    const record: PullRecord = {
+      repository: "acme/app",
+      number: 7,
+      url,
+      headSha: sha,
+      commentIds: [],
+      seenAt: "2026-01-01T00:00:00.000Z",
+    }
+    const forge: ForgePort = {
+      async actions() { return [] },
+      async open() { throw new Error("a pull request is never opened by this step") },
+      async read() { throw new Error("unused") },
+      async verdict() { throw new Error("unused") },
+      async pull() { return structuredClone(live) },
+      async conversation() { return structuredClone(conversation) },
+      async reply() { throw new Error("this step never posts a reply") },
+      async publishReview() { throw new Error("this step never publishes a review") },
+    }
+    const hooks = new WorktreeHooks({ logDir: path.join(root, "logs") })
+    const deps = {
+      config, tracker, git, checks, worker, store, gate, forge, ci,
+      directory: path.join(root, "main"),
+      worktreeHooks: hooks,
+      mainWorktree: () => path.join(root, "main"),
+    } as unknown as PullDevelopDeps
+
+    const result = await developPull(deps, { pull: structuredClone(live), record, conversation, answer: "1" })
+
+    assert.equal(result.wrote, true, result.text)
+    assert.equal(published, 1)
+    assert.ok(worker.callsOf("dev").length >= 1, "the development turn ran")
+    assert.ok(worker.callsOf("check-fixer").length >= 1, "the check-fixer turn ran")
+    for (const call of worker.calls) assert.equal(call.worktreeHooks, undefined)
+    assert.equal(existsSync(events), false, "PR development never invoked the worktree hook")
   })
 })

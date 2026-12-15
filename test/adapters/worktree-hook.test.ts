@@ -113,6 +113,27 @@ process.stdin.on("end", () => {
     assert.equal(DEFAULT_WORKTREE_HOOK_TIMEOUT_MS, 30 * 60_000)
   })
 
+  it("applies the default 30m ceiling to a failing hook that declares no timeout", async () => {
+    const root = tempDir("dev-rover-hook-default-timeout-")
+    const worktree = path.join(root, "worktree")
+    const logDir = path.join(root, "logs")
+    mkdirSync(worktree)
+    const hook = script(root, "fail-default.cjs", `
+process.stdin.resume();
+process.stdin.on("end", () => {
+  process.stderr.write("default-timeout-failure-marker\\n");
+  process.exit(5);
+});
+`)
+
+    const result = await runWorktreeHook("prepare", context(worktree, path.join(root, "main")), { run: `node ${JSON.stringify(hook)}` }, { logDir })
+
+    assert.equal(result.ok, false)
+    if (result.ok) return
+    assert.equal(result.exitCode, 5)
+    assert.match(readFileSync(result.logPath, "utf8"), /ceiling 30m/)
+  })
+
   it("kills the hook process tree at the configured timeout and reports it as a failure", async () => {
     const root = tempDir("dev-rover-hook-timeout-")
     const worktree = path.join(root, "worktree")
