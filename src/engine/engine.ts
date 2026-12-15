@@ -1542,7 +1542,18 @@ class Run {
     const progress = this.repo(repo)
     const sha = progress.pushedSha!
     const main = this.mainBranch(repo)
-    const result = await this.waitForCi(repo, sha, main, progress.pullRequest !== undefined)
+    let result
+    try {
+      result = await this.waitForCi(repo, sha, main, progress.pullRequest !== undefined)
+    } catch (error) {
+      if (this.deps.signal?.aborted) await this.stop(abortedBy(this.deps.signal))
+      else await this.stop(`CI check failed on ${main}${this.where(repo)}: ${error instanceof Error ? error.message : String(error)}. Check the CI connection and the push trigger for ${main}, then resume.`)
+      return false
+    }
+    if (this.deps.signal?.aborted) {
+      await this.stop(abortedBy(this.deps.signal))
+      return false
+    }
     this.emit({ type: "ci", repo, branch: main, result })
     if (result.result === "success") {
       progress.green = true

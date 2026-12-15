@@ -5,6 +5,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Fixed
+
+- **A run waiting for CI no longer stops after a single transient CI query failure.** Polling a CI
+  service that timed out, returned a network error or answered HTTP 5xx now retries the query up to
+  three attempts, waiting one `poll` interval then twice `poll`, within the existing queue and run
+  timeouts. Authentication, authorization, not-found, invalid-job, configuration and other
+  permanent or unrecognized errors still fail on the first attempt. When the retries are exhausted
+  or the target-branch check cannot be queried, the run stops with a message naming the CI
+  connection and branch so it can be resumed without repeating development, review and merge.
+
 ## [0.10.1] - 2026-12-14
 
 ### Added
