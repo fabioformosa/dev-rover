@@ -11,6 +11,7 @@ export function defaults(): Record<string, unknown> {
       language: "en",
       hierarchy: { container_types: ["epic"] },
     },
+    chat: { language: "auto" },
     pr: { language: "en" },
     forge: { adapter: "none", options: {} },
     ci: { adapter: "none", options: {} },

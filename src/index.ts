@@ -138,7 +138,8 @@ interface TurnMessage {
 function reportText(latest: TurnMessage | undefined): string | undefined {
   const reply = latest?.role === "user" ? latest.metadata?.[COMMAND_REPORT_KEY] : undefined
   if (!reply || typeof reply !== "object" || !("report" in reply) || typeof reply.report !== "string") return undefined
-  return commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true)
+  const chatLanguage = "chatLanguage" in reply && typeof reply.chatLanguage === "string" ? reply.chatLanguage : undefined
+  return commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true, chatLanguage)
 }
 
 /**

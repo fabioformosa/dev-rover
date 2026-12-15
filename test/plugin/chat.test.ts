@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import path from "node:path"
 import { after, describe, it } from "node:test"
 import type { PullRecord } from "../../src/engine/types.ts"
-import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, chatLanguageDirective } from "../../src/plugin/prompts.ts"
 import type { LlmRequest } from "../support/fake-llm.ts"
 import { git, gitFixture } from "../support/git.ts"
 import {
@@ -75,6 +75,41 @@ export default function create() {
 /** Whether a request belongs to the explanation turn: its kickoff is in the transcript. */
 function explainingPull(request: LlmRequest) {
   return JSON.stringify(request.body.messages ?? []).includes("dev-rover pr #7.")
+}
+
+/** A project whose forge offers the verdict actions, for a real-host `/dev-rover pr 7 decide`. */
+function pullDecisionProject(chatLanguage: string): string {
+  const project = gitFixture("pr-decision")
+  git(project.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  const roverDir = path.join(project.project, ".dev-rover")
+  mkdirSync(roverDir, { recursive: true })
+  writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
+    tracker: { adapter: "local-md" },
+    forge: { adapter: "script", options: { module: "./fake-forge.mjs" } },
+    chat: { language: chatLanguage },
+  }))
+  const answer = {
+    number: 7, url: "https://github.com/acme/app/pull/7", title: "Export invoices as CSV",
+    description: PR_DESCRIPTION, author: "octocat",
+    state: "open", merged: false, draft: false, base: "main",
+    headSha: PR_HEAD, headRef: "compat/export", headRepo: "acme/app", fork: false,
+    commits: [], files: [], filesTruncated: false, comments: [],
+  }
+  writeFileSync(path.join(project.project, "fake-forge.mjs"), `
+export default function create() {
+  return {
+    async actions() { return ["approve", "request-changes", "comment", "merge", "close"] },
+    async pull() { return ${JSON.stringify(answer)} },
+    async open() { throw new Error("the fake forge opens nothing") },
+    async read() { throw new Error("the fake forge reads no status") },
+  }
+}
+`)
+  return project.project
+}
+
+function systemText(request: LlmRequest): string {
+  return request.body.messages?.filter((message) => message.role === "system").map((message) => typeof message.content === "string" ? message.content : "").join("\n") ?? ""
 }
 
 /** Everything a request carries for the model: its messages and its system prompt, wherever the host renders an entry. */
@@ -271,6 +306,58 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     const input = JSON.stringify(requests[0]!.body.messages)
     assert.match(input, /wrote [^"]*config\.jsonc/)
     assert.match(input, /checks derived from the build files at every run \(not written\): test \(npm test\)/)
+  })
+
+  it("keeps chat.language out of ordinary chat, setup chat and fixed reports, and applies it to the init summary", async () => {
+    const directory = mkdtempSync(path.join(root, "chat-language-"))
+    mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      chat: { language: "it" },
+    }))
+    const directive = chatLanguageDirective("it")
+
+    // An ordinary chat in the same project keeps its inferred language.
+    const chatSession = await mainSession(directory)
+    state.script = () => ({ text: "Ciao." })
+    await host.session.prompt({ sessionID: chatSession, text: "Explain this project to me." })
+    await assistantSays(chatSession, /Ciao\./)
+    await host.session.wait({ sessionID: chatSession })
+    assert.ok(!requestText(requestsOf(chatSession).at(-1)!).includes(directive), "ordinary chat carries no chat-language directive")
+
+    // The setup wizard's chat replies are fixed engine text, never translated by the model.
+    const setupSession = await mainSession(directory)
+    state.script = commandReport
+    await host.session.command({ sessionID: setupSession, name: "dev-rover", text: "setup" })
+    await assistantSays(setupSession, /Choose a section/)
+    for (const request of requestsOf(setupSession)) assert.ok(!requestText(request).includes(directive))
+    await host.session.command({ sessionID: setupSession, name: "dev-rover", text: "setup cancel" })
+    await assistantSays(setupSession, /cancelled/)
+
+    // A phase conversation carries the directive from the first message and on every follow-up turn.
+    const exploreSession = await mainSession(directory)
+    state.script = () => ({ text: "Che cosa vuoi esplorare?" })
+    await host.session.command({ sessionID: exploreSession, name: "dev-rover", text: "explore new A greeting" })
+    await assistantSays(exploreSession, /Che cosa vuoi esplorare\?/)
+    await host.session.wait({ sessionID: exploreSession })
+    const exploreTurns = () => requestsOf(exploreSession).filter((request) => !commandReport(request))
+    assert.ok(exploreTurns().length >= 1, "the explore turn reached the model")
+    for (const request of exploreTurns()) assert.ok(requestText(request).includes(directive))
+    state.script = () => ({ text: "Va bene." })
+    await host.session.prompt({ sessionID: exploreSession, text: "Una salutazione al mattino." })
+    await assistantSays(exploreSession, /Va bene\./)
+    const followUp = requestsOf(exploreSession).at(-1)!
+    assert.ok(JSON.stringify(followUp.body.messages ?? []).includes("Una salutazione al mattino."))
+    assert.ok(requestText(followUp).includes(directive), "the directive stays in force on follow-up turns")
+
+    // The init summary replaces the user-language line with the configured language.
+    const initSession = await mainSession(directory, null)
+    state.script = () => ({ text: "Configurazione pronta." })
+    await host.session.command({ sessionID: initSession, name: "dev-rover", text: "init" })
+    assert.equal(await chatReply(initSession, "/dev-rover init"), "Configurazione pronta.")
+    const initText = requestText(requestsOf(initSession).at(-1)!)
+    assert.ok(initText.includes(directive))
+    assert.doesNotMatch(initText, /user's language if known/i)
   })
 
   it("keeps a custom session title and leaves follow-up requests unchanged", async () => {
@@ -517,6 +604,26 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     assert.ok(after, "the human's request reached the model")
     assert.ok(toolNames(after).includes("shell") || toolNames(after).includes("edit"), "the full tool set is back")
     assert.doesNotMatch(requestText(after), new RegExp(PR_DESCRIPTION), "the pull request's text left the session with the turn")
+  })
+
+  it("puts the chat language directive in the real PR decision turn's system prompt only when concrete", async () => {
+    for (const language of ["it", "auto"] as const) {
+      const sessionID = await mainSession(pullDecisionProject(language))
+      state.script = (request) => systemText(request).includes("This is a dev-rover pull-request decision.") ? { text: "Fatto." } : commandReport(request)
+
+      await host.session.command({ sessionID, name: "dev-rover", text: "pr 7 decide" })
+      await until(`the decision turn for ${language}`, () => requestsOf(sessionID).some((request) => systemText(request).includes("This is a dev-rover pull-request decision.")))
+      const decisionRequest = requestsOf(sessionID).find((request) => systemText(request).includes("This is a dev-rover pull-request decision."))!
+      const system = systemText(decisionRequest)
+      if (language === "it") {
+        assert.ok(system.includes(chatLanguageDirective("it")), "the decision turn's system prompt carries the configured language")
+        assert.match(system, /"it"/)
+      } else {
+        assert.ok(!system.includes(chatLanguageDirective("it")))
+        assert.doesNotMatch(system, /configured chat language/i)
+      }
+      await host.session.wait({ sessionID })
+    }
   })
 
   it("records the action the human chooses after the explanation turn ended, for all four", async () => {
