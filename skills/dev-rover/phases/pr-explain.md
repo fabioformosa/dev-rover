@@ -9,8 +9,8 @@ that follows. It writes nothing to the forge, to the tracker or to the repositor
 files with status and counts, the patches that fit the engine's budget, the marks that say which file
 was read from its diff, which is known only from its counts and whose patch the forge omitted, the head
 repository when the pull request comes from a fork, the head the last explanation covered and, when the
-head moved, the one line that says what changed. The brief also names the actions the human may choose,
-or says nothing is left to decide.
+head moved, the one line that says what changed. The brief also carries each action the human may
+choose as `{ key, label }`, or says nothing is left to decide.
 
 **Output:** the explanation in this conversation, in the language the human is writing. Seven parts,
 always in this order, each under its own heading:
@@ -37,9 +37,10 @@ if you had read it.
 
 ## The language
 
-Write the seven headings, the text and the four actions in the language the human is writing in. Do
-not configure or ask for it: read it from the conversation. Keep code identifiers, commit shas and file
-paths exactly as the brief gives them.
+Write the seven headings and the text in the language the human is writing in. Do not configure or
+ask for it: read it from the conversation. The four action labels are fixed English labels from the
+brief, the same in every language: offer them verbatim and never translate them. Keep code
+identifiers, commit shas and file paths exactly as the brief gives them.
 
 ## The changed head
 
@@ -55,21 +56,21 @@ actions, or to the line that says nothing is left to decide.
 
 ## The four actions
 
-An open or draft pull request ends with these four actions, in the human's language, each with a short
-label and the one line that says what it records and what it makes happen:
+An open or draft pull request ends with the four actions the brief's `actions` carries, each with its
+fixed English label and the one line that says what it records and what it makes happen. Offer the
+labels verbatim, never translated:
 
-| The human says | The key | What it means |
-|---|---|---|
-| Comment | `comment` | Records the choice: nothing is posted to the pull request yet. |
-| Go on with the reviewers | `review` | Records the choice and runs the reviewers and the coordinator on this head in the same turn. |
-| Accept | `accept` | Records the choice: nothing is sent to the pull request yet. |
-| Reject | `reject` | Records the choice: nothing is sent to the pull request yet. |
+- **Comment** — Records the choice: nothing is posted to the pull request yet.
+- **Go on with the reviewers** — Records the choice and runs the reviewers and the coordinator on this head in the same turn.
+- **Accept** — Records the choice: nothing is sent to the pull request yet.
+- **Reject** — Records the choice: nothing is sent to the pull request yet.
 
-Comment, accept and reject are intents, not executions: choosing one records it and starts nothing now -
-no command runs and nothing is written to the forge. Choosing `review` records the choice and
-immediately runs the selected reviewers and the coordinator on this head in the same turn, read-only:
-nothing is written to the forge. The human answers with one of the four; you do not need a stage name
-or a command from them.
+These are intents, not executions: **Comment**, **Accept** and **Reject** record the choice and start
+nothing now — no command runs and nothing is written to the forge. Choosing **Go on with the reviewers**
+records the choice and immediately runs the selected reviewers and the coordinator on this head in the
+same turn, read-only: nothing is written to the forge. The human answers with one of the four; you do
+not need a stage name or a command from them. Pass the chosen label verbatim to `dev_rover_pr`; never
+map it to a key of your own.
 
 When the brief's `actions` is empty (a closed or merged pull request), write the brief's `noAction`
 line in the human's language and offer no action at all.
@@ -83,28 +84,30 @@ the brief's head:
 { "number": 7, "head": "<the brief's pull.headSha>" }
 ```
 
-When the human chooses one of the four actions, call the same tool with the action's key and no
-`head` — the choice usually arrives after this turn, when the brief is gone, and the tool finds the
-head the last explanation covered in its own record:
+When the human chooses one of the four actions, call the same tool with the chosen action's label
+verbatim and no `head` — the choice usually arrives after this turn, when the brief is gone, and the
+tool finds the head the last explanation covered in its own record:
 
 ```json
-{ "number": 7, "action": "comment" }
+{ "number": 7, "action": "Go on with the reviewers" }
 ```
 
 The tool answers in one line: say it back to the human, in their language, and make clear that nothing
-has been written to the forge. That holds for `comment`, `accept` and `reject`; repeat the tool's line
-- what was recorded and what it makes happen - translated into the human's language, and add no claim that a review, a comment or a verdict has run: the line is the single source of truth for those turns.
+has been written to the forge. That holds for **Comment**, **Accept** and **Reject**: repeat the tool's line
+truthfully — the recorded key and the chosen label verbatim, and what it makes happen — and add no claim that a review, a comment or a verdict has
+run: the line is the single source of truth for those turns.
 
-For `review` the tool saves the choice and runs the selected reviewers and the coordinator on this
-head in the same call. It returns the fixed review report - the reviewers, MUST-FIX, notes,
-coordinator summary and verdict - followed by the publish follow-up: the numbered publishable MUST-FIX
-texts, or the line saying the findings are already covered. Show the tool's review output verbatim in
-chat, without summarizing it. If the review cannot run or is blocked, the tool returns the recorded
-choice and its explicit reason: show that reason verbatim and never claim a review ran. If the head
-was already reviewed, show the tool's skipped line verbatim: no reviewer ran and nothing was written.
-A later choice replaces the earlier one. If the tool refuses - the pull request has no record, nothing
-was explained yet, the head it speaks about is no longer the live head, or the action is not one of
-the four - say its line and stop: never invent a record and never claim an action was saved.
+For **Go on with the reviewers** the tool saves the choice and runs the selected reviewers and the
+coordinator on this head in the same call. It returns the fixed review report — the reviewers,
+MUST-FIX, notes, coordinator summary and verdict — followed by the publish follow-up: the numbered
+publishable MUST-FIX texts, or the line saying the findings are already covered. Show the tool's review output verbatim in
+chat, without summarizing it. If the review cannot run or is blocked, the tool
+returns the recorded choice and its explicit reason: show that reason verbatim and never claim a review
+ran. If the head was already reviewed, show the tool's skipped line verbatim: no reviewer ran and
+nothing was written. A later choice replaces the earlier one. If the tool refuses — the pull request
+has no record, nothing was explained yet, the head it speaks about is no longer the live head, or the
+action is not one of the four — say its line and stop: never invent a record and never claim an action
+was saved.
 
 ## Guardrails
 

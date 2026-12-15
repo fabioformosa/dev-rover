@@ -18,7 +18,7 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { nextPullRecord, PULL_ACTIONS, pullExplainBrief, pullReport, shortSha, type PullAction } from "../engine/pull.ts"
+import { nextPullRecord, PULL_ACTIONS, pullActionLabel, pullExplainBrief, pullReport, resolvePullAction, shortSha, type PullAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { developPull } from "../engine/pull-develop.ts"
 import { publishFindings, publishedOnLine, publishOfferFor } from "../engine/pull-publish.ts"
@@ -1694,28 +1694,42 @@ type PrToolInput =
 type ExplanationRecord = Extract<PrToolInput, { kind: "explain" }>
 type VerdictToolInput = Extract<PrToolInput, { kind: "verdict" }>
 
-/** Whether a value names one of the four actions the explanation offers. */
-const isPullAction = (value: unknown): value is PullAction => typeof value === "string" && (PULL_ACTIONS as readonly string[]).includes(value)
+/** The one-line refusal of an action outside the four the explanation offers. */
+function pullActionRefusal(value: unknown): string {
+  const shown = String(value).replace(/[\r\n]+/g, " ")
+  return `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${shown}" is not one of them. Nothing was recorded.`
+}
+
+/** The action a value names by key or fixed English label, or `undefined` when it names none. */
+function resolvedAction(value: unknown): PullAction | undefined {
+  return typeof value === "string" ? resolvePullAction(value) : undefined
+}
+
+/** A choice made after the explanation turn, when the call carries no head and no verdict text. */
+function choiceAfterExplanation(number: number, value: Record<string, unknown>): PrToolInput | undefined {
+  if (value.text !== undefined || value.delivery !== undefined || value.action === undefined) return undefined
+  const action = resolvedAction(value.action)
+  if (action !== undefined) return { kind: "explain", number, action }
+  if (VERDICT_ACTIONS.includes(value.action as VerdictAction)) return undefined
+  return { error: pullActionRefusal(value.action) }
+}
 
 /**
  * The explanation's record when the call is one, and `undefined` when it is a verdict. A choice made
  * after the turn carries no head: the record's last explained head answers for it. A verdict always
- * carries its text or its delivery, so `comment` without either is that choice.
+ * carries its text or its delivery, so `comment` without either is that choice. The action may be
+ * the key or the exact English label from the action table.
  */
 function explanationInput(number: number, value: Record<string, unknown>): PrToolInput | undefined {
   const head = value.head
-  if (head === undefined) {
-    return isPullAction(value.action) && value.text === undefined && value.delivery === undefined
-      ? { kind: "explain", number, action: value.action }
-      : undefined
-  }
+  if (head === undefined) return choiceAfterExplanation(number, value)
   if (typeof head !== "string" || head.trim() === "") {
     return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha, or any prefix of at least 7 characters." }
   }
-  if (value.action !== undefined && !isPullAction(value.action)) {
-    return { error: `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${String(value.action)}" is not one of them. Nothing was recorded.` }
-  }
-  return { kind: "explain", number, head, ...(value.action !== undefined ? { action: value.action } : {}) }
+  if (value.action === undefined) return { kind: "explain", number, head }
+  const action = resolvedAction(value.action)
+  if (action === undefined) return { error: pullActionRefusal(value.action) }
+  return { kind: "explain", number, head, action }
 }
 
 export function prToolInput(input: unknown): PrToolInput {
@@ -1741,7 +1755,7 @@ function actionRecorded(number: number, action: PullAction, headSha: string): st
     accept: `\`/dev-rover pr ${number} decide\` asks the verdict`,
     reject: `\`/dev-rover pr ${number} decide\` asks the verdict`,
   }
-  return `Recorded \`${action}\` for pull request #${number} at \`${shortSha(headSha)}\`: ${next[action]}. Nothing has been written to the forge.`
+  return `Recorded \`${action}\` ("${pullActionLabel(action)}") for pull request #${number} at \`${shortSha(headSha)}\`: ${next[action]}. Nothing has been written to the forge.`
 }
 
 /** What the human reads after a typed capture: the item, what it is not, and the plan/explore block. */

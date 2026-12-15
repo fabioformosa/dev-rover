@@ -496,19 +496,21 @@ the ceiling — taken file by file in GitHub's order; the files the budget leave
 from their counts. The description, the commits with their first line and author, the files with
 status and counts, the patches that fit and the head repository of a fork all come from the read.
 
-An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with the
-**reviewers**, **accept**, **reject**. Choosing one records `nextAction` and `chosenAt` in the pull
-request's record through the `dev_rover_pr` tool, which also records the head the explanation covered
-in `lastExplainedHead`. A later choice replaces the earlier one. **comment**, **accept** and **reject**
-are intents, not executions: they record the choice, start nothing now and write nothing to the forge.
-**review** records the choice and runs the selected reviewers and the coordinator on that head in the
-same turn, read-only toward the forge (see [Reviewing the head](#reviewing-the-head)). The tool's
-answer after a choice is the turn's single source of truth: `comment` says that posting is not wired to
-an invocation yet, `accept`/`reject` say that `/dev-rover pr <number> decide` asks the verdict, and
-`review` returns the fixed review report plus the publish follow-up (the numbered publishable MUST-FIX
-texts, or the line saying the findings are already covered) for the model to show verbatim. Every
-answer says that nothing has been written to the forge. A closed or merged pull request is still
-explained but offers no action and says that nothing is left to decide.
+An open or draft pull request ends with four actions whose labels are fixed English, the same in every
+language: **Comment**, **Go on with the reviewers**, **Accept**, **Reject**. The brief carries each as
+its `{ key, label }` pair, and the playbook offers the labels verbatim. Choosing one records
+`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
+records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
+one. **Comment**, **Accept** and **Reject** are intents, not executions: they record the choice, start
+nothing now and write nothing to the forge. **Go on with the reviewers** records the choice and runs
+the selected reviewers and the coordinator on that head in the same turn, read-only toward the forge
+(see [Reviewing the head](#reviewing-the-head)). The tool's answer after a choice is the turn's single
+source of truth, naming both the key and the chosen label: it returns the fixed review report plus the
+publish follow-up (the numbered publishable MUST-FIX texts, or the line saying the findings are already
+covered) for the model to show verbatim, `comment` says that posting is not wired to an invocation yet,
+and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the verdict. Every answer ends by
+saying that nothing has been written to the forge. A closed or merged pull request is still explained
+but offers no action and says that nothing is left to decide.
 
 A head the last explanation already covered is not explained again: the report says nothing changed
 and the turn offers the four actions without repeating the seven parts. After a push, the full
@@ -544,8 +546,10 @@ whose explanation has not recorded the human's choice reads `identified`, which 
 and not a placeholder. The next step is a label, not a command.
 
 `dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
-is the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`.
-The `head` may be the full sha or any case-insensitive hexadecimal prefix of the live head of at least
+is the head the explanation covered and `action` is one of the four explanation actions given as its
+key (`comment`, `review`, `accept`, `reject`) or its exact English label (`Comment`, `Go on with the
+reviewers`, `Accept`, `Reject`), trimmed and case-insensitive. The `head` may be the full sha or any
+case-insensitive hexadecimal prefix of the live head of at least
 seven characters — the seven-character form the reports print and a human or a model copies. The
 record always stores the full sha in `lastExplainedHead`, never the abbreviation. A value shorter than
 seven characters is refused with one line naming the live head; a value that is not a prefix is refused
@@ -564,7 +568,7 @@ its own evidence.
 
 #### Reviewing the head
 
-Choosing **go on with the reviewers** through `dev_rover_pr` saves the choice (`lastExplainedHead`,
+Choosing **Go on with the reviewers** through `dev_rover_pr` saves the choice (`lastExplainedHead`,
 `nextAction: "review"`, `chosenAt`) and runs the review synchronously in the same tool call, returning
 the review report and its publish follow-up to the model to show verbatim in chat. The `/dev-rover pr`
 review path and the tool share one runner, so the selected reviewer roles, coordinator, throw-away

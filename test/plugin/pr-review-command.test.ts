@@ -507,7 +507,7 @@ describe("dev_rover_pr — the review choice runs in the same turn", () => {
 
     const reply = await h.tool({ number: 7, action: "review" })
 
-    assert.match(reply, /^Recorded `review` for pull request #7 at `[0-9a-f]{7}`/)
+    assert.match(reply, /^Recorded `review` \("Go on with the reviewers"\) for pull request #7 at `[0-9a-f]{7}`/)
     assert.match(reply, /^\*\*Review of pull request #7\*\* — head `[0-9a-f]{7}`$/m)
     assert.match(reply, /^- reviewer\.code: NO-GO · 1 MUST-FIX · 0 notes$/m)
     assert.match(reply, /^- \[MUST-FIX\] The header row is missing — src\/export\.ts:12$/m)

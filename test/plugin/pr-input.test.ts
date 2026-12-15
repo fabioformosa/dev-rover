@@ -9,4 +9,12 @@ describe("the dev_rover_pr input", () => {
     assert.equal(head.type, "string")
     assert.match(head.description, /prefix of at least 7 characters/)
   })
+
+  it("accepts the four explanation actions by key or fixed label, without an enum that rejects labels or variants", () => {
+    const action = PR_INPUT.properties.action
+    assert.equal(action.type, "string")
+    assert.equal("enum" in action, false)
+    for (const label of ["Comment", "Go on with the reviewers", "Accept", "Reject"]) assert.match(action.description, new RegExp(label))
+    for (const key of ["comment", "review", "accept", "reject"]) assert.match(action.description, new RegExp(key))
+  })
 })
