@@ -185,6 +185,23 @@ describe("configurable tracker marker headers", () => {
     assert.equal(markers[0]!.body, `${header}\n\nGo.`)
   })
 
+  it("recognises a marker from the machine marker even when the visible header cannot be parsed or names another label", () => {
+    const data = { seq: 9, step: "dev" }
+    const brokenHeader = "**broken header**"
+    const comment = `${brokenHeader}\n\nGo.\n\n\`\`\`dev-rover-data\n${JSON.stringify({ ...data, "dev-rover-marker": "Started" })}\n\`\`\``
+    assert.deepEqual(parseMarker(comment), {
+      marker: "Started",
+      body: `${brokenHeader}\n\nGo.`,
+      data,
+    })
+
+    const mismatched = "**[Acme Bot] Planned**\n\nGo.\n\n```dev-rover-data\n{\"dev-rover-marker\":\"Started\"}\n```"
+    assert.deepEqual(parseMarker(mismatched), {
+      marker: "Started",
+      body: "**[Acme Bot] Planned**\n\nGo.",
+    })
+  })
+
   it("rejects crafted non-matching headers in linear time", () => {
     const crafted = [
       `**[${"] ".repeat(50_000)}x`,
