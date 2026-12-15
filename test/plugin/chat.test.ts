@@ -77,6 +77,41 @@ function explainingPull(request: LlmRequest) {
   return JSON.stringify(request.body.messages ?? []).includes("dev-rover pr #7.")
 }
 
+/** A project whose forge offers the verdict actions, for a real-host `/dev-rover pr 7 decide`. */
+function pullDecisionProject(chatLanguage: string): string {
+  const project = gitFixture("pr-decision")
+  git(project.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  const roverDir = path.join(project.project, ".dev-rover")
+  mkdirSync(roverDir, { recursive: true })
+  writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
+    tracker: { adapter: "local-md" },
+    forge: { adapter: "script", options: { module: "./fake-forge.mjs" } },
+    chat: { language: chatLanguage },
+  }))
+  const answer = {
+    number: 7, url: "https://github.com/acme/app/pull/7", title: "Export invoices as CSV",
+    description: PR_DESCRIPTION, author: "octocat",
+    state: "open", merged: false, draft: false, base: "main",
+    headSha: PR_HEAD, headRef: "compat/export", headRepo: "acme/app", fork: false,
+    commits: [], files: [], filesTruncated: false, comments: [],
+  }
+  writeFileSync(path.join(project.project, "fake-forge.mjs"), `
+export default function create() {
+  return {
+    async actions() { return ["approve", "request-changes", "comment", "merge", "close"] },
+    async pull() { return ${JSON.stringify(answer)} },
+    async open() { throw new Error("the fake forge opens nothing") },
+    async read() { throw new Error("the fake forge reads no status") },
+  }
+}
+`)
+  return project.project
+}
+
+function systemText(request: LlmRequest): string {
+  return request.body.messages?.filter((message) => message.role === "system").map((message) => typeof message.content === "string" ? message.content : "").join("\n") ?? ""
+}
+
 /** Everything a request carries for the model: its messages and its system prompt, wherever the host renders an entry. */
 function requestText(request: LlmRequest): string {
   const body = request.body as LlmRequest["body"] & { system?: unknown }
@@ -569,6 +604,26 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     assert.ok(after, "the human's request reached the model")
     assert.ok(toolNames(after).includes("shell") || toolNames(after).includes("edit"), "the full tool set is back")
     assert.doesNotMatch(requestText(after), new RegExp(PR_DESCRIPTION), "the pull request's text left the session with the turn")
+  })
+
+  it("puts the chat language directive in the real PR decision turn's system prompt only when concrete", async () => {
+    for (const language of ["it", "auto"] as const) {
+      const sessionID = await mainSession(pullDecisionProject(language))
+      state.script = (request) => systemText(request).includes("This is a dev-rover pull-request decision.") ? { text: "Fatto." } : commandReport(request)
+
+      await host.session.command({ sessionID, name: "dev-rover", text: "pr 7 decide" })
+      await until(`the decision turn for ${language}`, () => requestsOf(sessionID).some((request) => systemText(request).includes("This is a dev-rover pull-request decision.")))
+      const decisionRequest = requestsOf(sessionID).find((request) => systemText(request).includes("This is a dev-rover pull-request decision."))!
+      const system = systemText(decisionRequest)
+      if (language === "it") {
+        assert.ok(system.includes(chatLanguageDirective("it")), "the decision turn's system prompt carries the configured language")
+        assert.match(system, /"it"/)
+      } else {
+        assert.ok(!system.includes(chatLanguageDirective("it")))
+        assert.doesNotMatch(system, /configured chat language/i)
+      }
+      await host.session.wait({ sessionID })
+    }
   })
 
   it("records the action the human chooses after the explanation turn ended, for all four", async () => {

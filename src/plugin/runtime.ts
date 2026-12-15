@@ -9,7 +9,7 @@ import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { captureFields } from "../config/capture-fields.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadConfig, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadChatLanguage, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
@@ -142,7 +142,8 @@ export class DevRover {
       if (kind === "capture" || text.trim() === "capture") {
         return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
       }
-      await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
+      const chatLanguage = kind === "init" ? await this.chatLanguageForSession(sessionID).catch(() => "auto") : undefined
+      await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true, undefined, false, chatLanguage)
     } finally {
       ack?.done()
     }
@@ -1425,13 +1426,9 @@ export class DevRover {
     return session.location?.directory ?? this.ctx.location.directory
   }
 
-  /** The merged `chat.language` of a project directory, or "auto" when no usable configuration exists there. */
+  /** The effective `chat.language` of a directory across the user, project and local layers, or "auto". */
   private async chatLanguageIn(directory: string): Promise<string> {
-    try {
-      return loadConfig({ projectDir: directory }).config.chat.language
-    } catch {
-      return "auto"
-    }
+    return loadChatLanguage({ projectDir: directory })
   }
 
   /** The merged `chat.language` of the project the session lives in; bot works even without a project. */

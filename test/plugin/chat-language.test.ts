@@ -126,6 +126,35 @@ describe("chat language runtime wiring", () => {
     assert.ok(italian.contexts.at(-1)!.includes(chatLanguageDirective("it")))
   })
 
+  it("reads chat.language from the user or local layer for the bot even when the project has no config", async () => {
+    const previous = process.env.XDG_CONFIG_HOME
+    try {
+      for (const language of ["it", "auto"] as const) {
+        const home = tempDir("dev-rover-chat-language-home-")
+        mkdirSync(path.join(home, "dev-rover"), { recursive: true })
+        writeFileSync(path.join(home, "dev-rover", "config.jsonc"), JSON.stringify({ chat: { language } }))
+        process.env.XDG_CONFIG_HOME = home
+        const userBot = harness(tempDir("dev-rover-chat-language-user-"))
+        await userBot.command("bot")
+        const userContext = userBot.contexts.at(-1)!
+        if (language === "it") assert.ok(userContext.includes(chatLanguageDirective("it")), "the user layer configures the bot's chat language")
+        else assert.doesNotMatch(userContext, /configured chat language/i)
+
+        const bare = tempDir("dev-rover-chat-language-local-")
+        mkdirSync(path.join(bare, ".dev-rover"), { recursive: true })
+        writeFileSync(path.join(bare, ".dev-rover", "config.local.jsonc"), JSON.stringify({ chat: { language } }))
+        const localBot = harness(bare)
+        await localBot.command("bot")
+        const localContext = localBot.contexts.at(-1)!
+        if (language === "it") assert.ok(localContext.includes(chatLanguageDirective("it")), "the local layer configures the bot's chat language")
+        else assert.doesNotMatch(localContext, /configured chat language/i)
+      }
+    } finally {
+      if (previous === undefined) delete process.env.XDG_CONFIG_HOME
+      else process.env.XDG_CONFIG_HOME = previous
+    }
+  })
+
   it("puts the directive in a bare capture prompt and keeps the tracker language for the work item fields", async () => {
     const automatic = harness(project({ chat: { language: "auto" } }))
     await automatic.command("capture")
@@ -161,5 +190,20 @@ describe("chat language runtime wiring", () => {
     assert.equal(helpReply.summarize, false)
     assert.equal(helpReply.chatLanguage, undefined)
     assert.ok(!commandReplyInstructions(helpReply.report, false).includes(chatLanguageDirective("it")))
+  })
+
+  it("passes the configured chat language on an init failure reply too", async () => {
+    const dir = project({ chat: { language: "it" } })
+    // A directory where the .gitignore file belongs makes init fail after the project config is read.
+    mkdirSync(path.join(dir, ".gitignore"))
+    const italian = harness(dir)
+    await italian.command("init")
+    const failure = italian.prompts.at(-1)!.metadata?.[COMMAND_REPORT_KEY] as { report: string; summarize: boolean; chatLanguage?: string }
+    assert.match(failure.report, /dev-rover init failed/)
+    assert.equal(failure.summarize, true)
+    assert.equal(failure.chatLanguage, "it")
+    const instructions = commandReplyInstructions(failure.report, failure.summarize, failure.chatLanguage)
+    assert.ok(instructions.includes(chatLanguageDirective("it")))
+    assert.doesNotMatch(instructions, /user's language if known/i)
   })
 })
