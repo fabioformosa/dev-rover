@@ -4,6 +4,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { describe, it } from "node:test"
 import {
+  DEFAULT_WORKTREE_HOOK_TIMEOUT_MS,
   formatWorktreeHookFailure,
   globToRegExp,
   matchesGlob,
@@ -106,6 +107,10 @@ process.stdin.on("end", () => {
     assert.match(text, /exit code 7/)
     assert.match(text, /full log: /)
     assert.ok(text.includes(result.logPath))
+  })
+
+  it("defaults the hook timeout to 30m", () => {
+    assert.equal(DEFAULT_WORKTREE_HOOK_TIMEOUT_MS, 30 * 60_000)
   })
 
   it("kills the hook process tree at the configured timeout and reports it as a failure", async () => {
