@@ -14,6 +14,20 @@ describe("chat language directive", () => {
     number: 7, headSha: "a".repeat(40), actions: ["approve", "comment"],
     mergeMethod: "merge", warnNoReview: false, report: "**Pull request #7**",
   }
+  const explainBrief: PullExplainBrief = {
+    mode: "explain",
+    pull: {
+      number: 7, url: "https://github.com/acme/app/pull/7", title: "Export", description: "D", author: "octocat",
+      state: "open", merged: false, draft: false, base: "main", headSha: "a".repeat(40), headRef: "b", headRepo: "acme/app", fork: false,
+    },
+    commits: [], files: [], filesTruncated: false,
+    actions: [
+      { key: "comment", label: "Comment" },
+      { key: "review", label: "Go on with the reviewers" },
+      { key: "accept", label: "Accept" },
+      { key: "reject", label: "Reject" },
+    ],
+  }
 
   it("returns nothing for auto and a binding directive naming the configured language otherwise", () => {
     assert.equal(chatLanguageDirective("auto"), "")
@@ -31,21 +45,7 @@ describe("chat language directive", () => {
     assert.equal(phaseContext("plan", brief, "", auto), phaseContext("plan", brief))
     assert.equal(phaseContext("explore", brief, "", auto), phaseContext("explore", brief))
     assert.equal(botContext("greeting", auto), botContext("greeting"))
-    assert.equal(prExplainContext({
-      mode: "explain",
-      pull: {
-        number: 7, url: "https://github.com/acme/app/pull/7", title: "Export", description: "D", author: "octocat",
-        state: "open", merged: false, draft: false, base: "main", headSha: "a".repeat(40), headRef: "b", headRepo: "acme/app", fork: false,
-      },
-      commits: [], files: [], filesTruncated: false, actions: ["comment", "review", "accept", "reject"],
-    }, auto), prExplainContext({
-      mode: "explain",
-      pull: {
-        number: 7, url: "https://github.com/acme/app/pull/7", title: "Export", description: "D", author: "octocat",
-        state: "open", merged: false, draft: false, base: "main", headSha: "a".repeat(40), headRef: "b", headRepo: "acme/app", fork: false,
-      },
-      commits: [], files: [], filesTruncated: false, actions: ["comment", "review", "accept", "reject"],
-    }))
+    assert.equal(prExplainContext(explainBrief, auto), prExplainContext(explainBrief))
     assert.equal(prDecisionInstructions({ ...decision, chatLanguage: auto }), prDecisionInstructions(decision))
     assert.equal(commandReplyInstructions("report", true, auto), commandReplyInstructions("report", true))
     assert.equal(commandReplyInstructions("report", false, auto), commandReplyInstructions("report", false))
