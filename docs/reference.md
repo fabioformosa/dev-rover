@@ -1104,10 +1104,10 @@ sessions nobody watches, not gates, and no permission rule changes them.
 ## Workflow configuration
 
 Configure shared project settings in `.dev-rover/config.jsonc`. A project groups one or more
-repositories. Repository settings (checks, main branch) are derived from each repository; only the
+repositories. Repository settings (checks, main branch, worktree hook) are derived from each repository; only the
 exceptions go in `<repo>/.dev-rover/repo.jsonc` or, for a repository the team doesn't own, in
-`.dev-rover/repos/<repo>.jsonc` of the project. The project, user and local files refuse `checks` and
-`vcs.main_branch`; `/dev-rover setup` migrates them. User and
+`.dev-rover/repos/<repo>.jsonc` of the project. The project, user and local files refuse `checks`,
+`vcs.main_branch` and `worktree`; `/dev-rover setup` migrates them. User and
 personal local configuration can also supply settings. See
 [configuration layers](../README.md#how-do-team-settings-and-personal-settings-interact) and the
 [configuration schema](../schema/config.schema.json) for constraints. The `$schema` URL for
@@ -1143,6 +1143,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
 | `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), `blocking`, and `timeout` (a positive duration that overrides `run.check_timeout` for that check; `--check-timeout` overrides both). `[]` means none. |
+| `worktree` | Repository files only. Optional hook that prepares and cleans up the repository's task worktrees. `run` is a required non-empty shell command; `watch` is an optional list of repository-relative globs (`*` within a segment, `**` across segments, `?` one character); `timeout` is an optional positive duration, default `30m`. Omitting it preserves the behavior without a hook. See [Worktree hook](#worktree-hook). |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
 | `explore.target_state` | Logical draft target for `capture` and `explore`; must be accepted by `plan.entry_states`. Capture always uses it; explore keeps other plan-accepted states. |
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
@@ -1160,6 +1161,61 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `escalation.enabled`, `escalation.after_failed_turns` | Enable model escalation after a number of failed turns, up to the run's drive mode. |
 | `router.model` | Choose the classifier model, or `inherit` for the session model. |
 | `adapters` | Additional directories or npm packages containing adapters or presets. |
+
+### Worktree hook
+
+A repository can declare a `worktree` hook in its `.dev-rover/repo.jsonc` (or in the project's
+`.dev-rover/repos/<repo>.jsonc` for that repository). Only repository configuration accepts the key;
+project, user and local configuration reject it. The hook is generic: dev-rover never inspects
+manifests, invokes a package manager or creates or removes links. The repository's own script decides
+what preparation means.
+
+```jsonc
+"worktree": {
+  "run": "node .dev-rover/worktree-setup.mjs",
+  "watch": ["package.json", "package-lock.json"],
+  "timeout": "30m"
+}
+```
+
+`run` runs as written with the task worktree as working directory. JSON arrives on stdin:
+
+```json
+{
+  "event": "prepare",
+  "worktree": "<absolute path>",
+  "mainWorktree": "<absolute path of the repository's main checkout>",
+  "repo": "<repository name or .>",
+  "baseSha": "<commit the task started from>",
+  "branch": "<task branch>",
+  "mainBranch": "<target branch>"
+}
+```
+
+`event` is `"prepare"` or `"cleanup"`. The hook must be idempotent. Its full output is written to the
+same temporary check-log directory as local checks, under a folder per branch; a failure reports the
+last lines, the exit code or timeout, and the full log path. `timeout` defaults to `30m`; on expiry
+the hook process tree is killed and the run of the hook counts as failed.
+
+The hook covers only task worktrees (dev, check-fixer and ci-fixer sessions, fresh or restored). It
+never runs for pull-request review, pull-request development, release checkouts or reconnaissance.
+
+- After worktree creation and after every restoration, `prepare` runs once.
+- Before a shell call whose working directory is inside a task worktree, `prepare` reruns when the
+  watched files changed since the last successful run (content, addition or deletion) or when no run
+  has succeeded yet. Unchanged files do not trigger it. On failure the shell call does not execute:
+  the agent receives the failure, output tail and log path, may fix the hook or watched files, and
+  retry.
+- Before local checks, a stale or never-run `prepare` runs automatically. A failure becomes the
+  blocking failing check `worktree-hook` and enters the check-fixer loop, bounded by
+  `run.max_check_fixes`; no local check runs until preparation succeeds. Exhaustion, or a
+  check-fixer BLOCKED report, stops the run with the hook failure and its log path.
+- Before removing a worktree, `cleanup` runs. On failure that workspace's cleanup is skipped, the
+  worktree is left in place, and the warning reports the reason and log path; dev-rover never forces
+  its removal afterwards.
+
+An absent or empty `watch` list means file changes never re-trigger `prepare`; creation and
+restoration still run it once.
 
 ### Review, proofs and the development budget
 

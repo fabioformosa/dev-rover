@@ -3,6 +3,7 @@ import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
 import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
+import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
@@ -363,6 +364,13 @@ export default Plugin.define({
         execute: (input) => Promise.resolve({ content: typeof (input as { answer?: unknown }).answer === "string" ? (input as { answer: string }).answer : "dev-rover: nothing to replay." }),
       })
       editor.add({
+        name: WORKTREE_HOOK_FAILURE_TOOL,
+        description: "Internal to dev-rover: the worktree hook failure that blocked a shell call. Never call it.",
+        input: { type: "object", properties: { message: { type: "string" } }, additionalProperties: true },
+        options: { codemode: false },
+        execute: (input) => Promise.resolve({ content: typeof (input as { message?: unknown }).message === "string" ? (input as { message: string }).message : "dev-rover: the worktree hook failed." }),
+      })
+      editor.add({
         name: RUN_TOOL,
         description: "Run the dev-rover run or resume the human asked for with /dev-rover run|resume in this session. Call it only when the dev-rover context tells you to, with the task it names.",
         input: { type: "object", properties: { task: { type: "string" } }, required: ["task"], additionalProperties: false },
@@ -375,8 +383,12 @@ export default Plugin.define({
       })
     })
 
-    // A worker that runs a check again on unchanged content gets the green result instead (§7).
-    await ctx.tool.hook("execute.before", (event) => rover.replay.before(event))
+    // Before a worker's shell call: the repository worktree hook prepares stale or unproven task
+    // worktrees, blocking the call on failure; then a check already green on this content is replayed.
+    await ctx.tool.hook("execute.before", async (event) => {
+      await rover.hooks.beforeShell(event)
+      await rover.replay.before(event)
+    })
     await ctx.tool.hook("execute.after", (event) => rover.replay.after(event as never))
 
     // A gate is an ordinary OpenCode permission: with no rule or an `allow` it proceeds without a

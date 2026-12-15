@@ -238,6 +238,29 @@
         }
       }
     },
+    "worktree": {
+      "description": "Repository files only. A hook that prepares and cleans up the repository's task worktrees for dev, check-fixer and ci-fixer sessions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run"],
+      "properties": {
+        "run": {
+          "description": "Shell command run as written with the task worktree as working directory and the hook context as JSON on stdin.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "watch": {
+          "description": "Repository-relative globs (* within a segment, ** across segments, ? one character). An empty or absent list never re-triggers prepare on file changes.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).*\\S" }
+        },
+        "timeout": {
+          "description": "Positive duration after which the hook process tree is killed and the hook counts as failed. Default: 30m.",
+          "$ref": "#/definitions/positiveDuration"
+        }
+      }
+    },
     "checks": {
       "type": "array",
       "items": {

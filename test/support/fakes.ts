@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs"
+import path from "node:path"
 import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
@@ -7,7 +9,7 @@ import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, ChecksPort, CiPort, CiResult, CiRun, Commit, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
-  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullCheckout, PullRecord,
+  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullCheckout, PullRecord, WorktreeHookPort,
 } from "../../src/engine/types.ts"
 import { HookRejected } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates, type DescriptionFormat } from "../../src/template/index.ts"
@@ -168,8 +170,10 @@ export class FakeGit implements GitPort {
   pushQueue: PushResult[] = []
   private sha = 0
   private readonly journal: Journal
-  constructor(journal: Journal) {
+  private readonly workspaceRoot: string | undefined
+  constructor(journal: Journal, options: { workspaceRoot?: string } = {}) {
     this.journal = journal
+    this.workspaceRoot = options.workspaceRoot
   }
 
   async defaultBranch(repo: string): Promise<string> {
@@ -183,14 +187,24 @@ export class FakeGit implements GitPort {
     this.created.push(input.repo)
     this.mainBranches[input.repo] = input.mainBranch
     this.journal.push("workspace")
-    const path = input.repo === "." ? `/worktrees/${input.taskId}` : `/worktrees/${input.taskId}/${input.repo}`
-    return { repo: input.repo, path, branch: input.branch, baseSha: "base0" }
+    let workspacePath: string
+    if (this.workspaceRoot) {
+      const folder = input.repo === "." ? "app" : input.repo
+      workspacePath = path.join(this.workspaceRoot, input.taskId, folder)
+      mkdirSync(workspacePath, { recursive: true })
+    } else {
+      workspacePath = input.repo === "." ? `/worktrees/${input.taskId}` : `/worktrees/${input.taskId}/${input.repo}`
+    }
+    return { repo: input.repo, path: workspacePath, branch: input.branch, baseSha: "base0" }
   }
 
   async restoreWorkspace(workspace: Workspace): Promise<Workspace> {
     this.restored.push(workspace)
     this.journal.push("restore")
-    return { ...workspace, path: `/other-machine${workspace.path}` }
+    if (!this.workspaceRoot) return { ...workspace, path: `/other-machine${workspace.path}` }
+    const restored = path.join(this.workspaceRoot, "restored", path.basename(workspace.path))
+    mkdirSync(restored, { recursive: true })
+    return { ...workspace, path: restored }
   }
 
   /** Each entry refuses one publish of the task branch, as a pre-push hook does, with that output. */
@@ -589,6 +603,12 @@ interface HarnessOptions {
   repos?: Array<string | RepoRef>
   /** Offer a release preview at the gate. */
   releasePreview?: boolean
+  /** Runs repository worktree hooks; the process-wide manager by default. */
+  worktreeHooks?: WorktreeHookPort
+  /** The repository's main checkout, handed to its worktree hook context. */
+  mainWorktree?: (repo: string) => string
+  /** When set, fake worktrees are real directories under this root. */
+  workspaceRoot?: string
 }
 
 function repoRefs(repos: Array<string | RepoRef> | undefined): RepoRef[] {
@@ -599,7 +619,7 @@ export function harness(options: HarnessOptions = {}) {
   const tracker = options.tracker ?? new FakeTracker(options.task ?? testTask(), [], { planned: options.planned ?? true })
   const journal = tracker.journal
   const events: RunEvent[] = []
-  const git = new FakeGit(journal)
+  const git = new FakeGit(journal, options.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {})
   const checks = new FakeChecks(journal)
   const ci = new FakeCi(journal)
   const gate = new FakeGate(journal)
@@ -621,6 +641,8 @@ export function harness(options: HarnessOptions = {}) {
     repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
     ...(options.readiness ? { readiness: options.readiness } : {}),
+    ...(options.worktreeHooks ? { worktreeHooks: options.worktreeHooks } : {}),
+    ...(options.mainWorktree ? { mainWorktree: options.mainWorktree } : {}),
     observe: (event: RunEvent) => events.push(event),
   }
   return { deps, journal, events, tracker, git, checks, ci, gate, release, store, worker, config }

@@ -1,4 +1,4 @@
-import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, ModelRef, RunSettings } from "../config/index.ts"
+import type { CheckConfig, DevRoverConfig, Drive, DriveLayer, LogicalState, ModelRef, RunSettings, WorktreeConfig } from "../config/index.ts"
 import type { GreenLedger, Greens } from "./ledger.ts"
 import type { DescriptionFormat, Leg } from "../template/index.ts"
 
@@ -212,6 +212,50 @@ export interface CheckResult {
   timedOut?: true
   /** The ceiling this run resolved for the check, in milliseconds. */
   timeoutMs?: number
+}
+
+export type WorktreeHookEvent = "prepare" | "cleanup"
+
+/** The documented JSON context handed to a repository worktree hook on stdin. */
+export interface WorktreeHookContext {
+  worktree: string
+  mainWorktree: string
+  repo: string
+  baseSha: string
+  branch: string
+  mainBranch: string
+}
+
+export interface WorktreeHookFailure {
+  ok: false
+  exitCode: number
+  /** Last lines of the hook output. */
+  tail: string
+  /** Full output written under the temporary check-log directory. */
+  logPath: string
+  timedOut?: boolean
+  timeoutMs?: number
+  durationMs?: number
+}
+
+export type WorktreeHookResult = { ok: true; logPath?: string; durationMs?: number } | WorktreeHookFailure
+
+/** Runs a repository worktree hook and remembers its last successful preparation. */
+export interface WorktreeHookPort {
+  /** Prepare unconditionally: after creation or restoration, for example. */
+  prepare(config: WorktreeConfig, context: WorktreeHookContext, options?: { signal?: AbortSignal }): Promise<WorktreeHookResult>
+  /** Prepare only when no success exists or the watched files changed since the last success. */
+  ensurePrepared(config: WorktreeConfig, context: WorktreeHookContext, options?: { signal?: AbortSignal }): Promise<WorktreeHookResult>
+  /** Run the cleanup event before removing a worktree. */
+  cleanup(config: WorktreeConfig, context: WorktreeHookContext, options?: { signal?: AbortSignal }): Promise<WorktreeHookResult>
+  /** Forget the remembered preparation of a removed worktree. */
+  forget(worktree: string): void
+}
+
+/** The hook configuration and context of one task worktree of a worker turn. */
+export interface TaskWorktreeHook {
+  config: WorktreeConfig
+  context: WorktreeHookContext
 }
 
 export interface ChecksPort {
@@ -772,6 +816,8 @@ export interface WorkerInput {
   limits?: { idle: number; ceiling: number }
   /** The checks already green: a worker that runs one again on the same content gets the result instead. */
   ledger?: GreenLedger
+  /** Task worktrees whose hook guards shell calls in dev, check-fixer and ci-fixer turns. */
+  worktreeHooks?: TaskWorktreeHook[]
 }
 
 export interface WorkerPort {

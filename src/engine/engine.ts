@@ -1,3 +1,5 @@
+import path from "node:path"
+import { formatWorktreeHookFailure, sharedWorktreeHooks } from "../adapters/worktree-hook.ts"
 import { allowedLayers, ConfigError, driveModeProblem, duration, formatDuration, layerModel, limitViolation, positiveDuration, type CheckConfig, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
@@ -15,8 +17,8 @@ import {
   type Brief, type CheckResult, type ChecksPort, type CiPort, type DroppedFinding, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
   HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type MissingProof, type Proof,
   type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type RouterPort,
-  type RunEvent, type RunState, type StorePort, type Task, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
-  type WorkerRole, type Workspace,
+  type RunEvent, type RunState, type StorePort, type Task, type TaskWorktreeHook, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
+  type WorkerRole, type Workspace, type WorktreeHookContext, type WorktreeHookPort,
 } from "./types.ts"
 import { isContainer, isFinished, lastIndexOf, stateNames } from "./work-items.ts"
 
@@ -32,6 +34,10 @@ export interface EngineDeps {
   sessionId: string
   /** The project/hub root: the `recon` role reads it before any worktree exists. */
   directory?: string
+  /** The repository's main checkout, handed to its worktree hook context. Defaults to `directory`. */
+  mainWorktree?: (repo: string) => string
+  /** Runs the repository worktree hooks. Defaults to the process-wide manager shared with the plugin. */
+  worktreeHooks?: WorktreeHookPort
   /** A workspace hub: a work item without a route discovers its repositories instead of using the project. */
   hub?: boolean
   /** Absent when no CI is configured: the loop ends after the push. */
@@ -68,6 +74,9 @@ function lockMessage(taskId: string, status: RunState["status"], where: "local" 
   if (where === "local") return `a run on ${taskId} is already active`
   return `the tracker shows an active run on ${taskId}, perhaps on another machine: if it crashed, use /dev-rover resume ${taskId}`
 }
+
+/** The check id a failing worktree preparation occupies in the check-fixer loop. */
+export const WORKTREE_HOOK_CHECK = "worktree-hook"
 
 /** Merge attempts when main keeps moving between merge and push. */
 const MAX_MERGE_ATTEMPTS = 3
@@ -408,6 +417,39 @@ async function restoreWorkspace(deps: EngineDeps, state: RunState, repo: string,
   progress.workspace = await deps.git.restoreWorkspace(progress.workspace, workflow.mainBranch, progress.pullRequest ? progress.pushedSha : undefined)
   const { path, branch } = progress.workspace
   deps.observe?.({ type: "workspace", repo, path, branch, target: workflow.mainBranch, action: "restored" })
+  await prepareTaskWorktree(deps, state, repo, progress.workspace)
+}
+
+function hooksOf(deps: EngineDeps): WorktreeHookPort {
+  return deps.worktreeHooks ?? sharedWorktreeHooks
+}
+
+function hookContextOf(deps: EngineDeps, state: RunState, repo: string, workspace: Workspace): WorktreeHookContext {
+  const mainWorktree = deps.mainWorktree?.(repo) ?? deps.directory ?? workspace.path
+  return {
+    worktree: path.resolve(workspace.path),
+    mainWorktree: path.resolve(mainWorktree),
+    repo,
+    baseSha: workspace.baseSha,
+    branch: workspace.branch,
+    mainBranch: state.workflows?.[repo]?.mainBranch ?? configFor(deps, repo).vcs.main_branch ?? "main",
+  }
+}
+
+function hookSignal(deps: EngineDeps): { signal?: AbortSignal } {
+  return deps.signal && !deps.signal.aborted ? { signal: deps.signal } : {}
+}
+
+async function prepareTaskWorktree(deps: EngineDeps, state: RunState, repo: string, workspace: Workspace): Promise<void> {
+  const config = configFor(deps, repo).worktree
+  if (!config) return
+  const result = await hooksOf(deps).prepare(config, hookContextOf(deps, state, repo, workspace), hookSignal(deps))
+  if (result.ok) return
+  const label = repo === DEFAULT_REPO ? "the project" : repo
+  deps.observe?.({
+    type: "warning",
+    message: `worktree hook prepare failed for ${label}: ${formatWorktreeHookFailure("prepare", result)}. It is retried before the next shell call or local check.`,
+  })
 }
 
 /**
@@ -945,6 +987,7 @@ class Run {
     progress.workspace = await this.deps.git.createWorkspace(input)
     const { path, branch } = progress.workspace
     this.emit({ type: "workspace", repo, path, branch, target: input.mainBranch, action: "created" })
+    await prepareTaskWorktree(this.deps, this.state, repo, progress.workspace)
   }
 
   private async announceStart(): Promise<void> {
@@ -1437,6 +1480,7 @@ class Run {
       const landed = result.mergeSha ?? await this.landingCommit(repo, pr)
       if (landed === undefined) return
       progress.workspace = await this.deps.git.restoreWorkspace(this.workspace(repo), this.mainBranch(repo), landed)
+      await prepareTaskWorktree(this.deps, this.state, repo, progress.workspace)
       progress.mergedSha = landed
       progress.pushedSha = landed
       delete progress.alignment
@@ -1733,7 +1777,10 @@ class Run {
       const report = await this.work("check-fixer", { ...this.brief("check-fixer"), failingChecks: failing }, "work", this.developmentRepos(), `check-fixer #${attempt + 1}`)
       if (!report) return false
       if (report.status === "BLOCKED") {
-        await this.stop(`check-fixer is blocked: ${report.blocker ?? report.summary}`, false, report.action)
+        const hookFailure = failing.find((result) => result.id === WORKTREE_HOOK_CHECK)
+        const detail = hookFailure?.tail ? `; ${hookFailure.tail.trimEnd().split(/\r?\n/).at(-1)}` : ""
+        const reason = hookFailure ? `check-fixer is blocked on the ${WORKTREE_HOOK_CHECK} check` : `check-fixer is blocked`
+        await this.stop(`${reason}: ${report.blocker ?? report.summary}${detail}`, false, report.action)
         return false
       }
     }
@@ -1751,17 +1798,21 @@ class Run {
     }
     const where = this.where(repo)
     return [
-      timedOut.map((result) => `${result.id}${where} timed out after ${formatDuration(result.timeoutMs ?? result.durationMs ?? 0)}`).join("; "),
+      timedOut.map((result) => describeTimedOutCheck(result, where)).join("; "),
       ordinary.length > 0 ? `${ordinary.map(describeCheck).join("; ")} still failing` : "",
       `the run stopped after ${fixes} check-fixer attempts`,
     ].filter(Boolean).join("; ")
   }
 
   /**
-   * One pass of the checks. A check already green on exactly this content is not run again: its
-   * result is reused. A check that passes is recorded, unless running it changed the content.
+   * One pass of the checks. The worktree hook must succeed first: its failure is a blocking check
+   * and no local check runs until a later attempt prepares the worktree successfully. A check
+   * already green on exactly this content is not run again: its result is reused. A check that
+   * passes is recorded, unless running it changed the content.
    */
   private async checkOnce(repo: string, checks: DevRoverConfig["checks"]): Promise<CheckResult[]> {
+    const hookFailure = await this.ensureWorktreeHook(repo)
+    if (hookFailure) return [hookFailure]
     const workspace = this.workspace(repo)
     const before = await this.fingerprint(workspace, "the checks run without reusing an earlier result")
     const reused = this.reusedChecks(repo, checks, before)
@@ -1776,6 +1827,24 @@ class Run {
   /** The ceiling of one check: the launch flag, then the check's own, then the run's default. */
   private checkTimeout(repo: string, check: CheckConfig): string {
     return this.state.check_timeout_flag ?? check.timeout ?? this.repoConfig(repo).run.check_timeout ?? "30m"
+  }
+
+  /** Prepares a stale or never-prepared task worktree; a failure becomes the blocking worktree-hook check. */
+  private async ensureWorktreeHook(repo: string): Promise<CheckResult | undefined> {
+    const config = this.repoConfig(repo).worktree
+    if (!config) return undefined
+    const result = await hooksOf(this.deps).ensurePrepared(config, hookContextOf(this.deps, this.state, repo, this.workspace(repo)), hookSignal(this.deps))
+    if (result.ok) return undefined
+    const failure = result
+    return {
+      id: WORKTREE_HOOK_CHECK,
+      ok: false,
+      blocking: true,
+      tail: formatWorktreeHookFailure("prepare", failure),
+      logPath: failure.logPath,
+      ...(failure.durationMs !== undefined ? { durationMs: failure.durationMs } : {}),
+      ...(failure.timedOut ? { timedOut: true as const, timeoutMs: failure.timeoutMs } : {}),
+    }
   }
 
   private reusedChecks(repo: string, checks: DevRoverConfig["checks"], before: string | undefined): Map<string, CheckResult> {
@@ -1954,13 +2023,21 @@ class Run {
     }
   }
 
+  private workerInput(role: WorkerRole, name: string, model: ModelRef | "inherit", brief: Brief, workspaces: Workspace[], repos: string[], directory: string | undefined) {
+    const worktreeHooks = this.worktreeHooksFor(role, repos)
+    return {
+      role, name, model, workspaces, ...(directory ? { directory } : {}), brief, ledger: this.ledger, limits: this.turnLimits(),
+      ...(worktreeHooks.length > 0 ? { worktreeHooks } : {}),
+    }
+  }
+
   private async work(role: WorkerRole, brief: Brief, kind: "work" | "review" = "work", repos = this.developmentRepos(), name = turnName(role, brief.turn), directory?: string): Promise<WorkReport | undefined> {
     try {
       const model = await this.modelFor(role, brief, name)
       if (this.state.status !== "active") return undefined
       const workspaces = repos.map((repo) => this.workspace(repo))
       const startedAt = Date.now()
-      const raw = await this.deps.worker.run({ role, name, model, workspaces, ...(directory ? { directory } : {}), brief, ledger: this.ledger, limits: this.turnLimits() })
+      const raw = await this.deps.worker.run(this.workerInput(role, name, model, brief, workspaces, repos, directory))
       const durationMs = Date.now() - startedAt
       if (this.deps.signal?.aborted) {
         await this.stop(abortedBy(this.deps.signal))
@@ -2072,6 +2149,18 @@ class Run {
       const criterion = index + 1
       return known.get(criterion) ?? { criterion, missing: true as const }
     })
+  }
+
+  /** The worktree hooks guarding shell calls of this turn: only dev, check-fixer and ci-fixer have them. */
+  private worktreeHooksFor(role: WorkerRole, repos: string[]): TaskWorktreeHook[] {
+    if (role !== "dev" && role !== "check-fixer" && role !== "ci-fixer") return []
+    const hooks: TaskWorktreeHook[] = []
+    for (const repo of repos) {
+      const config = this.repoConfig(repo).worktree
+      const workspace = this.progress.repos[repo]?.workspace
+      if (config && workspace) hooks.push({ config, context: hookContextOf(this.deps, this.state, repo, workspace) })
+    }
+    return hooks
   }
 
   private brief(role: WorkerRole): Brief {
@@ -2256,14 +2345,30 @@ class Run {
   private async cleanupLeg() {
     for (const [repo, progress] of Object.entries(this.progress.repos)) {
       if (!progress.workspace) continue
+      const problem = await this.cleanupHookFailure(repo, progress.workspace)
+      if (problem) {
+        this.emit({ type: "warning", message: problem })
+        continue
+      }
       try {
         const cleanup = this.config.vcs.cleanup.filter((what) => what !== "remote-branch" || (this.workflow(repo).pushBranch && !progress.pullRequest))
         await this.deps.git.cleanup(progress.workspace, cleanup)
+        if (cleanup.includes("worktree")) hooksOf(this.deps).forget(progress.workspace.path)
         if (cleanup.length > 0) this.emit({ type: "cleanup", repo, removed: cleanup.map((what) => describeCleanup(what, progress.workspace!)) })
       } catch (error) {
         this.emit({ type: "warning", message: `cleanup failed: ${String(error)}` })
       }
     }
+  }
+
+  /** The warning of a failing cleanup hook, or undefined when the hook succeeds or is not configured. */
+  private async cleanupHookFailure(repo: string, workspace: Workspace): Promise<string | undefined> {
+    const config = this.repoConfig(repo).worktree
+    if (!config) return undefined
+    const result = await hooksOf(this.deps).cleanup(config, hookContextOf(this.deps, this.state, repo, workspace), hookSignal(this.deps))
+    if (result.ok) return undefined
+    const label = repo === DEFAULT_REPO ? "the project" : repo
+    return `cleanup hook failed for ${label}: ${formatWorktreeHookFailure("cleanup", result)}. The worktree ${workspace.path} was left in place.`
   }
 
   /** Waits for the CI of a commit, telling the card as soon as a pipeline run is found. */
@@ -2339,6 +2444,11 @@ function describeCheck(result: CheckResult): string {
   const duration = result.durationMs !== undefined ? ` — ${formatDuration(result.durationMs)}` : ""
   if (result.timedOut) return `${result.id} timed out after ${formatDuration(result.timeoutMs ?? result.durationMs ?? 0)}`
   return result.tail ? `${result.id} (${result.tail.split("\n").at(-1)})${duration}` : `${result.id}${duration}`
+}
+
+function describeTimedOutCheck(result: CheckResult, where: string): string {
+  const log = result.logPath ? ` (full log: ${result.logPath})` : ""
+  return `${result.id}${where} timed out after ${formatDuration(result.timeoutMs ?? result.durationMs ?? 0)}${log}`
 }
 
 /** A turn as the human reads it, on the card and in the title of its session. */

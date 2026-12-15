@@ -9,6 +9,22 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **Repository worktree hooks: `worktree` in `.dev-rover/repo.jsonc` or `.dev-rover/repos/<repo>.jsonc`.**
+  A repository can prepare and clean up its task worktrees with its own command, keeping stack
+  details out of dev-rover: `run` is required, `watch` lists optional repository-relative globs
+  (`*` within a segment, `**` across segments, `?` one character), and `timeout` is an optional
+  positive duration defaulting to `30m`. Project, user and local configuration reject the key;
+  omitting it leaves behavior unchanged. The hook runs as written with the worktree as working
+  directory and JSON on stdin containing `event` (`prepare` or `cleanup`), `worktree`,
+  `mainWorktree`, `repo`, `baseSha`, `branch` and `mainBranch`. `prepare` runs after task worktree
+  creation and restoration, before shell calls inside the worktree when watched files changed or no
+  successful preparation exists, and before local checks; a shell-call failure blocks that call and
+  returns exit code or timeout, output tail and log path to the agent, while a pre-check failure
+  becomes blocking check `worktree-hook` in the check-fixer loop with no local check running until it
+  succeeds. `cleanup` runs before removal and leaves the worktree in place, reporting the reason and
+  log path, when it fails. Full output goes to the temporary check-log directory; timeout expiry
+  kills the hook process tree. The hook never runs for pull-request review, pull-request development,
+  release checkouts or reconnaissance.
 - **Configurable names on tracker and pull-request comments: `tracker.dev-rover-signature` and
   `pr.dev-rover-signature`.** Both default to `dev-rover`, so nothing changes until set, and each is
   independent of the other. `tracker.dev-rover-signature` changes every tracker marker header to

@@ -1,8 +1,9 @@
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
+import { sharedWorktreeHooks, type WorktreeHooks } from "../adapters/worktree-hook.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
 import { MalformedReportError, parseReviewReport, parseWorkReport } from "../engine/reports.ts"
-import type { WorkerInput, WorkerPort, WorkerRole, Workspace } from "../engine/types.ts"
+import type { TaskWorktreeHook, WorkerInput, WorkerPort, WorkerRole, Workspace } from "../engine/types.ts"
 import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
 import { extractReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
@@ -232,6 +233,8 @@ export interface SessionWorkerOptions {
   notice?: (notice: WorkerNotice) => void
   /** Answers the checks a worker runs again on unchanged content, and records the ones it runs green. */
   replay?: CheckReplay
+  /** Guards shell calls of task sessions against their repository worktree hook. Shared by default. */
+  hooks?: WorktreeHooks
 }
 
 /** What a worker turn tells the card while it runs; `name` is the turn as the human reads it ("dev #2"). */
@@ -261,6 +264,8 @@ interface Turn {
   settle?: (text: string) => { ok: true } | { ok: false; nudge: string }
   /** The run's checks, for the time of the turn: see CheckReplay. */
   checks?: Omit<WorkerChecks, "directory">
+  /** The task worktrees whose hook guards this turn's shell calls. */
+  worktreeHooks?: TaskWorktreeHook[]
   /** Silence tolerated, and the ceiling on the whole turn: see Watchdog. */
   idle: number
   ceiling: number
@@ -301,6 +306,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       settle: reportSettle(role),
       // A review never runs the checks: its brief carries the green evidence instead.
       ...(input.ledger && CHECK_ROLES.has(role) ? { checks: { ledger: input.ledger, workspaces } } : {}),
+      ...(input.worktreeHooks && CHECK_ROLES.has(role) ? { worktreeHooks: input.worktreeHooks } : {}),
     })
     if ("stopped" in result) return STOPPED
     if ("stalled" in result) {
@@ -349,6 +355,10 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const unwatch = turn.checks && this.options.replay
       ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory, onReplay: (command, at) => tell({ type: "replayed", name, command, at }) })
       : undefined
+    const hooks = this.options.hooks ?? sharedWorktreeHooks
+    const unwatchHooks = turn.worktreeHooks
+      ? hooks.watch(session.id, { directory: turn.directory, worktrees: turn.worktreeHooks })
+      : undefined
     const stop = () => void this.ctx.session.interrupt({ sessionID: session.id, resume: false }).catch(() => {})
     // The turn is bounded by its progress, not by the clock: a long and busy turn is left alone.
     let stall: Stall | undefined
@@ -381,6 +391,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       watchdog.stop()
       signal?.removeEventListener("abort", stop)
       unwatch?.()
+      unwatchHooks?.()
       tell({ type: "finished", name })
     }
   }

@@ -53,6 +53,16 @@ export interface CheckConfig {
   timeout?: string
 }
 
+/** A repository-owned hook that prepares and cleans up its task worktrees. */
+export interface WorktreeConfig {
+  /** Shell command run in the worktree with the hook context as JSON on stdin. */
+  run: string
+  /** Repository-relative globs whose content changes re-trigger `prepare`; empty or absent never re-triggers. */
+  watch?: string[]
+  /** Positive duration; the hook process tree is killed on expiry. Default: "30m". */
+  timeout?: string
+}
+
 /** The rules of a run: gates, attempts, parallelism, CI. Formerly `policy`. */
 export interface RunSettings {
   human_review_point: HumanReviewPoint
@@ -177,6 +187,8 @@ export interface DevRoverConfig {
     worktrees: string
   }
   checks: CheckConfig[]
+  /** Repository files only: the hook preparing and cleaning up task worktrees. */
+  worktree?: WorktreeConfig
   explore: ExploreConfig
   plan: PlanConfig
   run: RunSettings

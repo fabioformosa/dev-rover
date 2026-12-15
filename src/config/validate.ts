@@ -22,6 +22,7 @@ function effectiveSchema() {
   }
   schema.$id = "urn:dev-rover:effective.schema.json"
   schema.properties.checks = { $ref: "#/definitions/checks" }
+  schema.properties.worktree = { $ref: "#/definitions/worktree" }
   schema.definitions.vcs.properties.main_branch = (repoSchema.properties.vcs.properties as Record<string, unknown>).main_branch
   return schema
 }
@@ -43,6 +44,8 @@ export function validateLayer(kind: LayerKind, value: unknown, source: string | 
 function dotted(error: ErrorObject): string {
   const base = error.instancePath.split("/").filter(Boolean).map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
   if (error.keyword === "propertyNames" && typeof error.params.propertyName === "string") base.push(error.params.propertyName)
+  if (error.keyword === "required" && typeof error.params.missingProperty === "string") base.push(error.params.missingProperty)
+  if (error.keyword === "additionalProperties" && typeof error.params.additionalProperty === "string") base.push(error.params.additionalProperty)
   return base.join(".")
 }
 

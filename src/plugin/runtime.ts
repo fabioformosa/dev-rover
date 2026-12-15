@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { resolveExecutable } from "../adapters/exec.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
+import { sharedWorktreeHooks, type WorktreeHooks } from "../adapters/worktree-hook.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
@@ -97,13 +98,16 @@ export class DevRover {
 
   /** Shared by every run of this process: the worker sessions it watches carry their run's ledger. */
   readonly replay: CheckReplay
+  /** Process-wide registry of task worktree hooks, guarding shell calls even from another plugin instance. */
+  readonly hooks: WorktreeHooks
   /** The prompts the gates of this process expect: the `permission.asked` subscription announces them. */
   readonly approvals = new ApprovalPrompts()
 
-  constructor(ctx: Context, replay: CheckReplay = sharedReplay, statuses = new RunStatuses()) {
+  constructor(ctx: Context, replay: CheckReplay = sharedReplay, statuses = new RunStatuses(), hooks: WorktreeHooks = sharedWorktreeHooks) {
     this.ctx = ctx
     this.replay = replay
     this.statuses = statuses
+    this.hooks = hooks
   }
 
   /** A gate of this plugin: `permission.asked` announces its prompt, the gate itself only asserts. */
@@ -418,7 +422,7 @@ export class DevRover {
   ): Promise<void> {
     await reply(input.readReport)
     await ack.step("reviewing the pull request")
-    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID, hooks: this.hooks })
     const outcome = await reviewPull(
       { config: input.project.config, git: input.project.git, worker, store: input.store, directory: input.project.dir },
       { pull: input.live, record: input.record, repo: catalog },
@@ -490,7 +494,7 @@ export class DevRover {
       return reply(describeError(error), true)
     }
     await ack.step(command.address === "" ? "proposing the development" : "developing the pull request")
-    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
+    const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID, hooks: this.hooks })
     const outcome = await developPull(
       {
         config: input.project.config,
@@ -1072,6 +1076,7 @@ export class DevRover {
       signal: controller.signal,
       notice: workerNotices(notifier, taskId),
       replay: this.replay,
+      hooks: this.hooks,
     })
     const project = await this.project(sessionID, { ...options, signal: controller.signal, skillRunner: worker })
     const key = `${project.key}/${taskId}`
@@ -1174,6 +1179,8 @@ export class DevRover {
       store,
       sessionId: sessionID,
       directory: project.dir,
+      mainWorktree: (repo) => project.repoDir(repo),
+      worktreeHooks: this.hooks,
       hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)),
       signal,
       gate: this.gate({ sessionID, source, signal, announce: (text) => notifier.say(text), asking: waitingOn(notifier) }),
@@ -1197,7 +1204,7 @@ export class DevRover {
     const controller = new AbortController()
     const project = await this.project(sessionID, {
       ...options, signal: controller.signal,
-      skillRunner: new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal }),
+      skillRunner: new SessionWorker(this.ctx, { mainSessionID: sessionID, signal: controller.signal, hooks: this.hooks }),
     })
     const key = `${project.key}/${id}`
     if (this.active.has(key)) throw new Refusal(`a run of ${id} is already going in this OpenCode: \`/dev-rover status ${id}\``)
@@ -1235,6 +1242,7 @@ export class DevRover {
         mainSessionID: sessionID, signal: child.signal,
         notice: workerNotices(notifier, taskId, `${taskId} `),
         replay: this.replay,
+        hooks: this.hooks,
       })
       const observe = notifier.observer(taskId, { title: false })
       const checkTimeoutFlag = checkTimeoutFlagOf(options.overrides)
@@ -1243,7 +1251,7 @@ export class DevRover {
         ...(checkTimeoutFlag !== undefined ? { checkTimeoutFlag } : {}),
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
-        templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), store, sessionId: sessionID, directory: project.dir, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
+        templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), store, sessionId: sessionID, directory: project.dir, mainWorktree: (repo) => project.repoDir(repo), worktreeHooks: this.hooks, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
         gate: this.gate({
           sessionID, source, signal: child.signal, announce: (text) => notifier.say(text),
           asking: (action) => notifier.beacon(id, "waiting", `${taskId} ${gateDetail(action)}`),
