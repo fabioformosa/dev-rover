@@ -145,7 +145,7 @@ describe("generic tracker", () => {
     await tracker.comment("ABC-1", "Planned", "**[dev-rover] Planned**\n\nReady.")
     tools.calls.length = 0
     await tracker.comment("ABC-1", "Started", "**[dev-rover] Started**\n\nGo.", { seq: 1, step: "dev" })
-    assert.match(String(tools.calls[0]!.args.text), /```dev-rover-data\n\{"seq":1,"step":"dev"\}\n```$/)
+    assert.match(String(tools.calls[0]!.args.text), /```dev-rover-data\n\{"seq":1,"step":"dev","dev-rover-marker":"Started"\}\n```$/)
     const markers = await tracker.markers("ABC-1")
     assert.deepEqual(markers.map((m) => m.marker), ["Planned", "Started"])
     assert.deepEqual(markers[1]!.data, { seq: 1, step: "dev" })
@@ -201,9 +201,21 @@ describe("generic tracker", () => {
 })
 
 describe("generic CI", () => {
-  function clock(): Clock & { elapsed: number } {
-    const value = { elapsed: 0, now: () => value.elapsed, sleep: async (ms: number) => { value.elapsed += ms } }
+  function clock(): Clock & { elapsed: number; sleeps: number[] } {
+    const value = { elapsed: 0, sleeps: [] as number[], now: () => value.elapsed, sleep: async (ms: number) => { value.sleeps.push(ms); value.elapsed += ms } }
     return value
+  }
+
+  function failingCi(error: string, time: Clock, config: { options?: Record<string, unknown>; queueTimeout?: string; runTimeout?: string; signal?: AbortSignal } = {}) {
+    const tools = invoker(() => {
+      throw new Error(error)
+    })
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: config.queueTimeout ?? "10m", runTimeout: config.runTimeout ?? "60m", clock: time,
+      ...(config.signal ? { signal: config.signal } : {}),
+      options: { poll: 5, operations: { find: { tool: "builds" } }, ...config.options },
+    })
+    return { ci, tools }
   }
 
   it("waits for the run of exactly the pushed commit, without a model, and reads the log of a failure", async () => {
@@ -289,5 +301,152 @@ describe("generic CI", () => {
     assert.equal(result.result, "success")
     assert.deepEqual(runs, [{ name: "Team/app" }, { name: "Team/app", url: "https://ci.test/8" }])
     assert.ok(tools.calls.every((call) => !("onRun" in call.args)), "the callback is not part of the operations' scope")
+  })
+
+  it("retries a transient find error after one poll and returns the normal result", async () => {
+    let calls = 0
+    const tools = invoker(() => {
+      calls++
+      if (calls === 1) throw new Error("request timed out")
+      return [{ sha: "abc", status: "completed", result: "success" }]
+    })
+    const time = clock()
+    const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: time, options: { poll: 5, operations: { find: { tool: "builds" } } } })
+
+    assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "success" })
+    assert.equal(tools.calls.length, 2)
+    assert.deepEqual(time.sleeps, [5000])
+  })
+
+  it("retries a transient status error and then reads the completed run", async () => {
+    let statusCalls = 0
+    const tools = invoker((tool) => {
+      if (tool === "builds") return { id: 8, sha: "abc", status: "running" }
+      statusCalls++
+      if (statusCalls === 1) throw new Error("ECONNRESET")
+      return { status: "completed", result: "success" }
+    })
+    const time = clock()
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: time,
+      options: { poll: 5, operations: { find: { tool: "builds" }, status: { tool: "item" } } },
+    })
+
+    assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "success" })
+    assert.equal(statusCalls, 2)
+    assert.deepEqual(time.sleeps, [5000, 5000], "one normal poll, then the retry backoff")
+  })
+
+  it("retries a transient find_all error while waiting for triggered runs", async () => {
+    let calls = 0
+    const tools = invoker(() => {
+      calls++
+      if (calls === 1) throw new Error("socket hang up")
+      return [{ id: 1, sha: "abc", status: "completed", result: "success" }]
+    })
+    const time = clock()
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: time,
+      options: { poll: 5, pipelines: "triggered", operations: { find: { tool: "builds" }, find_all: { tool: "builds" } } },
+    })
+
+    assert.equal((await ci.waitFor({ repo: ".", sha: "abc", branch: "main" })).result, "success")
+    assert.equal(calls, 3, "the retried look, then the confirmation look")
+    assert.deepEqual(time.sleeps, [5000, 5000])
+  })
+
+  it("rethrows the original error after three attempts with poll then twice poll backoff", async () => {
+    const time = clock()
+    const { ci, tools } = failingCi("ECONNRESET while reading the build", time)
+
+    await assert.rejects(
+      ci.waitFor({ repo: ".", sha: "abc", branch: "main" }),
+      (error: Error) => error.message === 'operation "find": ECONNRESET while reading the build',
+    )
+    assert.equal(tools.calls.length, 3)
+    assert.deepEqual(time.sleeps, [5000, 10000])
+  })
+
+  it("retries HTTP 5xx status errors", async () => {
+    for (const message of ["HTTP 500 Internal Server Error", "HTTP 502 Bad Gateway", "503 Service Unavailable", "HTTP 504 Gateway Timeout", "HTTP 5xx status"]) {
+      let calls = 0
+      const tools = invoker(() => {
+        calls++
+        if (calls === 1) throw new Error(message)
+        return [{ sha: "abc", status: "completed", result: "success" }]
+      })
+      const time = clock()
+      const ci = new OperationCi({ adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: time, options: { poll: 5, operations: { find: { tool: "builds" } } } })
+
+      assert.deepEqual(await ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), { result: "success" }, message)
+      assert.equal(calls, 2, message)
+      assert.deepEqual(time.sleeps, [5000], message)
+    }
+  })
+
+  it("does not retry permanent or unrecognized errors", async () => {
+    for (const message of ["401 Unauthorized", "403 Forbidden", "404 Not Found", "400 Bad Request", "invalid job name", "configuration error", "EACCES: permission denied", "401 Unauthorized: request timed out", "invalid job: HTTP 503 Service Unavailable", "configuration error: timeout must be positive", "404 Not Found: connection reset"]) {
+      const time = clock()
+      const { ci, tools } = failingCi(message, time)
+
+      await assert.rejects(ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), (error: Error) => error.message === `operation "find": ${message}`, message)
+      assert.equal(tools.calls.length, 1, message)
+      assert.deepEqual(time.sleeps, [], message)
+    }
+  })
+
+  it("fails immediately when the queue timeout budget cannot fit the next backoff", async () => {
+    const time = clock()
+    const { ci, tools } = failingCi("ETIMEDOUT", time, { options: { poll: 30 }, queueTimeout: "1m" })
+
+    await assert.rejects(ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), /ETIMEDOUT/)
+    assert.equal(tools.calls.length, 2)
+    assert.deepEqual(time.sleeps, [30000])
+    assert.equal(time.elapsed, 30000)
+  })
+
+  it("fails immediately when the run timeout budget cannot fit the next backoff", async () => {
+    let statusCalls = 0
+    const tools = invoker((tool) => {
+      if (tool === "builds") return { id: 8, sha: "abc", status: "running" }
+      statusCalls++
+      throw new Error("timeout")
+    })
+    const time = clock()
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "100s", clock: time,
+      options: { poll: 30, operations: { find: { tool: "builds" }, status: { tool: "item" } } },
+    })
+
+    await assert.rejects(ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), /timeout/)
+    assert.equal(statusCalls, 2)
+    assert.deepEqual(time.sleeps, [30000, 30000], "one normal poll, then the retry backoff")
+    assert.equal(time.elapsed, 60000)
+  })
+
+  it("stops retrying and rethrows when aborted during backoff", async () => {
+    const controller = new AbortController()
+    let calls = 0
+    const tools = invoker(() => {
+      calls++
+      throw new Error("ENOTFOUND")
+    })
+    const sleeps: number[] = []
+    const time: Clock = {
+      now: () => 0,
+      sleep: async (ms, signal) => {
+        sleeps.push(ms)
+        assert.equal(signal, controller.signal)
+        controller.abort()
+      },
+    }
+    const ci = new OperationCi({
+      adapter: "fake", invoker: tools, queueTimeout: "10m", runTimeout: "60m", clock: time, signal: controller.signal,
+      options: { poll: 5, operations: { find: { tool: "builds" } } },
+    })
+
+    await assert.rejects(ci.waitFor({ repo: ".", sha: "abc", branch: "main" }), /operation "find": ENOTFOUND/)
+    assert.equal(calls, 1)
+    assert.deepEqual(sleeps, [5000])
   })
 })

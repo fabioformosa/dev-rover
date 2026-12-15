@@ -69,6 +69,31 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
   return { config: merged as unknown as DevRoverConfig, sources, warnings: context.warnings }
 }
 
+/**
+ * The effective `chat.language` from the defaults and the user, project and local layers, without
+ * requiring a project configuration: commands such as `/dev-rover bot` work before setup. A layer
+ * that cannot be read or validated yields the default `"auto"`.
+ */
+export function loadChatLanguage(options: Pick<LoadOptions, "projectDir" | "userConfigPath" | "env">): string {
+  const env = options.env ?? process.env
+  const context: ReadContext = { env, issues: [], warnings: [] }
+  const label = (file: string) => configSourceLabel(file, options.projectDir)
+  const loadOptions: LoadOptions = {
+    projectDir: options.projectDir,
+    env,
+    ...(options.userConfigPath !== undefined ? { userConfigPath: options.userConfigPath } : {}),
+  }
+  try {
+    const { layers, files } = readLayers(loadOptions, context)
+    if (context.issues.length > 0) return "auto"
+    const { merged } = mergeLayers(loadOptions, layers, files, label, context)
+    const language = getPath(merged, "chat.language")
+    return typeof language === "string" && language.length >= 2 ? language : "auto"
+  } catch {
+    return "auto"
+  }
+}
+
 /** Every file layer, read and validated; a file that is absent is undefined. */
 function readLayers(options: LoadOptions, context: ReadContext) {
   const label = (file: string) => configSourceLabel(file, options.projectDir)
@@ -158,6 +183,11 @@ function normalize(merged: Record<string, unknown>) {
       value.finished_states ??= []
     }
     if (port === "release") value.params ??= {}
+  }
+  for (const port of ["tracker", "pr"]) {
+    const value = merged[port] as Record<string, unknown> | undefined
+    const signature = value?.["dev-rover-signature"]
+    if (typeof signature === "string") value!["dev-rover-signature"] = signature.trim()
   }
 }
 

@@ -106,8 +106,76 @@ CLI. It does not use the GitHub MCP connection used by the tracker and CI preset
 the PR on GitHub; dev-rover checks its result when the run resumes. The same preset lets
 [`/dev-rover pr <number|url>`](reference.md#pr) read a pull request of the configured origin, whoever
 opened it and wherever its head branch lives: a fork is read through the base repository, and its
-own repository is named in the report.
+own repository is named in the report. On an open pull request it also offers the verdicts it
+declares — approve, request changes, comment, merge and close — each behind one confirmation, and
+records the one the human confirms against the head it answered. `forge.options.merge_method` picks
+merge, squash or rebase for a merge; the default is a merge commit.
 
 If you need to change how an MCP-backed preset calls tools or interprets their responses, you can
 override its operation mappings. For custom integrations or release logic, see
 [Writing an extension](reference.md#writing-an-extension).
+
+### Bitbucket Cloud
+
+Two presets read, review, comment on and decide Bitbucket Cloud pull requests through an MCP server
+configured in OpenCode — there is no CLI to install.
+
+`atlassian-bitbucket` uses Atlassian's official MCP server (the Atlassian Rovo server), which
+exposes pull requests through three meta-tools and returns a trimmed payload. Select it with
+`"forge": { "adapter": "atlassian-bitbucket", "options": { "cloudId": "your-site" } }`: `cloudId` is
+required and `server` defaults to `atlassian-jira`. It composes the pull request from the pull
+request and the branch ref list, derives the changed files from the diff (there is no diffstat), and
+reads a merged pull request without its head or merge commit — the run then lands the commit it
+recorded before the merge. The menu is approve, request changes, comment, merge and close; revoking
+an approval or a request-changes is not offered because the server has no such operation. A merged
+pull request whose source branch was deleted is refused by `/dev-rover pr` (no operation exposes its
+head commit), an existing inline comment reads back without its line, and a fork reads as non-fork.
+
+`bitbucket-community` uses a third-party MCP server that mirrors the Bitbucket Cloud API — one tool
+per API operation, returning the API objects untrimmed. Select it with
+`"forge": { "adapter": "bitbucket-community", "options": { "server": "bitbucket" } }`. This is the
+preset earlier versions shipped as `bitbucket`, which no longer resolves.
+
+For both, the workspace and the repository slug come from `origin`, which must be a Bitbucket Cloud
+one (`bitbucket.org` over HTTPS or SSH, `ssh.bitbucket.org` over SSH); a Server or Data Center origin
+is refused when the forge is created. The actions the menu offers are exactly the operations the map
+declares. Approve and merge stay two primitives, because Bitbucket treats them separately: `merge`
+approves and then merges, and when the merge fails the line says the approval stands. A merge follows
+`vcs.merge.strategy` — `ff-or-merge` is a merge commit and `squash` a squash; `rebase` is refused
+because Bitbucket Cloud has no rebase merge. Doctor reports the server, the site, the Cloud origin,
+the declared actions and the meta-operations, and names a capability the server does not provide.
+Credentials belong to the MCP server.
+
+[Configure Bitbucket Cloud in the reference](reference.md#bitbucket-cloud).
+
+### GitLab.com
+
+The `gitlab` forge preset reads, reviews, comments on and decides GitLab.com merge requests through
+the GitLab MCP server you configure in OpenCode — there is no CLI to install and no token in
+dev-rover's files. Select it with `"forge": { "adapter": "gitlab", "options": { "server": "gitlab" } }`:
+the project comes from `origin`, HTTPS (`https://gitlab.com/<path>`) or SSH
+(`git@gitlab.com:<path>`), nested groups included. Only gitlab.com is accepted: a self-managed or
+Dedicated origin is refused when the forge is created with one line naming the limit. Enable the
+server's `merge_requests` and `core` toolsets.
+
+The actions the menu offers are exactly the actions the mapped operations declare: approve, request
+changes, comment, merge and close; the preset also maps revoke approval, which request changes uses
+and doctor reports. Leave `merge` out and merge does not exist; doctor names the capability the map
+leaves out or the server does not provide. Approve and merge carry the confirmed
+head as `sha`, so a moved head is refused by GitLab with its own message. Close is a state update
+and comment is a note. GitLab has no request-changes state: the action posts a note opening with a
+fixed English line and revokes the caller's approval when one stands; when the note succeeds and the
+revocation fails, the line says the comment stands and the approval remains, and the record keeps
+only the note. GitLab refuses an approval from the merge request's own author by default: the
+refusal is reported, not worked around.
+
+A merge follows `forge.options.merge_method`: `merge` (no squash, the default) or `squash`;
+`rebase` is refused when the adapter is created, naming the key and the two accepted values, because
+GitLab decides rebase at project level. A publication is one `submit_review` call with the anchored
+findings as inline comments and the rest in the summary. The server takes at most twenty inline
+comments per call and cannot address a renamed file through that call: those findings are named in
+the summary instead. A refused call publishes nothing, names the refused anchors and writes no
+record. Doctor reports the server, the GitLab.com project, the declared actions and the missing
+toolset, and credentials belong to the MCP server.
+
+[Configure GitLab.com in the reference](reference.md#gitlabcom).

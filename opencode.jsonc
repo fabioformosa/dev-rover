@@ -32,5 +32,9 @@
         }
       }
     }
-  }
+  },
+  "permissions": [
+    { "action": "dev-rover.capture", "resource": "*", "effect": "allow" },
+    { "action": "dev-rover.plan", "resource": "*", "effect": "allow" }
+  ]
 }

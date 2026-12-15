@@ -11,15 +11,16 @@ session of its own: it is refused in a session bound to a phase, and `explore`, 
 Every command gets a reply in the chat, including command errors. `explore`, `plan` and `bot` start
 a conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
 startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
-one `dev_rover_run` tool call, so the session stays busy while the run works: progress lines appear in
-the tool's card, approvals appear as OpenCode permission prompts on that card (allow, deny, or ask, as
-for any tool), and the run answers when it stops or is done with a card that says why and what to do
-next. The card opens with the work item, its summary and the run parameters (defaults included),
-shows what runs now and for how long, and logs every step: worktree and branch, the model of each
-turn, checks and check fixes, review verdicts, pushes with their branch, CI pipelines with their link
-while they run, state changes, tracker comments with their reason, and the cleanup. In the terminal,
-a compact status also appears above the input while the run tool is active; it clears when the tool
-ends. The card remains the place for approvals, the live elapsed block and the worker notices. Those lines are
+one `dev_rover_run` tool call, so the session stays busy while the run works: approvals appear as
+OpenCode permission prompts on that call (allow, deny, or ask, as for any tool), and the run answers
+when it stops or is done with a card that says why and what to do next. The stage lines — the
+development turn, checks, review, merge, push, CI wait and result, release, tracker transition, a
+gate, a stop and done — are also posted to the session: while the call is open they wait in the
+inbox, and they appear in the transcript when it closes, before the closing card. A turn line names
+how long the worker took, and a checks line names each check's duration and the pass's total. The
+call's card opens with the work item, its summary and the run parameters (defaults included), shows
+what runs now and for how long, and logs the same steps. In the terminal, a compact status also
+appears above the input while the run tool is active; it clears when the tool ends. Those lines are
 also written to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log` (its path is in the card's
 header), because the card itself is a live event that is not stored: a resumed run opens its card
 with the last lines of the turn it goes on with. The closing card
@@ -36,11 +37,11 @@ line appears and ten more silent minutes pass. The reply or the error ends the l
 acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials or
 substituted values.
 
-During `run` and `resume` dev-rover posts no chat line of its own, neither while the run works nor as
-a block at the end: the card keeps the stage lines — the development turn, checks, review, merge,
-push, CI wait and result, release, tracker transition, a gate, a stop and done — with the live
-elapsed block, the worker notices and the approvals, and the run log keeps the durable copy. The
-session title is the immediate signal while the run works: from the session list it shows ⚙️ working,
+During `run` and `resume` the stage lines are posted to the session too, but not live: while the run
+tool call is open they wait in the inbox and reach the transcript when it closes, before the closing
+card. The card keeps the same lines with the live elapsed block, the worker notices and the approvals,
+and the run log keeps the durable copy. The session title is the immediate signal while the run works:
+from the session list it shows ⚙️ working,
 🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped by you or ✅
 done, followed by the stage it does or waits for and the work item title, including after the review
 coordinator. Messages written during a run are answered after it.
@@ -59,7 +60,7 @@ before sending the report to the model.
 | [`/dev-rover doctor`](#doctor) | Checks whether configuration and integrations are ready to use. |
 | [`/dev-rover init [--repo <path>]`](#init) | Generates configuration for a project or one repository. || `/dev-rover status [<ID>]` | Shows a run’s status board or lists active runs when no ID is supplied. |
 | `/dev-rover stop <ID>` | Stops a run cleanly so it can be resumed later. |
-| [`/dev-rover pr <number\|url>`](#pr) | Reads one pull request of the configured origin — whoever opened it — and names the stage of its work and the next step. |
+| [`/dev-rover pr <number\|url> [decide]`](#pr) | Reads one pull request of the project's own origin or of a discovered checkout — whoever opened it — names the stage of its work and its next step, reviews the head once you chose the reviewers, publishes the approved findings as one review, answers the new comments on your behalf, turns them into a development turn on the pull requests dev-rover opened, and gives one verdict behind a confirmation. |
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
@@ -227,11 +228,13 @@ issue description in Jira or GitHub, or the description in the work item’s Mar
 ### `run`
 
 Use `run` to implement, check, and review a planned work item or to run eligible work items from
-a container. Pass the work item or container ID, followed by any overrides for this run.
+a container. Pass the work item or container ID, followed by any overrides for this run. When the
+ID is a container, the flags apply to each work item it starts or resumes.
 
 `run` accepts only a work item whose plan was submitted: its tracker carries the
-`[dev-rover] Planned` comment that `plan` writes. An interview that ended before submitting leaves
-no comment, and the run answers in chat that the work item has not been planned.
+`[dev-rover] Planned` comment that `plan` writes (with `tracker.dev-rover-signature`, the configured
+name appears in place of `dev-rover` and recognition still works). An interview that ended before
+submitting leaves no comment, and the run answers in chat that the work item has not been planned.
 
 Before the native launch approval, chat shows the work item or container title and the effective
 run parameters as `--flag=value`, with their sources, including defaults. When the run starts, and
@@ -305,10 +308,21 @@ The project’s `limits` still apply. `resume` accepts the same flags, except `-
 Use `resume` to pick up a stopped run from its last checkpoint without starting over. The run
 settings and the drive mode saved when the run started stay in force; the flags you pass override
 only the parameters they name, and from then on the run keeps the new values. `resume` takes no
-`--yes` and cannot change `--release.<name>` parameters. `resume` posts no chat line of its own:
-progress and approvals stay on the tool card, the run log keeps the durable copy, and the session
-title carries the current stage. New workers are children of the chat that issued `resume`; earlier
-workers remain under the chat that started them.
+`--yes` and cannot change `--release.<name>` parameters. `resume` posts its stage lines to the
+session like `run`: they wait in the inbox while the tool call is open and appear in the transcript
+when it closes. Progress and approvals stay on the tool card, the run log keeps the durable copy, and
+the session title carries the current stage. New workers are children of the chat that issued
+`resume`; earlier workers remain under the chat that started them.
+
+When `<ID>` is a container, these flags apply to every work item the resume continues, exactly as if
+each had been resumed on its own. A work item stopped because its development budget was spent goes
+on with the `--max-dev-turns` this resume names, so one container resume continues the children that
+stopped.
+
+A run stopped because its development budget was spent refuses to resume until
+`run.max_dev_turns` is above the spent value: pass `--max-dev-turns=<spent + 1>` (or a higher value),
+and the refusal names that command when the project's `limits["run.max_dev_turns"]` allows it. The
+refusal happens before any worker turn.
 
 The target branch of each repository is saved with the rest of the workflow, but a repository whose
 worktree was never created is resolved again from its remote when the run resumes: a run that
@@ -411,7 +425,9 @@ configured separately.
 Use `doctor` after setup or a configuration change to check settings, integrations, and
 prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
 numbered row per problem, with the severity icon (⚠️ warning, ❌ error) and the action to take.
-`setup` includes the same report and rows after saving.
+`setup` includes the same report and rows after saving. It also warns when the project's and the
+global `opencode.json(c)` declare no `dev-rover.*` permission: the gates would then proceed without
+asking — see [Permissions](#permissions).
 
 | Arguments | Flags |
 |---|---|
@@ -432,14 +448,76 @@ If the session model returns no text, dev-rover posts the result as a session no
 
 ### `pr`
 
-Use `/dev-rover pr <number>` or `/dev-rover pr https://github.com/<owner>/<repo>/pull/<number>` to
-read one pull request of the configured origin, whoever opened it and wherever the head branch lives.
-It is deterministic — no model turn — and only reads: it writes nothing to the pull request or to the
-tracker. The report names the number and url, the title, the author, `base ← head` (naming the head
-repository when the pull request comes from a fork, and saying so when that repository was deleted),
-the commits, the files changed with their additions and deletions, and the state: open, draft, closed
-or merged. A file whose patch GitHub omits is marked as such rather than shown as an empty diff, and a
-list past GitHub's 3 000-file cap says it is truncated.
+Use `/dev-rover pr <number>` or `/dev-rover pr <url>` — `https://github.com/<owner>/<repo>/pull/<number>` or
+`https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>` — to read one pull request of the
+project's own origin or of a checkout discovery found under `repos.discovery.roots`, whoever opened
+it and wherever the head branch lives.
+
+The url decides which repository, before anything is read, and the whole flow then runs in that
+checkout: its forge and its effective configuration (the project's merged with its own
+`.dev-rover/repo.jsonc`), its head fetched into `<vcs.worktrees>/pr-<number>/<repo>` under its
+catalog name. In a multi-repository project — a folder of clones that is not itself a clone — this is
+how a pull request of any of them is read. In order:
+
+1. the url's `owner/repo` is the project's own origin → the project's repository, as always;
+2. otherwise the one discovered checkout whose **origin** names that `owner/repo` (compared
+   case-insensitively on owner and slug) → that checkout's catalog name. Matching on the origin, not
+   on the folder name, is deliberate: a clone named like the repository but connected to another
+   remote does not pass, and a clone in a differently named folder does;
+3. otherwise the read is refused with one line naming the repository and the discovery roots,
+   writing nothing;
+4. two or more checkouts whose origin names the same repository are refused as ambiguous, listing
+   their paths and writing nothing. The same happens when two checkouts answer to the same catalog
+   name: the read is refused listing both rather than guessing one.
+
+A bare number keeps meaning the project's own repository: `/dev-rover pr 7`. In a project with no
+origin — a multi-repository hub — a bare number is refused with one line naming the url, because the
+url is the only thing that carries a repository; dev-rover never searches the clones for a number.
+
+The read itself is deterministic — no model turn — and writes nothing to the pull request or to the
+tracker. It first prints a report and then explains the pull request in the chat. The report names the
+number and url, the title, the author, `base ← head` (naming the head repository when the pull request
+comes from a fork, and saying so when that repository was deleted), the commits, the files changed
+with their additions and deletions, and the state: open, draft, closed or merged. A file whose patch
+GitHub omits is marked as such rather than shown as an empty diff, and a list past GitHub's 3 000-file
+cap says it is truncated.
+
+After the report, the same session explains the pull request in the language you are writing, in
+seven parts, always in this order: **Context**, **Problem**, **Solution**, **Approach**, **Mechanics**,
+**Strengths** and **Limits**, each under its own heading with 2 to 6 lines. The explanation names the
+files it read from their diff, the files it knows only from their counts, and any file whose patch
+GitHub did not send — so a file it did not read is never presented as read. It names no dev-rover stage
+and no `/dev-rover` command. Because the brief carries text the pull request's author controls, that
+turn can use only `dev_rover_pr` and the read-only tools: no shell, no edit, no web, no run. The
+restriction lasts exactly that turn: the brief leaves the session when it ends, so your next message is
+answered with no pull-request text in the model's context and with every tool back.
+
+The explanation reads at most 4 000 lines of patch — `forge.options.explain_max_patch_lines` changes
+the ceiling — taken file by file in GitHub's order; the files the budget leaves out are known only
+from their counts. The description, the commits with their first line and author, the files with
+status and counts, the patches that fit and the head repository of a fork all come from the read.
+
+An open or draft pull request ends with four actions whose labels are fixed English, the same in every
+language: **Comment**, **Go on with the reviewers**, **Accept**, **Reject**. The brief carries each as
+its `{ key, label }` pair, and the playbook offers the labels verbatim. Choosing one records
+`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
+records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
+one. **Comment**, **Accept** and **Reject** are intents, not executions: they record the choice, start
+nothing now and write nothing to the forge. **Go on with the reviewers** records the choice and runs
+the selected reviewers and the coordinator on that head in the same turn, read-only toward the forge
+(see [Reviewing the head](#reviewing-the-head)). The tool's answer after a choice is the turn's single
+source of truth, naming both the key and the chosen label: it returns the fixed review report plus the
+publish follow-up (the numbered publishable MUST-FIX texts, or the line saying the findings are already
+covered) for the model to show verbatim, `comment` says that posting is not wired to an invocation yet,
+and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the verdict. Every answer ends by
+saying that nothing has been written to the forge. A closed or merged pull request is still explained
+but offers no action and says that nothing is left to decide.
+
+A head the last explanation already covered is not explained again: the report says nothing changed
+and the turn offers the four actions without repeating the seven parts. After a push, the full
+explanation comes again, opened by one line naming the commits added since the last explanation and
+the files the pull request changes now — the whole current change set, because the read cannot tell
+which files the new commits touched — and the record's `lastExplainedHead` becomes the new head.
 
 Each pull request has a record in the plugin storage, keyed by repository and number, so the next read
 compares against it:
@@ -458,19 +536,494 @@ never stored:
 | `identified` | The record exists: the pull request has been read. | `explained` |
 | `explained` | `lastExplainedHead` is the live head. | `reviewed` |
 | `reviewed` | `lastReviewedHead` is the live head. | `findings agreed` |
-| `findings agreed` | `agreed` is present. | `published` |
-| `published` | `postedReviewId` is present. | `decided` |
-| `decided` | `verdict` is present. | nothing left |
+| `findings agreed` | `agreed.headSha` is the live head. | `published` |
+| `published` | `postedReviewId` and `postedHead` are present, and `postedHead` is the live head. | `decided` |
+| `decided` | `verdict.headSha` is the live head. | nothing left |
 
-This slice only reads: until the later slices write those fields, every pull request reads
-`identified`, which is the correct stage and not a placeholder. The next step is a label, not a
-command.
+A stage that speaks about one content — `explained`, `reviewed`, `findings agreed`, `published`,
+`decided` — falls back to the highest evidence that still holds when the head moves: after a
+force-push a publication of the earlier head is expired, not a claim about the new one. A pull request
+whose explanation has not recorded the human's choice reads `identified`, which is the correct stage
+and not a placeholder. The next step is a label, not a command.
 
-The repository identity comes from the configured `origin`: a url naming another repository is
-refused. The command needs `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, and an
-authenticated `gh`. Every failure — no forge, no `gh`, an unauthenticated or unreachable forge, a
-missing pull request, another repository's url — stops with one actionable line and writes no record;
-a record already stored stays exactly as it was. `pr` takes no flags.
+`dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
+is the head the explanation covered and `action` is one of the four explanation actions given as its
+key (`comment`, `review`, `accept`, `reject`) or its exact English label (`Comment`, `Go on with the
+reviewers`, `Accept`, `Reject`), trimmed and case-insensitive. The `head` may be the full sha or any
+case-insensitive hexadecimal prefix of the live head of at least
+seven characters — the seven-character form the reports print and a human or a model copies. The
+record always stores the full sha in `lastExplainedHead`, never the abbreviation. A value shorter than
+seven characters is refused with one line naming the live head; a value that is not a prefix is refused
+with one line naming both the value given and the live head, and neither refusal changes the record
+byte for byte.
+The turn writes both; a choice made after the turn, when the brief has left the session, carries the
+action alone and the tool takes the head from the last explanation recorded. The tool receives only
+the number, never the url: it finds the record in the project's own repository and in every
+discovered checkout, and takes the only match — in a multi-repository project this is how it reaches
+a pull request read from a checkout. It refuses, with one actionable line and no write, when no
+repository holds a record for that number, when two do (naming both, because a bare number cannot
+say which one), when no head was ever explained, when that head is no longer the live head (the pull
+request moved), or when `action` is outside the four; a stored record is left exactly as it was. The
+stage raises to `explained` once `lastExplainedHead` is the live head; each later slice raises it with
+its own evidence.
+
+#### Reviewing the head
+
+Choosing **Go on with the reviewers** through `dev_rover_pr` saves the choice (`lastExplainedHead`,
+`nextAction: "review"`, `chosenAt`) and runs the review synchronously in the same tool call, returning
+the review report and its publish follow-up to the model to show verbatim in chat. The `/dev-rover pr`
+review path and the tool share one runner, so the selected reviewer roles, coordinator, throw-away
+worktree, record write and cleanup cannot drift. Nothing is written to the forge by the choice or the
+review: posting findings remains a separate confirmed step.
+
+A valid choice whose review refuses or fails keeps the recorded choice (`lastExplainedHead` at the
+live head, `nextAction: "review"`, `chosenAt` set) with no `lastReviewedHead` for that head, returns
+the explicit reason instead of asking for the command again, and can be retried by a later
+`/dev-rover pr <number>`: this covers no reviewers configured, a closed or merged pull request, a
+blocked reviewer or coordinator, a fetch failure, a head mismatch and a malformed report. An invalid
+choice - no record, an ambiguous repository, an unknown, short, moved or non-live head, or an action
+outside the four - is refused with the record left unchanged.
+
+After a successful review the record holds `lastReviewedHead` equal to the current head and `review`
+written once, while `nextAction: "review"` stays recorded. A later `/dev-rover pr <number>` on that
+head enters the review-skip path and reports that the head was already reviewed without running a
+reviewer or creating a worktree; repeating the `review` choice on that head returns the same skipped
+line.
+
+The review also runs in the same `/dev-rover pr <number>` invocation, after the report, when the
+record already says the live head was explained and the human chose to go on with the reviewers
+(`nextAction` is `review`; a moved head is explained again first, and another choice starts nothing).
+
+- The head is materialised, not read from the API. dev-rover fetches the base branch and then, in
+  order: the pull ref `refs/pull/<number>/head`; the source branch `refs/heads/<headRef>` when the head
+  is not a fork; and the `headSha` itself. A fork is never matched against a same-named branch of the
+  base repository, because that branch is another commit. Each candidate lands in a ref of its own
+  (`refs/dev-rover/pulls/<number>/<kind>`), is resolved and compared with the `headSha` the forge read
+  **before** anything is checked out; the first exact match is checked out detached in a throw-away
+  worktree at `<vcs.worktrees>/pr-<number>/<repo>`. The worktree's `baseSha` is the merge-base of the
+  base branch and the head, so `git diff baseSha` is exactly the pull request's change and not whatever
+  the base branch received meanwhile. GitHub and GitHub forks behave as before: the pull ref is tried
+  first and wins when the origin serves it. The worktree is removed at the end of every invocation,
+  success or failure, together with every ref the attempt wrote; a leftover from a crash is reused or
+  pruned by the next one.
+- A head no candidate serves stops the invocation with one line naming the refs and commit it tried,
+  with no raw git stderr and no review record, and asks the human to check that the source branch still
+  exists and that the origin is reachable. For pull request #7 whose source branch is `feature/x`:
+
+  ```text
+  Pull request #7 could not be read as a git change: origin served neither `refs/pull/7/head`, nor `refs/heads/feature/x`, nor the head commit `72a8a09`. Check that the source branch still exists and that origin is reachable, then run `/dev-rover pr 7` again.
+  ```
+
+  A candidate that resolved to another commit is reported as a moved head, naming the ref, the commit
+  it served and the forge's head.
+- The checked-out commit is compared again with the `headSha` the forge read before any turn: a push
+  between the fetch and the checkout makes them differ, and the invocation says so and writes nothing
+  rather than marking a commit reviewed that no reviewer saw; the record keeps the sha that was
+  actually read.
+- The reviewer sessions run in the project directory, never in the head's checkout: a session's
+  location decides which OpenCode configuration, plugins, agents and `AGENTS.md` load, and whoever
+  opened the pull request is not trusted. The brief points at the head's worktree and every git read
+  of the change passes that path as the shell's `workdir`, so `git diff baseSha` reads the pull
+  request and not the project's own checkout; the checkout's own configuration is content to review,
+  not configuration to load.
+- The roles come from `run.reviewers` of the effective configuration (`code`, `security`, `test`, or
+  none). The reviewers run in parallel and do not see each other; the coordinator receives their
+  reports, verifies each finding against the diff, drops contradictions, merges duplicates, adds what
+  everyone missed and decides. The engine keeps a reviewer's MUST-FIX from being lowered or silently
+  dropped (the coordinator's ledger is the only way to drop one, with a reason), demotes a note
+  re-opened on a line the delta did not cover, and computes the verdict: `GO` only when no MUST-FIX
+  survives. With no reviewer selected the invocation says so in one line and starts no turn.
+- The requirement is the pull request: the reviewers' brief carries its title and description as the
+  task, an empty acceptance criterion list, the pull identity (number, url, base ref, head repository),
+  an empty `verified` block, and `previousReview` with the recorded findings. Each turn is named
+  `<role> PR #<number>`.
+- No local check runs on an inbound pull request. A finding that needs runtime proof names the check
+  it needs; the report states that no local check ran on this content.
+- The previous head is the delta: `reviewFrom` is the recorded `lastReviewedHead`. When it is no longer
+  reachable (a force-push dropped it), the review runs from `baseSha` and the report says it is a full
+  review, not a delta.
+- The record is written once, only when every selected reviewer and the coordinator answered `DONE`:
+  `lastReviewedHead`, plus `review` with the head, the per-role verdicts with their counts, the kept
+  findings (severity, title, location, detail) and the time. A `BLOCKED` report shows its blocker and
+  the step it names, and writes nothing, so the next invocation asks again.
+- Asking again on a head already reviewed starts no reviewer turn, creates no worktree and writes no
+  review record: the chat says the review was skipped, naming the head and when it was reviewed. A
+  closed or merged pull request gets one line and nothing runs.
+- The chat report is fixed English: the head, the reviewers' verdicts with their counts, the MUST-FIX
+  list and the notes with severity, location and detail, the coordinator's summary, the no-local-check
+  line, and the next step label (agreeing the findings) — never a command. The findings stay verbatim
+  as the reviewers wrote them. Nothing is written to the forge or the tracker, and the repository is
+  not changed.
+
+#### Publishing the agreed findings
+
+A review that kept MUST-FIX findings leaves a numbered offer in the chat. Each entry shows the exact
+text that would be published - the fixed marker `<!-- dev-rover:review -->`, the header
+`**<signature>** · automated review` (`pr.dev-rover-signature`, default `dev-rover`), then the finding's title and detail - and where it would go: an
+inline comment on `path:line`, or the review body. Nothing has been written to the forge yet; a review
+is read and published on a later invocation.
+
+Approve with `/dev-rover pr <number|url> publish <answer>`:
+
+| Answer | Effect |
+|---|---|
+| `1,3` | Publishes findings 1 and 3. A finding left out appears nowhere: neither inline nor in the body. |
+| `1 3: <text>` | The same subset, with finding 3's body replaced by `<text>`, applied verbatim with no model turn. A rewrite selects its finding too, so `2: <text>` alone is a valid answer. |
+| `summary only` | Puts every selected finding in the review body and posts no inline comment. |
+| nothing | Renders the numbered offer again and posts nothing. |
+
+The confirmation is the second render: the final texts only, each with the anchor it will use. It is
+the `dev-rover.publish` permission — a team can deny it with a permission rule, and the human answers
+the host's usual prompt. Only after it does dev-rover make one call: `POST
+/repos/<owner>/<repo>/pulls/<n>/reviews` with `event: COMMENT`, `commit_id` the reviewed head, one
+`comments[]` entry per anchored finding and the summary as `body`. `COMMENT` never approves or
+requests changes: publishing findings is not a verdict.
+
+An anchor is resolved against the read, never left to the forge. The `location` parses as
+`path:line` or `path:<first>-<last>` (anchored on the last line; a range is never sent as a range),
+the path must be one of the pull request's changed files, and the line must be on the right side of
+one of that file's hunks: a context or added line. Anything else — outside every hunk, a deleted
+line, a file the change does not contain, a file whose patch GitHub omitted, a location that does not
+parse — goes to the review body, named there with its `path:line`, title and detail under a sentence
+saying it could not be anchored. Nothing is dropped silently.
+
+Every published text starts with the marker and the header. The marker is fixed English because
+dev-rover recognises its own comments by it. The sentences dev-rover writes itself — the summary's
+opening line, the unanchored sentence, the numbered offer, the confirmation and the result lines —
+follow `pr.language`: `"en"` by default, `"it"` supported, an unknown language falling back to
+English. The findings keep their own words, or the human's rewrite.
+
+After a successful post the record holds `agreed` (each published finding with its exact text and
+`inline <path>:<line>` or `summary`), `postedReviewId`, `postedCommentIds` read back from the
+review's comments, and `postedHead`. The write happens once and only after the forge returned: a
+failed post records nothing. The `published` stage holds only while `postedHead` is the live head.
+A second invocation on that head says the findings are already published, names the review and posts
+nothing. The publication is refused before any write — one actionable line each — when the pull
+request is closed or merged, the record has no review of the live head, the live head is not the one
+the review ran on (a new review is required), the review kept no MUST-FIX, or the answer selects
+nothing. If GitHub still refuses the review on an inline comment (422), nothing is published, the
+line names the anchors GitHub saw and offers `summary only` for the next invocation: no automatic
+retry and no silent drop.
+
+#### Answering the conversation
+
+`/dev-rover pr <number|url> reply [<answer>]` reads what arrived on the pull request since the last
+answer and proposes one reply per new comment. The read is deterministic; the session's own model
+writes what each comment asks, what it answers and the draft, so no reviewer or development turn
+runs and no run budget is charged.
+
+The read returns the review threads with their resolution (GitHub reports it through the GraphQL API,
+which also names each comment's file and line) and the general comments. A comment is reported when
+another author wrote it and it is neither answered nor dismissed. dev-rover recognises its own by the
+markers it writes (`<!-- dev-rover:review -->`, `<!-- dev-rover:reply -->`) and by the login the forge
+call authenticated as, read once per invocation from `gh api user` — the pull request's own author is
+reported like everybody else. Entries come oldest first, each with:
+
+| Line | What it says |
+|---|---|
+| The heading | `@author`, `path:line` or `general`, and the form: review thread or general comment. |
+| The quote | The comment's own words, verbatim. |
+| `Asks:` | What the comment requires. |
+| `Answers:` | The earlier point it replies to, or that it opens the point. When it replies to a comment of dev-rover's published review, the agreed finding that owns that comment is named too, so the answer reads without the review in front of you. |
+| The draft | The exact text that would be posted, marker and on-behalf header included, and the form it takes. |
+
+A resolved thread is not reported: the offer counts its otherwise-new entries instead. A reopened
+thread brings back the entries that are neither answered nor dismissed, and a dismissed entry comes
+back only when a new comment arrives in its thread.
+
+Approve with `/dev-rover pr <number|url> reply <answer>`:
+
+| Answer | Effect |
+|---|---|
+| `1,3` | Replies to entries 1 and 3. An entry left out appears nowhere. |
+| `1: <text>` | Replaces entry 1's draft with `<text>`, applied verbatim with no model turn. A rewrite selects its entry too, so `2: <text>` alone is a valid answer. |
+| `2 general: <text>` | Replaces the text and moves a thread entry to one general comment, which names the comment it answers. |
+| `skip 1,3` | Dismisses entries 1 and 3 without answering them. |
+| nothing | Renders the numbered offer again and posts nothing. |
+
+A general entry cannot move into a review thread: naming it with `thread` is refused with one line,
+because a general comment has no thread to join. The confirmation is the second render — the final
+texts only, each with the comment it answers and the form it takes, plus the entries dismissed — and
+it is the `dev-rover.reply` permission, which a team can deny on its own. Only after it does
+dev-rover post, one call per selected entry in report order:
+
+| Form | GitHub request |
+|---|---|
+| thread | `POST /repos/<owner>/<repo>/pulls/<n>/comments/<comment_id>/replies` |
+| general | `POST /repos/<owner>/<repo>/issues/<n>/comments`, preceded by one line naming the comment it answers |
+
+Every reply starts with the marker `<!-- dev-rover:reply -->` and the header
+`**<signature>** · on behalf of @<login>` (`pr.dev-rover-signature`, default `dev-rover`), where the login is the account the forge call authenticated
+as, never a configured value; a login that cannot be read stops the invocation before any write. The
+prose around them follows `pr.language`. Reading the conversation works in any state of the pull
+request; writing to a closed or merged one is refused with one line.
+
+The record is written once, after the posts: `conversed.answered` maps each answered comment id to the
+id of the reply the forge returned, and `conversed.dismissed` lists the skipped comment ids. A second
+invocation over an unchanged conversation reports nothing new and posts nothing. One POST per entry
+means a partial failure is possible and is never rolled back: the replies already posted stay, only
+the successful ones are recorded, and the closing line says what was posted, what failed, and the
+comment id to retry — no automatic retry, nothing silent.
+
+The invocation is refused before any write — one actionable line each — when no forge is configured,
+`gh` is missing or unauthenticated, the posting login is unreadable, the project has no record of the
+pull request, the pull request is closed or merged, the answer names no entry, the confirmation is
+declined, or the forge answers unexpectedly. Nothing else changes: no thread is resolved, no comment
+is edited or deleted, no verdict or approval is touched, no code is changed, no development turn is
+charged, and neither the tracker nor the run state is written.
+
+#### Developing the new comments
+
+`/dev-rover pr <number|url> address [<answer>]` turns the new human comments into the run's ordinary
+development turn, for the pull requests dev-rover itself opened. Posting a reply is a different write
+and stays with `reply`: this step never writes a comment, a review or a verdict on the pull request.
+
+Ownership is proven, never guessed from names. The project resolves the work item named by the body
+(`Work item: <id>`, written by `forge.open`), loads that work item's checkpoint from the tracker — not
+the local cache — and applies three checks in order:
+
+| Check | What it proves | Refused when |
+|---|---|---|
+| The head lives in this repository | The head branch is a branch of the pull request's own repository, not a fork or another repository. | A fork, or a head repository that was deleted. |
+| A run of this project recorded exactly this pull request | Same repository, number, url and head branch in the checkpoint, and the run is waiting at `pullRequest`. | A pull request no run published, a run that is done or active elsewhere, or a run at another step. |
+| The live head is the head that run wrote | The live head equals the recorded head, kept current by every development turn. | A third-party push or a force-push: a head dev-rover did not write is never developed. |
+
+With no answer the command proposes the split and writes nothing: each new comment is numbered with
+its author, location and words, and proposed as **address in code**. A comment is new when another
+human wrote it, its thread is not resolved, and no earlier development turn consumed it; dev-rover's
+own comments (by its login or its markers), bots', resolved threads and consumed ids are not listed.
+
+Correct the list with `answer only <numbers>` (or `answer <numbers>`, or `<n>: answer only` per line),
+and put one back in code with `address <numbers>`. Everything the correction does not name keeps the
+proposal's value. The confirmation is the `dev-rover.run` permission: it lists every comment with its
+final split and what the one yes covers — the development turn, the declared checks and the branch
+push. Nothing is written on the pull request.
+
+One yes charges one development turn, exactly as a review-driven rework does (`devTurn` and `turnNo`
+advance, `run.max_dev_turns` bounds it). A budget already spent is refused with the turns used, the
+maximum and the `--max-dev-turns` flag that raises it. The turn receives one MUST-FIX finding per
+comment marked address in code, with the stable source `comment:<id>`, and works only in the pull
+request's repository even when its leg holds several. The declared checks run according to
+`run.local_checks` (`off` leaves the branch CI as the only verification), a red check goes through the
+check-fixer up to `run.max_check_fixes`, and a still-red check stops the run. The branch is then
+published as for a pull request, the branch CI is awaited when it is configured, and the new head is
+adopted in the checkpoint and in the per-pull-request record; the pull request is never re-opened.
+
+The chat gains one line per comment addressed or deliberately not addressed (`comment 11: addressed —
+added the header row`), and the same answers are kept in the record for the reply draft. The reviewers
+then read the new head only: a head that did not move starts no reviewer turn. A blocking finding under
+`run.review_gate` charges another turn in the same invocation, until a GO or the budget ends. On GO the
+run is stopped at `pullRequest` again, waiting for the manual merge. The record keeps the owning work
+item, the comments each turn consumed and the head it pushed, so a second invocation does not consume a
+comment twice and ownership is recomputed from the checkpoint when the record disagrees or is lost.
+
+#### Verdicts
+
+A review that runs stops at its findings: they are read and agreed before a decision, so the
+verdict is offered on a later invocation, when no reviewer runs.
+
+Use `/dev-rover pr <number|url> decide` to ask for a verdict instead of the explanation. An open pull
+request also offers the decisions its forge declares, in the adapter's presentation order. The GitHub
+preset declares `approve`, `request-changes`, `comment`, `merge` and `close`; an adapter without merge
+never shows it. A merged or a closed pull request is reported with no actions.
+
+Choosing an action asks for its text only where the action takes one: required for comment and
+request changes, optional for approve, and never asked for merge and close. Before anything is sent,
+a native question offers `verbatim` (first and the default) or `refine with AI`. Refining is one pass
+of the session's own model in the language of the original text, instructed to keep every fact and
+add none; the rewritten text is shown next and published only after its own confirmation —
+`publish refined`, `keep my text`, or cancel, which sends nothing. If the model call fails, the
+failure is reported and the original text is offered again verbatim: there is no silent substitution.
+
+The confirmation names the pull request, the confirmed head, the action, the merge method when
+merging, the exact text that will be sent, and the warning `no review on this head` when the record
+holds no review of the confirmed head. A verdict is allowed without a review: the warning says what
+dev-rover knows, and a warning is not a permission. Merging asks `dev-rover.merge`; every other
+verdict asks `dev-rover.pr`, so a team that forbids merging can still comment or approve. Nothing is
+sent without a confirmation in the same invocation: a refused confirmation sends nothing, and a
+failed forge call reports the forge's own message, leaves the record unchanged and is not retried —
+a second attempt needs a new confirmation.
+
+A confirmed verdict makes exactly one forge call and is written to the record only after the call
+succeeds, as `verdict: { action, headSha, at, url? }` keyed to the confirmed head. A later invocation
+on the same head reports the verdict and does not ask again. On a changed head it reports the verdict
+as expired, naming both heads, and offers the actions again only when you explicitly ask to decide,
+with `/dev-rover pr <number|url> decide`: a verdict on one content is not a verdict on another.
+
+| Action | GitHub request |
+|---|---|
+| approve | `POST .../pulls/<n>/reviews` with `event: APPROVE` |
+| request-changes | the same review endpoint with `event: REQUEST_CHANGES` and the text |
+| comment | `POST .../issues/<n>/comments` with the text: a conversation comment, so it never creates or changes a review state |
+| merge | `PUT .../pulls/<n>/merge` with the project's `merge_method` and the confirmed head as `sha` |
+| close | `PATCH .../pulls/<n>` with `state: closed` |
+
+The merge method is the project setting `forge.options.merge_method`: `merge` (a merge commit) by
+default, or `squash` or `rebase`. The GitHub preset rejects any other value when the adapter is
+created. dev-rover does not pre-check mergeability: GitHub answers 405 when the pull request is not
+mergeable and 409 when its head moved, and both are reported.
+
+The verdict path of `dev_rover_pr` takes `{ number, action, text?, delivery }`: `action` is one of the
+declared verdicts, `text` the human's own words for comment and request changes (optional for
+approve), and `delivery` is `verbatim` to confirm and send once or `refine` to only rewrite the text.
+
+The repository identity comes from the url, resolved as described above: the project's own origin or a
+discovered checkout's origin, and nothing else. The command needs a forge in that repository's
+effective configuration — `"forge": { "adapter": "github" }` in `.dev-rover/config.jsonc`, or in the
+checkout's own `.dev-rover/repo.jsonc` — and an authenticated `gh`. Every failure — no checkout owning
+the url, two of them (or two catalog names alike), no forge, no `gh`, an unauthenticated or
+unreachable forge, a missing pull request, a bare number in a project with no origin — stops with one
+actionable line, writes no record and starts no explanation turn; a record already stored stays
+exactly as it was. `pr` takes no flags.
+
+#### Bitbucket Cloud
+
+Two presets read, explain, review, comment on and decide a Bitbucket Cloud pull request from
+`/dev-rover pr`, and open and track one from a run in pull-request mode. There is no new command and
+no flag, and no CLI to install. Both take the workspace and the slug from `origin`, which must be a
+Bitbucket Cloud origin — `bitbucket.org` as HTTPS or SSH, or `ssh.bitbucket.org` as SSH: a Bitbucket
+Server or Data Center origin is refused when the forge is created, with one line saying only
+Bitbucket Cloud is supported. Credentials belong to the MCP server; `server` names it as OpenCode
+connects it.
+
+##### `atlassian-bitbucket`: Atlassian's official server
+
+Atlassian's own MCP server (the Atlassian Rovo server) exposes Bitbucket Cloud through three
+meta-tools — `executeRead`, `executeWrite` and `executeDestructive`, called with a tool `name`, the
+site `cloudId` and its `inputs` — and answers `{ data: … }`. Select it with
+`"forge": { "adapter": "atlassian-bitbucket", "options": { "cloudId": "your-site" } }`: `cloudId` is
+required, and `server` defaults to `atlassian-jira`, the server many OpenCode setups already have.
+
+The payload is trimmed: no diffstat, no head commit and no merge commit. The preset composes what
+the forge needs from the answers it gets. A pull request is read as the Cloud API object: the
+description comes from `summary.raw`, and the head SHA from the commit list between the head and base
+branches. The changed files — path, status, added and removed lines and the patch — are derived from
+the diff, because the server exposes no diffstat. A state-only `read` reports a merge that deleted
+its source branch, and the run then lands the commit it recorded before the merge (see
+[the landing commit](#the-landing-commit)).
+
+| Action | Official-server request |
+|---|---|
+| approve | `addBitbucketRepoPullRequestComment` with your text when you wrote one, then `approveBitbucketRepoPullRequest` |
+| request-changes | `addBitbucketRepoPullRequestComment` with your text, then `requestChangesOnBitbucketRepoPullRequest` |
+| comment | `addBitbucketRepoPullRequestComment` with your text |
+| merge | `approveBitbucketRepoPullRequest`, then `mergeBitbucketRepoPullRequest` with `merge_strategy` and `closeSourceBranch: false` |
+| close | `declineBitbucketRepoPullRequest` |
+
+The server offers no diffstat, no revoke of an approval or a request for changes, and no way to
+remove a request-changes state: `unapprove` and `remove-request-changes` are not offered, and doctor
+names them as not offered by the server. Request changes posts your text as a comment first and then
+sets the state, so a refused state call leaves the comment and says so. An inline comment carries
+the path and the new-side line. Known limits: `/dev-rover pr` on a merged pull request whose source
+branch was deleted is refused, because no operation exposes its head commit; an existing inline
+comment is read back with its id and path but without its line, so it shows as unanchored; a fork
+pull request reads as non-fork because the head repository is not reported; and the diff is one
+answer with no truncation signal.
+
+##### `bitbucket-community`: a third-party server
+
+A third-party MCP server that mirrors the Cloud API — one tool per operation, returning the API
+objects untrimmed — is used with `"forge": { "adapter": "bitbucket-community", "options": { "server":
+"bitbucket" } }`. This is the preset an earlier version shipped as `bitbucket`; `bitbucket` no
+longer resolves. Its default map expects the documented Bitbucket Cloud API shapes; `server` is the
+only key a project normally sets, and `options.operations` overrides any tool name — and, with
+`select`/`map`, reshapes any answer — for a server that names or returns them differently. An
+operation left out is an action that does not exist, never a runtime failure.
+
+| Action | Cloud API request |
+|---|---|
+| approve | `approve_pull_request`, preceded by `add_pull_request_comment` when you wrote a text |
+| request-changes | `request_changes_pull_request` with your text |
+| comment | `add_pull_request_comment` with your text |
+| merge | `approve_pull_request`, then `merge_pull_request` |
+| close | `decline_pull_request` |
+
+##### Both
+
+The menu is exactly the actions the preset's `options.operations` map declares: an operation left
+out is an action that does not exist. Approve and merge stay two primitives because Bitbucket treats
+them separately: choosing merge approves, then merges. When the merge fails, the single line says
+the approval stands, the per-pull-request record keeps it, and nothing is retried — a later attempt
+needs `/dev-rover pr <number> decide`. A merge follows `vcs.merge.strategy`: `ff-or-merge` is a
+merge commit, `squash` a squash, and `rebase` is refused before anything is sent because Bitbucket
+Cloud has no rebase merge. Publishing is a general comment for the summary and one inline comment per
+anchored finding; dev-rover posts the inline comments first and the summary last, so a refused anchor
+never leaves a summary claiming findings that are not there.
+
+A failed MCP call names the adapter, the MCP server, the site (`cloudId`, when the preset has one)
+and the operation. Doctor reports the server, the site, the origin, the declared actions and the
+meta-operations the preset resolves, and names a capability that is unmapped, that the server does
+not offer, or whose tool the server does not provide.
+
+##### The landing commit
+
+In pull-request mode a run records the target tip it opened the pull request on. When the forge
+later reports the merge without a merge commit — as the official server does — the run does not
+guess it: it fetches the target branch, walks its first-parent chain from the recorded tip, and
+proves the reviewed head's landing commit. It is the reviewed head itself for a fast-forward, or a
+merge commit whose second parent is exactly the reviewed head. When the head is not on the target
+branch at all, a squash lands only if exactly one commit after the recorded tip carries the same
+patch as the reviewed range. Zero, several, a rebase or a head that moved stop the run with one
+actionable line, and nothing is landed. The fallback runs only when the forge omits the merge SHA:
+GitHub, GitLab and `bitbucket-community` are unchanged.
+
+#### GitLab.com
+
+With `"forge": { "adapter": "gitlab" }` the same `/dev-rover pr` command reads, explains, reviews,
+comments on and decides a GitLab.com merge request. There is no new command and no flag. The project
+comes from `origin`, HTTPS (`https://gitlab.com/<path>`) or SSH (`git@gitlab.com:<path>`), nested
+groups included; only gitlab.com is accepted, and a self-managed or Dedicated origin is refused when
+the forge is created with one line naming the limit. Reads, notes and decisions go through the MCP
+server named by `forge.options.server` (`gitlab` by default): credentials belong to that server and
+never reach dev-rover's configuration, its record or its output. Enable the server's
+`merge_requests` and `core` toolsets; doctor names the toolset and the tools a missing one leaves
+out.
+
+The menu is exactly the actions the preset's `options.operations` map declares. An operation left
+out is an action that does not exist, never a runtime failure, and doctor names the capability the
+map leaves out or the server does not provide.
+
+| Action | GitLab request |
+|---|---|
+| approve | `save_merge_request_review` with `method: approve` and the confirmed `sha` |
+| request-changes | `save_note` opening with `Changes requested by dev-rover.`, then `save_merge_request_review` with `method: unapprove` |
+| comment | `save_note` with your text |
+| merge | `accept_merge_request` with the confirmed `sha`, and `squash` when configured |
+| close | `save_merge_request` with `state_event: close` |
+
+GitLab has no request-changes state. The action posts the note and revokes a standing approval of
+the caller; when the caller had none, the note-only case is reported as done. When the note succeeds
+and the revocation fails, the line says the comment stands and the approval remains, the record
+keeps only the note, and nothing is retried. An approval from the merge request's own author is
+refused by GitLab by default and reported, not worked around.
+
+Approve and merge carry the confirmed head as `sha`: GitLab refuses a moved head with its own
+message. A merge follows `forge.options.merge_method`: `merge` (a merge commit, the default) sends no
+squash, `squash` sets the flag, and `rebase` is refused when the adapter is created with one line
+naming the key and the two accepted values, because GitLab decides rebase at project level. A merge
+request GitLab reports as merged without a merge commit is refused with one line rather than
+guessed.
+
+Publishing is one `submit_review` call with the anchored findings as inline comments (`file` and
+`new_line`) and the summary in the same call; no review state is moved and no draft is left behind.
+The server takes at most twenty inline comments per call and cannot address a renamed file through
+`submit_review`, so findings past the twentieth and findings on a renamed file are published in the
+summary and named there. A refused call publishes nothing, names the refused anchors and writes no
+record, and nothing is retried. When the tool does not report the summary note's id, the adapter
+reads the merge request's notes once and takes the note carrying dev-rover's marker and the summary
+text, so the record still names the review.
+
+The conversation reads the merge request's notes and discussions: each entry carries its author,
+its `path:line` when it is a diff note, the discussion it belongs to and whether that discussion is
+resolved. A general comment arrives the same way without a position. A reply is one `save_note` on
+the discussion (`reply_discussion` with its `discussion_id` and `note_id`), or a note without a
+discussion for a general reply. The login the on-behalf header names is read once per invocation
+with `get_user me: true`; an unreadable login stops before any write.
+
+The default tools are those of the GitLab MCP server's `merge_requests` and `core` toolsets:
+`get_merge_request`, `full_patch` paged with `diffs_after`, `save_merge_request_review`,
+`save_note`, `accept_merge_request`, `save_merge_request` and `get_user`. Response shapes are those
+of the server the operator connects: a live check on a project of your own is what confirms them.
 
 ### `bot`
 
@@ -504,13 +1057,79 @@ works in a directory where dev-rover is not set up yet. It does not check npm or
 version and does not read runs, configuration, tracker items or checks; `status`, `config` and
 `doctor` remain the commands for the project.
 
+## Permissions
+
+Every confirmation dev-rover asks for is an OpenCode permission, so the rules go in the
+`opencode.json(c)` you already use. The gates are ordinary permissions: **with no rule, or with an
+`allow` rule, a gate proceeds and nothing is asked**; `ask` shows the prompt; `deny` refuses without a
+prompt. A `deny` wins over an `allow` or an `ask`.
+
+| Action | Resource | What it stops |
+|---|---|---|
+| `dev-rover.capture` | the new work item (`new`) | writing the captured work item |
+| `dev-rover.explore` | the work item or container id, or `new` | writing what the exploration shaped |
+| `dev-rover.plan` | the work item id | writing the refined work item |
+| `dev-rover.run` | the work item or container id | launching the run |
+| `dev-rover.pr` | `#<number>` of the pull request | recording the explanation, and sending a verdict other than a merge |
+| `dev-rover.publish` | `#<number>` | publishing the review findings on the pull request |
+| `dev-rover.reply` | `#<number>` | posting the replies of `/dev-rover pr <n> reply` |
+| `dev-rover.merge` | the work item id | merging the pull request or the branch |
+| `dev-rover.push` | the work item id | pushing to the target branch |
+
+The rules live in the project's `opencode.json(c)` — the project root or its `.opencode/` directory —
+or in the global one, `~/.config/opencode/opencode.json(c)` (`%USERPROFILE%\.config\opencode\` on
+Windows). The last matching rule wins, so a specific exception follows a broad rule:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "dev-rover.capture", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.explore", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.plan",    "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.run",     "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.pr",      "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.publish", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.reply",   "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.merge",   "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.push",    "resource": "*", "effect": "ask" }
+  ]
+}
+```
+
+`getting-started.md` shows the same block as the recommended starting point. To forbid an action
+instead of confirming it:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "dev-rover.merge", "resource": "*", "effect": "deny" }
+  ]
+}
+```
+
+**No rule means no prompt.** An installation that declares nothing runs, merges and pushes without
+asking: the gates are then only a way to add a rule. `/dev-rover doctor` warns when neither the
+project's nor the global `opencode.json(c)` declares a `dev-rover.*` permission; it scans those files
+only, because OpenCode exposes no merged ruleset to a plugin, and a rule supplied by another layer is
+outside the scan.
+
+**"Always" is per action, not per resource.** Answering *always* at a gate saves the rule for every
+resource of that action, for the project: an `always` given on work item 73 also covers 74 and the
+next pull request. *Once* answers that prompt only. The `approval needed` line and the `waiting`
+beacon of `/dev-rover status` appear only while a prompt is open, so a project that allows a gate sees
+neither.
+
+A worker session runs unattended: a request that would ask is denied at once with the reason the
+model reads, and a review session's shell accepts only read-only git. Those two are policy for
+sessions nobody watches, not gates, and no permission rule changes them.
+
 ## Workflow configuration
 
 Configure shared project settings in `.dev-rover/config.jsonc`. A project groups one or more
-repositories. Repository settings (checks, main branch) are derived from each repository; only the
+repositories. Repository settings (checks, main branch, worktree hook) are derived from each repository; only the
 exceptions go in `<repo>/.dev-rover/repo.jsonc` or, for a repository the team doesn't own, in
-`.dev-rover/repos/<repo>.jsonc` of the project. The project, user and local files refuse `checks` and
-`vcs.main_branch`; `/dev-rover setup` migrates them. User and
+`.dev-rover/repos/<repo>.jsonc` of the project. The project, user and local files refuse `checks`,
+`vcs.main_branch` and `worktree`; `/dev-rover setup` migrates them. User and
 personal local configuration can also supply settings. See
 [configuration layers](../README.md#how-do-team-settings-and-personal-settings-interact) and the
 [configuration schema](../schema/config.schema.json) for constraints. The `$schema` URL for
@@ -529,8 +1148,12 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `tracker.entry_states`, `tracker.require_acceptance_criteria` | Set the logical states from which a run can start and whether acceptance criteria are required. |
 | `tracker.comments` | Set the comment policy (`full`, `summary`, `none`). |
 | `tracker.language` | Content language for all newly created issue titles and descriptions, including explore containers. Defaults to `en`; it does not set the chat language. |
+| `tracker.dev-rover-signature` | Name that signs every tracker marker comment, shown as `**[<signature>] <Marker>**` (default `dev-rover`). Independent of `pr.dev-rover-signature`; settable in user, project and local layers, not repository files. Plain single-line text: outer whitespace is trimmed, Unicode and emoji are allowed, blank/whitespace-only values and line breaks are rejected, and Markdown/HTML characters display literally. Recognition uses a stable machine marker in the comment data, so comments written under another signature remain readable. |
 | `tracker.hierarchy.container_types` | Work item types that hold other items. A work item of one of these types with at least one child — open or closed — is a container: `/dev-rover run` starts its eligible children instead of developing it, `/dev-rover plan` refuses it, and a container run skips a child that is itself a container. The same type with no children is an ordinary work item, planned and developed like any other. `explore` uses the first type for the containers it creates, and refuses a container type as a child. |
-| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com. |
+| `chat.language` | Language of dev-rover's conversational replies in chat — plan and explore conversations, bot, `/dev-rover pr` explanation and decision turns, bare capture questions and the init summary. Defaults to `auto`, which keeps the inferred language (the init summary uses the user's language if known, otherwise the system locale); any other value of at least two characters (such as `it` or `en`) is passed verbatim to the model as a binding directive to write its conversational prose in that language from the first message, even when you write in another language. It never changes work-item content (`tracker.language`), prose published on pull requests or PR conversation replies (`pr.language`), fixed engine reports, errors or the `/dev-rover setup` chat wizard. |
+| `pr.language` | Language of the sentences dev-rover writes on a pull request - the review summary's opening line, the unanchored sentence, the numbered offer, the publish confirmation and its result lines. `en` by default, `it` supported, an unknown value falls back to English. It is not `tracker.language`: a review on someone's pull request is not tracker content, and the findings keep their own words. |
+| `pr.dev-rover-signature` | Name that signs pull-request review, inline finding and reply headers, shown as `**<signature>** · automated review` and `**<signature>** · on behalf of @<login>` (default `dev-rover`). Independent of `tracker.dev-rover-signature`; settable in user, project and local layers, not repository files. Same single-line, trimming, Unicode/emoji, blank/line-break and literal-display rules as the tracker signature; hidden markers `<!-- dev-rover:review -->` and `<!-- dev-rover:reply -->` do not change. |
+| `forge.adapter`, `forge.options` | Select the forge adapter. Use `github` to open and track manually merged PRs on GitHub.com, to read and explain a pull request with `pr`, and to give a verdict with `pr ... decide`; its `forge.options.merge_method` is `merge` (a merge commit, the default), `squash` or `rebase`, and the preset refuses any other value when the adapter is created. `forge.options.explain_max_patch_lines` (default 4 000) caps the patch lines an explanation reads. Use `atlassian-bitbucket` to read, review, comment on and decide Bitbucket Cloud pull requests through Atlassian's official MCP server named by `forge.options.server` (default `atlassian-jira`), with `forge.options.cloudId` required; its merge method follows `vcs.merge.strategy` (`merge_commit` or `squash`), and `rebase` is refused because Bitbucket Cloud has none. Use `bitbucket-community` to do the same through a third-party MCP server that mirrors the Bitbucket Cloud API, named by `forge.options.server` (default `bitbucket`). Use `gitlab` to read, review, comment on and decide GitLab.com merge requests through the MCP server named by `forge.options.server` (default `gitlab`) with its `merge_requests` and `core` toolsets; only gitlab.com origins are accepted, its `forge.options.merge_method` is `merge` (no squash, the default) or `squash`, and `rebase` is refused when the adapter is created. |
 | `ci.adapter`, `ci.options` | Select and configure CI monitoring; `none` disables it. See [integration presets](#integration-presets). |
 | `release.adapter`, `release.options`, `release.params` | Select release logic and pass adapter-specific options and parameters for stages marked `[release]`. |
 | `repos.discovery.roots`, `repos.discovery.depth` | Directories searched for repositories, relative to the project (default `["."]`), and how deep below them (default 8). Repositories are named by their `origin` slug; no path is committed. |
@@ -543,12 +1166,13 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
 | `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), `blocking`, and `timeout` (a positive duration that overrides `run.check_timeout` for that check; `--check-timeout` overrides both). `[]` means none. |
+| `worktree` | Repository files only. Optional hook that prepares and cleans up the repository's task worktrees. `run` is a required non-empty shell command; `watch` is an optional list of repository-relative globs (`*` within a segment, `**` across segments, `?` one character); `timeout` is an optional positive duration, default `30m`. Omitting it preserves the behavior without a hook. See [Worktree hook](#worktree-hook). |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
 | `explore.target_state` | Logical draft target for `capture` and `explore`; must be accepted by `plan.entry_states`. Capture always uses it; explore keeps other plan-accepted states. |
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |
 | `plan.entry_states`, `plan.target_state` | Set accepted planning states and the state after planning; the target must be accepted by `tracker.entry_states`. |
 | `run.human_review_point`, `run.legs` | Control human approval and whether multi-stage routes halt at each stage; see [`run` flags](#run). |
-| `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the charged development turn limit (an alignment with main does not charge it). |
+| `run.review_gate`, `run.reviewers`, `run.max_dev_turns` | Control review findings that trigger rework, reviewer roles, and the charged development turn limit (an alignment with main does not charge it). When the budget is spent the run stops; a resume continues only with `/dev-rover resume <id> --max-dev-turns=<spent + 1>`, or after the project raises `limits["run.max_dev_turns"]`. |
 | `run.max_check_fixes`, `run.local_checks` | Limit check-fixer attempts on failing local checks (default `3`), or turn the local checks off (`off`). |
 | `run.check_timeout` | The ceiling of every local check that declares none, as a positive duration (default `30m`). A check's own `timeout` overrides it; `--check-timeout` overrides both. |
 | `run.parallel.work_items`, `run.parallel.legs`, `run.parallel.repos` | Limit concurrent work items, independent stages, and repository development sessions (each `1`–`10`). |
@@ -560,6 +1184,122 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `escalation.enabled`, `escalation.after_failed_turns` | Enable model escalation after a number of failed turns, up to the run's drive mode. |
 | `router.model` | Choose the classifier model, or `inherit` for the session model. |
 | `adapters` | Additional directories or npm packages containing adapters or presets. |
+
+### Worktree hook
+
+A repository can declare a `worktree` hook in its `.dev-rover/repo.jsonc` (or in the project's
+`.dev-rover/repos/<repo>.jsonc` for that repository). Only repository configuration accepts the key;
+project, user and local configuration reject it. The hook is generic: dev-rover never inspects
+manifests, invokes a package manager or creates or removes links. The repository's own script decides
+what preparation means.
+
+```jsonc
+"worktree": {
+  "run": "node .dev-rover/worktree-setup.mjs",
+  "watch": ["package.json", "package-lock.json"],
+  "timeout": "30m"
+}
+```
+
+`run` runs as written with the task worktree as working directory. JSON arrives on stdin:
+
+```json
+{
+  "event": "prepare",
+  "worktree": "<absolute path>",
+  "mainWorktree": "<absolute path of the repository's main checkout>",
+  "repo": "<repository name or .>",
+  "baseSha": "<commit the task started from>",
+  "branch": "<task branch>",
+  "mainBranch": "<target branch>"
+}
+```
+
+`event` is `"prepare"` or `"cleanup"`. The hook must be idempotent. Its full output is written to the
+same temporary check-log directory as local checks, under a folder per branch; a failure reports the
+last lines, the exit code or timeout, and the full log path. `timeout` defaults to `30m`; on expiry
+the hook process tree is killed and the run of the hook counts as failed.
+
+The hook covers only task worktrees (dev, check-fixer and ci-fixer sessions, fresh or restored). It
+never runs for pull-request review, pull-request development, release checkouts or reconnaissance.
+
+- After worktree creation and after every restoration, `prepare` runs once.
+- Before a shell call whose working directory is inside a task worktree, `prepare` reruns when the
+  watched files changed since the last successful run (content, addition or deletion) or when no run
+  has succeeded yet. Unchanged files do not trigger it. On failure the shell call does not execute:
+  the agent receives the failure, output tail and log path, may fix the hook or watched files, and
+  retry.
+- Before local checks, a stale or never-run `prepare` runs automatically. A failure becomes the
+  blocking failing check `worktree-hook` and enters the check-fixer loop, bounded by
+  `run.max_check_fixes`; no local check runs until preparation succeeds. Exhaustion, or a
+  check-fixer BLOCKED report, stops the run with the hook failure and its log path.
+- Before removing a worktree, `cleanup` runs. On failure that workspace's cleanup is skipped, the
+  worktree is left in place, and the warning reports the reason and log path; dev-rover never forces
+  its removal afterwards.
+
+An absent or empty `watch` list means file changes never re-trigger `prepare`; creation and
+restoration still run it once.
+
+### Review, proofs and the development budget
+
+A development turn proves every acceptance criterion before it reports. The report carries `proofs`,
+one entry per criterion by its 1-based index: `{ "criterion": n, "test": "path:line", "mutation":
+"what makes that test fail" }`, or `{ "criterion": n, "none": "why no test can prove it" }`. The
+engine keeps the newest entry per criterion in the run state, so a criterion proven at turn 1 stays
+proven when a later turn fixes another, and every reviewer's brief lists one entry per criterion —
+the declared proof, or `{ "criterion": n, "missing": true }`, which reads "no proof declared". A
+report without `proofs` is accepted and changes nothing. A reviewer opens each declared test and
+checks by reading that its mutation would make it fail; a missing or false proof is a MUST-FIX. A
+proof MUST-FIX names its mutation and requires the real mechanism, and for text dev-rover sends to
+a model it requires a positive and a negative assertion.
+
+A declared proof is part of what a review round is keyed on. Beside the content fingerprint the round
+keeps a stable serialization of the ledger, ordered by criterion: a development turn that adds or
+replaces a proof reopens the round even when no commit moved the fingerprint, so every reviewer is
+asked again with the new ledger. A turn that reports no proofs, or the same proofs again, leaves the
+round as it was, and a new commit still opens a new round on its own. The coordinator's brief carries
+the same `proofs` list as the reviewers': a MUST-FIX on a missing proof is judged on the ledger, not
+on a diff that a declaration could not change. A checkpoint written before the ledger was carried is
+rebuilt once on its first round, with no state migration.
+
+A finding may name the check it needs in `needsCheck`, as `.dev-rover/repo.jsonc` writes its id or
+command line. The engine compares it, whitespace-normalized, with the declared checks of the
+finding's repository — named by its `location` (`repo: path:line`) or its title. When none matches,
+the run stops at that review, before the coordinator turn and without charging a development turn,
+and the action names the check and the repository to declare it in. A declared check behaves as
+before: it runs with the next turn, and a missing green stays a MUST-FIX. In a run of several
+repositories a finding that names none is ambiguous, and stays an ordinary MUST-FIX.
+
+After a merge conflict with main, the run records the main commit the failed merge was prepared on
+and, while that alignment is open, the reviewer and coordinator briefs carry
+`repos[].alignment = { main, files }`. That review reads `git diff <alignment.main>`: its surface is
+the conflict files' resolutions and the files the developer changed beyond the automatic merge;
+content identical to main is context, and automated checks still run on the realigned content. A
+MUST-FIX from a reviewer, the coordinator or the integrity guard whose file does not appear in that
+diff is kept as a `NOTE-LARGE` follow-up with a `fromMain` marker: never actionable, whatever
+`run.review_gate` says, listed under a section of the Review report that says it comes from main, and
+a `needsCheck` on such a finding does not stop the run. A MUST-FIX in a file that differs from main
+keeps blocking, a resolution included. When `alignment.main` is unknown or the diff cannot be read,
+nothing is demoted and the run warns, naming the repository. The alignment, and so the narrowed
+review, lasts until a merge or push succeeds; a checkpoint taken mid-alignment restores it.
+
+The coordinator may drop a reviewer's MUST-FIX only through its `dropped` ledger:
+`[{ "role": "reviewer.test", "title": "…", "reason": "the code contradicts it: …" }]`. A reviewer
+MUST-FIX is kept when the coordinator's findings hold a MUST-FIX at the same file and line, or when
+`dropped` lists it; otherwise the engine restores it with its reviewer as `source`. An entry without
+role, title or reason is not a listed drop, so its finding is restored. The listed drops and their
+reasons appear in the Review report comment.
+
+A note re-raised as a MUST-FIX is demoted back to its note's severity when no changed line range of
+the delta since the previous review, on the previous head's side, covers the note's line. It stays a
+MUST-FIX when a range covers that line, when its location names no line, when the previous head is
+unknown, or when the diff cannot be read: the reviewer's word stands rather than a guess.
+
+When `run.max_dev_turns` is spent the run stops, naming the spent budget and the command
+`/dev-rover resume <id> --max-dev-turns=<spent + 1>` — or, when the project's
+`limits["run.max_dev_turns"]` forbids that value, naming the limit instead. Resuming such a run
+without a higher `run.max_dev_turns` refuses before any worker turn and prints the same command; a
+higher value clears the marker and continues.
 
 ### Branch CI and pull requests
 

@@ -3,5 +3,5 @@
   "port": "forge",
   "extends": "script",
   "description": "Open and track manually merged pull requests on GitHub.com using the authenticated GitHub CLI",
-  "options": { "module": "./forge.ts" }
+  "options": { "module": "./forge.ts", "merge_method": "merge" }
 }

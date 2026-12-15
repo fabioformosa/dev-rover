@@ -9,7 +9,7 @@ export type Command =
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
   | { kind: "stop"; task: string }
-  | { kind: "pr"; number: number; repository?: string }
+  | { kind: "pr"; number: number; repository?: string; decide?: true; publish?: string; reply?: string; address?: string }
   | { kind: "init"; repo?: string }
   | { kind: "setup"; mode?: "chat" | "cancel" }
   | { kind: "setup-answer"; answer: string }
@@ -36,7 +36,13 @@ export const USAGE = `Usage:
   /dev-rover resume <TASK-ID> [flags]   resume a stopped run, from any machine
   /dev-rover status [<TASK-ID>]         show the status board
   /dev-rover stop <TASK-ID>             stop a run cleanly
-  /dev-rover pr <number|url>            read a pull request and name its stage
+  /dev-rover pr <number|url> [decide]   read a pull request, name its stage, give a verdict
+  /dev-rover pr <number|url> publish [<selection>]
+                                        approve and publish the review of the live head
+  /dev-rover pr <number|url> reply [<selection>]
+                                        answer the new comments, or dismiss them
+  /dev-rover pr <number|url> address [<selection>]
+                                        turn the new comments into a development turn
   /dev-rover setup                      create or revise configuration interactively
   /dev-rover setup chat                 repeat the current setup question in chat
   /dev-rover setup answer <value>       answer the current chat question (#1, #2, … to select)
@@ -71,7 +77,7 @@ export function parseCommand(text: string): Command {
     case "status":
       return optionalArgument(rest, "status", (task) => ({ kind: "status", ...(task ? { task } : {}) }))
     case "pr":
-      return parsePr(rest)
+      return parsePr(text)
     case "config":
       return optionalArgument(rest, "config", (key) => ({ kind: "config", ...(key ? { key } : {}) }))
     case "help":
@@ -112,27 +118,53 @@ function parseStop(rest: string[]): Command {
   return { kind: "stop", task }
 }
 
-/** `https://github.com/<owner>/<repo>/pull/<number>`, with an optional trailing slash. */
+/** `https://github.com/<owner>/<repo>/pull/<number>`, or the Bitbucket Cloud form, with an optional trailing slash. */
 const PULL_URL = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9_.-]+)\/pull\/(\d+)\/?$/i
+/** `https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>`, with an optional trailing slash. */
+const BITBUCKET_PULL_URL = /^https:\/\/bitbucket\.org\/([a-z0-9_.-]+)\/([a-z0-9_.-]+)\/pull-requests\/(\d+)\/?$/i
 
-/** One pull request every invocation names: its number, or its url when the human pastes one. */
-function parsePr(rest: string[]): Command {
-  const both = "/dev-rover pr <number> or /dev-rover pr https://github.com/<owner>/<repo>/pull/<number>"
-  const [target, ...extra] = rest
+/**
+ * One pull request every invocation names: its number, or its url when the human pastes one. An
+ * optional `decide` asks for the verdict actions again after a head that moved past a verdict; an
+ * optional `publish` followed by the answer approves the texts and publishes the review; an optional
+ * `reply` followed by the answer approves the replies to the new comments; an optional `address`
+ * followed by the corrected split turns the new comments into a development turn. The answer is the
+ * rest of the line, verbatim: it is the human's own text.
+ */
+function parsePr(text: string): Command {
+  const both = "/dev-rover pr <number> or /dev-rover pr <the pull request url>"
+  const body = text.replace(/^\s*pr(?:\s+|$)/, "")
+  const target = /^\S+/.exec(body)?.[0]
   if (target === undefined) throw new CommandError(`pr needs a pull request: ${both}`)
-  if (rest.some((word) => word.startsWith("--"))) throw new CommandError(`pr takes no flags: ${both}`)
-  if (extra.length > 0) throw new CommandError(`pr takes one pull request, not "${rest.join(" ")}": ${both}`)
-  const url = PULL_URL.exec(target)
-  if (url) {
+  const { number, repository } = prTarget(target, both)
+  const rest = body.slice(target.length).trim()
+  const base = { kind: "pr" as const, number, ...(repository ? { repository } : {}) }
+  if (rest.length === 0) return base
+  if (rest === "decide") return { ...base, decide: true }
+  if (rest === "publish") return { ...base, publish: "" }
+  if (/^publish(?:\s|$)/.test(rest)) return { ...base, publish: rest.replace(/^publish\s*/, "") }
+  if (rest === "reply") return { ...base, reply: "" }
+  if (/^reply(?:\s|$)/.test(rest)) return { ...base, reply: rest.replace(/^reply\s*/, "") }
+  if (rest === "address") return { ...base, address: "" }
+  if (/^address(?:\s|$)/.test(rest)) return { ...base, address: rest.replace(/^address\s*/, "") }
+  if (rest.startsWith("--")) throw new CommandError(`pr takes no flags: ${both}`)
+  throw new CommandError(`pr takes one pull request, the word decide, publish, reply or address followed by your answer, not "${rest}": ${both}`)
+}
+
+/** The number and, from a url, the repository a pull request target names. */
+function prTarget(target: string, both: string): { number: number; repository?: string } {
+  for (const pattern of [PULL_URL, BITBUCKET_PULL_URL]) {
+    const url = pattern.exec(target)
+    if (!url) continue
     const number = Number(url[3])
     if (!Number.isSafeInteger(number) || number < 1) throw new CommandError(`pr needs a pull request number greater than zero: ${both}`)
-    return { kind: "pr", number, repository: `${url[1]}/${url[2]}` }
+    return { number, repository: `${url[1]}/${url[2]}` }
   }
   if (/^\d+$/.test(target)) {
     const number = Number(target)
-    if (Number.isSafeInteger(number) && number > 0) return { kind: "pr", number }
+    if (Number.isSafeInteger(number) && number > 0) return { number }
   }
-  throw new CommandError(`pr needs a pull request number or the url of a GitHub pull request: ${both}`)
+  throw new CommandError(`pr needs a pull request number or the url of a GitHub or Bitbucket pull request: ${both}`)
 }
 
 function parseDoctor(rest: string[]): Command {

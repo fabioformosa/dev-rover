@@ -10,6 +10,8 @@ import type { Templates } from "../template/index.ts"
 import { originOf, ownerOf, slugOf } from "../repos/index.ts"
 import { OperationCi, type RepoIdentity } from "./ci-ops.ts"
 import { shell } from "./exec.ts"
+import { OperationForge } from "./forge-ops.ts"
+import { GitLabForge } from "./gitlab-forge.ts"
 import { GITHUB_ISSUES_CAPTURE_FIELDS } from "./github-issues.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
 import { LocalMdTracker } from "./local-md.ts"
@@ -24,7 +26,7 @@ export const BUILT_IN: Record<Port, readonly string[]> = {
   tracker: ["local-md", "mcp", "command", "script"],
   ci: ["none", "mcp", "command", "script"],
   release: ["none", "command", "skill", "mcp", "script"],
-  forge: ["none", "script"],
+  forge: ["none", "mcp", "script"],
 }
 
 /** What a preset may extend: the generic adapters. */
@@ -32,7 +34,7 @@ const EXTENDABLE: Record<Port, readonly string[]> = {
   tracker: ["mcp", "command", "script"],
   ci: ["mcp", "command", "script"],
   release: ["command", "skill", "mcp", "script"],
-  forge: ["script"],
+  forge: ["mcp", "script"],
 }
 
 const BUILT_IN_PRESETS = fileURLToPath(new URL("../../presets/", import.meta.url))
@@ -263,10 +265,29 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
   const resolved = resolveAdapter("forge", config.forge, { projectDir: context.projectDir, packages: context.config.adapters })
   if (resolved.base === "none") return undefined
   const scoped = { ...context, projectDir: repoDir }
+  if (resolved.base === "mcp") {
+    // The GitLab preset needs semantics the generic operation map cannot express: one submit_review
+    // call, an approval separate from the merge request state and a compound request-changes. Its
+    // operation map still declares the capabilities, so the menu and doctor read it like any other.
+    if (resolved.name === "gitlab") {
+      return new GitLabForge({
+        adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir), repoDir,
+      })
+    }
+    return new OperationForge({
+      adapter: resolved.name, options: resolved.options, invoker: invokerFor(resolved, context, repoDir),
+      repoDir, mergeStrategy: config.vcs.merge.strategy,
+    })
+  }
   // A module configured directly uses the project-relative path; a module shipped in a preset is absolute.
   const module = resolved.options.module
   if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
-  return lazyPort<ForgePort>({ ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } }, scoped, ["open", "read", "pull"], ["pull"])
+  return lazyPort<ForgePort>(
+    { ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } },
+    scoped,
+    ["actions", "open", "read", "pull", "verdict", "publishReview", "conversation", "reply"],
+    ["pull", "publishReview", "conversation", "reply"],
+  )
 }
 
 /** The owner and name the `origin` of a repository gives: `{owner}` and `{repo}` of a pipeline rule. */

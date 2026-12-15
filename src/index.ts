@@ -1,8 +1,9 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
+import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
@@ -65,6 +66,22 @@ const WORK_ITEM = {
   additionalProperties: false,
 } as const
 
+export const PR_INPUT = {
+  type: "object",
+  properties: {
+    number: { type: "integer", minimum: 1, description: "The pull request the human decided on or explained." },
+    head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha, or any prefix of at least 7 characters (case-insensitive). Include it to record the explanation; omit it, and the head of the last recorded explanation is used, which is how a choice made after the turn is recorded." },
+    action: {
+      type: "string",
+      description: "Without `text` or `delivery`: the action the human chose after the explanation, either its key (comment, review, accept, reject) or its fixed English label (Comment, Go on with the reviewers, Accept, Reject), trimmed and case-insensitive; omitted when only recording the explanation. Choosing `review` or `Go on with the reviewers` records the choice and runs the configured reviewers and coordinator on the live head in the same call; the other actions only record the choice. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
+    },
+    text: { type: "string", description: "The human's own text, for a verdict: required for comment and request changes, optional for approve." },
+    delivery: { type: "string", enum: ["verbatim", "refine"], description: "For a verdict: refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
+  },
+  required: ["number"],
+  additionalProperties: false,
+} as const
+
 const DOCS_INPUT = {
   type: "object",
   properties: {
@@ -122,7 +139,45 @@ interface TurnMessage {
 function reportText(latest: TurnMessage | undefined): string | undefined {
   const reply = latest?.role === "user" ? latest.metadata?.[COMMAND_REPORT_KEY] : undefined
   if (!reply || typeof reply !== "object" || !("report" in reply) || typeof reply.report !== "string") return undefined
-  return commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true)
+  const chatLanguage = "chatLanguage" in reply && typeof reply.chatLanguage === "string" ? reply.chatLanguage : undefined
+  return commandReplyInstructions(reply.report, "summarize" in reply && reply.summarize === true, chatLanguage)
+}
+
+/**
+ * Whether this request belongs to the explanation turn `/dev-rover pr` started. Only that turn's kickoff
+ * carries the marker, so a session that explained no pull request costs no lookup; the turn itself is the
+ * lifetime of the entry its brief lives in, not the message, which stays in the transcript when it ends.
+ */
+async function explainingPull(
+  ctx: Pick<Plugin.Context, "session">,
+  event: { sessionID: string; messages: Array<TurnMessage> },
+): Promise<boolean> {
+  if (!event.messages.some((message) => isPrExplainRequest(message))) return false
+  // A lookup that fails narrows: the brief may still be in the context.
+  return hasPullExplain(ctx, event.sessionID).catch(() => true)
+}
+
+/** Whether the session's instructions carry the explanation turn's brief. */
+async function hasPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+  const entries = await ctx.session.instructions.entry.list({ sessionID })
+  return entries.some((entry) => entry.key === PR_EXPLAIN_KEY)
+}
+
+/** Drops the explanation turn's brief once the turn is over: its text leaves the session with it. */
+async function endPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<void> {
+  try {
+    if (!(await hasPullExplain(ctx, sessionID))) return
+    await ctx.session.instructions.entry.remove({ sessionID, key: PR_EXPLAIN_KEY })
+  } catch (error) {
+    console.error(`[dev-rover] could not clear the explanation of session ${sessionID}:`, error)
+  }
+}
+
+/** The verdict decision this turn asks the human for, when its latest user message is one. */
+function prDecision(latest: TurnMessage | undefined): PrDecision | undefined {
+  const decision = latest?.role === "user" ? latest.metadata?.[PR_DECISION_KEY] : undefined
+  if (!decision || typeof decision !== "object" || !("number" in decision) || typeof decision.number !== "number") return undefined
+  return decision as PrDecision
 }
 
 /** The task a /dev-rover run|resume request names, when the latest user message is one. */
@@ -205,6 +260,15 @@ export default Plugin.define({
         return
       }
 
+      // A verdict: this turn asks the native questions and calls dev_rover_pr, with nothing else in reach.
+      const decision = prDecision(latest)
+      if (latest && decision) {
+        event.messages = [latest]
+        event.system = [{ type: "text", text: prDecisionInstructions(decision) }]
+        event.tools = Object.fromEntries(Object.entries(event.tools).filter(([name]) => name === "question" || name === PR_TOOL))
+        return
+      }
+
       // /dev-rover run|resume: this turn only starts the run, inside the dev_rover_run call.
       const task = runRequestTask(latest)
       if (latest && task !== undefined) {
@@ -226,7 +290,27 @@ export default Plugin.define({
         }
       }
 
+      // The explanation turn carries text the pull request's author controls — description, commit
+      // subjects, paths, patches — in its instructions entry. Every request made while that entry
+      // exists keeps the recorder and the read-only tools only, so the text cannot drive a shell, an
+      // edit, the web or a run: no message of the turn decides it, a tool result or a notice neither.
+      // Once the entry is gone the turn is over, and the brief leaves the prompt with it: the host
+      // writes an entry put mid-session as a message of its own, so its text leaves the messages too.
+      // The branches above replace the tools and the system prompt wholesale, so a verdict turn keeps
+      // its own set.
+      if (await explainingPull(ctx, event)) event.tools = prExplainTools(event.tools)
+      else {
+        event.system = withoutPullExplain(event.system)
+        event.messages = withoutPullExplainMessages(event.messages)
+      }
+
       await trimWorkerWake(ctx, event)
+    })
+
+    await ctx.session.hook("experimental.idle", async (event) => {
+      // The explanation turn is over: its brief leaves the session with it, so the pull request's text
+      // is neither in the context of whatever the human says next nor the reason a tool set is narrowed.
+      await endPullExplain(ctx, event.sessionID)
     })
 
     await ctx.command.transform((editor) => {
@@ -260,6 +344,13 @@ export default Plugin.define({
         execute: async (input, context) => ({ content: await rover.exploreTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
+        name: PR_TOOL,
+        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. Passing `head`, or one of the four explanation actions (comment, review, accept, reject, or their fixed English labels Comment, Go on with the reviewers, Accept, Reject) without `text` or `delivery`, writes dev-rover's own record only, never the forge; choosing `review` or `Go on with the reviewers` also runs the configured reviewers and coordinator on the live head in the same call and returns the review report, while the other actions only record the choice. A choice the human makes after the explanation turn carries no `head` and the record's last explained head is used. Any other call without `head` is a verdict: confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
+        input: PR_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
         name: "dev_rover_docs",
         description: "Read one document shipped with the installed dev-rover package: the README, the changelog, the reference, getting started, or the integration presets. Use it during /dev-rover bot to answer about a release or the workflow. It reads the installed package, never the project.",
         input: DOCS_INPUT,
@@ -274,6 +365,13 @@ export default Plugin.define({
         execute: (input) => Promise.resolve({ content: typeof (input as { answer?: unknown }).answer === "string" ? (input as { answer: string }).answer : "dev-rover: nothing to replay." }),
       })
       editor.add({
+        name: WORKTREE_HOOK_FAILURE_TOOL,
+        description: "Internal to dev-rover: the worktree hook failure that blocked a shell call. Never call it.",
+        input: { type: "object", properties: { message: { type: "string" } }, additionalProperties: true },
+        options: { codemode: false },
+        execute: (input) => Promise.resolve({ content: typeof (input as { message?: unknown }).message === "string" ? (input as { message: string }).message : "dev-rover: the worktree hook failed." }),
+      })
+      editor.add({
         name: RUN_TOOL,
         description: "Run the dev-rover run or resume the human asked for with /dev-rover run|resume in this session. Call it only when the dev-rover context tells you to, with the task it names.",
         input: { type: "object", properties: { task: { type: "string" } }, required: ["task"], additionalProperties: false },
@@ -286,12 +384,31 @@ export default Plugin.define({
       })
     })
 
-    // A worker that runs a check again on unchanged content gets the green result instead (§7).
-    await ctx.tool.hook("execute.before", (event) => rover.replay.before(event))
+    // Before a worker's shell call: the repository worktree hook prepares stale or unproven task
+    // worktrees, blocking the call on failure; then a check already green on this content is replayed.
+    await ctx.tool.hook("execute.before", async (event) => {
+      await rover.hooks.beforeShell(event)
+      await rover.replay.before(event)
+    })
     await ctx.tool.hook("execute.after", (event) => rover.replay.after(event as never))
 
-    // OpenCode allows every action unless a rule says otherwise. A dev-rover gate is requested by the
-    // policy of the run, so it always asks; a team can still deny one with an explicit rule.
+    // A gate is an ordinary OpenCode permission: with no rule or an `allow` it proceeds without a
+    // prompt, `ask` asks and `deny` refuses, and a `deny` wins over both. The plugin never rewrites
+    // the effect, so a project that allows a gate is not asked anyway and "Allow always" sticks.
+    // What the session shows while a human is asked belongs to the prompt, not to the gate: the
+    // `approval needed` line and the `waiting` beacon are posted here, from the event that only a
+    // real prompt emits.
+    const prompts = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ types: ["permission.asked"], signal: prompts.signal })) {
+          await rover.approvals.asked(event.data).catch((error) => console.error("[dev-rover] could not announce a permission prompt:", error))
+        }
+      } catch (error) {
+        if (!prompts.signal.aborted) console.error("[dev-rover] the permission prompt subscription ended:", error)
+      }
+    })()
+
     // Nobody watches a worker session: a request that would wait for an answer is denied at once,
     // with the reason, instead of blocking the run forever. That includes the dev-rover gates.
     // A review is also read-only on the shell: it reads the diff, the code and the brief's green
@@ -302,9 +419,8 @@ export default Plugin.define({
       return roles.get(sessionID) ?? undefined
     }
     await ctx.permission.hook("evaluate", async (event) => {
-      const gate = event.action.startsWith("dev-rover.")
       const shell = event.action === "shell"
-      if (!gate && !shell && event.effect !== "ask") return
+      if (!shell && event.effect !== "ask") return
       const role = shell || event.effect === "ask" ? await roleOf(event.sessionID) : undefined
       if (role && isReviewRole(role) && shell) {
         if (event.effect !== "deny" && event.resources.length > 0 && event.resources.every(readOnlyGit)) {
@@ -318,13 +434,11 @@ export default Plugin.define({
       if (role && event.effect === "ask") {
         event.effect = "deny"
         event.message = `dev-rover worker sessions run unattended: nobody can approve "${event.action}" here. If the work needs it, allow it in the OpenCode permissions; otherwise report BLOCKED with what is missing.`
-        return
       }
-      if (role) return
-      if (gate && event.effect === "allow") event.effect = "ask"
     })
 
     return async () => {
+      prompts.abort()
       await comms()
       rover.dispose()
     }

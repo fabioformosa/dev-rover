@@ -1,7 +1,10 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
+import { absentActions, bitbucketOrigin, capabilityTools, forgeActions, forgeCapabilities } from "../adapters/forge-ops.ts"
+import { gitlabOrigin } from "../adapters/gitlab-forge.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
@@ -9,9 +12,10 @@ import { isPlainObject } from "../config/jsonc.ts"
 import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
+import { originOf } from "../repos/index.ts"
 import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
-import { hubRepoFile } from "../config/load.ts"
+import { configSourceLabel, hubRepoFile } from "../config/load.ts"
 import { actionsBlock, type Action } from "./presentation.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
@@ -27,6 +31,8 @@ export interface DoctorInput {
   skills: string[]
   /** The tools an MCP server offers in this OpenCode. */
   tools?: (server: string) => Promise<string[]>
+  /** Where the global OpenCode configuration lives: `XDG_CONFIG_HOME` decides it. */
+  env?: Record<string, string | undefined>
 }
 
 export interface DoctorFinding {
@@ -178,14 +184,47 @@ async function describeAdapter(port: AdapterPort, label: string, resolved: Resol
     `**MCP server \`${server}\` is missing tools.** ${fix}`)
 }
 
+/** Every OpenCode configuration that can carry permission rules: the project's and the global one. */
+function permissionFiles(projectDir: string, env: Record<string, string | undefined>): string[] {
+  const base = env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config")
+  return [projectDir, path.join(projectDir, ".opencode"), path.join(base, "opencode")]
+    .flatMap((dir) => ["opencode.json", "opencode.jsonc"].map((name) => path.join(dir, name)))
+}
+
+/**
+ * Whether one OpenCode configuration declares a dev-rover gate. A scan of the file, not a merged
+ * ruleset: the plugin API exposes no rules, so a rule supplied by another layer stays invisible.
+ */
+function declaresGate(file: string): boolean {
+  if (!existsSync(file)) return false
+  try {
+    return /"action"\s*:\s*"dev-rover\.[^"]*"/.test(readFileSync(file, "utf8"))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The gates are ordinary permissions now: with no rule they proceed without asking. Doctor cannot
+ * read the merged rules, so it says when neither configuration it can see declares one.
+ */
+function describeGatePermissions(projectDir: string, env: Record<string, string | undefined>): DoctorCheck {
+  const files = permissionFiles(projectDir, env)
+  const declared = files.filter(declaresGate).map((file) => configSourceLabel(file, projectDir))
+  if (declared.length > 0) return ok(`permissions   gates declared in ${declared.join(", ")}`)
+  return issue("warning", "permission", "permissions   no dev-rover.* permission in the project's or the global opencode.json(c): every gate proceeds without asking",
+    "**The dev-rover gates are not configured.** A run then merges and pushes without asking. Add `\"permissions\"` with an `ask` rule for the gates you want to confirm — in the project's `opencode.json(c)` (the root or `.opencode/`) or the global one (`~/.config/opencode/`): the nine `ask` rules in `docs/getting-started.md` reproduce the previous behaviour, and `docs/reference.md` lists every action and its resource. Then run `/dev-rover doctor` again.")
+}
+
 /** What would stop a run, checked before a run finds it. */
-export async function doctor({ project, models, skills, tools }: DoctorInput): Promise<DoctorReport> {
+export async function doctor({ project, models, skills, tools, env = process.env }: DoctorInput): Promise<DoctorReport> {
   const { config } = project
   const results = [ok(`config        ${path.join(project.dir, ".dev-rover", "config.jsonc")}`)]
   for (const warning of project.warnings) results.push(issue("warning", "config", `config        ${warning}`,
     "**A configuration value could not be loaded.** Set the missing environment variable or restore the referenced file listed above."))
   const templates = Object.entries(config.plan.templates).map(([type, ref]) => `${type === "*" ? "any" : type}: ${ref}`)
   results.push(ok(`work item templates: ${templates.join(" · ")}`))
+  results.push(describeGatePermissions(project.dir, env))
 
   const tracker = resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters })
   results.push(...await describeTracker(project, tracker, tools), describeCaptureFields(tracker))
@@ -202,6 +241,7 @@ export async function doctor({ project, models, skills, tools }: DoctorInput): P
     ...await describeRepositories(project, repos),
     ...await describeCis(project, repos, tools),
     ...await describeWorkflows(project, repos),
+    ...await describeForges(project, repos, tools),
     ...await describeReleases(project, repos, tools),
     ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`),
     describeModels(config, models),
@@ -372,8 +412,113 @@ async function describeWorkflow(project: Project, repo: string, label: string, e
   return results
 }
 
-/** The release adapter of every repository, checked against what it needs. */
-async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+/**
+ * The forge of every repository: the MCP server it uses, the origin it derives its workspace from and
+ * the actions its mapped operations declare. An operation left out is named here as the capability it
+ * does not offer; a mapped one whose tool the server lacks is an error before a run reaches it.
+ */
+async function describeForges(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
+  const results: DoctorCheck[] = []
+  for (const repo of adaptersOf(repos)) {
+    const label = repo === DEFAULT_REPO ? "forge" : `forge (${repo})`
+    try {
+      const resolved = resolveAdapter("forge", project.repoConfig(repo).forge, { projectDir: project.dir, packages: project.config.adapters })
+      if (resolved.base !== "mcp") continue
+      results.push(await describeMcpForge(project, repo, label, resolved, tools))
+    } catch (error) {
+      results.push(issue("error", "forge", `${label.padEnd(13)} ${errorText(error)}`,
+        "**The forge settings need attention.** Fix `forge.adapter` and its options in the project configuration or that repository's `repo.jsonc`."))
+    }
+  }
+  return results
+}
+
+/** One forge over MCP: server, origin kind, declared actions, and the capabilities the server provides. */
+async function describeMcpForge(project: Project, repo: string, label: string, resolved: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck> {
+  const head = adapterHead(label, resolved)
+  const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
+  const site = typeof resolved.options.cloudId === "string" && resolved.options.cloudId ? resolved.options.cloudId : undefined
+  const kind = resolved.name === "gitlab" ? "gitlab" : "bitbucket"
+  const actions = forgeActions(resolved.options.operations)
+  // A server without the operation at all (the official Bitbucket server has no revoke) is named as
+  // such; a capability an operator left out of the map is named as unmapped.
+  const unavailable = Array.isArray(resolved.options.not_offered) ? resolved.options.not_offered.map(String) : []
+  const declaredActions = actions.join(", ") || "none"
+  const notOffered = notOfferedList(resolved.options.operations, unavailable)
+  const declared = notOffered.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
+  const metas = [...new Set(toolsOf(resolved))].filter((tool) => tool.startsWith("execute"))
+  let origin: string
+  try {
+    origin = forgeOrigin(kind, project.repoDir(repo))
+    // The port validates its operation map and origin when it is built: doctor names a missing read
+    // operation or a host the preset refuses before a run reaches the command that would fail on it.
+    project.forgeFor(repo)
+  } catch (error) {
+    const where = kind === "gitlab"
+      ? "Point `origin` at a GitLab.com repository (gitlab.com) and complete `forge.options.operations`"
+      : "Point `origin` at a Bitbucket Cloud repository (bitbucket.org) and complete `forge.options.operations`"
+    return issue("error", "forge", `${head} · ${errorText(error)}`, `**The forge cannot serve this repository.** ${where}, then run doctor again.`)
+  }
+  const siteLine = site ? ` · site ${site}` : ""
+  const metaLine = metas.length > 0 ? ` · meta-tools ${metas.join(", ")}` : ""
+  const line = `${head} · MCP server ${server}${siteLine} · ${origin} · ${declared}${metaLine}`
+  if (!tools) return ok(line)
+  return forgeToolCheck({ head, line, server, kind, resolved, tools })
+}
+
+/** The tools the configured server offers, checked against the ones the preset needs. */
+async function forgeToolCheck(input: {
+  head: string
+  line: string
+  server: string
+  kind: "gitlab" | "bitbucket"
+  resolved: ResolvedAdapter
+  tools: (server: string) => Promise<string[]>
+}): Promise<DoctorCheck> {
+  const { head, line, server, kind, resolved, tools } = input
+  const retry = "Then run `/reload` and `/dev-rover doctor` again."
+  const offered = await tools(server)
+  if (offered.length === 0) {
+    return issue("error", "forge", `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
+      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in for the ${kind === "gitlab" ? "GitLab" : "Bitbucket"} server, or check its name in \`/dev-rover setup\`. ${retry}`)
+  }
+  const capabilitiesOfTool = new Map<string, string[]>()
+  for (const { capability, tools: names } of capabilityTools(resolved.options.operations)) {
+    for (const name of names) capabilitiesOfTool.set(name, [...(capabilitiesOfTool.get(name) ?? []), capability])
+  }
+  const needed = toolsOf(resolved)
+  const missing = needed.filter((tool) => !offered.includes(tool))
+  if (missing.length === 0) return ok(`${line} · ${needed.length} tools found`)
+  const named = missing.map((tool) => {
+    const capabilities = capabilitiesOfTool.get(tool)
+    return capabilities !== undefined && capabilities.length > 0 ? `${capabilities.join(" & ")} (${tool})` : tool
+  })
+  const toolset = kind === "gitlab"
+    ? " On the GitLab MCP server enable the `merge_requests` and `core` toolsets (`GITLAB_TOOLSETS=merge_requests,core`) and check that `forge.options.server` names it."
+    : ""
+  return issue("error", "forge", `${head} · MCP server "${server}" lacks: ${named.join(", ")}`,
+    `**MCP server \`${server}\` is missing tools.** Enable the tools listed above, or remove from \`forge.options.operations\` the operation that needs one, so that capability is not offered.${toolset} ${retry}`)
+}
+
+/** The capabilities absent from the menu: unmapped, or declared as not offered by the server itself. */
+function notOfferedList(operations: unknown, unavailable: string[]): string {
+  const mapped = forgeCapabilities(operations)
+  const entries = [
+    ...absentActions(operations).map(({ action, capability }) => `${action} (options.operations.${capability} is not mapped)`),
+    ...unavailable
+      .filter((capability) => !mapped.some((one) => one === capability))
+      .map((capability) => `${capability} (not offered by the server)`),
+  ]
+  return entries.join(", ")
+}
+
+/** The origin line doctor prints: the project a GitLab.com origin names, or the Bitbucket Cloud one. */
+function forgeOrigin(kind: "gitlab" | "bitbucket", dir: string): string {
+  if (kind === "gitlab") return `GitLab.com ${gitlabOrigin(originOf(dir)).project}`
+  return `Bitbucket Cloud ${bitbucketOrigin(originOf(dir)).name}`
+}
+
+/** The release adapter of every repository, checked against what it needs. */async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
   const results: DoctorCheck[] = []
   for (const repo of repos) {
     try {

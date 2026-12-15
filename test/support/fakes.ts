@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs"
+import path from "node:path"
 import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
@@ -7,7 +9,7 @@ import type { PlanDeps } from "../../src/engine/plan.ts"
 import type {
   CheckResult, ChecksPort, CiPort, CiResult, CiRun, Commit, CreateInput, Finding, GateAction, GatePort, GitPort, Marker, MarkerComment, MergeResult,
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
-  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullRecord,
+  TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullCheckout, PullRecord, WorktreeHookPort,
 } from "../../src/engine/types.ts"
 import { HookRejected } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates, type DescriptionFormat } from "../../src/template/index.ts"
@@ -150,6 +152,10 @@ export class FakeGit implements GitPort {
   restored: Workspace[] = []
   published = 0
   diffText = ""
+  /** Diffs that differ by base: the alignment delta reads another commit than the integrity guard. */
+  diffTexts: Record<string, string> = {}
+  /** Answers consumed in order by `diff`, for a test that plays different content over time. */
+  diffQueue: Array<string | Error> = []
   /** Every diff read, with the base it was asked for: a review delta must start at the remembered head. */
   diffQueries: Array<{ repo: string; from: string }> = []
   /** Diffs that fail, keyed by their `fromSha`: the review delta cannot be read. */
@@ -164,8 +170,10 @@ export class FakeGit implements GitPort {
   pushQueue: PushResult[] = []
   private sha = 0
   private readonly journal: Journal
-  constructor(journal: Journal) {
+  private readonly workspaceRoot: string | undefined
+  constructor(journal: Journal, options: { workspaceRoot?: string } = {}) {
     this.journal = journal
+    this.workspaceRoot = options.workspaceRoot
   }
 
   async defaultBranch(repo: string): Promise<string> {
@@ -179,14 +187,24 @@ export class FakeGit implements GitPort {
     this.created.push(input.repo)
     this.mainBranches[input.repo] = input.mainBranch
     this.journal.push("workspace")
-    const path = input.repo === "." ? `/worktrees/${input.taskId}` : `/worktrees/${input.taskId}/${input.repo}`
-    return { repo: input.repo, path, branch: input.branch, baseSha: "base0" }
+    let workspacePath: string
+    if (this.workspaceRoot) {
+      const folder = input.repo === "." ? "app" : input.repo
+      workspacePath = path.join(this.workspaceRoot, input.taskId, folder)
+      mkdirSync(workspacePath, { recursive: true })
+    } else {
+      workspacePath = input.repo === "." ? `/worktrees/${input.taskId}` : `/worktrees/${input.taskId}/${input.repo}`
+    }
+    return { repo: input.repo, path: workspacePath, branch: input.branch, baseSha: "base0" }
   }
 
   async restoreWorkspace(workspace: Workspace): Promise<Workspace> {
     this.restored.push(workspace)
     this.journal.push("restore")
-    return { ...workspace, path: `/other-machine${workspace.path}` }
+    if (!this.workspaceRoot) return { ...workspace, path: `/other-machine${workspace.path}` }
+    const restored = path.join(this.workspaceRoot, "restored", path.basename(workspace.path))
+    mkdirSync(restored, { recursive: true })
+    return { ...workspace, path: restored }
   }
 
   /** Each entry refuses one publish of the task branch, as a pre-push hook does, with that output. */
@@ -204,9 +222,12 @@ export class FakeGit implements GitPort {
 
   async diff(workspace: Workspace, fromSha: string): Promise<string> {
     this.diffQueries.push({ repo: workspace.repo, from: fromSha })
+    const queued = this.diffQueue.shift()
+    if (queued instanceof Error) throw queued
+    if (queued !== undefined) return queued
     const error = this.diffErrors[fromSha]
     if (error !== undefined) throw new Error(error)
-    return this.diffText
+    return this.diffTexts[fromSha] ?? this.diffText
   }
 
   /** The head each repository reports; defaults to the commit its workspace started from. */
@@ -219,8 +240,11 @@ export class FakeGit implements GitPort {
   async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
     this.mergeBranches[workspace.repo] = mainBranch
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }
-    // A merge commit brings main's changes in: the content the checks see changes.
-    if (result.kind === "merge-commit") this.trees[workspace.repo] = `tree-${result.sha}`
+    // A merge commit brings main's changes in: the content the checks see changes and HEAD moves.
+    if (result.kind === "merge-commit") {
+      this.trees[workspace.repo] = `tree-${result.sha}`
+      this.heads[workspace.repo] = result.sha
+    }
     this.merges.push(result)
     this.journal.push(`merge:${result.kind}`)
     return result
@@ -263,6 +287,55 @@ export class FakeGit implements GitPort {
   /** Files of the task branches by repository and path, as commitFile left them. */
   files: Record<string, Record<string, string>> = {}
   commits: Array<{ repo: string; file: string; message: string }> = []
+
+  /** Every pull-request checkout opened, in order. */
+  pullCheckouts: Array<{ number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }> = []
+  /** Every pull-request worktree removed, in order. */
+  released: Workspace[] = []
+  /** The next fetchPull refuses with this message. */
+  pullFailure: string | undefined
+  /** Commits the pull-request worktree contains; anything else was dropped by a force-push. */
+  reachable: string[] = []
+
+  async fetchPull(input: { number: number; repo: string; mainBranch: string; headSha: string; headRef: string; fork: boolean }): Promise<PullCheckout> {
+    if (this.pullFailure !== undefined) throw new Error(this.pullFailure)
+    this.pullCheckouts.push(input)
+    this.journal.push(`pull:${input.number}`)
+    const repo = input.repo === "." ? "repo" : input.repo
+    return {
+      workspace: { repo: input.repo, path: `/worktrees/pr-${input.number}/${repo}`, branch: `pull/${input.number}/head`, baseSha: "base0" },
+      refs: [`refs/dev-rover/pulls/${input.number}/pull`],
+    }
+  }
+
+  async releasePull(checkout: PullCheckout): Promise<void> {
+    this.released.push(checkout.workspace)
+    this.journal.push(`release:${checkout.workspace.path}`)
+  }
+
+  async contains(_workspace: Workspace, sha: string): Promise<boolean> {
+    return this.reachable.includes(sha)
+  }
+
+  /** The target tip each pull request was opened on, by repository; "base0" when unlisted. */
+  remoteTips: Record<string, string> = {}
+  remoteTipCalls: Array<{ repo: string; branch: string }> = []
+
+  async remoteTip(repo: string, branch: string): Promise<string> {
+    this.remoteTipCalls.push({ repo, branch })
+    return this.remoteTips[repo] ?? "base0"
+  }
+
+  /** Each entry answers one integrated-commit resolution; an Error refuses it, as an ambiguous landing does. */
+  integrated: Array<string | Error> = []
+  integratedCalls: Array<{ repo: string; mainBranch: string; baseSha: string; headSha: string }> = []
+
+  async integratedCommit(input: { repo: string; mainBranch: string; baseSha: string; headSha: string }): Promise<string> {
+    this.integratedCalls.push(input)
+    const next = this.integrated.shift()
+    if (next instanceof Error) throw next
+    return next ?? input.headSha
+  }
 
   async commitFile(workspace: Workspace, file: string, update: (current: string | undefined) => string, message: string): Promise<void> {
     const files = (this.files[workspace.repo] ??= {})
@@ -427,7 +500,11 @@ export class MemoryStore implements StorePort {
     return record ? structuredClone(record) : undefined
   }
 
+  /** Every record a review saved: a test proves that a path wrote none. */
+  pullSaves: PullRecord[] = []
+
   async savePull(record: PullRecord): Promise<void> {
+    this.pullSaves.push(structuredClone(record))
     this.pulls.set(`${record.repository.toLowerCase()}/${record.number}`, structuredClone(record))
   }
 }
@@ -529,6 +606,12 @@ interface HarnessOptions {
   repos?: Array<string | RepoRef>
   /** Offer a release preview at the gate. */
   releasePreview?: boolean
+  /** Runs repository worktree hooks; the process-wide manager by default. */
+  worktreeHooks?: WorktreeHookPort
+  /** The repository's main checkout, handed to its worktree hook context. */
+  mainWorktree?: (repo: string) => string
+  /** When set, fake worktrees are real directories under this root. */
+  workspaceRoot?: string
 }
 
 function repoRefs(repos: Array<string | RepoRef> | undefined): RepoRef[] {
@@ -539,7 +622,7 @@ export function harness(options: HarnessOptions = {}) {
   const tracker = options.tracker ?? new FakeTracker(options.task ?? testTask(), [], { planned: options.planned ?? true })
   const journal = tracker.journal
   const events: RunEvent[] = []
-  const git = new FakeGit(journal)
+  const git = new FakeGit(journal, options.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {})
   const checks = new FakeChecks(journal)
   const ci = new FakeCi(journal)
   const gate = new FakeGate(journal)
@@ -561,6 +644,8 @@ export function harness(options: HarnessOptions = {}) {
     repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
     ...(options.readiness ? { readiness: options.readiness } : {}),
+    ...(options.worktreeHooks ? { worktreeHooks: options.worktreeHooks } : {}),
+    ...(options.mainWorktree ? { mainWorktree: options.mainWorktree } : {}),
     observe: (event: RunEvent) => events.push(event),
   }
   return { deps, journal, events, tracker, git, checks, ci, gate, release, store, worker, config }

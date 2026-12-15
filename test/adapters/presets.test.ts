@@ -286,7 +286,7 @@ describe("preset jira", () => {
     await tracker.link("MOSS-3000", "MOSS-2801", "blocks")
 
     const creates = calls.filter((call) => call.tool === "createJiraIssue")
-    assert.match(String(calls[0]!.args.commentBody), /```dev-rover-data\n\{"seq":2\}\n```$/)
+    assert.match(String(calls[0]!.args.commentBody), /```dev-rover-data\n\{"seq":2,"dev-rover-marker":"Merged"\}\n```$/)
     assert.deepEqual(created, { id: "MOSS-3000", status: "Draft" })
     assert.deepEqual(creates[0]!.args, { cloudId: CLOUD, projectKey: "MOSS", summary: "Export", issueType: "Story", description: "## Summary\n\nX.", parent: "MOSS-2789" })
     assert.equal(creates[1]!.args.issueType, "Epic")
@@ -662,6 +662,27 @@ describe("preset github-issues", () => {
   it("names the operation when a payload drifts from the MCP contract", async () => {
     const { port } = tracker({ issue_read: (args: Record<string, unknown>) => args.method === "get" ? issue : { comments: [] } })
     await assert.rejects(port.markers("12"), /issue_read#get_comments did not return a list in "comments"/)
+  })
+
+  it("carries the stable machine marker in comments and reads custom-signature comments back with data unchanged", async () => {
+    const posted: string[] = []
+    const { port, calls } = tracker({
+      issue_read: (args: Record<string, unknown>) => args.method === "get_comments" ? posted.map((body) => ({ body })) : issue,
+
+      add_issue_comment: (args: Record<string, unknown>) => {
+        posted.push(String(args.body))
+        return { html_url: "https://github.com/acme/app/issues/12#issuecomment-1" }
+      },
+      issue_dependency_read: dependencies,
+    })
+
+    await port.comment("12", "Started", "**[Acme Bot] Started**\n\nGo.", { seq: 1, step: "dev" })
+
+    assert.match(posted[0]!, /^\*\*\[Acme Bot\] Started\*\*\n\nGo\.\n\n```dev-rover-data\n/)
+    assert.equal((JSON.parse(/```dev-rover-data\n(.*)\n```$/s.exec(posted[0]!)![1]!) as Record<string, unknown>)["dev-rover-marker"], "Started")
+    const markers = await port.markers("12")
+    assert.equal(calls.some((call) => call.tool === "add_issue_comment"), true)
+    assert.deepEqual(markers, [{ marker: "Started", body: "**[Acme Bot] Started**\n\nGo.", data: { seq: 1, step: "dev" } }])
   })
 
   it("creates, comments and links issues using numeric IDs", async () => {

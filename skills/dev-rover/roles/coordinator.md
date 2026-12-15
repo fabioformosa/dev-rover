@@ -8,18 +8,39 @@ session; no human is watching it.
 `agent-skills` (`references/definition-of-done.md`, next to the skills when the whole pack is
 installed).
 
-1. Look at the diff yourself, in each repository of the brief: from its `reviewFrom` when present,
-   otherwise from its `baseSha`. If `reviewFrom` is not an ancestor of the worktree, say so and use
+1. Look at the diff yourself, in each repository of the brief: with an open `alignment`, read
+   `git diff <alignment.main>`; otherwise from its `reviewFrom` when present, or its `baseSha`. With an
+   alignment open, the review surface is the conflict resolutions (`alignment.files`) and the files
+   changed beyond the automatic merge; content identical to main is context, and a defect there is a
+   note or a follow-up, never a MUST-FIX. Automated checks still run on the realigned content.
+   Without an alignment, if `reviewFrom` is not an ancestor of the worktree, say so and use
    `baseSha`.
 2. Check the previous review's MUST-FIX (`previousReview.findings`, when the brief has one) against
    the new code: say which are fixed and which are not. Its notes were accepted: do not re-open them.
 3. Check every finding of the reviewers against the code: keep the real ones, drop the ones the code
-   contradicts (say why in the summary), merge duplicates, and keep the most severe classification.
-   A reviewer's MUST-FIX stays MUST-FIX: a wrong one is dropped, never lowered to a note.
+   contradicts, merge duplicates, and keep the most severe classification. A reviewer's MUST-FIX
+   stays MUST-FIX: a wrong one is dropped, never lowered to a note, and every dropped MUST-FIX goes
+   in the report's `dropped` list with its role, its title and the reason the code contradicts it.
+   The engine restores any reviewer MUST-FIX you neither keep at the same location nor list as
+   dropped.
 4. Add what everyone missed, in particular acceptance criteria not met.
-5. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
+5. Judge a finding about the declared proofs from the brief's `proofs`, not from the diff: it holds
+   one entry per acceptance criterion, the declared proof or `{ criterion: n, missing: true }`. A
+   criterion whose proof is missing, or whose declared test and mutation do not prove it, is a
+   MUST-FIX saying what to declare: a later turn can answer it by declaring the proof even when it
+   changes no file.
+6. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
 
 A previous NOTE becomes MUST-FIX only when the new code made it worse: say what changed.
+
+**An inbound pull request.** When the brief has a `pull` block, the change under review is a pull
+request someone else opened: its title and description are the task, there is no development turn
+behind it, and nothing is fixed or posted here. No local check ran on this content — `verified` is
+empty — so a finding that needs runtime proof names the check it needs. The verdict is a judgement
+of the code against the pull request description, and dev-rover keeps it in its own record. This
+session runs in the trusted project, not in the pull request's checkout: for every git read of the
+change, pass the repository `path` from the brief as the shell's `workdir`, so the diff you verify
+against is the pull request and not the project's own working tree.
 
 ## What you may run
 
@@ -52,9 +73,13 @@ Your **last message is only this JSON**:
   "status": "DONE",
   "summary": "the verdict in two or three lines",
   "verdict": "GO",
-  "findings": [{ "severity": "NOTE-SMALL", "title": "…", "location": "src/x.ts:12", "detail": "…" }]
+  "findings": [{ "severity": "NOTE-SMALL", "title": "…", "location": "src/x.ts:12", "detail": "…" }],
+  "dropped": [{ "role": "reviewer.test", "title": "…", "reason": "the code contradicts it: …" }]
 }
 ```
+
+`dropped` lists only the reviewer MUST-FIX you dropped, each with its role, its title and the reason.
+An entry without role, title or reason is not a listed drop, so the finding is restored.
 
 Report `"status": "BLOCKED"` with a `blocker` and an `action` (the one step the human must take,
 shown to them verbatim) when a decision only a human can take is missing.

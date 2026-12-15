@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
+import { trackerMarkerHeader } from "../../src/engine/presentation.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { tempDir } from "../support/temp.ts"
 
@@ -61,6 +62,18 @@ describe("local-md tracker", () => {
     assert.deepEqual(markers[1]!.data, data)
     assert.equal(markers[0]!.data, undefined)
     assert.equal((await t.fetch("DR-1")).description, description)
+  })
+
+  it("displays a configured marker header and keeps reading markers from its hidden log unchanged", async () => {
+    const { dir, tracker: t } = tracker()
+    await t.create({ title: "A", description })
+    const body = `${trackerMarkerHeader("Acme Bot", "Planned")}\n\nDone.`
+
+    await t.comment("DR-1", "Planned", body, { seq: 1 })
+
+    assert.match(readFileSync(path.join(dir, "DR-1-a.md"), "utf8"), /\*\*\[Acme Bot\] Planned\*\*\n\nDone\./)
+    const markers = await t.markers("DR-1")
+    assert.deepEqual(markers, [{ marker: "Planned", body, data: { seq: 1 } }])
   })
 
   it("keeps the log when the description is rewritten", async () => {

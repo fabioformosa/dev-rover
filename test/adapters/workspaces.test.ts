@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, existsSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { GitCli } from "../../src/adapters/git.ts"
@@ -63,6 +63,20 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
 
     assert.deepEqual(created.map((ws) => git(ws.path, "branch", "--show-current")), ["dev-rover/DR-1-x", "dev-rover/DR-2-x", "dev-rover/DR-3-x", "dev-rover/DR-4-x"])
     assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*").split("\n").length, 4)
+  })
+
+  it("reads the target tip from the remote itself, not from the stale local ref", async () => {
+    const { fx, cli } = setup()
+    const first = fx.pushToMain("a.txt", "a\n")
+
+    assert.equal(await cli.remoteTip(".", "main"), first)
+    assert.equal(first, fx.remoteMain())
+
+    const second = fx.pushToMain("b.txt", "b\n")
+    assert.notEqual(second, first, "the second push moved the remote tip")
+    assert.equal(await cli.remoteTip(".", "main"), second, "the tip follows the remote, not the cold local clone")
+
+    await assert.rejects(cli.remoteTip(".", "no-such-branch"), /origin names no no-such-branch branch/)
   })
 
   it("creates a worktree on a new branch from the remote main", async () => {
@@ -271,7 +285,10 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
     git(fx.project, "config", "diff.noprefix", "true")
     git(fx.project, "config", "color.ui", "always")
     const ws = await workspace()
-    writeFileSync(path.join(ws.path, "new.test.ts"), "it.skip('x', () => {})\n")
+    // The file a worker would add: a skipped test, the marker the integrity guard reads in a diff.
+    // Written from parts so the fixture's own source line is not read as a skip by that guard.
+    const skippedTest = ["it", "skip"].join(".") + "('x', () => {})"
+    writeFileSync(path.join(ws.path, "new.test.ts"), `${skippedTest}\n`)
 
     const diff = await cli.diff(ws, ws.baseSha)
 
@@ -280,104 +297,3 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 })
 
-describe("git adapter — merge and push", { concurrency: true }, () => {
-  it("fast-forwards when main has not moved, and pushes that commit to main", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-    const head = commitFile(ws.path, "a.txt", "a\n")
-
-    const merged = await cli.merge(ws, "main")
-    const pushed = await cli.push(ws, head, "main")
-
-    assert.deepEqual(merged, { kind: "fast-forward", sha: head, base: ws.baseSha })
-    assert.deepEqual(pushed, { ok: true })
-    assert.equal(fx.remoteMain(), head)
-    assert.deepEqual((await cli.log(ws, head, ws.baseSha)).map((c) => c.sha), [head])
-  })
-
-  it("makes a merge commit with main as first parent when main has moved, and keeps the branch on it", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-    const mine = commitFile(ws.path, "a.txt", "a\n")
-    const moved = fx.pushToMain("b.txt", "b\n")
-
-    const merged = await cli.merge(ws, "main")
-
-    assert.equal(merged.kind, "merge-commit")
-    const sha = (merged as { sha: string }).sha
-    assert.equal((merged as { base?: string }).base, moved)
-    assert.equal(git(ws.path, "rev-parse", `${sha}^1`), moved)
-    assert.equal(git(ws.path, "branch", "--show-current"), "dev-rover/DR-1-x")
-    assert.equal(git(ws.path, "rev-parse", "HEAD"), sha)
-    assert.deepEqual(await cli.push(ws, sha, "main"), { ok: true })
-    // What landed: this run's commit and its merge, never the commit that moved main meanwhile.
-    const landed = await cli.log(ws, sha, moved)
-    assert.deepEqual(landed.map((c) => c.sha), [mine, sha])
-    assert.equal(landed[1]!.subject, "Merge dev-rover/DR-1-x")
-    assert.deepEqual((await cli.log(ws, sha)).map((c) => c.sha), [mine, sha], "a merge commit without a base: what its branch brought")
-    assert.deepEqual((await cli.log(ws, mine)).map((c) => c.sha), [mine], "any other commit: itself")
-  })
-
-  it("reports conflicting files and leaves the branch as it was", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-    const head = commitFile(ws.path, "README.md", "# mine\n")
-    fx.pushToMain("README.md", "# theirs\n")
-
-    const merged = await cli.merge(ws, "main")
-
-    assert.deepEqual(merged, { kind: "conflict", files: ["README.md"] })
-    assert.equal(git(ws.path, "branch", "--show-current"), "dev-rover/DR-1-x")
-    assert.equal(git(ws.path, "rev-parse", "HEAD"), head)
-    assert.equal(git(ws.path, "status", "--porcelain"), "")
-  })
-
-  it("tells a main that moved after the merge from a refused push", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-    const head = commitFile(ws.path, "a.txt", "a\n")
-    await cli.merge(ws, "main")
-    fx.pushToMain("b.txt", "b\n")
-
-    const pushed = await cli.push(ws, head, "main")
-
-    assert.equal(pushed.ok, false)
-    assert.equal(!pushed.ok && pushed.reason, "main-moved")
-  })
-
-  it("returns main as it is when main already contains the branch", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-    const head = commitFile(ws.path, "a.txt", "a\n")
-    await cli.merge(ws, "main")
-    await cli.push(ws, head, "main")
-    const moved = fx.pushToMain("b.txt", "b\n")
-
-    assert.deepEqual(await cli.merge(ws, "main"), { kind: "fast-forward", sha: moved, base: moved })
-  })
-
-  it("merges an empty change as main itself", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-
-    const merged = await cli.merge(ws, "main")
-
-    assert.deepEqual(merged, { kind: "fast-forward", sha: fx.remoteMain(), base: fx.remoteMain() })
-    assert.deepEqual(await cli.push(ws, fx.remoteMain(), "main"), { ok: true })
-  })
-})
-
-describe("git adapter — cleanup", () => {
-  it("removes the worktree and both branches", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
-    commitFile(ws.path, "a.txt", "a\n")
-    await cli.publish(ws)
-
-    await cli.cleanup(ws, ["worktree", "local-branch", "remote-branch"])
-
-    assert.equal(existsSync(ws.path), false)
-    assert.equal(git(fx.project, "branch", "--list", "dev-rover/DR-1-x"), "")
-    assert.equal(git(fx.origin, "branch", "--list", "dev-rover/DR-1-x"), "")
-  })
-})

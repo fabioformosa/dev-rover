@@ -35,6 +35,8 @@ export interface TrackerConfig extends PortConfig {
   require_acceptance_criteria: boolean
   comments: "full" | "summary" | "none"
   language: string
+  /** Name that signs tracker marker headers, shown as `**[<signature>] <Marker>**`. Default: "dev-rover". */
+  "dev-rover-signature": string
   hierarchy: {
     /** Work item types that hold other work items and are never developed (case-insensitive). */
     container_types: string[]
@@ -48,6 +50,16 @@ export interface CheckConfig {
   when?: "always" | "before-merge"
   blocking?: boolean
   /** The ceiling of this check alone, as a positive duration: "45m". */
+  timeout?: string
+}
+
+/** A repository-owned hook that prepares and cleans up its task worktrees. */
+export interface WorktreeConfig {
+  /** Shell command run in the worktree with the hook context as JSON on stdin. */
+  run: string
+  /** Repository-relative globs whose content changes re-trigger `prepare`; empty or absent never re-triggers. */
+  watch?: string[]
+  /** Positive duration; the hook process tree is killed on expiry. Default: "30m". */
   timeout?: string
 }
 
@@ -139,8 +151,31 @@ export type DriveModeConfig = {
   default: Drive
 } & Partial<Record<DriveLayer, string>>
 
+/**
+ * What dev-rover writes on someone's pull request. `language` governs the sentences dev-rover
+ * composes itself — the summary's opening line, the unanchored list and the confirmation — never the
+ * findings, which keep the words of the reviewer or of the human who rewrote them.
+ */
+export interface PrConfig {
+  /** The language of dev-rover's own prose on a pull request: "en" by default, "it" supported. */
+  language: string
+  /** Name that signs pull-request review, finding and reply headers. Default: "dev-rover". */
+  "dev-rover-signature": string
+}
+
+/**
+ * The language of dev-rover's conversational replies in chat. It never changes tracker content or
+ * pull-request prose, which keep `tracker.language` and `pr.language`.
+ */
+export interface ChatConfig {
+  /** "auto" infers it from the conversation; any other value of at least two characters is passed verbatim. */
+  language: string
+}
+
 export interface DevRoverConfig {
   tracker: TrackerConfig
+  chat: ChatConfig
+  pr: PrConfig
   forge: PortConfig
   ci: PortConfig
   release: ReleaseConfig
@@ -162,6 +197,8 @@ export interface DevRoverConfig {
     worktrees: string
   }
   checks: CheckConfig[]
+  /** Repository files only: the hook preparing and cleaning up task worktrees. */
+  worktree?: WorktreeConfig
   explore: ExploreConfig
   plan: PlanConfig
   run: RunSettings

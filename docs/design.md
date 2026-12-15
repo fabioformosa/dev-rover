@@ -541,14 +541,25 @@ inspect the CI configuration.
 | `branch-ci` | Monitor the pushed task SHA, run fixes on the same branch before merge, and support explicit target-branch-only monitoring. | `task-branch-publication` |
 | `pull-request-workflow` | Use a forge preset to open or reuse a PR from the published task branch and track its merge status. | `task-branch-publication` |
 
-**PR merge is always manual.** The bundled `github` preset uses the GitHub CLI and derives the
-repository from `origin`. The run pauses with a link; after the person merges the PR, `resume`
+**The run never merges a PR by itself.** The bundled `github` preset uses the GitHub CLI and derives
+the repository from `origin`. The run pauses with a link; after the person merges the PR, `resume`
 checks its reviewed head and verifies the resulting commit on the target branch. If target CI
-fails, the run stops instead of bypassing the PR workflow with a direct fix push.
+fails, the run stops instead of bypassing the PR workflow with a direct fix push. A person may close
+the review themselves with `/dev-rover pr`: the decision stage offers the actions the adapter
+declares and performs only the one they confirm.
 
-Custom forge presets extend `script` and implement `ForgePort.open` and `ForgePort.read`; see
-[`src/engine/types.ts`](../src/engine/types.ts). `open` must be idempotent for the source branch,
-target branch, and reviewed SHA. A forge does not receive a merge operation.
+Custom forge presets extend `script` or `mcp`, and implement `ForgePort.open` and
+`ForgePort.read`, and may implement `actions` and `verdict`; see
+[`src/engine/types.ts`](../src/engine/types.ts). An `mcp` forge derives its actions from the
+operations its preset maps, and a Server origin the preset cannot serve is refused when the forge is
+created. `open` must be idempotent for the source branch, target branch, and reviewed SHA. A forge
+declares the verdict actions it performs, in presentation order, and the engine offers exactly that
+list: an engine-side enum would lie on the forges where approve and approve & merge differ, or where
+request changes does not exist. One `verdict` operation carries the action and its payload (the text
+for approve, request changes and comment; the merge method for merge); the engine writes the record
+only after the call succeeds. The one exception is the part of a compound verdict the forge reports
+as applied before a later step failed — an approval that stands when its merge did not — which the
+record keeps. A merge is pinned to the confirmed head and is not retried.
 
 ---
 
@@ -605,12 +616,12 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Workers that do not hang | `permission.evaluate` hook + turn timeout | ✅ In a worker session (identified by `metadata.devRover`), requests that would prompt a human are denied immediately, with the reason: nobody is watching. A turn lasting over 60 minutes is interrupted and counts as BLOCKED |
 | `dev-rover-*` agents | `ctx.agent.transform` | ❌ The agent editor can only modify or remove agents, not add them. Workers use the default agent with the session's playbook and permissions |
 | Worktree | `git worktree` via the Git adapter, under `vcs.worktrees` (default `../worktrees`) | Chosen over `ctx.worktree.create`, which creates a detached HEAD and chooses the directory itself. The Git adapter controls the branch and path and is tested with real repositories |
-| Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata })` | ✅ But OpenCode's baseline policy **allows everything** (`* * allow`): without a rule, `assert` passes without asking. The plugin registers a `permission.evaluate` hook that turns `allow` into `ask` for `dev-rover.*` actions; an explicit `deny` remains final |
+| Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata, save: ["*"] })` | ✅ The gates are ordinary OpenCode permissions: the agent's baseline policy allows every action, so **no rule or an `allow` proceeds without asking**, `ask` prompts, and `deny` refuses with no prompt. The plugin no longer rewrites the effect: OpenCode's evaluation event carries no rule provenance, so an `allow`→`ask` rewrite could not tell a configured `allow` from the baseline, and it made "allow always" useless. `save: ["*"]` records an "always" for the whole action; the `approval needed` line and the `waiting` beacon are posted by a `permission.asked` subscription, so they appear only when a prompt really appears. `doctor` warns when no `opencode.json(c)` declares a gate |
 | Startup, explore, and plan gates (`dev-rover.run`, `.explore`, `.plan`) with text | `ctx.permission.assert` with the text in metadata; for run, also a message containing the text | ✅ (plan and run in plugin tests) |
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, run, or bot) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ The bot conversation binds its session too: `explore`, `plan`, `run` and `resume` are refused in it, and `bot` is refused in a phase session |
 | Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore`, `plan`, `bot` and a bare `capture` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
-| Status board | the `progress` of the `dev_rover_run` tool call | No model call. Desktop shows the tool card's progress while the call is open. A run posts no chat line of its own: a `ctx.session.synthetic` notice is promoted at a step boundary, and the open run call is one step, so a notice written during it would reach the transcript only when it closes. The stage lines therefore stay on the card and in its log. The session title is the immediate surface during a run: the beacon names each step (development turn, checks, review, merge, push, CI, release, closing) as it starts. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch, with the values its own flags set again), what runs now with its elapsed time (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev #2 of 3`) and why they start, the checks run and the ones not run again, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes that the run still works. The card's progress is an **ephemeral** event (`session.tool.progress`): it is never stored, so a tab opened later, a client that was not subscribed, or a resumed run would show an empty card. Every line is therefore also appended to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log`, whose path the header names, and a resume starts its card with the last lines of the turn it goes on with. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
+| Status board | the `progress` of the `dev_rover_run` tool call | No model call. The tool card carries the progress while the call is open, but a custom plugin tool has no renderer of its own in Desktop, so the card is not a reliable surface there. A run therefore also posts each stage line as a `ctx.session.synthetic` notice: a notice is promoted at a step boundary, and the open run call is one step, so the lines reach the transcript when it closes, before the closing card. The card and its log keep the same lines. The session title is the immediate surface during a run: the beacon names each step (development turn, checks, review, merge, push, CI, release, closing) as it starts. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch, with the values its own flags set again), what runs now with its elapsed time (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev #2 of 3`), their duration and why they start, the checks run and the ones not run again with their durations and the pass total, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes that the run still works. The card's progress is an **ephemeral** event (`session.tool.progress`): it is never stored, so a tab opened later, a client that was not subscribed, or a resumed run would show an empty card. Every line is therefore also appended to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log`, whose path the header names, and a resume starts its card with the last lines of the turn it goes on with. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
 | Models and skills | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` also returns each skill's **content** | ✅ |
@@ -958,7 +969,7 @@ the defaults.
     "comments": "summary",
     "language": "en"
   },
-  "forge": { "adapter": "bitbucket", "options": { "base_url": "https://bitbucket.acme.com" } },
+  "forge": { "adapter": "bitbucket-community", "options": { "server": "bitbucket" } },
   "ci":    { "adapter": "jenkins", "options": { "url": "https://jenkins.acme.com",
                                                 "token": "{env:JENKINS_TOKEN}",
                                                 "pipelines": ["Platform/{repo}"],   // multibranch jobs
@@ -1428,9 +1439,18 @@ Other presets (`gitlab-issues`, `azure-boards`, `linear`, `youtrack`…) are jus
 ### 6.3 The `forge` port
 
 Git stays generic (fetch, worktree, merge, push). The forge handles PRs, links to diffs, branch
-protection detection, and remote branch deletion. `gitlab`, `bitbucket`, and `azure` are presets.
+protection detection, and remote branch deletion. `gitlab`, `bitbucket-community`, `atlassian-bitbucket`, and `azure` are presets.
 The [PR workflow](#26-branch-ci-and-merge-workflows) requires a forge preset
 that can open or reuse a PR from a published task branch to the configured target branch.
+
+The forge also owns the verdicts a human can give on a pull request. `actions()` declares the ones
+it performs, in presentation order, and the engine offers exactly that list; `verdict(input)` performs
+one of them. On GitHub that is a review with `event: APPROVE` or `REQUEST_CHANGES`, a conversation
+comment (`POST .../issues/{n}/comments`, never a review with `event: COMMENT`), a merge
+(`PUT .../pulls/{n}/merge` with `merge_method` and the confirmed head as `sha`), or a close
+(`PATCH .../pulls/{n}` with `state: closed`). `forge.options.merge_method` is `merge` by default and
+the preset validates it (`merge`, `squash`, `rebase`) when the adapter is created. A verdict is keyed
+to the head it answered: the same head reports it without asking, a moved head reports it expired.
 
 ### 6.4 The `ci` port
 
@@ -1815,9 +1835,14 @@ All under `run` in the configuration (formerly `policy`, §5.11); the flags keep
 
 The drive mode (`drive_mode.default`, `--drive-mode`) is not a run setting: it is the model profile (§8).
 
-Human gates use `ctx.permission.assert` with `dev-rover.merge` / `dev-rover.push` actions.
-This lets you also express `human_review_point` as OpenCode permission rules, and “always allow”
-approvals work as they do for other permissions.
+Human gates use `ctx.permission.assert` with `dev-rover.merge` / `dev-rover.push` actions (and the
+seven other gates). They behave as any other OpenCode permission: with no rule, or an `allow` rule,
+the gate proceeds and nothing asks; `ask` prompts and `deny` refuses with no prompt, and a `deny` wins.
+"Always allow" saves the action for every resource. An installation that declares no `dev-rover.*`
+rule therefore runs without confirmations: `docs/getting-started.md` carries the nine `ask` rules that
+restore them, `docs/reference.md` lists each action and its resource, and `doctor` warns when no
+`opencode.json(c)` declares one. What a human gate shows while it waits — the `approval needed` line
+and the `waiting` beacon — hangs off the `permission.asked` event, never off the gate call.
 
 Finding classification: **MUST-FIX** = bug, unmet acceptance criterion, security issue, missing
 test for required behavior, or integrity guard violation. **NOTE-SMALL** = local issue requiring
@@ -1852,7 +1877,12 @@ the original machine holds the unpublished task branch and is required for resum
   since those heads; the whole branch remains context, not a second first review. A GO keeps the
   memory too: a later merge conflict or red CI re-anchors it instead of forgetting it, so the next
   review reads the delta from the approved head (after the merge, from `pushedSha`) and does not
-  re-open notes already accepted. It is written before the review markers, so every checkpoint
+  re-open notes already accepted. While an alignment with main is open after a merge conflict, the
+  review reads the delta from the main commit of the failed merge (`repos[].alignment.main`) instead
+  of `reviewFrom`: the conflict resolutions and the files changed beyond the automatic merge are the
+  surface, and a finding in a file identical to main is kept as a non-blocking follow-up marked
+  `fromMain`. A missing main commit or an unreadable delta demotes nothing and warns; the alignment
+  lives until a merge or push succeeds. It is written before the review markers, so every checkpoint
   carries it, and a resumed run (tracker or local) verifies the same findings. Only a leg boundary
   or a plan amendment clears it.
 - **A reviewer's MUST-FIX is never lowered.** The coordinator may merge or add findings and may drop
@@ -1999,7 +2029,11 @@ Three things keep that table honest instead of aspirational:
   which is what makes "every commit" true for levels 1-3.
 - `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
   over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
-  is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests.
+  is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests. A single
+  file's cap (180 s) is a different measure, taken file by file: its own `# duration_ms` from
+  `node scripts/test-suite.ts <file> --reporter=tap`, because under the tier's parallel load contention
+  inflates the same file up to about twice, and a gate on the tier's TAP would report a file that is
+  well under the cap as over it.
 - `scripts/test-suite.ts` is the only way a suite starts. It reaps temp folders left by an interrupted
   run, refuses two suites on one checkout, and refuses to run while a dev-rover worktree has
   uncommitted changes: under load a check can cross its own timeout, and a timed-out check is recorded

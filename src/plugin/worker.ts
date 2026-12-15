@@ -1,10 +1,12 @@
 import type { Plugin } from "@opencode/plugin"
 import type { SkillRun, SkillRunner } from "../adapters/release.ts"
+import { sharedWorktreeHooks, type WorktreeHooks } from "../adapters/worktree-hook.ts"
 import { parseModelRef, type ModelRef } from "../config/index.ts"
-import type { WorkerInput, WorkerPort, WorkerRole } from "../engine/types.ts"
+import { MalformedReportError, parseReviewReport, parseWorkReport } from "../engine/reports.ts"
+import type { TaskWorktreeHook, WorkerInput, WorkerPort, WorkerRole, Workspace } from "../engine/types.ts"
 import type { CheckReplay, WorkerChecks } from "./check-replay.ts"
 import { placeChild } from "./child-session.ts"
-import { extractReport, isWorkerReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
+import { extractReport, releaserContext, releaserKickoff, workerContext, workerKickoff } from "./prompts.ts"
 import { ROLE_SKILLS, skillsSection } from "./skills.ts"
 import { Watchdog, type Stall } from "./watchdog.ts"
 
@@ -80,7 +82,9 @@ function isReadOnlyGit(command: string): boolean {
 export const REVIEW_SHELL_DENIAL = [
   "dev-rover: a review session is read-only: it does not run builds or tests.",
   "The declared checks already run on exactly this content are the brief's `verified` block: one entry per check, with its command, fingerprint, head, timestamp, tail and `logPath`. Use those as the evidence. An empty `verified` block means no declared check has run on this content.",
-  "If a finding needs runtime proof the declared checks do not give, report it as a MUST-FIX that names the check needed: the next development turn produces it, and the repository owner adds a missing check to `.dev-rover/repo.jsonc`.",
+  "The brief's `proofs` is one entry per acceptance criterion: the developer's test and mutation, or `missing`. Open the declared test and check by reading that its mutation would make it fail; a missing or false proof is a MUST-FIX under its criterion.",
+  "A MUST-FIX about a test names the mutation it must catch and requires the real mechanism (the real shell, hook or host, never a copy of it); text dev-rover sends to a model needs a positive and a negative assertion, present then gone. A required behaviour is an acceptance criterion or a security property.",
+  "When a finding needs a check the declared ones do not give, report it as a MUST-FIX with `needsCheck` (the id or command line as `.dev-rover/repo.jsonc` writes it): the run stops at this review when no declared check of its repository matches, and a declared check runs with the next development turn.",
   "Only read-only git is allowed here: git diff, log, show, status, rev-parse, merge-base, blame, ls-files.",
 ].join("\n")
 
@@ -97,11 +101,36 @@ function shellWords(segment: string): string[] {
   return segment.trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/['"]/g, ""))
 }
 
-export function permissionsFor(role: WorkerRole): Rule[] {
+export function permissionsFor(role: WorkerRole, workspaces: readonly Workspace[] = []): Rule[] {
   if (role === "recon") return [...UNATTENDED, ...READ_ONLY, ...OFFLINE]
-  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY]
+  if (isReviewRole(role)) return [...UNATTENDED, ...READ_ONLY, ...reviewedCheckouts(workspaces)]
   if (role === "check-fixer") return [...UNATTENDED, ...OFFLINE]
   return UNATTENDED
+}
+
+/**
+ * A review reads only the checkouts the engine handed it. A run's review sits in its worktree
+ * already, so the closed boundary only ever fires for a directory the turn was not given; a review
+ * of an inbound pull request runs in the trusted project and needs the throw-away head checkout
+ * opened, with one scoped allow per worktree. OpenCode's default agent allows every action, so the
+ * boundary has to be stated here or the review could read any directory on the machine.
+ */
+function reviewedCheckouts(workspaces: readonly Workspace[]): Rule[] {
+  return [
+    { action: "external_directory", resource: "*", effect: "deny" },
+    ...workspaces.map((workspace) => ({
+      action: "external_directory",
+      resource: `${slashPath(workspace.path)}/*`,
+      effect: "allow" as const,
+    })),
+  ]
+}
+
+/** The directory as OpenCode matches it: forward slashes, no trailing separator. */
+function slashPath(directory: string): string {
+  let end = directory.length
+  while (end > 0 && (directory[end - 1] === "/" || directory[end - 1] === "\\")) end--
+  return directory.slice(0, end).replaceAll("\\", "/")
 }
 
 /**
@@ -123,6 +152,47 @@ const STOPPED = { status: "BLOCKED", summary: "the run was stopped", blocker: "s
 const REPORT_NUDGE = "Your last message is not the JSON report the engine waits for. Stop any background work, finish the turn and answer with the JSON report only: one object with \"status\" (\"DONE\" or \"BLOCKED\") and \"summary\"; a BLOCKED report also carries \"blocker\" (why) and \"action\" (the one step the human must take); a review also carries \"verdict\" and \"findings\"."
 /** Two more chances, then the malformed report stops the run as before. */
 const MAX_NUDGES = 2
+
+/** The complete field rules of a role's report, for the nudge that follows a strict validation error. */
+function reportFieldRules(role: WorkerRole): string {
+  const rules = [
+    'one JSON object with "status" ("DONE" or "BLOCKED") and "summary"',
+    'optional "proofs": an array of { "criterion": positive integer, "test": string, "mutation": string } or { "criterion": positive integer, "none": reason }',
+    'optional "answers": an array of { "source": "comment:<id>", "addressed": true or false, "what": string }, only when the change request names a pull-request comment source "comment:<id>"; omit "answers" otherwise',
+    'a BLOCKED report also carries "blocker" (why) and "action" (the one step the human must take)',
+  ]
+  if (role === "recon") rules.push('"repos": an array of repository names')
+  if (isReviewRole(role)) {
+    rules.push(
+      '"verdict": "GO" or "NO-GO"',
+      '"findings": an array of { "severity": "MUST-FIX", "NOTE-SMALL" or "NOTE-LARGE", "title": string, optional "detail", "location" and "needsCheck" }',
+    )
+  }
+  if (role === "coordinator") {
+    rules.push('"dropped": an array of { "role": string, "title": string, "reason": string } entries for reviewer MUST-FIX findings it dropped')
+  }
+  return rules.join("; ")
+}
+
+function reportNudge(role: WorkerRole, rejection: string): string {
+  return `Your last message is not a valid JSON report: ${rejection}. Stop any background work, finish the turn and answer with the JSON report only: ${reportFieldRules(role)}.`
+}
+
+/** Accepts a worker's last message only when its role's parser validates it in strict mode. */
+export function reportSettle(role: WorkerRole): (text: string) => { ok: true } | { ok: false; nudge: string } {
+  const parse = isReviewRole(role) ? parseReviewReport : parseWorkReport
+  return (text) => {
+    const extracted = extractReport(text)
+    if (typeof extracted !== "object" || extracted === null || Array.isArray(extracted)) return { ok: false, nudge: REPORT_NUDGE }
+    try {
+      parse(extracted, { strict: true })
+      return { ok: true }
+    } catch (error) {
+      if (!(error instanceof MalformedReportError)) throw error
+      return { ok: false, nudge: reportNudge(role, error.message) }
+    }
+  }
+}
 
 /** A turn that produces nothing for this long is a stall: a provider that stopped, a session stuck. */
 const IDLE_TIMEOUT = 15 * 60_000
@@ -163,6 +233,8 @@ export interface SessionWorkerOptions {
   notice?: (notice: WorkerNotice) => void
   /** Answers the checks a worker runs again on unchanged content, and records the ones it runs green. */
   replay?: CheckReplay
+  /** Guards shell calls of task sessions against their repository worktree hook. Shared by default. */
+  hooks?: WorktreeHooks
 }
 
 /** What a worker turn tells the card while it runs; `name` is the turn as the human reads it ("dev #2"). */
@@ -188,10 +260,12 @@ interface Turn {
   kickoff: string
   /** The turn as the human reads it: "dev #2", "releaser publish". */
   name: string
-  /** What the turn must end with. While the last message is not it, the nudge is sent and the turn waits again. */
-  settle?: { ok: (text: string) => boolean; nudge: string }
+  /** What the turn must end with. While the last message is not accepted, the returned nudge is sent and the turn waits again. */
+  settle?: (text: string) => { ok: true } | { ok: false; nudge: string }
   /** The run's checks, for the time of the turn: see CheckReplay. */
   checks?: Omit<WorkerChecks, "directory">
+  /** The task worktrees whose hook guards this turn's shell calls. */
+  worktreeHooks?: TaskWorktreeHook[]
   /** Silence tolerated, and the ceiling on the whole turn: see Watchdog. */
   idle: number
   ceiling: number
@@ -222,16 +296,17 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       directory: input.directory ?? workspaces[0]!.path,
       model: input.model,
       metadata: { task: brief.task.id, role, turn: brief.turn, phase: brief.phase },
-      permissions: permissionsFor(role),
+      permissions: permissionsFor(role, workspaces),
       skills: ROLE_SKILLS[role],
       context: (skills) => workerContext(role, brief, workspaces, skills),
       kickoff: workerKickoff(role, brief),
       idle,
       ceiling,
       name,
-      settle: { ok: isWorkerReport, nudge: REPORT_NUDGE },
+      settle: reportSettle(role),
       // A review never runs the checks: its brief carries the green evidence instead.
       ...(input.ledger && CHECK_ROLES.has(role) ? { checks: { ledger: input.ledger, workspaces } } : {}),
+      ...(input.worktreeHooks && CHECK_ROLES.has(role) ? { worktreeHooks: input.worktreeHooks } : {}),
     })
     if ("stopped" in result) return STOPPED
     if ("stalled" in result) {
@@ -280,6 +355,10 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const unwatch = turn.checks && this.options.replay
       ? this.options.replay.watch(session.id, { ...turn.checks, directory: turn.directory, onReplay: (command, at) => tell({ type: "replayed", name, command, at }) })
       : undefined
+    const hooks = this.options.hooks ?? sharedWorktreeHooks
+    const unwatchHooks = turn.worktreeHooks
+      ? hooks.watch(session.id, { directory: turn.directory, worktrees: turn.worktreeHooks })
+      : undefined
     const stop = () => void this.ctx.session.interrupt({ sessionID: session.id, resume: false }).catch(() => {})
     // The turn is bounded by its progress, not by the clock: a long and busy turn is left alone.
     let stall: Stall | undefined
@@ -312,6 +391,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
       watchdog.stop()
       signal?.removeEventListener("abort", stop)
       unwatch?.()
+      unwatchHooks?.()
       tell({ type: "finished", name })
     }
   }
@@ -335,9 +415,11 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     let text = lastAssistantText(await this.ctx.session.context({ sessionID }))
     const settle = turn.settle
     if (!settle) return { text }
-    for (let nudge = 0; !settle.ok(text) && nudge < MAX_NUDGES; nudge++) {
+    for (let nudge = 0; nudge < MAX_NUDGES; nudge++) {
+      const checked = settle(text)
+      if (checked.ok) break
       tell({ type: "nudged", name: turn.name, attempt: nudge + 1, max: MAX_NUDGES })
-      await this.ctx.session.prompt({ sessionID, text: settle.nudge })
+      await this.ctx.session.prompt({ sessionID, text: checked.nudge })
       await this.ctx.session.wait({ sessionID })
       if (this.options.signal?.aborted) return { stopped: true }
       const stall = stalled()

@@ -38,6 +38,7 @@
         "stdin": { "type": "string" },
         "timeout": { "type": "number" },
         "as": { "type": "string" },
+        "onError": { "description": "When this step fails: what the failure means, carried by the error.", "type": "string" },
         "select": { "description": "JSONata on the result.", "type": "string" },
         "map": { "description": "Field -> JSONata on the selected value (or each item).", "type": "object", "additionalProperties": { "type": "string" } }
       }

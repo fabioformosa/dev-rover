@@ -45,6 +45,35 @@ Oppure solo per questo progetto, nell'`opencode.jsonc`:
 }
 ```
 
+**I gate vanno dichiarati: senza regola nessun gate chiede conferma.** Le approvazioni di dev-rover
+(capture, explore, plan, run, pr, publish, reply, merge, push) sono normali permessi di OpenCode: con
+una regola `allow`, o senza alcuna regola, passano senza prompt; `ask` apre il prompt; `deny` rifiuta
+senza prompt. Per un progetto nuovo aggiungi al suo `opencode.jsonc` le nove regole `ask`, che
+riproducono il comportamento chiesto da ogni gate:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["dev-rover"],
+  "permissions": [
+    { "action": "dev-rover.capture", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.explore", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.plan",    "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.run",     "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.pr",      "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.publish", "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.reply",   "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.merge",   "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.push",    "resource": "*", "effect": "ask" }
+  ]
+}
+```
+
+Togli una riga per lasciare quel gate libero, o metti `deny` al posto di `ask` per vietarlo. La
+risposta **always** al prompt salva l'azione per ogni risorsa; il significato di ogni azione e della
+sua risorsa è nella [reference](reference.md#permissions). `doctor` segnala quando né il progetto né
+la configurazione globale dichiarano un permesso `dev-rover.*`.
+
 Finché il pacchetto non è pubblicato, al posto del nome va il percorso della cartella di dev-rover
 (es. `"C:/repos/github/dev-rover"`), dopo un `npm install` lì dentro.
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
-import type { LastReview } from "../../src/engine/types.ts"
+import type { Finding, LastReview } from "../../src/engine/types.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
 describe("loop — happy path", () => {
@@ -89,10 +89,67 @@ describe("loop — review and rework", () => {
     assert.ok(h.tracker.comments.some((comment) => comment.marker === "Review report" && comment.body.includes("A reviewer's MUST-FIX stands")))
   })
 
-  it("lets the coordinator drop a reviewer's MUST-FIX the code contradicts", async () => {
+  it("lets the coordinator drop a reviewer's MUST-FIX when it lists it with a reason", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", {
+      ...go() as Record<string, unknown>,
+      dropped: [{ role: "reviewer.code", title: "Missing header row", reason: "the code contradicts it: the header is written at src/export.ts:40" }],
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 1)
+    const report = h.tracker.comments.find((comment) => comment.marker === "Review report")!
+    assert.match(report.body, /Dropped by the coordinator, with the reason:/)
+    assert.match(report.body, /- reviewer\.code: Missing header row — the code contradicts it/)
+  })
+
+  it("restores a reviewer's MUST-FIX the coordinator neither keeps nor lists", async () => {
     const h = harness()
     h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
     h.worker.script("coordinator", go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2, "a dropped MUST-FIX never disappears untraced")
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.changeRequest[0]!.source, "reviewer.code", "the finding carries its reviewer")
+  })
+
+  it("restores a reviewer's MUST-FIX the coordinator lowered at the same location", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", findings({ ...note("Missing header row"), location: "src/export.ts:12" } as Finding), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.deepEqual(h.worker.callsOf("dev")[1]!.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+  })
+
+  it("keeps one finding when the coordinator holds a MUST-FIX at the same location", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", findings(mustFix("Header row missing from the export")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.devTurn, 2)
+    assert.equal(h.worker.callsOf("dev")[1]!.brief.changeRequest.length, 1)
+  })
+
+  it("matches a listed drop whatever its case, quotes and spacing", async () => {
+    const h = harness()
+    h.worker.script("reviewer.test", findings(mustFix("Missing header row")))
+    h.worker.script("coordinator", {
+      ...go() as Record<string, unknown>,
+      dropped: [{ role: "Reviewer.Test", title: "missing  `Header` row", reason: "the code contradicts it" }],
+    })
 
     const state = await startRun(h.deps, "ABC-1")
 
@@ -202,6 +259,60 @@ describe("loop — review and rework", () => {
 
     assert.equal(state.status, "stopped")
     assert.match(state.stopReason!, /malformed report from coordinator/)
+  })
+
+  it("emits a warning run event for dropped answers while keeping summary and proofs", async () => {
+    const h = harness()
+    const proofs = [{ criterion: 1, test: "test/a.test.ts:1", mutation: "remove the check and this test fails" }]
+    h.worker.script("dev", {
+      status: "DONE",
+      summary: "the change is done",
+      proofs,
+      answers: [{ source: "src/export.ts", addressed: true, what: "fixed it" }],
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.deepEqual(state.proofs, proofs)
+    const warnings = h.events.filter((event) => event.type === "warning").map((event) => event.message)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0]!, /answers\[0\].*src\/export\.ts.*comment:<id>/)
+  })
+
+  it("stops on a non-answer malformed field even when answers are lenient", async () => {
+    const h = harness()
+    h.worker.script("dev", { status: "DONE", summary: "the change is done", proofs: [{ criterion: 1, mutation: "remove it and this test fails" }] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /malformed report from dev: proofs\[0\]/)
+  })
+
+  it("stops on a malformed reviewer findings entry", async () => {
+    const h = harness()
+    h.worker.script("reviewer.code", { status: "DONE", summary: "changes needed", verdict: "NO-GO", findings: [{ severity: "UNKNOWN", title: "x" }] })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /malformed report from reviewer\.code: findings\[0\]\.severity must be MUST-FIX, NOTE-SMALL or NOTE-LARGE/)
+  })
+
+  it("tells the dev brief to omit answers when the change request carries no comment source", async () => {
+    const h = harness()
+    h.worker.script("coordinator", findings(mustFix("Missing header row")), go())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    const dev = h.worker.callsOf("dev")
+    assert.equal(dev.length, 2, "the first turn and the rework turn")
+    for (const call of dev) {
+      const notes = call.brief.reportNotes ?? []
+      assert.ok(notes.some((note) => /comment:<id>/.test(note) && /answers.*omitted/.test(note)), `the dev brief carries the omit-answers note: ${JSON.stringify(notes)}`)
+    }
   })
 })
 
@@ -389,6 +500,19 @@ describe("loop — CI on main", () => {
     assert.equal(h.worker.callsOf("ci-fixer").length, 0)
   })
 
+  it("stops cleanly when the target-branch CI query keeps failing", async () => {
+    const h = harness()
+    h.ci.queue = [new Error('operation "find": HTTP 503 Service Unavailable')]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason ?? "", /Check the CI connection/)
+    assert.match(state.stopReason ?? "", /CI check failed on main/)
+    assert.match(state.stopReason ?? "", /push trigger for main/)
+    assert.match(state.stopReason ?? "", /HTTP 503/)
+  })
+
   it("stops without fixing when on_red_main is stop", async () => {
     const h = harness({ config: testConfig((c) => { c.run.ci.on_red_main = "stop" }) })
     h.ci.queue = [{ result: "failure", url: "https://ci.test/1" }]
@@ -425,16 +549,26 @@ describe("loop — entry, lock and resume", () => {
 
   it("refuses a second run on a task with an active run", async () => {
     const h = harness()
-    h.ci.queue = [new Error("connection lost")]
-    await assert.rejects(startRun(h.deps, "ABC-1"))
+    const observe = h.deps.observe
+    let crashes = 1
+    const deps = { ...h.deps, observe: (event: Parameters<NonNullable<typeof observe>>[0]) => {
+      observe?.(event)
+      if (event.type === "ci" && crashes-- > 0) throw new Error("connection lost")
+    } }
+    await assert.rejects(startRun(deps, "ABC-1"))
 
     await assert.rejects(startRun(h.deps, "ABC-1"), RunLockedError)
   })
 
   it("resumes after a crash without merging or pushing again", async () => {
     const h = harness()
-    h.ci.queue = [new Error("connection lost")]
-    await assert.rejects(startRun(h.deps, "ABC-1"))
+    const observe = h.deps.observe
+    let crashes = 1
+    const deps = { ...h.deps, observe: (event: Parameters<NonNullable<typeof observe>>[0]) => {
+      observe?.(event)
+      if (event.type === "ci" && crashes-- > 0) throw new Error("connection lost")
+    } }
+    await assert.rejects(startRun(deps, "ABC-1"))
 
     const state = await resumeRun(h.deps, "ABC-1")
 

@@ -16,7 +16,10 @@
           { "key": "milestone", "prompt": "Milestone", "values": ["Release 1.0.0"], "default": "Release 1.0.0" }
         ]
       }
-    }
+    },
+    // GitHub issue types that hold other work items: a Feature with children is a container,
+    // and `/dev-rover run <Feature>` develops its eligible children instead of the Feature itself.
+    "hierarchy": { "container_types": ["Feature"] }
   },
   "ci": {
     "adapter": "github-actions"
@@ -28,6 +31,8 @@
     "worktrees": "../worktrees"
   },
   "run": {
-    "human_review_point": "never"
+    "human_review_point": "never",
+    // Up to 3 work items of a container run at the same time.
+    "parallel": { "work_items": 3 }
   }
 }

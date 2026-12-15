@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { describeTally, resumeRun, startRun, tallyOf } from "../../src/engine/engine.ts"
+import { describeTally, tallyOf } from "../../src/engine/findings.ts"
+import { resumeRun, startRun } from "../../src/engine/engine.ts"
 import type { RunEvent } from "../../src/engine/types.ts"
 import { findings, harness, mustFix, note, testConfig } from "../support/fakes.ts"
 
@@ -59,6 +60,10 @@ describe("progress events — what the card is told", () => {
   it("gives each reviewer's verdict on its own worker line, and names every turn", async () => {
     const h = harness()
     h.worker.script("reviewer.security", findings(mustFix("SQL injection")))
+    h.worker.script("coordinator", {
+      status: "DONE", summary: "looks good", verdict: "GO", findings: [],
+      dropped: [{ role: "reviewer.security", title: "SQL injection", reason: "the query is parameterized at src/db.ts:40" }],
+    })
 
     await startRun(h.deps, "ABC-1")
 

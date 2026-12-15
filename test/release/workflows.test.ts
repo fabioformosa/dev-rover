@@ -11,9 +11,34 @@ test("CI isolates every push and cancels only superseded pull requests", () => {
   assert.match(ci, /contents: read/)
   assert.match(ci, /group: ci-\$\{\{ github\.event_name \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}/)
   assert.match(ci, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/)
-  assert.match(ci, /check:\s+runs-on: ubuntu-latest\s+timeout-minutes: 60/)
   assert.match(ci, /node-version: 24/)
-  assert.match(ci, /- run: npm ci --ignore-scripts\s+- run: npm run check/)
+})
+
+test("CI runs typecheck, lint and the three test shards in parallel, then one aggregating check", () => {
+  const ci = workflow("ci")
+  assert.match(ci, /typecheck:\s+runs-on: ubuntu-latest[\s\S]*?- run: npm run typecheck/)
+  assert.match(ci, /lint:\s+runs-on: ubuntu-latest[\s\S]*?- run: npm run lint/)
+  assert.match(ci, /test:\s+runs-on: ubuntu-latest[\s\S]*?matrix:\s+shard: \[plugin, contract, rest\]/)
+  assert.match(ci, /node scripts\/test-shard\.ts \$\{\{ matrix\.shard \}\}/)
+  assert.match(ci, /name: coverage-\$\{\{ matrix\.shard \}\}/)
+  assert.match(ci, /check:\s+needs: \[typecheck, lint, test\]/)
+  assert.match(ci, /actions\/download-artifact@v4[\s\S]*?pattern: coverage-\*/)
+  assert.match(ci, /node scripts\/merge-lcov\.ts coverage\/lcov\.info coverage-shards\/\*\/lcov\.info/)
+  assert.match(ci, /name: coverage\s+path: coverage\/lcov\.info\s+if-no-files-found: error/)
+  assert.doesNotMatch(ci, /npm run check/, "the checks are separate jobs now")
+})
+
+test("CI's required check job fails when a needed job failed or was cancelled", () => {
+  const ci = workflow("ci")
+  const check = ci.split("\n  check:\n")[1]!
+  assert.ok(check)
+  assert.match(check, /^ {4}needs: \[typecheck, lint, test\]$/m)
+  // GitHub skips a job whose needs failed, and a skipped required status reports success.
+  assert.match(check, /^ {4}if: always\(\)$/m, "the check job must run even when a needed job failed")
+  const guard = check.indexOf("contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
+  assert.ok(guard !== -1, "the check job reads the results of the jobs it needs")
+  assert.ok(guard < check.indexOf("node scripts/merge-lcov.ts"), "the guard runs before the merge reads shard artifacts that may not exist")
+  assert.match(check.slice(guard), /exit 1/)
 })
 
 test("SonarQube analyzes pushes and trusted pull requests with full history", () => {

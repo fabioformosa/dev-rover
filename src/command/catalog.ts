@@ -170,19 +170,31 @@ export const COMMANDS: readonly CommandHelp[] = [
   },
   {
     name: "pr",
-    summary: "Read a pull request and name its stage.",
-    usage: "/dev-rover pr <number|url>",
+    summary: "Read a pull request, name its stage, publish its review and give a verdict.",
+    usage: "/dev-rover pr <number|url> [decide]  ·  /dev-rover pr <number|url> publish [<selection>]",
     sample: "pr 7",
     positionals: [
       {
         index: 0,
         label: "<number|url>",
-        description: "The pull request, by number or as https://github.com/<owner>/<repo>/pull/<number>.",
+        description: "The pull request, by number or by its url: https://github.com/<owner>/<repo>/pull/<number> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<number>.",
         required: true,
+      },
+      {
+        index: 1,
+        label: "[decide]",
+        description: "Offer the verdict actions again after the head moved past an earlier verdict.",
+        required: false,
+      },
+      {
+        index: 2,
+        label: "[publish <selection>]",
+        description: "Approve the texts to publish: the finding numbers, `<n>: <text>` to rewrite one, or `summary only`.",
+        required: false,
       },
     ],
     flags: [],
-    note: "Pr takes no flags. The pull request must belong to the configured origin; dev-rover only reads it.",
+    note: "Pr takes no flags. The pull request must belong to the configured origin. A publication asks one confirmation and makes one forge call; a verdict asks its own.",
   },
   {
     name: "setup",
