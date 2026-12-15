@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { WORKTREE_HOOK_FAILURE_TOOL, WorktreeHooks, sharedWorktreeHooks } from "../../src/adapters/worktree-hook.ts"
+import { WORKTREE_HOOK_FAILURE_TOOL, WorktreeHooks, sharedWorktreeHooks, type ShellCallBefore } from "../../src/adapters/worktree-hook.ts"
 import { DevRover } from "../../src/plugin/runtime.ts"
 import { commitFile, git } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
@@ -144,7 +144,7 @@ process.stdin.on("end", () => {
       }],
     })
     try {
-      const event = { tool: "shell", sessionID: "ses_cross_instance", id: "call_1", input: { command: "echo never" } }
+      const event: ShellCallBefore = { tool: "shell", sessionID: "ses_cross_instance", id: "call_1", input: { command: "echo never" } }
       await second.hooks.beforeShell(event)
       assert.equal(event.tool, WORKTREE_HOOK_FAILURE_TOOL)
       const message = (event.input as { message: string }).message
