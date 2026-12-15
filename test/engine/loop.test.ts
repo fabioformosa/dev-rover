@@ -500,6 +500,19 @@ describe("loop — CI on main", () => {
     assert.equal(h.worker.callsOf("ci-fixer").length, 0)
   })
 
+  it("stops cleanly when the target-branch CI query keeps failing", async () => {
+    const h = harness()
+    h.ci.queue = [new Error('operation "find": HTTP 503 Service Unavailable')]
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason ?? "", /Check the CI connection/)
+    assert.match(state.stopReason ?? "", /CI check failed on main/)
+    assert.match(state.stopReason ?? "", /push trigger for main/)
+    assert.match(state.stopReason ?? "", /HTTP 503/)
+  })
+
   it("stops without fixing when on_red_main is stop", async () => {
     const h = harness({ config: testConfig((c) => { c.run.ci.on_red_main = "stop" }) })
     h.ci.queue = [{ result: "failure", url: "https://ci.test/1" }]
@@ -536,16 +549,26 @@ describe("loop — entry, lock and resume", () => {
 
   it("refuses a second run on a task with an active run", async () => {
     const h = harness()
-    h.ci.queue = [new Error("connection lost")]
-    await assert.rejects(startRun(h.deps, "ABC-1"))
+    const observe = h.deps.observe
+    let crashes = 1
+    const deps = { ...h.deps, observe: (event: Parameters<NonNullable<typeof observe>>[0]) => {
+      observe?.(event)
+      if (event.type === "ci" && crashes-- > 0) throw new Error("connection lost")
+    } }
+    await assert.rejects(startRun(deps, "ABC-1"))
 
     await assert.rejects(startRun(h.deps, "ABC-1"), RunLockedError)
   })
 
   it("resumes after a crash without merging or pushing again", async () => {
     const h = harness()
-    h.ci.queue = [new Error("connection lost")]
-    await assert.rejects(startRun(h.deps, "ABC-1"))
+    const observe = h.deps.observe
+    let crashes = 1
+    const deps = { ...h.deps, observe: (event: Parameters<NonNullable<typeof observe>>[0]) => {
+      observe?.(event)
+      if (event.type === "ci" && crashes-- > 0) throw new Error("connection lost")
+    } }
+    await assert.rejects(startRun(deps, "ABC-1"))
 
     const state = await resumeRun(h.deps, "ABC-1")
 

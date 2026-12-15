@@ -1,10 +1,16 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, PULL_ACTIONS, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullReviewReport, pullStage, skippedReviewLine } from "../../src/engine/pull.ts"
+import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, PULL_ACTION_TABLE, PULL_ACTIONS, pullActionLabel, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullReviewReport, pullStage, resolvePullAction, skippedReviewLine } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 
 const sha = "a".repeat(40)
 const next = "b".repeat(40)
+const offeredActions = [
+  { key: "comment", label: "Comment" },
+  { key: "review", label: "Go on with the reviewers" },
+  { key: "accept", label: "Accept" },
+  { key: "reject", label: "Reject" },
+]
 
 function pull(edit: Partial<ForgePull> = {}): ForgePull {
   return {
@@ -262,6 +268,28 @@ describe("pull report", () => {
   })
 })
 
+describe("pull actions", () => {
+  it("defines the four actions in one table with their fixed English labels", () => {
+    assert.deepEqual(PULL_ACTION_TABLE, offeredActions)
+    assert.deepEqual([...PULL_ACTIONS], ["comment", "review", "accept", "reject"])
+    assert.equal(pullActionLabel("review"), "Go on with the reviewers")
+  })
+
+  it("resolves a key or its exact English label, trimmed and case-insensitive, never collapsing review into accept", () => {
+    assert.equal(resolvePullAction("Go on with the reviewers"), "review")
+    assert.equal(resolvePullAction("  go ON with the REVIEWERS  "), "review")
+    assert.equal(resolvePullAction("Accept"), "accept")
+    assert.equal(resolvePullAction("  aCcEpT\t"), "accept")
+    assert.equal(resolvePullAction("comment"), "comment")
+    assert.equal(resolvePullAction("REJECT"), "reject")
+    assert.equal(resolvePullAction("review"), "review")
+    assert.equal(resolvePullAction("Go on with reviewers"), undefined)
+    assert.equal(resolvePullAction("go on with the reviewers and accept"), undefined)
+    assert.equal(resolvePullAction(""), undefined)
+    assert.equal(resolvePullAction("   "), undefined)
+  })
+})
+
 describe("pull explain brief", () => {
   const budget = (lines: number) => ({ explain_max_patch_lines: lines })
   /** The patch lines the brief actually carries: the budget counts these, not the files. */
@@ -284,7 +312,7 @@ describe("pull explain brief", () => {
       ["src/export.ts", "diff", "@@ -1 +1 @@"],
       ["docs/export.md", "diff", "@@ -0,0 +1 @@"],
     ])
-    assert.deepEqual(brief.actions, [...PULL_ACTIONS])
+    assert.deepEqual(brief.actions, offeredActions)
     assert.equal(brief.previousHead, undefined)
     assert.equal(brief.changedSince, undefined)
     assert.equal(brief.noAction, undefined)
@@ -400,7 +428,7 @@ describe("pull explain brief", () => {
     assert.deepEqual(brief.commits, [])
     assert.deepEqual(brief.files, [])
     assert.equal(brief.changedSince, undefined)
-    assert.deepEqual(brief.actions, [...PULL_ACTIONS])
+    assert.deepEqual(brief.actions, offeredActions)
   })
 
   it("offers no action for a closed or merged pull request", () => {
@@ -414,7 +442,7 @@ describe("pull explain brief", () => {
 
   it("keeps the four actions for a draft pull request", () => {
     const brief = pullExplainBrief({ pull: pull({ draft: true }) })
-    assert.deepEqual(brief.actions, [...PULL_ACTIONS])
+    assert.deepEqual(brief.actions, offeredActions)
     assert.equal(brief.pull.draft, true)
   })
 })

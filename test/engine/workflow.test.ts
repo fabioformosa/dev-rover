@@ -36,6 +36,22 @@ it("stops on missing branch CI without merging or attempting a fix", async () =>
   assert.equal(h.worker.callsOf("dev").length, 1)
 })
 
+it("stops on a failing branch CI query without merging or pushing", async () => {
+  const h = harness({ config: testConfig((c) => { c.run.ci.run_on = ["branch", "main"] }) })
+  const error = 'operation "find": ECONNRESET while reading the build'
+  const deps = { ...h.deps, ci: { async waitFor() { throw new Error(error) } } }
+
+  const state = await startRun(deps, "ABC-1")
+
+  assert.equal(state.status, "stopped")
+  assert.match(state.stopReason ?? "", /branch CI check failed for/)
+  assert.match(state.stopReason ?? "", new RegExp(branch))
+  assert.match(state.stopReason ?? "", /Check the CI connection/)
+  assert.match(state.stopReason ?? "", /ECONNRESET while reading the build/)
+  assert.deepEqual(h.git.merges, [])
+  assert.deepEqual(h.git.pushes, [])
+})
+
 it("keeps task branches local, including checkpoints and cleanup, while still monitoring main", async () => {
   const config = testConfig((c) => { c.vcs.push_branch = false })
   const h = harness({ config })

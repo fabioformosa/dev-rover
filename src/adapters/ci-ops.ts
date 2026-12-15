@@ -211,7 +211,7 @@ export class OperationCi implements CiPort {
     let run: RunInfo | undefined
     for (;;) {
       if (this.signal?.aborted) return { result: "unknown", ...url(run) }
-      run = await this.look(run, input)
+      run = await this.query(() => this.look(run, input), timing, () => true)
       if (run) announce(run, input.pipeline)
       const status = run ? statusOf(run) : "missing"
       if (status === "completed") return this.finish(run!, input)
@@ -234,6 +234,30 @@ export class OperationCi implements CiPort {
     return timing.running !== undefined && now - timing.running > this.runTimeout
   }
 
+  /** The time left before the active timeout, or Infinity when no timeout applies yet. */
+  private remaining(timing: Timing, queue: boolean): number {
+    const now = this.clock.now()
+    if (timing.running !== undefined) return this.runTimeout - (now - timing.running)
+    if (queue) return this.queueTimeout - (now - timing.started)
+    return Number.POSITIVE_INFINITY
+  }
+
+  /** One polling query, retried on transient failures with poll then twice poll backoff. */
+  private async query<T>(call: () => Promise<T>, timing: Timing, queue: () => boolean): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await call()
+      } catch (error) {
+        if (attempt >= CI_QUERY_ATTEMPTS || !isTransientCiError(error) || this.signal?.aborted) throw error
+        const delay = this.poll * 2 ** (attempt - 1)
+        const queued = queue()
+        if (this.timedOut(timing, queued) || this.remaining(timing, queued) < delay) throw error
+        await this.clock.sleep(delay, this.signal)
+        if (this.signal?.aborted) throw error
+      }
+    }
+  }
+
   /**
    * Every run the push started for the commit, whatever its pipeline. The set is taken as complete
    * when all its runs are completed and one more look finds no new one.
@@ -243,7 +267,7 @@ export class OperationCi implements CiPort {
     let settled: string | undefined
     for (;;) {
       if (this.signal?.aborted) return { result: "unknown" }
-      const runs = await this.triggeredRuns(input, announce)
+      const runs = await this.query(() => this.triggeredRuns(input, announce), timing, () => settled === undefined)
       const key = completedKey(runs)
       if (key === undefined) {
         settled = undefined
@@ -306,6 +330,17 @@ export class OperationCi implements CiPort {
   private run(name: string, input: Record<string, unknown>): Promise<unknown> {
     return runOperation(name, this.operations[name]!, { ...input, options: this.options }, this.invoker)
   }
+}
+
+const CI_QUERY_ATTEMPTS = 3
+const PERMANENT_CI_ERROR = /\b(?:401|403|404|4xx)\b|unauthori[sz]ed|forbidden|authentication|authori[sz]ation|not found|invalid job|configuration/i
+const TRANSIENT_CI_ERROR = /timeout|timed\s*out|etimedout|econnreset|econnrefused|epipe|socket hang up|enotfound|eai_again|network error|\b5\d\d\b|\b5xx\b/i
+
+/** Whether a failed CI polling query looks transient and is worth retrying. */
+export function isTransientCiError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  if (PERMANENT_CI_ERROR.test(message)) return false
+  return TRANSIENT_CI_ERROR.test(message)
 }
 
 /** The owner and name of a repository, from its `origin`. */

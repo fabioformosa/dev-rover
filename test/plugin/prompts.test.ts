@@ -102,7 +102,12 @@ describe("pr explain prompt", () => {
     commits: [{ sha: head, subject: "Add the button", author: "octocat" }],
     files: [{ path: "src/export.ts", status: "modified", additions: 12, deletions: 3, read: "diff", patch: "@@ -1 +1 @@" }],
     filesTruncated: false,
-    actions: ["comment", "review", "accept", "reject"],
+    actions: [
+      { key: "comment", label: "Comment" },
+      { key: "review", label: "Go on with the reviewers" },
+      { key: "accept", label: "Accept" },
+      { key: "reject", label: "Reject" },
+    ],
   }
 
   it("carries the playbook and the brief, patches included", () => {
@@ -127,7 +132,7 @@ describe("pr explain prompt", () => {
     assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the parts are in the required order")
     assert.match(text, /2 to 6 lines/)
     assert.match(text, /Never name a stage of the work or a `\/dev-rover` command in the seven parts or in the four actions/)
-    for (const key of ["comment", "review", "accept", "reject"]) assert.match(text, new RegExp("`" + key + "`"))
+    for (const label of ["Comment", "Go on with the reviewers", "Accept", "Reject"]) assert.ok(text.includes(label), label)
     assert.match(text, /closed or merged pull request[\s\S]*no action/i)
   })
 
@@ -142,7 +147,7 @@ describe("pr explain prompt", () => {
     const stages = ["identified", "explained", "reviewed", "findings agreed", "published", "decided"]
     const blocks = {
       "seven parts": between("1. **Context**", "Each part is 2 to 6 lines"),
-      "four actions": between("| The human says |", "These are intents, not executions"),
+      "four actions": between("## The four actions", "These are intents, not executions"),
     }
     for (const [name, block] of Object.entries(blocks)) {
       for (const stage of stages) assert.doesNotMatch(block, new RegExp(`\\b${stage}\\b`, "i"), `the ${name} name the stage "${stage}"`)
@@ -152,17 +157,26 @@ describe("pr explain prompt", () => {
 
   it("states that each action records the choice and what it triggers, and repeats the tool's line without claiming an execution", () => {
     const text = playbook("phases/pr-explain.md")
-    const rows = text.slice(text.indexOf("| The human says |"), text.indexOf("These are intents, not executions"))
-    assert.match(rows, /\| Comment \| `comment` \| Records the choice: nothing is posted to the pull request yet\. \|/)
-    assert.match(rows, /\| Go on with the reviewers \| `review` \| Records the choice: the reviewers read this head the next time this pull request is read\. \|/)
-    assert.match(rows, /\| Accept \| `accept` \| Records the choice: nothing is sent to the pull request yet\. \|/)
-    assert.match(rows, /\| Reject \| `reject` \| Records the choice: nothing is sent to the pull request yet\. \|/)
-    assert.doesNotMatch(rows, /\/dev-rover/, "the four rows name no command")
+    const actions = text.slice(text.indexOf("## The four actions"), text.indexOf("These are intents, not executions"))
+    assert.match(actions, /\*\*Comment\*\* — Records the choice: nothing is posted to the pull request yet\./)
+    assert.match(actions, /\*\*Go on with the reviewers\*\* — Records the choice: the reviewers read this head the next time this pull request is read\./)
+    assert.match(actions, /\*\*Accept\*\* — Records the choice: nothing is sent to the pull request yet\./)
+    assert.match(actions, /\*\*Reject\*\* — Records the choice: nothing is sent to the pull request yet\./)
+    assert.doesNotMatch(actions, /`(?:comment|review|accept|reject)`/, "no label-to-key table")
+    assert.doesNotMatch(actions, /\/dev-rover/, "the four actions name no command")
+  })
+
+  it("keeps the four labels fixed and tells the turn to pass the chosen label verbatim to dev_rover_pr", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /four action labels are fixed English labels[\s\S]*never translate them/)
+    assert.match(text, /Pass the chosen label verbatim to `dev_rover_pr`/)
+    assert.match(text, /"action": "Go on with the reviewers"/)
   })
 
   it("tells the turn to repeat the tool's line and claim no execution", () => {
     const text = playbook("phases/pr-explain.md")
     assert.match(text, /[Rr]epeat the tool's line[\s\S]*adds? no claim (?:that|of) a review, a comment or a verdict/)
+    assert.match(text, /recorded key and the chosen\s+label verbatim/)
   })
 
   it("says which files were read, which are counts only and which patch the forge omitted", () => {
