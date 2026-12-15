@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import path from "node:path"
 import { after, describe, it } from "node:test"
 import type { PullRecord } from "../../src/engine/types.ts"
-import { BACKGROUND_NOTICE_KEY } from "../../src/plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, chatLanguageDirective } from "../../src/plugin/prompts.ts"
 import type { LlmRequest } from "../support/fake-llm.ts"
 import { git, gitFixture } from "../support/git.ts"
 import {
@@ -271,6 +271,58 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     const input = JSON.stringify(requests[0]!.body.messages)
     assert.match(input, /wrote [^"]*config\.jsonc/)
     assert.match(input, /checks derived from the build files at every run \(not written\): test \(npm test\)/)
+  })
+
+  it("keeps chat.language out of ordinary chat, setup chat and fixed reports, and applies it to the init summary", async () => {
+    const directory = mkdtempSync(path.join(root, "chat-language-"))
+    mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      chat: { language: "it" },
+    }))
+    const directive = chatLanguageDirective("it")
+
+    // An ordinary chat in the same project keeps its inferred language.
+    const chatSession = await mainSession(directory)
+    state.script = () => ({ text: "Ciao." })
+    await host.session.prompt({ sessionID: chatSession, text: "Explain this project to me." })
+    await assistantSays(chatSession, /Ciao\./)
+    await host.session.wait({ sessionID: chatSession })
+    assert.ok(!requestText(requestsOf(chatSession).at(-1)!).includes(directive), "ordinary chat carries no chat-language directive")
+
+    // The setup wizard's chat replies are fixed engine text, never translated by the model.
+    const setupSession = await mainSession(directory)
+    state.script = commandReport
+    await host.session.command({ sessionID: setupSession, name: "dev-rover", text: "setup" })
+    await assistantSays(setupSession, /Choose a section/)
+    for (const request of requestsOf(setupSession)) assert.ok(!requestText(request).includes(directive))
+    await host.session.command({ sessionID: setupSession, name: "dev-rover", text: "setup cancel" })
+    await assistantSays(setupSession, /cancelled/)
+
+    // A phase conversation carries the directive from the first message and on every follow-up turn.
+    const exploreSession = await mainSession(directory)
+    state.script = () => ({ text: "Che cosa vuoi esplorare?" })
+    await host.session.command({ sessionID: exploreSession, name: "dev-rover", text: "explore new A greeting" })
+    await assistantSays(exploreSession, /Che cosa vuoi esplorare\?/)
+    await host.session.wait({ sessionID: exploreSession })
+    const exploreTurns = () => requestsOf(exploreSession).filter((request) => !commandReport(request))
+    assert.ok(exploreTurns().length >= 1, "the explore turn reached the model")
+    for (const request of exploreTurns()) assert.ok(requestText(request).includes(directive))
+    state.script = () => ({ text: "Va bene." })
+    await host.session.prompt({ sessionID: exploreSession, text: "Una salutazione al mattino." })
+    await assistantSays(exploreSession, /Va bene\./)
+    const followUp = requestsOf(exploreSession).at(-1)!
+    assert.ok(JSON.stringify(followUp.body.messages ?? []).includes("Una salutazione al mattino."))
+    assert.ok(requestText(followUp).includes(directive), "the directive stays in force on follow-up turns")
+
+    // The init summary replaces the user-language line with the configured language.
+    const initSession = await mainSession(directory, null)
+    state.script = () => ({ text: "Configurazione pronta." })
+    await host.session.command({ sessionID: initSession, name: "dev-rover", text: "init" })
+    assert.equal(await chatReply(initSession, "/dev-rover init"), "Configurazione pronta.")
+    const initText = requestText(requestsOf(initSession).at(-1)!)
+    assert.ok(initText.includes(directive))
+    assert.doesNotMatch(initText, /user's language if known/i)
   })
 
   it("keeps a custom session title and leaves follow-up requests unchanged", async () => {

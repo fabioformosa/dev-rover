@@ -2,10 +2,99 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import {
-  capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain,
-  withoutPullExplainMessages,
+  botContext, capturePrompt, chatLanguageDirective, commandReplyInstructions, extractReport, isPrExplainRequest, isWorkerReport, phaseContext, playbook,
+  PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain, withoutPullExplainMessages,
 } from "../../src/plugin/prompts.ts"
-import { prDecisionInstructions } from "../../src/plugin/prompts.ts"
+import { prDecisionInstructions, type PrDecision } from "../../src/plugin/prompts.ts"
+
+describe("chat language directive", () => {
+  const brief = { task: { id: "1", title: "Say hello" }, language: "en" }
+  const fields = [{ key: "assignee", prompt: "Assignee", required: false }]
+  const decision: PrDecision = {
+    number: 7, headSha: "a".repeat(40), actions: ["approve", "comment"],
+    mergeMethod: "merge", warnNoReview: false, report: "**Pull request #7**",
+  }
+
+  it("returns nothing for auto and a binding directive naming the configured language otherwise", () => {
+    assert.equal(chatLanguageDirective("auto"), "")
+    assert.equal(chatLanguageDirective(undefined), "")
+    for (const language of ["it", "en"]) {
+      const directive = chatLanguageDirective(language)
+      assert.match(directive, new RegExp(`"${language}"`))
+      assert.match(directive, /conversational prose/i)
+      assert.match(directive, /even when the human writes in another language/i)
+    }
+  })
+
+  it("leaves every covered context and prompt byte-for-byte unchanged for auto", () => {
+    const auto = "auto"
+    assert.equal(phaseContext("plan", brief, "", auto), phaseContext("plan", brief))
+    assert.equal(phaseContext("explore", brief, "", auto), phaseContext("explore", brief))
+    assert.equal(botContext("greeting", auto), botContext("greeting"))
+    assert.equal(prExplainContext({
+      mode: "explain",
+      pull: {
+        number: 7, url: "https://github.com/acme/app/pull/7", title: "Export", description: "D", author: "octocat",
+        state: "open", merged: false, draft: false, base: "main", headSha: "a".repeat(40), headRef: "b", headRepo: "acme/app", fork: false,
+      },
+      commits: [], files: [], filesTruncated: false, actions: ["comment", "review", "accept", "reject"],
+    }, auto), prExplainContext({
+      mode: "explain",
+      pull: {
+        number: 7, url: "https://github.com/acme/app/pull/7", title: "Export", description: "D", author: "octocat",
+        state: "open", merged: false, draft: false, base: "main", headSha: "a".repeat(40), headRef: "b", headRepo: "acme/app", fork: false,
+      },
+      commits: [], files: [], filesTruncated: false, actions: ["comment", "review", "accept", "reject"],
+    }))
+    assert.equal(prDecisionInstructions({ ...decision, chatLanguage: auto }), prDecisionInstructions(decision))
+    assert.equal(commandReplyInstructions("report", true, auto), commandReplyInstructions("report", true))
+    assert.equal(commandReplyInstructions("report", false, auto), commandReplyInstructions("report", false))
+    assert.equal(capturePrompt("en", [], auto), capturePrompt("en"))
+    assert.equal(capturePrompt("en", fields, auto), capturePrompt("en", fields))
+    for (const text of [
+      phaseContext("plan", brief, "", auto), phaseContext("explore", brief, "", auto), botContext("greeting", auto),
+      prDecisionInstructions({ ...decision, chatLanguage: auto }), commandReplyInstructions("report", true, auto),
+      commandReplyInstructions("report", false, auto), capturePrompt("en", [], auto),
+    ]) assert.doesNotMatch(text, /configured chat language/i)
+  })
+
+  it("puts the binding directive in every covered context and prompt when a concrete language is configured", () => {
+    const directive = chatLanguageDirective("it")
+    for (const text of [
+      phaseContext("plan", brief, "", "it"),
+      phaseContext("explore", brief, "", "it"),
+      botContext("greeting", "it"),
+      prDecisionInstructions({ ...decision, chatLanguage: "it" }),
+    ]) {
+      assert.ok(text.includes(directive), text.slice(0, 300))
+      assert.match(text, /"it"/)
+    }
+    assert.ok(prDecisionInstructions({ ...decision, chatLanguage: "it" }).includes(directive))
+    // The tracker content language stays the one the brief and capture prompt carry.
+    assert.match(phaseContext("plan", brief, "", "it"), /"language": "en"/)
+    const capture = capturePrompt("en", fields, "it")
+    assert.ok(capture.includes(directive))
+    assert.match(capture, /tracker language: "en"/)
+    assert.match(capture, /Declared placement fields/)
+  })
+
+  it("replaces the init summary language line with the directive only for a concrete language", () => {
+    const automatic = commandReplyInstructions("report", true, "auto")
+    assert.match(automatic, /Write in the user's language if known, otherwise use the system locale/)
+    const italian = commandReplyInstructions("report", true, "it")
+    assert.ok(italian.includes(chatLanguageDirective("it")))
+    assert.doesNotMatch(italian, /user's language if known/)
+    assert.match(italian, /"it"/)
+  })
+
+  it("adds no directive to fixed reports", () => {
+    for (const report of ["report", "**dev-rover doctor**", "**dev-rover setup**"]) {
+      const text = commandReplyInstructions(report, false, "it")
+      assert.equal(text, commandReplyInstructions(report, false))
+      assert.ok(!text.includes(chatLanguageDirective("it")))
+    }
+  })
+})
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the

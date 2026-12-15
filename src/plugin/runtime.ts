@@ -9,7 +9,7 @@ import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { captureFields } from "../config/capture-fields.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadConfig, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
@@ -118,9 +118,10 @@ export class DevRover {
     let subject: string | undefined
     let ack: Acknowledgement | undefined
     const substitutions = new Set<string>()
-    const reply = (report: string, failed = false, signal?: AbortSignal, ensureVisible = false) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
+    const reply = (report: string, failed = false, signal?: AbortSignal, ensureVisible = false, chatLanguage?: string) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: sessionTitle(kind, subject, failed),
       summarize: kind === "init",
+      ...(chatLanguage !== undefined ? { chatLanguage } : {}),
       ensureVisible: ensureVisible || kind === "setup" || kind === "setup-answer" || kind === "init" || kind === "capture",
       ...(delivery ? { delivery } : {}),
       ...(signal ? { signal } : {}),
@@ -328,6 +329,7 @@ export class DevRover {
         mergeMethod: read.forge.mergeMethod?.() ?? mergeMethodOf(read.project.repoConfig(read.catalog).forge.options),
         warnNoReview: !hasReviewOn(read.record, read.live.headSha),
         report,
+        chatLanguage: read.project.config.chat.language,
       })
       return
     }
@@ -347,7 +349,7 @@ export class DevRover {
       ...(previous ? { previous } : {}),
       options: project.repoConfig(catalog).forge.options,
     })
-    await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief, project.config.chat.language) })
     // The entry is the turn: while it exists the plugin withdraws every tool but the recorder and the
     // read-only ones, because the brief carries text the pull request's author controls, and the entry
     // leaves the session when the turn ends.
@@ -523,6 +525,7 @@ export class DevRover {
           mergeMethod: decision.mergeMethod,
           warnNoReview: decision.warnNoReview,
           report: decision.report,
+          ...(decision.chatLanguage !== undefined ? { chatLanguage: decision.chatLanguage } : {}),
         },
       },
     })
@@ -562,7 +565,7 @@ export class DevRover {
         const notes = command.repo
           ? await initRepo(path.resolve(dir, command.repo))
           : await this.initNotes(sessionID, dir, ack)
-        return reply(initReport(notes))
+        return reply(initReport(notes), false, undefined, false, await this.chatLanguageIn(dir))
       }
       case "plan":
         return this.startPlan(sessionID, command.task, ack, delivery)
@@ -761,8 +764,9 @@ export class DevRover {
     const installed = readPackageVersion(root)
     const lastSeen = lastSeenOf(await this.ctx.storage.get(LAST_SEEN_KEY))
     const greeting = renderGreeting(whatsNew(readChangelog(root), installed, lastSeen))
+    const chatLanguage = await this.chatLanguageForSession(sessionID)
     await bindSession(sessions, sessionID, "bot")
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: botContext(greeting) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: botContext(greeting, chatLanguage) })
     await ack.step("starting the greeting turn")
     await this.ctx.session.prompt({
       sessionID,
@@ -795,7 +799,7 @@ export class DevRover {
     await ack.step("starting the capture turn")
     await this.ctx.session.prompt({
       sessionID,
-      text: capturePrompt(project.config.tracker.language, fields),
+      text: capturePrompt(project.config.tracker.language, fields, project.config.chat.language),
       ...(delivery ? { delivery } : {}),
     })
   }
@@ -805,7 +809,7 @@ export class DevRover {
     const project = await this.project(sessionID)
     await ack.step("reading the work item")
     const brief = await startPlan(this.planDeps(project, sessionID), id)
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief, await this.phaseSkills("plan", project.dir)) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief, await this.phaseSkills("plan", project.dir), project.config.chat.language) })
     await ack.step("starting the plan turn")
     await this.ctx.session.prompt({
       sessionID,
@@ -819,7 +823,7 @@ export class DevRover {
     const project = await this.project(sessionID)
     await ack.step(source.kind === "work-item" ? "reading the work item" : "shaping the idea")
     const brief = await startExplore(this.exploreDeps(project, sessionID), source)
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir)) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir), project.config.chat.language) })
     const what = exploreWhat(source)
     await ack.step("starting the explore turn")
     await this.ctx.session.prompt({
@@ -1421,6 +1425,21 @@ export class DevRover {
     return session.location?.directory ?? this.ctx.location.directory
   }
 
+  /** The merged `chat.language` of a project directory, or "auto" when no usable configuration exists there. */
+  private async chatLanguageIn(directory: string): Promise<string> {
+    try {
+      return loadConfig({ projectDir: directory }).config.chat.language
+    } catch {
+      return "auto"
+    }
+  }
+
+  /** The merged `chat.language` of the project the session lives in; bot works even without a project. */
+  private async chatLanguageForSession(sessionID: string): Promise<string> {
+    const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
+    return this.chatLanguageIn(dir)
+  }
+
   private async project(sessionID: string, options: Omit<OpenOptions, "tools"> = {}): Promise<Project> {
     const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
     return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID, options.signal ? { signal: options.signal } : {}) })
@@ -1469,7 +1488,7 @@ export class DevRover {
   }
 }
 
-type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean) => Promise<void>
+type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean, chatLanguage?: string) => Promise<void>
 type RunPreview = (lines: string[]) => string
 
 /** What a `/dev-rover pr` step starts from: the read and the record it wrote, or the one line that stops it. */

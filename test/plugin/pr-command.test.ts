@@ -4,7 +4,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { refinePrompt } from "../../src/engine/verdict.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, chatLanguageDirective, PR_DECISION_KEY, PR_EXPLAIN_KEY, prDecisionInstructions, prExplainContext } from "../../src/plugin/prompts.ts"
 import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
@@ -181,7 +181,7 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
   const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
   const contexts: string[] = []
   const notices: string[] = []
-  const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string }> = []
+  const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string; chatLanguage?: string }> = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
   const gateAnswers: boolean[] = []
   const generated: string[] = []
@@ -373,6 +373,38 @@ describe("/dev-rover pr", () => {
     assert.match(h.replies[1]!.report, /the GitHub CLI is not authenticated/)
     assert.equal(JSON.stringify(h.stored(key)), before)
     assert.equal(h.pullKeys().length, 1)
+  })
+
+  it("puts the chat language directive in the explanation context and the decision turn from the project config", async () => {
+    for (const language of ["it", "auto"] as const) {
+      const h = harness({
+        config: { chat: { language }, forge: { adapter: "script", options: { module: "./fake-forge.mjs" } } },
+        answers: { "7": pull() },
+      })
+      await h.command("pr 7")
+      const context = h.contexts.at(-1)!
+      const directive = chatLanguageDirective(language)
+      if (directive) {
+        assert.ok(context.includes(directive))
+        assert.match(context, /"it"/)
+      } else {
+        assert.ok(!context.includes(chatLanguageDirective("it")))
+        assert.equal(context, prExplainContext(h.brief()))
+      }
+      // Tracker language and PR prose are untouched by the chat setting.
+      assert.match(h.replies[0]!.report, /^\*\*Pull request #7\*\* — https:\/\/github\.com\/acme\/app\/pull\/7$/m)
+
+      await h.command("pr 7 decide")
+      const decision = h.decisions.at(-1)!
+      assert.equal(decision.chatLanguage, language)
+      const instructions = prDecisionInstructions(decision as never)
+      if (directive) {
+        assert.ok(instructions.includes(directive))
+        assert.match(instructions, /"it"/)
+      } else {
+        assert.ok(!instructions.includes(chatLanguageDirective("it")))
+      }
+    }
   })
 })
 

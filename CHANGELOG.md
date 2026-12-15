@@ -5,6 +5,19 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Added
+
+- **`chat.language`: choose the language dev-rover's conversational replies are written in.** Set
+  `"chat": { "language": "it" }` (or any value of at least two characters) in the project, user or
+  local configuration and dev-rover writes its chat prose in that language from the first message
+  in plan, explore, bot, `/dev-rover pr` explanation and decision turns, bare capture and init — even
+  when you write in another language. The default `"auto"` keeps today's inferred behaviour and
+  changes nothing. Work-item titles and descriptions still follow `tracker.language`, pull-request
+  prose and PR conversation replies still follow `pr.language`, and fixed engine reports, errors
+  and the setup wizard stay untranslated.
+
 ## [0.10.1] - 2026-12-14
 
 ### Added
