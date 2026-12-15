@@ -1,4 +1,5 @@
 import type { DevRoverConfig } from "../config/index.ts"
+import { reviewHeader } from "./presentation.ts"
 import { shortSha } from "./pull.ts"
 import { fencedText } from "./verdict.ts"
 import type {
@@ -8,7 +9,7 @@ import type {
 /** The machine marker work item 51 reads to recognise dev-rover's own comments. Fixed English. */
 export const REVIEW_MARKER = "<!-- dev-rover:review -->"
 /** The header every published text carries. Fixed English. */
-export const REVIEW_HEADER = "**dev-rover** · automated review"
+export const REVIEW_HEADER = reviewHeader()
 
 /**
  * Where one finding goes: an inline comment on a line of the reviewed head, or the review body with
@@ -77,9 +78,9 @@ function rightSideLines(patch: string | undefined): Set<number> {
 }
 
 /** One finding's published text: the marker and header first, then the finding's own words. */
-export function findingText(finding: Finding, rewrite?: string): string {
+export function findingText(finding: Finding, rewrite?: string, signature?: string): string {
   const body = rewrite ?? (finding.detail === undefined ? finding.title : `${finding.title}\n\n${finding.detail}`)
-  return `${REVIEW_MARKER}\n${REVIEW_HEADER}\n\n${body}`
+  return `${REVIEW_MARKER}\n${reviewHeader(signature)}\n\n${body}`
 }
 
 /** One unanchored finding, as the summary lists it, with the text it is published under. */
@@ -92,9 +93,9 @@ export interface SummaryEntry {
  * The review body: the marker and header, the opening line, and every unanchored finding under the
  * sentence that says it could not be anchored. dev-rover's own prose follows `pr.language`.
  */
-export function summaryBody(input: { headSha: string; unanchored: SummaryEntry[]; language: string }): string {
+export function summaryBody(input: { headSha: string; unanchored: SummaryEntry[]; language: string; signature?: string }): string {
   const texts = publishTexts(input.language)
-  const lines = [REVIEW_MARKER, REVIEW_HEADER, "", texts.summaryOpening(shortSha(input.headSha))]
+  const lines = [REVIEW_MARKER, reviewHeader(input.signature), "", texts.summaryOpening(shortSha(input.headSha))]
   if (input.unanchored.length > 0) {
     lines.push("", texts.summaryUnanchored)
     for (const entry of input.unanchored) {
@@ -107,13 +108,13 @@ export function summaryBody(input: { headSha: string; unanchored: SummaryEntry[]
 }
 
 /** One numbered finding of the offer: the exact text and where it would go. */
-export function publishOffer(input: { number: number; headSha: string; files: readonly ForgeFile[]; findings: readonly Finding[]; language: string }): string {
+export function publishOffer(input: { number: number; headSha: string; files: readonly ForgeFile[]; findings: readonly Finding[]; language: string; signature?: string }): string {
   const texts = publishTexts(input.language)
   const lines = [texts.offerTitle, "", texts.offerIntro(shortSha(input.headSha)), ""]
   for (const [index, finding] of input.findings.entries()) {
     const target = anchorOf(input.files, finding)
     const where = target.kind === "inline" ? texts.offerInline(target.path, target.line) : texts.offerSummary(target.location)
-    lines.push(`${index + 1}. ${where}`, "", fencedText(findingText(finding)), "")
+    lines.push(`${index + 1}. ${where}`, "", fencedText(findingText(finding, undefined, input.signature)), "")
   }
   lines.push(texts.offerInstructions(input.number))
   return lines.join("\n")
@@ -317,10 +318,11 @@ export function publishOfferFor(input: {
   files: readonly ForgeFile[]
   findings: readonly Finding[]
   language: string
+  signature?: string
 }): string | undefined {
   if (input.record.postedReviewId !== undefined && input.record.postedHead === input.headSha) return undefined
   if (input.findings.length === 0) return undefined
-  return publishOffer({ number: input.number, headSha: input.headSha, files: input.files, findings: input.findings, language: input.language })
+  return publishOffer({ number: input.number, headSha: input.headSha, files: input.files, findings: input.findings, language: input.language, ...(input.signature !== undefined ? { signature: input.signature } : {}) })
 }
 
 export interface PullPublishDeps {
@@ -365,6 +367,7 @@ function agreedEntries(
   files: readonly ForgeFile[],
   mustFix: readonly Finding[],
   selection: Extract<PublishSelection, { kind: "selected" }>,
+  signature: string,
 ): Array<{ finding: Finding; target: FindingTarget; text: string }> {
   return selection.numbers.map((number) => {
     const finding = mustFix[number - 1]!
@@ -372,7 +375,7 @@ function agreedEntries(
       finding,
       // `summary only` overrides every anchor: the human asked for one body and no inline comment.
       target: selection.summaryOnly ? summaryTarget(finding) : anchorOf(files, finding),
-      text: findingText(finding, selection.rewrites.get(number)),
+      text: findingText(finding, selection.rewrites.get(number), signature),
     }
   })
 }
@@ -383,19 +386,20 @@ function agreedEntries(
  */
 export async function publishFindings(deps: PullPublishDeps, { pull, record, answer }: PullPublishInput): Promise<PullPublishResult> {
   const texts = publishTexts(deps.config.pr.language)
+  const signature = deps.config.pr["dev-rover-signature"]
   const stop = publishStop(texts, pull, record)
   if (stop !== undefined) return stop
   const mustFix = record.review!.findings.filter((finding) => finding.severity === "MUST-FIX")
   if (mustFix.length === 0) return { text: texts.noMustFix, wrote: false }
   if (answer.trim().length === 0) {
     return {
-      text: publishOffer({ number: pull.number, headSha: pull.headSha, files: pull.files, findings: mustFix, language: deps.config.pr.language }),
+      text: publishOffer({ number: pull.number, headSha: pull.headSha, files: pull.files, findings: mustFix, language: deps.config.pr.language, signature }),
       wrote: false,
     }
   }
   const selection = parseSelection(answer, mustFix.length)
   if (selection.kind === "error") return { text: selection.message, wrote: false }
-  const entries = agreedEntries(pull.files, mustFix, selection)
+  const entries = agreedEntries(pull.files, mustFix, selection, signature)
   const inline = entries.flatMap((entry) => entry.target.kind === "inline"
     ? [{ path: entry.target.path, line: entry.target.line, body: entry.text }]
     : [])
@@ -414,7 +418,7 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
     }),
   })
   if (!approved) return { text: texts.declined, wrote: false }
-  const body = summaryBody({ headSha: pull.headSha, unanchored: summaryEntries, language: deps.config.pr.language })
+  const body = summaryBody({ headSha: pull.headSha, unanchored: summaryEntries, language: deps.config.pr.language, signature })
   let published: ForgeReview
   try {
     // A script forge defines every method the port lists, so a module that omits this one answers

@@ -7,6 +7,21 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Added
+
+- **Configurable names on tracker and pull-request comments: `tracker.dev-rover-signature` and
+  `pr.dev-rover-signature`.** Both default to `dev-rover`, so nothing changes until set, and each is
+  independent of the other. `tracker.dev-rover-signature` changes every tracker marker header to
+  `**[<signature>] <Marker>**`; `pr.dev-rover-signature` changes pull-request review and finding
+  headers to `**<signature>** · automated review` and reply headers to `**<signature>** · on behalf
+  of @<login>`. Set either in the user, project or local configuration layer (repository files refuse
+  them); `/dev-rover config` shows the effective value and its source. A signature is plain
+  single-line text: outer whitespace is trimmed, Unicode and emoji are allowed, blank or multiline
+  values are refused naming the key, and Markdown/HTML characters display literally. Marker bodies,
+  marker labels, hidden pull-request markers and `/dev-rover` commands are unchanged. Tracker comments
+  carry a stable marker in their `dev-rover-data` block, so comments written under another or an
+  older signature stay recognizable.
+
 ### Fixed
 
 - **Choosing "Go on with the reviewers" after `/dev-rover pr` is recorded as `review`, not `accept`.**
@@ -17,6 +32,13 @@ release replaces the marker with its version and date.
   accepts either the fixed label or the key, with or without the head. Its reply names both the key
   and the label, and an unknown value is refused without writing a record. Affected projects that
   chose an action after `/dev-rover pr` explained a pull request.
+- **A run waiting for CI no longer stops after a single transient CI query failure.** Polling a CI
+  service that timed out, returned a network error or answered HTTP 5xx now retries the query up to
+  three attempts, waiting one `poll` interval then twice `poll`, within the existing queue and run
+  timeouts. Authentication, authorization, not-found, invalid-job, configuration and other
+  permanent or unrecognized errors still fail on the first attempt. When the retries are exhausted
+  or the target-branch check cannot be queried, the run stops with a message naming the CI
+  connection and branch so it can be resumed without repeating development, review and merge.
 
 ### Changed
 

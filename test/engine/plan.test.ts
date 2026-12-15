@@ -217,8 +217,13 @@ describe("plan — what it accepts", () => {
   it("refuses while a run is active, here or on another machine", async () => {
     const store = new MemoryStore()
     const run = harness({ store })
-    run.ci.queue = [new Error("connection lost")]
-    await assert.rejects(startRun(run.deps, "ABC-1"))
+    const observe = run.deps.observe
+    let crashes = 1
+    const deps = { ...run.deps, observe: (event: Parameters<NonNullable<typeof observe>>[0]) => {
+      observe?.(event)
+      if (event.type === "ci" && crashes-- > 0) throw new Error("connection lost")
+    } }
+    await assert.rejects(startRun(deps, "ABC-1"))
 
     await assert.rejects(startPlan(planHarness({ store, tracker: run.tracker }).deps, "ABC-1"), PlanRefusedError)
     await assert.rejects(startPlan(planHarness({ tracker: run.tracker }).deps, "ABC-1"), /a run on ABC-1 is active/)

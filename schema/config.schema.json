@@ -172,6 +172,10 @@
         "require_acceptance_criteria": { "type": "boolean" },
         "comments": { "enum": ["full", "summary", "none"] },
         "language": { "type": "string", "minLength": 2 },
+        "dev-rover-signature": {
+          "description": "Name that signs dev-rover's tracker marker comments, shown as **[<signature>] <Marker>**. Plain single-line text: outer whitespace is trimmed, Unicode and emoji are allowed, and Markdown/HTML metacharacters display literally. Default: \"dev-rover\".",
+          "$ref": "#/definitions/signature"
+        },
         "hierarchy": {
           "type": "object",
           "additionalProperties": false,
@@ -195,8 +199,17 @@
           "description": "The language of the sentences dev-rover composes itself: the review summary's opening line, the unanchored list and the publish confirmation. The findings keep their own words. Default: \"en\"; \"it\" is supported, anything else falls back to English.",
           "type": "string",
           "minLength": 2
+        },
+        "dev-rover-signature": {
+          "description": "Name that signs dev-rover's pull-request review, finding and reply headers, shown as **<signature>** · automated review and **<signature>** · on behalf of @<login>. Plain single-line text: outer whitespace is trimmed, Unicode and emoji are allowed, and Markdown/HTML metacharacters display literally. Default: \"dev-rover\".",
+          "$ref": "#/definitions/signature"
         }
       }
+    },
+    "signature": {
+      "description": "A plain single-line display name: not blank, no line breaks, outer whitespace trimmed when loaded.",
+      "type": "string",
+      "pattern": "^[^\\r\\n\\u2028\\u2029]*\\S[^\\r\\n\\u2028\\u2029]*$"
     },
     "vcs": {
       "type": "object",
