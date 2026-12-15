@@ -923,7 +923,7 @@ describe("dev_rover_pr", () => {
   it("records a choice made with no head after the turn, resolving it from the record, for all four actions", async () => {
     // The answer arrives once the explanation turn has ended, so the brief and its full head are gone
     // from the session: the tool resolves the head from the record the turn wrote.
-    const h = harness({ answers: { "7": pull() } })
+    const h = harness({ answers: { "7": pull() }, config: { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } }, run: { reviewers: [] } } })
     await h.command("pr 7")
     await h.tool({ number: 7, head })
     const key = h.pullKeys()[0]!
@@ -960,12 +960,12 @@ describe("dev_rover_pr", () => {
   })
 
   it("states what each choice triggers and that nothing was written to the forge", async () => {
-    const h = harness({ answers: { "7": pull() } })
+    const h = harness({ answers: { "7": pull() }, config: { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } }, run: { reviewers: [] } } })
     await h.command("pr 7")
     await h.tool({ number: 7, head })
     const expected: Record<string, RegExp> = {
       comment: /posting a comment is not wired to an invocation yet/,
-      review: /reviewers read this head the next time this pull request is read[\s\S]*next `\/dev-rover pr 7`/,
+      review: /reviewers read this head now, in the same turn/,
       accept: /`\/dev-rover pr 7 decide` asks the verdict/,
       reject: /`\/dev-rover pr 7 decide` asks the verdict/,
     }
@@ -973,7 +973,11 @@ describe("dev_rover_pr", () => {
       const reply = await h.tool({ number: 7, action })
       assert.match(reply, new RegExp(`Recorded \`${action}\``))
       assert.match(reply, trigger)
-      assert.match(reply, /Nothing has been written to the forge\.$/)
+      assert.match(reply, /Nothing has been written to the forge\./)
+      if (action === "review") {
+        assert.match(reply, /No reviewers are selected in `run\.reviewers`: nothing was reviewed\./)
+        assert.doesNotMatch(reply, /next time this pull request is read|next `\/dev-rover pr 7`/)
+      }
     }
   })
 

@@ -5,6 +5,26 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Changed
+
+- **Choosing "Go on with the reviewers" records the choice and starts the review in the same turn.**
+  When `dev_rover_pr` accepts `action: "review"` for an explained live head, it saves the choice as
+  before and then runs the configured reviewers and coordinator synchronously in the same tool call,
+  returning the fixed review report and the publish follow-up (the numbered publishable MUST-FIX
+  texts, or the line saying the findings are already covered) for the model to show verbatim in chat.
+  Nothing is written to the forge: posting findings remains a separate confirmed step. `comment`,
+  `accept` and `reject` still only record the choice. A follow-up `/dev-rover pr` on a reviewed head
+  skips the review and reports that the head was already reviewed without running reviewers or
+  creating a worktree; repeating the `review` choice returns the same skipped line. If the review
+  cannot start or is blocked - no reviewers configured, a closed or merged pull request, a blocked
+  reviewer or coordinator, a fetch failure, a moved or non-live head or a malformed report -
+  dev-rover states the reason, refuses invalid choices without touching the record, and keeps a valid
+  recorded `review` choice without marking that head reviewed so a later `/dev-rover pr` can retry
+  it. The explain playbook, `dev_rover_pr` reply, `docs/reference.md` and `README.md` describe the
+  same-turn behaviour.
+
 ## [0.10.1] - 2026-12-14
 
 ### Added

@@ -279,7 +279,7 @@ export class DevRover {
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
       return this.dispatchPullReview(
-        sessionID, command.number, repository, catalog,
+        sessionID, repository, catalog,
         { project, store, live, record, readReport },
         ack, reply,
       )
@@ -409,7 +409,6 @@ export class DevRover {
   /** The review of a head the human explained and chose: read-only, and this invocation stops at it. */
   private async dispatchPullReview(
     sessionID: string,
-    number: number,
     repository: string,
     catalog: string,
     input: { project: Project; store: StorePort; live: ForgePull; record: PullRecord; readReport: string },
@@ -418,15 +417,32 @@ export class DevRover {
   ): Promise<void> {
     await reply(input.readReport)
     await ack.step("reviewing the pull request")
+    await reply(await this.reviewHead(sessionID, input.project, input.store, repository, catalog, input.live, input.record))
+  }
+
+  /**
+   * One review of a live head, shared by `/dev-rover pr` and the `review` choice of `dev_rover_pr`:
+   * the configured reviewers and coordinator in a throw-away worktree, read-only toward the forge,
+   * then the fixed report and the publish follow-up of the updated record.
+   */
+  private async reviewHead(
+    sessionID: string,
+    project: Project,
+    store: StorePort,
+    repository: string,
+    catalog: string,
+    live: ForgePull,
+    record: PullRecord,
+  ): Promise<string> {
     const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID })
     const outcome = await reviewPull(
-      { config: input.project.config, git: input.project.git, worker, store: input.store, directory: input.project.dir },
-      { pull: input.live, record: input.record, repo: catalog },
+      { config: project.config, git: project.git, worker, store, directory: project.dir },
+      { pull: live, record, repo: catalog },
     )
     // The review report, then what the human can do with its findings: the numbered texts to
     // publish, or the review that already holds them.
-    const updated = await input.store.loadPull(repository, number)
-    await reply(reviewFollowUp(outcome.text, updated, input.live, input.project.config.pr.language))
+    const updated = await store.loadPull(repository, live.number)
+    return reviewFollowUp(outcome.text, updated, live, project.config.pr.language)
   }
 
   /**
@@ -917,7 +933,7 @@ export class DevRover {
       const forge = project.forgeFor(found.catalog)
       if (!forge) return noForgeLine(found.catalog, found.repository)
       return parsed.kind === "explain"
-        ? this.recordExplanation(forge, store, found.record, parsed)
+        ? this.recordExplanation(project, forge, store, call.sessionID, found.catalog, found.repository, found.record, parsed)
         : this.sendVerdict(project.repoConfig(found.catalog), forge, store, found.record, parsed, call)
     } catch (error) {
       return describeError(error)
@@ -943,8 +959,21 @@ export class DevRover {
     return { kind: "ambiguous", repositories: found.map((entry) => entry.repository) }
   }
 
-  /** Records the explained head, and the intent the human chose, in dev-rover's own memory. */
-  private async recordExplanation(forge: ForgePort, store: PluginStore, record: PullRecord, parsed: ExplanationRecord): Promise<string> {
+  /**
+   * Records the explained head, and the intent the human chose, in dev-rover's own memory. Choosing
+   * `review` saves that choice first and then runs the same review as `/dev-rover pr` in this call:
+   * a failed or blocked review keeps the recorded choice and returns its explicit reason.
+   */
+  private async recordExplanation(
+    project: Project,
+    forge: ForgePort,
+    store: PluginStore,
+    sessionID: string,
+    catalog: string,
+    repository: string,
+    record: PullRecord,
+    parsed: ExplanationRecord,
+  ): Promise<string> {
     // The human's choice arrives after the explanation turn, when the brief and its full head have left
     // the session: the head the last explanation covered is the one the choice speaks about.
     const head = parsed.head ?? record.lastExplainedHead
@@ -973,14 +1002,24 @@ export class DevRover {
         ? `Pull request #${parsed.number} moved to \`${shortSha(current)}\` from \`${shortSha(given)}\`: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
         : `Pull request #${parsed.number} is at \`${shortSha(current)}\`, and \`${given}\` is not a prefix of it: give the head the explanation covered, any prefix of at least 7 characters, or omit it. Nothing was recorded.`
     }
-    await store.savePull({
+    const saved: PullRecord = {
       ...record,
       lastExplainedHead: current,
       ...(parsed.action !== undefined ? { nextAction: parsed.action, chosenAt: new Date().toISOString() } : {}),
-    })
-    return parsed.action === undefined
-      ? `Recorded the explanation of pull request #${parsed.number} at \`${shortSha(current)}\`. Nothing has been written to the forge.`
-      : actionRecorded(parsed.number, parsed.action, current)
+    }
+    await store.savePull(saved)
+    if (parsed.action === undefined) {
+      return `Recorded the explanation of pull request #${parsed.number} at \`${shortSha(current)}\`. Nothing has been written to the forge.`
+    }
+    const recorded = actionRecorded(parsed.number, parsed.action, current)
+    if (parsed.action !== "review") return recorded
+    let review: string
+    try {
+      review = await this.reviewHead(sessionID, project, store, repository, catalog, live, saved)
+    } catch (error) {
+      review = describeError(error)
+    }
+    return `${recorded}\n\n${review}`
   }
 
   /** The verdict the human chose: one refinement, or one confirmation and one forge call. */
@@ -1698,7 +1737,7 @@ export function prToolInput(input: unknown): PrToolInput {
 function actionRecorded(number: number, action: PullAction, headSha: string): string {
   const next: Record<PullAction, string> = {
     comment: "posting a comment is not wired to an invocation yet",
-    review: `the reviewers read this head the next time this pull request is read, with the next \`/dev-rover pr ${number}\``,
+    review: "the reviewers read this head now, in the same turn",
     accept: `\`/dev-rover pr ${number} decide\` asks the verdict`,
     reject: `\`/dev-rover pr ${number} decide\` asks the verdict`,
   }

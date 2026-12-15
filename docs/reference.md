@@ -497,17 +497,18 @@ from their counts. The description, the commits with their first line and author
 status and counts, the patches that fit and the head repository of a fork all come from the read.
 
 An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with the
-**reviewers**, **accept**, **reject**. They are intents, not executions: choosing one records
-`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
-records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
-one. Each action now says what it records and what it makes happen, and nothing is written to the pull
-request at the choice itself: **comment**, **accept** and **reject** are recorded and wait for their own
-slices, while **review** makes the reviewers read that head the next time the pull request is read
-(see [Reviewing the head](#reviewing-the-head)). The tool's answer after a choice is the turn's single
-source of truth: `review` names the next `/dev-rover pr <number>`, `comment` says that posting is not
-wired to an invocation yet, and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the
-verdict. Every answer ends by saying that nothing has been written to the forge. A closed or merged
-pull request is still explained but offers no action and says that nothing is left to decide.
+**reviewers**, **accept**, **reject**. Choosing one records `nextAction` and `chosenAt` in the pull
+request's record through the `dev_rover_pr` tool, which also records the head the explanation covered
+in `lastExplainedHead`. A later choice replaces the earlier one. **comment**, **accept** and **reject**
+are intents, not executions: they record the choice, start nothing now and write nothing to the forge.
+**review** records the choice and runs the selected reviewers and the coordinator on that head in the
+same turn, read-only toward the forge (see [Reviewing the head](#reviewing-the-head)). The tool's
+answer after a choice is the turn's single source of truth: `comment` says that posting is not wired to
+an invocation yet, `accept`/`reject` say that `/dev-rover pr <number> decide` asks the verdict, and
+`review` returns the fixed review report plus the publish follow-up (the numbered publishable MUST-FIX
+texts, or the line saying the findings are already covered) for the model to show verbatim. Every
+answer says that nothing has been written to the forge. A closed or merged pull request is still
+explained but offers no action and says that nothing is left to decide.
 
 A head the last explanation already covered is not explained again: the report says nothing changed
 and the turn offers the four actions without repeating the seven parts. After a push, the full
@@ -563,9 +564,30 @@ its own evidence.
 
 #### Reviewing the head
 
-The review runs in the same `/dev-rover pr <number>` invocation, after the report, when the record
-says the live head was explained and the human chose to go on with the reviewers (`nextAction` is
-`review`; a moved head is explained again first, and another choice starts nothing).
+Choosing **go on with the reviewers** through `dev_rover_pr` saves the choice (`lastExplainedHead`,
+`nextAction: "review"`, `chosenAt`) and runs the review synchronously in the same tool call, returning
+the review report and its publish follow-up to the model to show verbatim in chat. The `/dev-rover pr`
+review path and the tool share one runner, so the selected reviewer roles, coordinator, throw-away
+worktree, record write and cleanup cannot drift. Nothing is written to the forge by the choice or the
+review: posting findings remains a separate confirmed step.
+
+A valid choice whose review refuses or fails keeps the recorded choice (`lastExplainedHead` at the
+live head, `nextAction: "review"`, `chosenAt` set) with no `lastReviewedHead` for that head, returns
+the explicit reason instead of asking for the command again, and can be retried by a later
+`/dev-rover pr <number>`: this covers no reviewers configured, a closed or merged pull request, a
+blocked reviewer or coordinator, a fetch failure, a head mismatch and a malformed report. An invalid
+choice - no record, an ambiguous repository, an unknown, short, moved or non-live head, or an action
+outside the four - is refused with the record left unchanged.
+
+After a successful review the record holds `lastReviewedHead` equal to the current head and `review`
+written once, while `nextAction: "review"` stays recorded. A later `/dev-rover pr <number>` on that
+head enters the review-skip path and reports that the head was already reviewed without running a
+reviewer or creating a worktree; repeating the `review` choice on that head returns the same skipped
+line.
+
+The review also runs in the same `/dev-rover pr <number>` invocation, after the report, when the
+record already says the live head was explained and the human chose to go on with the reviewers
+(`nextAction` is `review`; a moved head is explained again first, and another choice starts nothing).
 
 - The head is materialised, not read from the API. dev-rover fetches the base branch and then, in
   order: the pull ref `refs/pull/<number>/head`; the source branch `refs/heads/<headRef>` when the head

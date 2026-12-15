@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
@@ -85,15 +85,19 @@ function pullAnswer(head: string, edit: Record<string, unknown> = {}) {
   }
 }
 
-function storage(): KeyValue & { values: Map<string, unknown> } {
+function storage(): KeyValue & { values: Map<string, unknown>; writes: Array<{ key: string; value: unknown }> } {
   const values = new Map<string, unknown>()
+  const writes: Array<{ key: string; value: unknown }> = []
   return {
     values,
+    writes,
     async get(key: string) {
       return values.get(key)
     },
     async set(key: string, value: never) {
-      values.set(key, JSON.parse(JSON.stringify(value)) as never)
+      const copy = JSON.parse(JSON.stringify(value)) as unknown
+      values.set(key, copy as never)
+      writes.push({ key, value: copy })
     },
     async scan(options: { prefix: string }) {
       return { entries: [...values.entries()].filter(([key]) => key.startsWith(options.prefix)).map(([key, value]) => ({ key, value })) }
@@ -237,6 +241,7 @@ export default function create() {
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
+  const tool = (input: unknown) => rover.prTool(input, { sessionID: "ses_pr", messageID: "msg_pr", id: "call_pr" })
   const pullKeys = () => [...disk.values.keys()].filter((key) => key.includes("/prs/")).sort((a, b) => a.localeCompare(b))
   const stored = () => disk.values.get(pullKeys()[0]!) as PullRecord
   const chooseReview = () => {
@@ -250,7 +255,7 @@ export default function create() {
   const worktree = path.join(fx.root, "worktrees", "pr-7", "project")
   const roverFiles = () => readdirSync(roverDir).sort((a, b) => a.localeCompare(b))
   return {
-    ...fx, answersFile, callsFile, command, replies, notices, children, disk, pullKeys, stored, chooseReview, worktree, roverFiles, loadedInstructions,
+    ...fx, answersFile, callsFile, command, tool, replies, notices, children, disk, pullKeys, stored, chooseReview, worktree, roverFiles, loadedInstructions,
     instructionOf: (sessionID: string) => instructions.get(sessionID),
     answer: (answers: Record<string, unknown>) => writeFileSync(answersFile, JSON.stringify(answers)),
   }
@@ -482,5 +487,231 @@ describe("/dev-rover pr — the review of the head", () => {
     assert.equal(h.children.length, 0, "no reviewer turn on an unexplained head")
     assert.equal(existsSync(h.worktree), false, "no checkout")
     assert.equal(h.stored().lastReviewedHead, undefined)
+  })
+})
+
+describe("dev_rover_pr — the review choice runs in the same turn", () => {
+  const explained = async (h: ReturnType<typeof harness>) => {
+    h.answer({ "7": pullAnswer(h.head) })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head: h.head })
+  }
+
+  it("records the choice and runs the configured reviewers and coordinator in the same call, returning report and follow-up", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": reviewReport, coordinator: reviewReport },
+    })
+    await explained(h)
+    const before = h.roverFiles()
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /^Recorded `review` for pull request #7 at `[0-9a-f]{7}`/)
+    assert.match(reply, /^\*\*Review of pull request #7\*\* — head `[0-9a-f]{7}`$/m)
+    assert.match(reply, /^- reviewer\.code: NO-GO · 1 MUST-FIX · 0 notes$/m)
+    assert.match(reply, /^- \[MUST-FIX\] The header row is missing — src\/export\.ts:12$/m)
+    assert.match(reply, /^ {3}Prove it with the `npm test` check on `export\.spec\.ts`\.$/m)
+    assert.match(reply, /^\*\*Coordinator\*\*$/m)
+    assert.match(reply, /^changes needed$/m)
+    assert.match(reply, /^\*\*Verdict\*\* NO-GO$/m)
+    assert.match(reply, /^No local check ran on this content: dev-rover runs no checks on an inbound pull request\.$/m)
+    assert.match(reply, /^\*\*Publish the findings\*\*$/m, "the publish follow-up is appended")
+    assert.match(reply, /^1\. \*\*in the review body\*\* `src\/export\.ts:12`$/m)
+    assert.doesNotMatch(reply, /next time this pull request is read/)
+    assert.doesNotMatch(reply, /next `\/dev-rover pr 7`/)
+
+    assert.deepEqual(h.children.map((child) => child.title), [
+      "dev-rover · PR-7 · reviewer.code PR #7",
+      "dev-rover · PR-7 · reviewer.security PR #7",
+      "dev-rover · PR-7 · reviewer.test PR #7",
+      "dev-rover · PR-7 · coordinator PR #7",
+    ])
+    const record = h.stored()
+    assert.equal(record.lastExplainedHead, h.head)
+    assert.equal(record.lastReviewedHead, h.head)
+    assert.equal(record.nextAction, "review")
+    assert.ok(!Number.isNaN(Date.parse(record.chosenAt!)), "chosenAt is an ISO timestamp")
+    assert.equal((record.review as PullReview).headSha, h.head)
+    assert.equal((record.review as PullReview).verdict, "NO-GO")
+    const reviewWrites = h.disk.writes.filter((write) => write.key === h.pullKeys()[0] && (write.value as PullRecord).review !== undefined)
+    assert.equal(reviewWrites.length, 1, "the completed review is written to the record once")
+    assert.equal(existsSync(h.worktree), false, "the throw-away worktree is removed")
+    assert.equal(existsSync(h.callsFile), false, "nothing was written to the forge")
+    assert.deepEqual(h.roverFiles(), before, "nothing was written to the tracker or the repository")
+  })
+
+  it("reviews a draft pull request in the same turn too", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, scripts: { "reviewer.code": reviewReport, coordinator: reviewReport } })
+    h.answer({ "7": pullAnswer(h.head, { draft: true }) })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head: h.head })
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /^\*\*Review of pull request #7\*\* — head `[0-9a-f]{7}`$/m)
+    assert.equal(h.stored().lastReviewedHead, h.head)
+    assert.equal(h.children.length, 4)
+    assert.equal(existsSync(h.worktree), false)
+  })
+
+  it("skips the review on a later /dev-rover pr and on a repeated review choice on the same head", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": reviewReport, coordinator: reviewReport },
+    })
+    await explained(h)
+    await h.tool({ number: 7, action: "review" })
+    const reviewed = structuredClone(h.stored())
+    const children = h.children.length
+    const skipped = new RegExp(`^\\*\\*Review skipped\\*\\* — head \`${h.head.slice(0, 7)}\` was already reviewed on ${reviewed.review!.at}: no reviewer ran and nothing was written\\.$`, "m")
+
+    await h.command("pr 7")
+    assert.match(h.replies.at(-1)!.report, skipped)
+    assert.equal(h.children.length, children, "no reviewer turn")
+    assert.equal(existsSync(h.worktree), false, "no worktree")
+    assert.deepEqual(h.stored().review, reviewed.review, "no review record was rewritten")
+
+    const again = await h.tool({ number: 7, action: "review" })
+    assert.match(again, skipped, "the repeated choice returns the same skipped line")
+    assert.equal(h.children.length, children, "no reviewer turn on the repeat")
+    assert.equal(existsSync(h.worktree), false, "no worktree on the repeat")
+    assert.deepEqual(h.stored().review, reviewed.review, "no review record was rewritten on the repeat")
+    assert.equal(existsSync(h.callsFile), false, "the forge stayed read-only")
+  })
+
+  it("records comment, accept and reject without starting reviewers, a review report or a worktree", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    await explained(h)
+    const before = h.roverFiles()
+
+    for (const action of ["comment", "accept", "reject"] as const) {
+      const reply = await h.tool({ number: 7, action })
+      assert.match(reply, new RegExp(`Recorded \`${action}\``))
+      assert.doesNotMatch(reply, /\*\*Review of pull request/)
+      assert.equal(h.children.length, 0, `${action} starts no reviewer session`)
+      assert.equal(h.stored().nextAction, action)
+      assert.equal(h.stored().lastExplainedHead, h.head)
+      assert.equal(h.stored().lastReviewedHead, undefined)
+      assert.equal(h.stored().review, undefined)
+      assert.equal(existsSync(h.worktree), false)
+      assert.equal(existsSync(h.callsFile), false)
+      assert.deepEqual(h.roverFiles(), before)
+    }
+  })
+
+  it("refuses a review choice on a moved head, leaving the record byte-identical and running nothing", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    await explained(h)
+    const before = JSON.stringify(h.stored())
+    h.answer({ "7": pullAnswer("b".repeat(40)) })
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored()), before)
+    assert.equal(h.children.length, 0)
+    assert.equal(existsSync(h.worktree), false)
+    assert.equal(existsSync(h.callsFile), false)
+  })
+
+  const assertChoiceKept = (h: ReturnType<typeof harness>) => {
+    const record = h.stored()
+    assert.equal(record.lastExplainedHead, h.head)
+    assert.equal(record.lastReviewedHead, undefined)
+    assert.equal(record.review, undefined)
+    assert.equal(record.nextAction, "review")
+    assert.ok(!Number.isNaN(Date.parse(record.chosenAt!)), "chosenAt is an ISO timestamp")
+    assert.equal(existsSync(h.worktree), false, "the throw-away worktree is removed")
+    assert.equal(existsSync(h.callsFile), false, "nothing was written to the forge")
+  }
+
+  it("keeps the recorded review choice when no reviewers are configured and states the reason", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, reviewers: [] })
+    await explained(h)
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^No reviewers are selected in `run\.reviewers`: nothing was reviewed\.$/m)
+    assert.equal(h.children.length, 0)
+    assertChoiceKept(h)
+  })
+
+  it("keeps the recorded review choice on a closed or merged pull request and states the reason", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    await explained(h)
+    h.answer({ "7": pullAnswer(h.head, { state: "closed", merged: true }) })
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^Pull request #7 is merged: there is nothing to review\.$/m)
+    assert.equal(h.children.length, 0)
+    assertChoiceKept(h)
+  })
+
+  it("keeps the recorded review choice when a reviewer blocks and returns its blocker and next step", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: {
+        "reviewer.code": { status: "BLOCKED", summary: "cannot review", blocker: "the diff is missing", action: "restore the source branch", findings: [] },
+      },
+    })
+    await explained(h)
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^\*\*Review blocked\*\* — the diff is missing$/m)
+    assert.match(reply, /^\*\*Next\*\* restore the source branch$/m)
+    assert.deepEqual(h.stored().review, undefined)
+    assertChoiceKept(h)
+  })
+
+  it("keeps the recorded review choice when the coordinator blocks and returns its blocker and next step", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: {
+        "reviewer.code": reviewReport,
+        coordinator: { status: "BLOCKED", summary: "cannot decide", blocker: "the reports contradict", action: "ask the author", findings: [] },
+      },
+    })
+    await explained(h)
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^\*\*Review blocked\*\* — the reports contradict$/m)
+    assert.match(reply, /^\*\*Next\*\* ask the author$/m)
+    assertChoiceKept(h)
+  })
+
+  it("keeps the recorded review choice when the fetch fails and states the reason", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    await explained(h)
+    // The origin keeps naming acme/app, so the record is still found, but it can no longer be fetched.
+    renameSync(h.origin, path.join(h.root, "acme", "app-gone.git"))
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^Pull request #7 could not be read as a git change: /m)
+    assert.equal(h.children.length, 0)
+    assertChoiceKept(h)
+  })
+
+  it("keeps the recorded review choice when a report is malformed and states the reason", async () => {
+    const h = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": { status: "DONE", summary: "bad report", verdict: "GO", findings: "not-an-array" } },
+    })
+    await explained(h)
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^Pull request #7 could not be read as a git change: the report is malformed: findings must be an array$/m)
+    assertChoiceKept(h)
   })
 })

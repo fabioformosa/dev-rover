@@ -142,7 +142,7 @@ describe("pr explain prompt", () => {
     const stages = ["identified", "explained", "reviewed", "findings agreed", "published", "decided"]
     const blocks = {
       "seven parts": between("1. **Context**", "Each part is 2 to 6 lines"),
-      "four actions": between("| The human says |", "These are intents, not executions"),
+      "four actions": between("| The human says |", "Comment, accept and reject are intents"),
     }
     for (const [name, block] of Object.entries(blocks)) {
       for (const stage of stages) assert.doesNotMatch(block, new RegExp(`\\b${stage}\\b`, "i"), `the ${name} name the stage "${stage}"`)
@@ -152,12 +152,22 @@ describe("pr explain prompt", () => {
 
   it("states that each action records the choice and what it triggers, and repeats the tool's line without claiming an execution", () => {
     const text = playbook("phases/pr-explain.md")
-    const rows = text.slice(text.indexOf("| The human says |"), text.indexOf("These are intents, not executions"))
+    const rows = text.slice(text.indexOf("| The human says |"), text.indexOf("Comment, accept and reject are intents"))
     assert.match(rows, /\| Comment \| `comment` \| Records the choice: nothing is posted to the pull request yet\. \|/)
-    assert.match(rows, /\| Go on with the reviewers \| `review` \| Records the choice: the reviewers read this head the next time this pull request is read\. \|/)
+    assert.match(rows, /\| Go on with the reviewers \| `review` \| Records the choice and runs the reviewers and the coordinator on this head in the same turn\. \|/)
     assert.match(rows, /\| Accept \| `accept` \| Records the choice: nothing is sent to the pull request yet\. \|/)
     assert.match(rows, /\| Reject \| `reject` \| Records the choice: nothing is sent to the pull request yet\. \|/)
     assert.doesNotMatch(rows, /\/dev-rover/, "the four rows name no command")
+  })
+
+  it("tells the turn to show the same-turn review output verbatim and never claim the next invocation runs it", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /Choosing `review` records the choice and\s+immediately runs the selected reviewers and the coordinator on this head in the same turn/)
+    assert.match(text, /Show the tool's review output verbatim in\s+chat, without summarizing it/)
+    assert.match(text, /cannot run or is blocked[\s\S]*show that reason verbatim/)
+    assert.match(text, /already reviewed[\s\S]*show the tool's skipped line verbatim/)
+    assert.doesNotMatch(text, /next time this pull request is read/)
+    assert.doesNotMatch(text, /next `\/dev-rover pr/)
   })
 
   it("tells the turn to repeat the tool's line and claim no execution", () => {

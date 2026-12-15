@@ -75,7 +75,7 @@ export const PR_INPUT = {
     action: {
       type: "string",
       enum: [...new Set([...PULL_ACTIONS, ...VERDICT_ACTIONS])],
-      description: "Without `text` or `delivery`: the action the human chose after the explanation (comment, review, accept, reject), omitted when only recording the explanation. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
+      description: "Without `text` or `delivery`: the action the human chose after the explanation (comment, review, accept, reject), omitted when only recording the explanation. Choosing `review` records the choice and runs the configured reviewers and coordinator on the live head in the same call; the other actions only record the choice. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
     },
     text: { type: "string", description: "The human's own text, for a verdict: required for comment and request changes, optional for approve." },
     delivery: { type: "string", enum: ["verbatim", "refine"], description: "For a verdict: refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
