@@ -85,8 +85,13 @@ describe("resume — from the tracker", () => {
 
   it("never merges or pushes twice when resumed from the tracker after the push", async () => {
     const a = harness({ sessionId: "ses_a" })
-    a.ci.queue = [new Error("connection lost")]
-    await assert.rejects(startRun(a.deps, "ABC-1"))
+    const observe = a.deps.observe
+    let crashes = 1
+    const deps = { ...a.deps, observe: (event: Parameters<NonNullable<typeof observe>>[0]) => {
+      observe?.(event)
+      if (event.type === "ci" && crashes-- > 0) throw new Error("connection lost")
+    } }
+    await assert.rejects(startRun(deps, "ABC-1"))
     const b = harness({ tracker: a.tracker, sessionId: "ses_b" })
 
     const state = await resumeRun(b.deps, "ABC-1")
