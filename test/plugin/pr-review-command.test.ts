@@ -651,6 +651,19 @@ describe("dev_rover_pr — the review choice runs in the same turn", () => {
     assertChoiceKept(h)
   })
 
+  it("keeps the recorded review choice on a closed, unmerged pull request and states the reason", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    await explained(h)
+    h.answer({ "7": pullAnswer(h.head, { state: "closed", merged: false }) })
+
+    const reply = await h.tool({ number: 7, action: "review" })
+
+    assert.match(reply, /Recorded `review`/)
+    assert.match(reply, /^Pull request #7 is closed: there is nothing to review\.$/m)
+    assert.equal(h.children.length, 0)
+    assertChoiceKept(h)
+  })
+
   it("keeps the recorded review choice when a reviewer blocks and returns its blocker and next step", async () => {
     const h = harness({
       answers: { "7": pullAnswer("placeholder") },
