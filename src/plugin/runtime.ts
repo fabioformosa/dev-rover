@@ -295,7 +295,7 @@ export class DevRover {
    * model can open the native questions.
    */
   private async explainPull(read: PullReadRead, command: Extract<Command, { kind: "pr" }>, ack: Acknowledgement, reply: CommandReply): Promise<void> {
-    const base = reviewFollowUp(read.readReport, read.record, read.live, read.project.config.pr.language)
+    const base = reviewFollowUp(read.readReport, read.record, read.live, read.project.config.pr.language, read.project.config.pr["dev-rover-signature"])
     // An adapter that cannot declare its actions offers none: the report still stands, and the reason is named.
     let actions: readonly VerdictAction[] = []
     let unavailable: string | undefined
@@ -429,7 +429,7 @@ export class DevRover {
     // The review report, then what the human can do with its findings: the numbered texts to
     // publish, or the review that already holds them.
     const updated = await input.store.loadPull(repository, number)
-    await reply(reviewFollowUp(outcome.text, updated, input.live, input.project.config.pr.language))
+    await reply(reviewFollowUp(outcome.text, updated, input.live, input.project.config.pr.language, input.project.config.pr["dev-rover-signature"]))
   }
 
   /**
@@ -1985,12 +1985,12 @@ function describeVerdict(result: ExecuteVerdictResult, number: number): string {
  * The report of a read or a review, plus what the record's findings leave open on the live head:
  * the line naming the review that already holds them, or the numbered texts to approve next.
  */
-function reviewFollowUp(text: string, record: PullRecord | undefined, pull: Pick<ForgePull, "number" | "headSha" | "files">, language: string): string {
+function reviewFollowUp(text: string, record: PullRecord | undefined, pull: Pick<ForgePull, "number" | "headSha" | "files">, language: string, signature?: string): string {
   if (record === undefined) return text
   const posted = publishedOnLine({ record, headSha: pull.headSha, language })
   const offer = publishOfferFor({
     record, number: pull.number, headSha: pull.headSha, files: pull.files,
-    findings: publishableMustFix(record, pull.headSha), language,
+    findings: publishableMustFix(record, pull.headSha), language, ...(signature !== undefined ? { signature } : {}),
   })
   return [text, posted, offer].filter((part): part is string => part !== undefined).join("\n\n")
 }

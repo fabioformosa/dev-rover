@@ -791,3 +791,18 @@ describe("the report of the turn", () => {
     assert.match(text, /`run.local_checks` is on/)
   })
 })
+
+describe("pull development checkpoint signature", () => {
+  it("writes Change request with tracker.dev-rover-signature and keeps the body and checkpoint data", async () => {
+    const h = harness({ conversation: conversation({ general: [] }), answer: "answer only 2" })
+    h.config.tracker["dev-rover-signature"] = "Acme Bot"
+    h.worker.script("dev", answered())
+
+    await h.run("answer only 2")
+
+    const comment = h.tracker.comments.find((entry) => entry.marker === "Change request")
+    assert.ok(comment, "a Change request checkpoint was written")
+    assert.ok(comment.body.startsWith("**[Acme Bot] Change request**\n\nPull request #7: development turn 2 pushed"), comment.body)
+    assert.ok(comment.data !== undefined, "the checkpoint data stays on the comment")
+  })
+})

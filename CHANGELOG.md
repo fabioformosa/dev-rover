@@ -17,6 +17,18 @@ release replaces the marker with its version and date.
   changes nothing. Work-item titles and descriptions still follow `tracker.language`, pull-request
   prose and PR conversation replies still follow `pr.language`, and fixed engine reports, errors
   and the setup wizard stay untranslated.
+- **Configurable names on tracker and pull-request comments: `tracker.dev-rover-signature` and
+  `pr.dev-rover-signature`.** Both default to `dev-rover`, so nothing changes until set, and each is
+  independent of the other. `tracker.dev-rover-signature` changes every tracker marker header to
+  `**[<signature>] <Marker>**`; `pr.dev-rover-signature` changes pull-request review and finding
+  headers to `**<signature>** · automated review` and reply headers to `**<signature>** · on behalf
+  of @<login>`. Set either in the user, project or local configuration layer (repository files refuse
+  them); `/dev-rover config` shows the effective value and its source. A signature is plain
+  single-line text: outer whitespace is trimmed, Unicode and emoji are allowed, blank or multiline
+  values are refused naming the key, and Markdown/HTML characters display literally. Marker bodies,
+  marker labels, hidden pull-request markers and `/dev-rover` commands are unchanged. Tracker comments
+  carry a stable marker in their `dev-rover-data` block, so comments written under another or an
+  older signature stay recognizable.
 
 ### Fixed
 

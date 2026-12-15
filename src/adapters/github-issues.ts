@@ -200,8 +200,8 @@ export default function githubIssues(options: Record<string, unknown>, context: 
         state: state === "done" ? "closed" : "open", ...(state === "done" ? { state_reason: "completed" } : {}),
       })
     },
-    async comment(id, _marker: Marker, body, data) {
-      const result = await call("add_issue_comment", { issue_number: number(id), body: withData(body, data) })
+    async comment(id, marker: Marker, body, data) {
+      const result = await call("add_issue_comment", { issue_number: number(id), body: withData(body, data, marker) })
       const url = result?.html_url ?? result?.comment?.html_url
       return typeof url === "string" ? { url } : {}
     },

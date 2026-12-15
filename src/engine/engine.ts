@@ -7,6 +7,7 @@ import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatu
 import { demoteReopenedNotes, describeFinding, describeTally, findingPath, mergeReviewFindings, tallyOf } from "./findings.ts"
 import { changedLineRanges, integrityFindings, type LineRange } from "./integrity.ts"
 import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
+import { trackerMarkerHeader } from "./presentation.ts"
 import { hasCommentSource, MalformedReportError, OMIT_ANSWERS_NOTE, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
@@ -2211,7 +2212,8 @@ class Run {
     this.state.seq++
     const text = await this.publishCheckpoints(marker, body)
     const data = toCheckpoint(this.state, this.config) as unknown as Record<string, unknown>
-    const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `**[dev-rover] ${marker}**\n\n${text}`, data)
+    const header = trackerMarkerHeader(this.config.tracker["dev-rover-signature"], marker)
+    const { url } = await this.deps.tracker.comment(this.state.taskId, marker, `${header}\n\n${text}`, data)
     this.emit({ type: "comment", marker, ...(url ? { url } : {}), ...(why ? { why } : {}) })
   }
 

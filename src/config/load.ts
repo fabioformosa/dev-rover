@@ -184,6 +184,11 @@ function normalize(merged: Record<string, unknown>) {
     }
     if (port === "release") value.params ??= {}
   }
+  for (const port of ["tracker", "pr"]) {
+    const value = merged[port] as Record<string, unknown> | undefined
+    const signature = value?.["dev-rover-signature"]
+    if (typeof signature === "string") value!["dev-rover-signature"] = signature.trim()
+  }
 }
 
 function semanticIssues(config: DevRoverConfig, sources: Sources, projectLabel: string): ConfigIssue[] {

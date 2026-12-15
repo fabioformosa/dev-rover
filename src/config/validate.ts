@@ -99,6 +99,7 @@ const FORMAT_HINTS: Array<[definition: string, noun: string, hint: string]> = [
   ["/positiveDuration/", "a positive duration", `expected a positive duration such as "30m" or "2h"`],
   ["/adapterName/", "an adapter name", "expected lowercase letters, digits and dashes"],
   ["/paramName/", "a parameter name", "expected lowercase letters, digits, dashes and underscores"],
+  ["/signature/", "a single-line non-blank signature", "it cannot be blank or contain line breaks"],
 ]
 
 /** propertyNames reports both the name failure and the wrapper; keep the precise one. */
