@@ -1,10 +1,45 @@
 import type { Finding, ForgeCommit, ForgeFile, ForgePull, PullNextAction, PullRecord, PullRoleVerdict } from "./types.ts"
 import { describeFinding, describeTally } from "./findings.ts"
 
-/** The four actions an explanation offers: an intent recorded against the pull request, never executed. */
-export const PULL_ACTIONS = ["comment", "review", "accept", "reject"] as const satisfies readonly PullNextAction[]
-
 export type PullAction = PullNextAction
+
+/** One action an explanation offers: its key and the fixed English label shown in every language. */
+export interface PullActionChoice {
+  key: PullAction
+  label: string
+}
+
+/**
+ * The four actions an explanation offers, in the order to offer them: an intent recorded against the
+ * pull request, never executed. The labels are fixed English text, the same in every language.
+ */
+export const PULL_ACTION_TABLE = [
+  { key: "comment", label: "Comment" },
+  { key: "review", label: "Go on with the reviewers" },
+  { key: "accept", label: "Accept" },
+  { key: "reject", label: "Reject" },
+] as const satisfies readonly PullActionChoice[]
+
+/** The keys of the four actions, in the order they are offered. */
+export const PULL_ACTIONS: readonly PullAction[] = PULL_ACTION_TABLE.map((action) => action.key)
+
+/** The fixed English label of one explanation action. */
+export function pullActionLabel(action: PullAction): string {
+  const found = PULL_ACTION_TABLE.find((entry) => entry.key === action)
+  if (found === undefined) throw new Error(`Unknown pull action: ${action}`)
+  return found.label
+}
+
+/**
+ * Resolves the action a human or a model named: its key or its exact English label, with surrounding
+ * whitespace ignored and case folded. Anything else does not name one of the four.
+ */
+export function resolvePullAction(value: string): PullAction | undefined {
+  const wanted = value.trim().toLowerCase()
+  if (wanted === "") return undefined
+  const found = PULL_ACTION_TABLE.find((entry) => entry.key === wanted || entry.label.toLowerCase() === wanted)
+  return found?.key
+}
 
 /** How many lines of patch `/dev-rover pr` hands the explanation when `forge.options.explain_max_patch_lines` is absent. */
 export const EXPLAIN_MAX_PATCH_LINES = 4000
@@ -135,7 +170,7 @@ export interface PullExplainBrief {
    */
   changedSince?: string
   /** The four actions, in the order to offer them; empty when the pull request is closed or merged. */
-  actions: PullAction[]
+  actions: PullActionChoice[]
   /** Why no action is offered, when `actions` is empty. */
   noAction?: string
 }
@@ -167,7 +202,9 @@ export function pullExplainBrief({ pull, previous, options }: {
     fork: pull.fork,
   }
   const current = state(pull)
-  const actions: PullAction[] = current === "open" || current === "draft" ? [...PULL_ACTIONS] : []
+  const actions: PullActionChoice[] = current === "open" || current === "draft"
+    ? PULL_ACTION_TABLE.map(({ key, label }) => ({ key, label }))
+    : []
   const noAction = actions.length > 0 ? undefined : noActionLine(pull)
   if (previousHead !== undefined && previousHead === pull.headSha) {
     return {

@@ -7,8 +7,6 @@ import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
 import type { WorkerRole } from "./engine/types.ts"
-import { PULL_ACTIONS } from "./engine/pull.ts"
-import { VERDICT_ACTIONS } from "./engine/verdict.ts"
 import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
@@ -74,8 +72,7 @@ export const PR_INPUT = {
     head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha, or any prefix of at least 7 characters (case-insensitive). Include it to record the explanation; omit it, and the head of the last recorded explanation is used, which is how a choice made after the turn is recorded." },
     action: {
       type: "string",
-      enum: [...new Set([...PULL_ACTIONS, ...VERDICT_ACTIONS])],
-      description: "Without `text` or `delivery`: the action the human chose after the explanation (comment, review, accept, reject), omitted when only recording the explanation. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
+      description: "Without `text` or `delivery`: the action the human chose after the explanation, either its key (comment, review, accept, reject) or its fixed English label (Comment, Go on with the reviewers, Accept, Reject), trimmed and case-insensitive; omitted when only recording the explanation. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
     },
     text: { type: "string", description: "The human's own text, for a verdict: required for comment and request changes, optional for approve." },
     delivery: { type: "string", enum: ["verbatim", "refine"], description: "For a verdict: refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
@@ -347,7 +344,7 @@ export default Plugin.define({
       })
       editor.add({
         name: PR_TOOL,
-        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. Passing `head`, or one of comment, review, accept, reject without `text` or `delivery`, writes dev-rover's own record only, never the forge; a choice the human makes after the explanation turn carries no `head` and the record's last explained head is used. Any other call without `head` is a verdict: confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
+        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. Passing `head`, or one of the four explanation actions (comment, review, accept, reject, or their fixed English labels Comment, Go on with the reviewers, Accept, Reject) without `text` or `delivery`, writes dev-rover's own record only, never the forge; a choice the human makes after the explanation turn carries no `head` and the record's last explained head is used. Any other call without `head` is a verdict: confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
         input: PR_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),

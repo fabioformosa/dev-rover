@@ -18,6 +18,12 @@ import { tempDir } from "../support/temp.ts"
  */
 
 const head = "a".repeat(40)
+const offered = [
+  { key: "comment", label: "Comment" },
+  { key: "review", label: "Go on with the reviewers" },
+  { key: "accept", label: "Accept" },
+  { key: "reject", label: "Reject" },
+]
 
 function pull(edit: Partial<ForgePull> = {}): ForgePull {
   return {
@@ -548,7 +554,7 @@ describe("/dev-rover pr explanation turn", () => {
     assert.equal(brief.mode, "explain")
     assert.equal(brief.pull.headSha, head)
     assert.equal(brief.pull.description, "Adds an export endpoint and a button that downloads the invoices as CSV.")
-    assert.deepEqual(brief.actions, ["comment", "review", "accept", "reject"])
+    assert.deepEqual(brief.actions, offered)
     assert.equal(brief.files[0]!.read, "diff")
     assert.equal(brief.files[0]!.patch, "@@ -1 +1 @@")
     assert.equal(brief.changedSince, undefined)
@@ -574,7 +580,7 @@ describe("/dev-rover pr explanation turn", () => {
     assert.deepEqual(brief.files, [])
     assert.deepEqual(brief.commits, [])
     assert.equal(brief.changedSince, undefined)
-    assert.deepEqual(brief.actions, ["comment", "review", "accept", "reject"])
+    assert.deepEqual(brief.actions, offered)
   })
 
   it("opens a moved head with the commits added since and the files the pull request changes now", async () => {
@@ -938,6 +944,69 @@ describe("dev_rover_pr", () => {
     assert.equal(record.chosenAt, undefined)
   })
 
+  it("records \"Go on with the reviewers\" as review, never accept, with or without the head", async () => {
+    for (const withHead of [false, true]) {
+      const h = harness({ answers: { "7": pull() } })
+      await h.command("pr 7")
+      await h.tool({ number: 7, head })
+      const reply = await h.tool({ number: 7, ...(withHead ? { head } : {}), action: "Go on with the reviewers" })
+      assert.equal(reply, 'Recorded `review` ("Go on with the reviewers") for pull request #7 at `aaaaaaa`: the reviewers read this head the next time this pull request is read, with the next `/dev-rover pr 7`. Nothing has been written to the forge.')
+      const record = h.stored(h.pullKeys()[0]!)
+      assert.equal(record.nextAction, "review")
+      assert.notEqual(record.nextAction, "accept")
+    }
+  })
+
+  it("records \"Accept\" as accept, never review, with or without the head", async () => {
+    for (const withHead of [false, true]) {
+      const h = harness({ answers: { "7": pull() } })
+      await h.command("pr 7")
+      await h.tool({ number: 7, head })
+      const reply = await h.tool({ number: 7, ...(withHead ? { head } : {}), action: "Accept" })
+      assert.equal(reply, 'Recorded `accept` ("Accept") for pull request #7 at `aaaaaaa`: `/dev-rover pr 7 decide` asks the verdict. Nothing has been written to the forge.')
+      assert.equal(h.stored(h.pullKeys()[0]!).nextAction, "accept")
+    }
+  })
+
+  it("resolves case and whitespace variants of labels and keys, never collapsing review into accept", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    const cases: Array<[string, "comment" | "review" | "accept" | "reject"]> = [
+      ["  go on with the reviewers  ", "review"],
+      ["GO ON WITH THE REVIEWERS", "review"],
+      ["  Accept\n", "accept"],
+      ["  comment ", "comment"],
+      ["\tREJECT ", "reject"],
+      ["  REVIEW  ", "review"],
+    ]
+    for (const [action, expected] of cases) {
+      const reply = await h.tool({ number: 7, action })
+      assert.ok(reply.startsWith(`Recorded \`${expected}\` ("`), `"${action}" recorded ${expected}: ${reply}`)
+      assert.equal(h.stored(key).nextAction, expected, `"${action}" recorded ${expected}`)
+      assert.equal(h.stored(key).lastExplainedHead, head)
+    }
+  })
+
+  it("refuses an unknown label in one line naming the four allowed keys and leaves the record byte-identical", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    for (const call of [
+      { number: 7, action: "Go on with the reviewer" },
+      { number: 7, head, action: "Ship it" },
+      { number: 7, action: "  accept review  " },
+    ]) {
+      const reply = await h.tool(call)
+      assert.match(reply, /one of comment, review, accept, reject/)
+      assert.doesNotMatch(reply, /\n/, "the refusal is one line")
+      assert.equal(JSON.stringify(h.stored(key)), before)
+    }
+  })
+
   it("records a chosen action, readable through a second store instance", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
@@ -1001,9 +1070,15 @@ describe("dev_rover_pr", () => {
       accept: /`\/dev-rover pr 7 decide` asks the verdict/,
       reject: /`\/dev-rover pr 7 decide` asks the verdict/,
     }
+    const labels: Record<string, string> = {
+      comment: "Comment",
+      review: "Go on with the reviewers",
+      accept: "Accept",
+      reject: "Reject",
+    }
     for (const [action, trigger] of Object.entries(expected)) {
       const reply = await h.tool({ number: 7, action })
-      assert.match(reply, new RegExp(`Recorded \`${action}\``))
+      assert.match(reply, new RegExp(`Recorded \`${action}\` \\("${labels[action]}"\\)`))
       assert.match(reply, trigger)
       assert.match(reply, /Nothing has been written to the forge\.$/)
     }
