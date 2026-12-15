@@ -248,7 +248,7 @@ describe("pr explain prompt", () => {
     const text = playbook("phases/pr-explain.md")
     const actions = text.slice(text.indexOf("## The four actions"), text.indexOf("These are intents, not executions"))
     assert.match(actions, /\*\*Comment\*\* — Records the choice: nothing is posted to the pull request yet\./)
-    assert.match(actions, /\*\*Go on with the reviewers\*\* — Records the choice: the reviewers read this head the next time this pull request is read\./)
+    assert.match(actions, /\*\*Go on with the reviewers\*\* — Records the choice and runs the reviewers and the coordinator on this head in the same turn\./)
     assert.match(actions, /\*\*Accept\*\* — Records the choice: nothing is sent to the pull request yet\./)
     assert.match(actions, /\*\*Reject\*\* — Records the choice: nothing is sent to the pull request yet\./)
     assert.doesNotMatch(actions, /`(?:comment|review|accept|reject)`/, "no label-to-key table")
@@ -260,6 +260,16 @@ describe("pr explain prompt", () => {
     assert.match(text, /four action labels are fixed English labels[\s\S]*never translate them/)
     assert.match(text, /Pass the chosen label verbatim to `dev_rover_pr`/)
     assert.match(text, /"action": "Go on with the reviewers"/)
+  })
+
+  it("tells the turn to show the same-turn review output verbatim and never claim the next invocation runs it", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /Choosing \*\*Go on with the reviewers\*\*\s+records the choice and\s+immediately runs the selected reviewers and the coordinator on this head in the\s+same turn/)
+    assert.match(text, /Show the tool's review output verbatim in\s+chat, without summarizing it/)
+    assert.match(text, /cannot run or is blocked[\s\S]*show that reason verbatim/)
+    assert.match(text, /already reviewed[\s\S]*show the tool's skipped line verbatim/)
+    assert.doesNotMatch(text, /next time this pull request is read/)
+    assert.doesNotMatch(text, /next `\/dev-rover pr/)
   })
 
   it("tells the turn to repeat the tool's line and claim no execution", () => {

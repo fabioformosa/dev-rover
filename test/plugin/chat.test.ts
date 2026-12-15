@@ -52,6 +52,9 @@ function pullExplainProject(): string {
   writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md" },
     forge: { adapter: "script", options: { module: "./fake-forge.mjs" } },
+    // The action loop below records every choice, including `review`; no reviewer is selected here
+    // so the same-turn review returns its one-line reason without fetching the fake head.
+    run: { reviewers: [] },
   }))
   const answer = {
     number: 7, url: "https://github.com/acme/app/pull/7", title: "Export invoices as CSV",
