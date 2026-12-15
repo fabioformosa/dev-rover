@@ -496,18 +496,20 @@ the ceiling — taken file by file in GitHub's order; the files the budget leave
 from their counts. The description, the commits with their first line and author, the files with
 status and counts, the patches that fit and the head repository of a fork all come from the read.
 
-An open or draft pull request ends with four actions, in the chat's language: **comment**, go on with the
-**reviewers**, **accept**, **reject**. They are intents, not executions: choosing one records
-`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
-records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
-one. Each action now says what it records and what it makes happen, and nothing is written to the pull
-request at the choice itself: **comment**, **accept** and **reject** are recorded and wait for their own
-slices, while **review** makes the reviewers read that head the next time the pull request is read
-(see [Reviewing the head](#reviewing-the-head)). The tool's answer after a choice is the turn's single
-source of truth: `review` names the next `/dev-rover pr <number>`, `comment` says that posting is not
-wired to an invocation yet, and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the
-verdict. Every answer ends by saying that nothing has been written to the forge. A closed or merged
-pull request is still explained but offers no action and says that nothing is left to decide.
+An open or draft pull request ends with four actions whose labels are fixed English, the same in every
+language: **Comment**, **Go on with the reviewers**, **Accept**, **Reject**. The brief carries each as
+its `{ key, label }` pair, and the playbook offers the labels verbatim. They are intents, not
+executions: choosing one records `nextAction` and `chosenAt` in the pull request's record through the
+`dev_rover_pr` tool, which also records the head the explanation covered in `lastExplainedHead`. A
+later choice replaces the earlier one. Each action now says what it records and what it makes happen,
+and nothing is written to the pull request at the choice itself: **comment**, **accept** and **reject**
+are recorded and wait for their own slices, while **review** makes the reviewers read that head the
+next time the pull request is read (see [Reviewing the head](#reviewing-the-head)). The tool's answer
+after a choice is the turn's single source of truth, naming both the key and the chosen label: `review`
+names the next `/dev-rover pr <number>`, `comment` says that posting is not wired to an invocation
+yet, and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the verdict. Every answer ends
+by saying that nothing has been written to the forge. A closed or merged pull request is still
+explained but offers no action and says that nothing is left to decide.
 
 A head the last explanation already covered is not explained again: the report says nothing changed
 and the turn offers the four actions without repeating the seven parts. After a push, the full
@@ -543,8 +545,10 @@ whose explanation has not recorded the human's choice reads `identified`, which 
 and not a placeholder. The next step is a label, not a command.
 
 `dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
-is the head the explanation covered and `action` is one of `comment`, `review`, `accept`, `reject`.
-The `head` may be the full sha or any case-insensitive hexadecimal prefix of the live head of at least
+is the head the explanation covered and `action` is one of the four explanation actions given as its
+key (`comment`, `review`, `accept`, `reject`) or its exact English label (`Comment`, `Go on with the
+reviewers`, `Accept`, `Reject`), trimmed and case-insensitive. The `head` may be the full sha or any
+case-insensitive hexadecimal prefix of the live head of at least
 seven characters — the seven-character form the reports print and a human or a model copies. The
 record always stores the full sha in `lastExplainedHead`, never the abbreviation. A value shorter than
 seven characters is refused with one line naming the live head; a value that is not a prefix is refused
