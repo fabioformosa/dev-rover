@@ -1661,6 +1661,20 @@ function pullActionRefusal(value: unknown): string {
   return `dev_rover_pr records one of ${PULL_ACTIONS.join(", ")}; "${shown}" is not one of them. Nothing was recorded.`
 }
 
+/** The action a value names by key or fixed English label, or `undefined` when it names none. */
+function resolvedAction(value: unknown): PullAction | undefined {
+  return typeof value === "string" ? resolvePullAction(value) : undefined
+}
+
+/** A choice made after the explanation turn, when the call carries no head and no verdict text. */
+function choiceAfterExplanation(number: number, value: Record<string, unknown>): PrToolInput | undefined {
+  if (value.text !== undefined || value.delivery !== undefined || value.action === undefined) return undefined
+  const action = resolvedAction(value.action)
+  if (action !== undefined) return { kind: "explain", number, action }
+  if (VERDICT_ACTIONS.includes(value.action as VerdictAction)) return undefined
+  return { error: pullActionRefusal(value.action) }
+}
+
 /**
  * The explanation's record when the call is one, and `undefined` when it is a verdict. A choice made
  * after the turn carries no head: the record's last explained head answers for it. A verdict always
@@ -1669,25 +1683,14 @@ function pullActionRefusal(value: unknown): string {
  */
 function explanationInput(number: number, value: Record<string, unknown>): PrToolInput | undefined {
   const head = value.head
-  if (head === undefined) {
-    if (value.text === undefined && value.delivery === undefined && value.action !== undefined) {
-      const action = typeof value.action === "string" ? resolvePullAction(value.action) : undefined
-      if (action !== undefined) return { kind: "explain", number, action }
-      if (!VERDICT_ACTIONS.includes(value.action as VerdictAction)) {
-        return { error: pullActionRefusal(value.action) }
-      }
-    }
-    return undefined
-  }
+  if (head === undefined) return choiceAfterExplanation(number, value)
   if (typeof head !== "string" || head.trim() === "") {
     return { error: "dev_rover_pr needs the head the explanation covered: pass the brief's pull.headSha, or any prefix of at least 7 characters." }
   }
-  if (value.action !== undefined) {
-    const action = typeof value.action === "string" ? resolvePullAction(value.action) : undefined
-    if (action === undefined) return { error: pullActionRefusal(value.action) }
-    return { kind: "explain", number, head, action }
-  }
-  return { kind: "explain", number, head }
+  if (value.action === undefined) return { kind: "explain", number, head }
+  const action = resolvedAction(value.action)
+  if (action === undefined) return { error: pullActionRefusal(value.action) }
+  return { kind: "explain", number, head, action }
 }
 
 export function prToolInput(input: unknown): PrToolInput {

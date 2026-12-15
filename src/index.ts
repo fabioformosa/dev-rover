@@ -7,7 +7,6 @@ import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
 import type { WorkerRole } from "./engine/types.ts"
-import { VERDICT_ACTIONS } from "./engine/verdict.ts"
 import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
