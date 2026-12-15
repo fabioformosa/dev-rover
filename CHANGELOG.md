@@ -5,6 +5,19 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Fixed
+
+- **Choosing "Go on with the reviewers" after `/dev-rover pr` is recorded as `review`, not `accept`.**
+  The explanation turn left the label-to-key mapping to the model, and `dev_rover_pr` accepted any of
+  the four keys without knowing which label the human had picked, so the choice could point at the
+  verdict flow and be lost. The four actions now have one table of fixed English labels (`Comment`,
+  `Go on with the reviewers`, `Accept`, `Reject`) offered in the explanation brief, and the tool
+  accepts either the fixed label or the key, with or without the head. Its reply names both the key
+  and the label, and an unknown value is refused without writing a record. Affected projects that
+  chose an action after `/dev-rover pr` explained a pull request.
+
 ## [0.10.1] - 2026-12-14
 
 ### Added
