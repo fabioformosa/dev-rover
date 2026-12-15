@@ -235,6 +235,23 @@ describe("engine — worktree hook lifecycle", () => {
     assert.equal(h.git.pushes.at(-1), "mc1")
   })
 
+  it("pushes the head the check-fixer advanced after a merge-commit check", async () => {
+    const f = fixture()
+    const h = f.harness()
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+    h.checks.failing = [[], ["test"]]
+    h.worker.script("check-fixer", () => {
+      h.git.heads["."] = "fixed1"
+      return done()
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done", state.stopReason ?? "")
+    assert.equal(h.worker.callsOf("check-fixer").length, 1)
+    assert.equal(h.git.pushes.at(-1), "fixed1", "the push carries the check-fixer commit past the merge commit")
+  })
+
   it("stops with the hook failure and log path when the check-fixer reports BLOCKED", async () => {
     const f = fixture()
     const h = f.harness()

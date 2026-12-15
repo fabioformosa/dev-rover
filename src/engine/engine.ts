@@ -1412,10 +1412,13 @@ class Run {
       await this.requestRework([conflict], "merge conflicts remain", undefined, "alignment")
       return false
     }
+    let mergedSha = result.sha
     if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
       if (!(await this.runChecks(repo, this.repoConfig(repo).checks))) return false
+      // A check-fixer turn commits its fix on the branch: push the branch head, not the pre-fix merge commit.
+      mergedSha = (await this.headOf(repo, "the pre-fix merge commit is pushed instead")) ?? result.sha
     }
-    this.repo(repo).mergedSha = result.sha
+    this.repo(repo).mergedSha = mergedSha
     if (result.base) this.repo(repo).mergedOn = result.base
     else delete this.repo(repo).mergedOn
     delete this.repo(repo).alignment

@@ -240,8 +240,11 @@ export class FakeGit implements GitPort {
   async merge(workspace: Workspace, mainBranch: string): Promise<MergeResult> {
     this.mergeBranches[workspace.repo] = mainBranch
     const result = this.mergeQueue.shift() ?? { kind: "fast-forward", sha: `merged${++this.sha}` }
-    // A merge commit brings main's changes in: the content the checks see changes.
-    if (result.kind === "merge-commit") this.trees[workspace.repo] = `tree-${result.sha}`
+    // A merge commit brings main's changes in: the content the checks see changes and HEAD moves.
+    if (result.kind === "merge-commit") {
+      this.trees[workspace.repo] = `tree-${result.sha}`
+      this.heads[workspace.repo] = result.sha
+    }
     this.merges.push(result)
     this.journal.push(`merge:${result.kind}`)
     return result
