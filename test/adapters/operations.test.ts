@@ -385,7 +385,7 @@ describe("generic CI", () => {
   })
 
   it("does not retry permanent or unrecognized errors", async () => {
-    for (const message of ["401 Unauthorized", "403 Forbidden", "404 Not Found", "400 Bad Request", "invalid job name", "configuration error", "EACCES: permission denied"]) {
+    for (const message of ["401 Unauthorized", "403 Forbidden", "404 Not Found", "400 Bad Request", "invalid job name", "configuration error", "EACCES: permission denied", "401 Unauthorized: request timed out", "invalid job: HTTP 503 Service Unavailable", "configuration error: timeout must be positive", "404 Not Found: connection reset"]) {
       const time = clock()
       const { ci, tools } = failingCi(message, time)
 
