@@ -10,7 +10,7 @@ import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { captureFields } from "../config/capture-fields.ts"
-import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadChatLanguage, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
@@ -122,9 +122,10 @@ export class DevRover {
     let subject: string | undefined
     let ack: Acknowledgement | undefined
     const substitutions = new Set<string>()
-    const reply = (report: string, failed = false, signal?: AbortSignal, ensureVisible = false) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
+    const reply = (report: string, failed = false, signal?: AbortSignal, ensureVisible = false, chatLanguage?: string) => notifier.reply(invocation, redactSubstitutions(report, substitutions), {
       title: sessionTitle(kind, subject, failed),
       summarize: kind === "init",
+      ...(chatLanguage !== undefined ? { chatLanguage } : {}),
       ensureVisible: ensureVisible || kind === "setup" || kind === "setup-answer" || kind === "init" || kind === "capture",
       ...(delivery ? { delivery } : {}),
       ...(signal ? { signal } : {}),
@@ -145,7 +146,8 @@ export class DevRover {
       if (kind === "capture" || text.trim() === "capture") {
         return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
       }
-      await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true)
+      const chatLanguage = kind === "init" ? await this.chatLanguageForSession(sessionID).catch(() => "auto") : undefined
+      await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true, undefined, false, chatLanguage)
     } finally {
       ack?.done()
     }
@@ -283,7 +285,7 @@ export class DevRover {
     // is explained again first, and another choice starts nothing.
     if (record.lastExplainedHead === live.headSha && record.nextAction === "review") {
       return this.dispatchPullReview(
-        sessionID, command.number, repository, catalog,
+        sessionID, repository, catalog,
         { project, store, live, record, readReport },
         ack, reply,
       )
@@ -332,6 +334,7 @@ export class DevRover {
         mergeMethod: read.forge.mergeMethod?.() ?? mergeMethodOf(read.project.repoConfig(read.catalog).forge.options),
         warnNoReview: !hasReviewOn(read.record, read.live.headSha),
         report,
+        chatLanguage: read.project.config.chat.language,
       })
       return
     }
@@ -351,7 +354,7 @@ export class DevRover {
       ...(previous ? { previous } : {}),
       options: project.repoConfig(catalog).forge.options,
     })
-    await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: PR_EXPLAIN_KEY, value: prExplainContext(brief, project.config.chat.language) })
     // The entry is the turn: while it exists the plugin withdraws every tool but the recorder and the
     // read-only ones, because the brief carries text the pull request's author controls, and the entry
     // leaves the session when the turn ends.
@@ -413,7 +416,6 @@ export class DevRover {
   /** The review of a head the human explained and chose: read-only, and this invocation stops at it. */
   private async dispatchPullReview(
     sessionID: string,
-    number: number,
     repository: string,
     catalog: string,
     input: { project: Project; store: StorePort; live: ForgePull; record: PullRecord; readReport: string },
@@ -422,15 +424,32 @@ export class DevRover {
   ): Promise<void> {
     await reply(input.readReport)
     await ack.step("reviewing the pull request")
+    await reply(await this.reviewHead(sessionID, input.project, input.store, repository, catalog, input.live, input.record))
+  }
+
+  /**
+   * One review of a live head, shared by `/dev-rover pr` and the `review` choice of `dev_rover_pr`:
+   * the configured reviewers and coordinator in a throw-away worktree, read-only toward the forge,
+   * then the fixed report and the publish follow-up of the updated record.
+   */
+  private async reviewHead(
+    sessionID: string,
+    project: Project,
+    store: StorePort,
+    repository: string,
+    catalog: string,
+    live: ForgePull,
+    record: PullRecord,
+  ): Promise<string> {
     const worker = new SessionWorker(this.ctx, { mainSessionID: sessionID, hooks: this.hooks })
     const outcome = await reviewPull(
-      { config: input.project.config, git: input.project.git, worker, store: input.store, directory: input.project.dir },
-      { pull: input.live, record: input.record, repo: catalog },
+      { config: project.config, git: project.git, worker, store, directory: project.dir },
+      { pull: live, record, repo: catalog },
     )
     // The review report, then what the human can do with its findings: the numbered texts to
     // publish, or the review that already holds them.
-    const updated = await input.store.loadPull(repository, number)
-    await reply(reviewFollowUp(outcome.text, updated, input.live, input.project.config.pr.language, input.project.config.pr["dev-rover-signature"]))
+    const updated = await store.loadPull(repository, live.number)
+    return reviewFollowUp(outcome.text, updated, live, project.config.pr.language, project.config.pr["dev-rover-signature"])
   }
 
   /**
@@ -527,6 +546,7 @@ export class DevRover {
           mergeMethod: decision.mergeMethod,
           warnNoReview: decision.warnNoReview,
           report: decision.report,
+          ...(decision.chatLanguage !== undefined ? { chatLanguage: decision.chatLanguage } : {}),
         },
       },
     })
@@ -566,7 +586,7 @@ export class DevRover {
         const notes = command.repo
           ? await initRepo(path.resolve(dir, command.repo))
           : await this.initNotes(sessionID, dir, ack)
-        return reply(initReport(notes))
+        return reply(initReport(notes), false, undefined, false, await this.chatLanguageIn(dir))
       }
       case "plan":
         return this.startPlan(sessionID, command.task, ack, delivery)
@@ -765,8 +785,9 @@ export class DevRover {
     const installed = readPackageVersion(root)
     const lastSeen = lastSeenOf(await this.ctx.storage.get(LAST_SEEN_KEY))
     const greeting = renderGreeting(whatsNew(readChangelog(root), installed, lastSeen))
+    const chatLanguage = await this.chatLanguageForSession(sessionID)
     await bindSession(sessions, sessionID, "bot")
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: botContext(greeting) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: botContext(greeting, chatLanguage) })
     await ack.step("starting the greeting turn")
     await this.ctx.session.prompt({
       sessionID,
@@ -799,7 +820,7 @@ export class DevRover {
     await ack.step("starting the capture turn")
     await this.ctx.session.prompt({
       sessionID,
-      text: capturePrompt(project.config.tracker.language, fields),
+      text: capturePrompt(project.config.tracker.language, fields, project.config.chat.language),
       ...(delivery ? { delivery } : {}),
     })
   }
@@ -809,7 +830,7 @@ export class DevRover {
     const project = await this.project(sessionID)
     await ack.step("reading the work item")
     const brief = await startPlan(this.planDeps(project, sessionID), id)
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief, await this.phaseSkills("plan", project.dir)) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("plan", brief, await this.phaseSkills("plan", project.dir), project.config.chat.language) })
     await ack.step("starting the plan turn")
     await this.ctx.session.prompt({
       sessionID,
@@ -823,7 +844,7 @@ export class DevRover {
     const project = await this.project(sessionID)
     await ack.step(source.kind === "work-item" ? "reading the work item" : "shaping the idea")
     const brief = await startExplore(this.exploreDeps(project, sessionID), source)
-    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir)) })
+    await this.ctx.session.instructions.entry.put({ sessionID, key: "dev-rover", value: phaseContext("explore", brief, await this.phaseSkills("explore", project.dir), project.config.chat.language) })
     const what = exploreWhat(source)
     await ack.step("starting the explore turn")
     await this.ctx.session.prompt({
@@ -921,7 +942,7 @@ export class DevRover {
       const forge = project.forgeFor(found.catalog)
       if (!forge) return noForgeLine(found.catalog, found.repository)
       return parsed.kind === "explain"
-        ? this.recordExplanation(forge, store, found.record, parsed)
+        ? this.recordExplanation(project, forge, store, call.sessionID, found.catalog, found.repository, found.record, parsed)
         : this.sendVerdict(project.repoConfig(found.catalog), forge, store, found.record, parsed, call)
     } catch (error) {
       return describeError(error)
@@ -947,8 +968,21 @@ export class DevRover {
     return { kind: "ambiguous", repositories: found.map((entry) => entry.repository) }
   }
 
-  /** Records the explained head, and the intent the human chose, in dev-rover's own memory. */
-  private async recordExplanation(forge: ForgePort, store: PluginStore, record: PullRecord, parsed: ExplanationRecord): Promise<string> {
+  /**
+   * Records the explained head, and the intent the human chose, in dev-rover's own memory. Choosing
+   * `review` saves that choice first and then runs the same review as `/dev-rover pr` in this call:
+   * a failed or blocked review keeps the recorded choice and returns its explicit reason.
+   */
+  private async recordExplanation(
+    project: Project,
+    forge: ForgePort,
+    store: PluginStore,
+    sessionID: string,
+    catalog: string,
+    repository: string,
+    record: PullRecord,
+    parsed: ExplanationRecord,
+  ): Promise<string> {
     // The human's choice arrives after the explanation turn, when the brief and its full head have left
     // the session: the head the last explanation covered is the one the choice speaks about.
     const head = parsed.head ?? record.lastExplainedHead
@@ -977,14 +1011,24 @@ export class DevRover {
         ? `Pull request #${parsed.number} moved to \`${shortSha(current)}\` from \`${shortSha(given)}\`: run \`/dev-rover pr ${parsed.number}\` to read and explain the new head. Nothing was recorded.`
         : `Pull request #${parsed.number} is at \`${shortSha(current)}\`, and \`${given}\` is not a prefix of it: give the head the explanation covered, any prefix of at least 7 characters, or omit it. Nothing was recorded.`
     }
-    await store.savePull({
+    const saved: PullRecord = {
       ...record,
       lastExplainedHead: current,
       ...(parsed.action !== undefined ? { nextAction: parsed.action, chosenAt: new Date().toISOString() } : {}),
-    })
-    return parsed.action === undefined
-      ? `Recorded the explanation of pull request #${parsed.number} at \`${shortSha(current)}\`. Nothing has been written to the forge.`
-      : actionRecorded(parsed.number, parsed.action, current)
+    }
+    await store.savePull(saved)
+    if (parsed.action === undefined) {
+      return `Recorded the explanation of pull request #${parsed.number} at \`${shortSha(current)}\`. Nothing has been written to the forge.`
+    }
+    const recorded = actionRecorded(parsed.number, parsed.action, current)
+    if (parsed.action !== "review") return recorded
+    let review: string
+    try {
+      review = await this.reviewHead(sessionID, project, store, repository, catalog, live, saved)
+    } catch (error) {
+      review = describeError(error)
+    }
+    return `${recorded}\n\n${review}`
   }
 
   /** The verdict the human chose: one refinement, or one confirmation and one forge call. */
@@ -1429,6 +1473,17 @@ export class DevRover {
     return session.location?.directory ?? this.ctx.location.directory
   }
 
+  /** The effective `chat.language` of a directory across the user, project and local layers, or "auto". */
+  private async chatLanguageIn(directory: string): Promise<string> {
+    return loadChatLanguage({ projectDir: directory })
+  }
+
+  /** The merged `chat.language` of the project the session lives in; bot works even without a project. */
+  private async chatLanguageForSession(sessionID: string): Promise<string> {
+    const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
+    return this.chatLanguageIn(dir)
+  }
+
   private async project(sessionID: string, options: Omit<OpenOptions, "tools"> = {}): Promise<Project> {
     const dir = findProjectDir(await this.sessionDir(sessionID), this.ctx.location.project.directory)
     return openProject(dir, { ...options, tools: new OpenCodeTools(this.ctx, sessionID, options.signal ? { signal: options.signal } : {}) })
@@ -1477,7 +1532,7 @@ export class DevRover {
   }
 }
 
-type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean) => Promise<void>
+type CommandReply = (report: string, failed?: boolean, signal?: AbortSignal, ensureVisible?: boolean, chatLanguage?: string) => Promise<void>
 type RunPreview = (lines: string[]) => string
 
 /** What a `/dev-rover pr` step starts from: the read and the record it wrote, or the one line that stops it. */
@@ -1720,7 +1775,7 @@ export function prToolInput(input: unknown): PrToolInput {
 function actionRecorded(number: number, action: PullAction, headSha: string): string {
   const next: Record<PullAction, string> = {
     comment: "posting a comment is not wired to an invocation yet",
-    review: `the reviewers read this head the next time this pull request is read, with the next \`/dev-rover pr ${number}\``,
+    review: "the reviewers read this head now, in the same turn",
     accept: `\`/dev-rover pr ${number} decide\` asks the verdict`,
     reject: `\`/dev-rover pr ${number} decide\` asks the verdict`,
   }

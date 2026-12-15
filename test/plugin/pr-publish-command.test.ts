@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
+import { chatLanguageDirective, COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { ForgePull, ForgeReviewInput, PullRecord } from "../../src/engine/types.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -166,6 +166,27 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
 }
 
 describe("/dev-rover pr publish — the approval", () => {
+  it("keeps published PR prose in pr.language and tracker content in tracker.language when chat.language is concrete", async () => {
+    const h = harness({ config: { chat: { language: "it" }, tracker: { adapter: "local-md", language: "en" }, pr: { language: "en" } } })
+    await h.reviewed()
+
+    await h.command("pr 7 publish")
+    const offer = h.replies.at(-1)!
+    assert.match(offer, /^\*\*Publish the findings\*\*$/m)
+    assert.match(offer, /in the review body/)
+    assert.doesNotMatch(offer, /configured chat language/i)
+    assert.doesNotMatch(offer, /Pubblica|nel corpo della review/)
+
+    await h.command("pr 7 publish 1,2")
+    const call = h.publishCalls()[0]!
+    assert.match(call.body, /^Automated review of head `a{7}`\.$/m)
+    assert.match(call.body, /^These findings could not be anchored to a line of this change:$/m)
+    const published = h.replies.at(-1)!
+    assert.match(published, /^\*\*Published\*\* — review `42` on head `a{7}`/m)
+    assert.doesNotMatch(published, /Pubblicata|configured chat language/i)
+    assert.ok(!JSON.stringify({ bodies: h.publishCalls().map((entry) => [entry.body, ...entry.comments.map((comment) => comment.body)]), replies: h.replies }).includes(chatLanguageDirective("it")))
+  })
+
   it("posts exactly one review on the live head and records the publication once", async () => {
     const h = harness()
     await h.reviewed()

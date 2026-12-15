@@ -61,14 +61,16 @@ fixed English label and the one line that says what it records and what it makes
 labels verbatim, never translated:
 
 - **Comment** — Records the choice: nothing is posted to the pull request yet.
-- **Go on with the reviewers** — Records the choice: the reviewers read this head the next time this pull request is read.
+- **Go on with the reviewers** — Records the choice and runs the reviewers and the coordinator on this head in the same turn.
 - **Accept** — Records the choice: nothing is sent to the pull request yet.
 - **Reject** — Records the choice: nothing is sent to the pull request yet.
 
-These are intents, not executions: choosing one records it and starts nothing now — no command runs and
-nothing is written to the forge. The human answers with one of the four; you do not need a stage name
-or a command from them. Pass the chosen label verbatim to `dev_rover_pr`; never map it to a key of
-your own.
+These are intents, not executions: **Comment**, **Accept** and **Reject** record the choice and start
+nothing now — no command runs and nothing is written to the forge. Choosing **Go on with the reviewers**
+records the choice and immediately runs the selected reviewers and the coordinator on this head in the
+same turn, read-only: nothing is written to the forge. The human answers with one of the four; you do
+not need a stage name or a command from them. Pass the chosen label verbatim to `dev_rover_pr`; never
+map it to a key of your own.
 
 When the brief's `actions` is empty (a closed or merged pull request), write the brief's `noAction`
 line in the human's language and offer no action at all.
@@ -91,20 +93,31 @@ tool finds the head the last explanation covered in its own record:
 ```
 
 The tool answers in one line: say it back to the human, in their language, and make clear that nothing
-has been written to the forge. Repeat the tool's line truthfully — the recorded key and the chosen
-label verbatim, and what it makes happen — and add no claim that a review, a comment or a verdict has
-run: the line is the single source of truth for this turn. A later choice replaces the earlier one. If the
-tool refuses — the pull request has no record, nothing was explained yet, the head it speaks about is
-no longer the live head, or the action is not one of the four — say its line and stop: never invent a
-record and never claim an action was saved.
+has been written to the forge. That holds for **Comment**, **Accept** and **Reject**: repeat the tool's line
+truthfully — the recorded key and the chosen label verbatim, and what it makes happen — and add no claim that a review, a comment or a verdict has
+run: the line is the single source of truth for those turns.
+
+For **Go on with the reviewers** the tool saves the choice and runs the selected reviewers and the
+coordinator on this head in the same call. It returns the fixed review report — the reviewers,
+MUST-FIX, notes, coordinator summary and verdict — followed by the publish follow-up: the numbered
+publishable MUST-FIX texts, or the line saying the findings are already covered. Show the tool's review output verbatim in
+chat, without summarizing it. If the review cannot run or is blocked, the tool
+returns the recorded choice and its explicit reason: show that reason verbatim and never claim a review
+ran. If the head was already reviewed, show the tool's skipped line verbatim: no reviewer ran and
+nothing was written. A later choice replaces the earlier one. If the tool refuses — the pull request
+has no record, nothing was explained yet, the head it speaks about is no longer the live head, or the
+action is not one of the four — say its line and stop: never invent a record and never claim an action
+was saved.
 
 ## Guardrails
 
 - Never name a stage of the work or a `/dev-rover` command in the seven parts or in the four actions:
   the human reads an explanation, not dev-rover's vocabulary.
 - Never write to the forge, the tracker or the repository. No comment, no review, no verdict, no code
-  change: the slices that execute the choice come later.
-- Never run the reviewers, a check or a local command, and never fetch the head: that is a later slice.
+  change: publishing findings and verdicts remain separate confirmed steps.
+- Never run the reviewers, a check or a local command yourself, and never fetch the head: choosing
+  `review` makes the tool run the selected reviewers and the coordinator in the same call. Choosing
+  `comment`, `accept` or `reject` starts nothing.
 - Read the brief's patches only; do not fetch the pull request again. Every fact you state comes from
   the brief or from what the human says.
 - A file known only from its counts is not an empty diff and not a file you read: say what you know and

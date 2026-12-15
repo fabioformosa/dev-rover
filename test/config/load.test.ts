@@ -73,6 +73,32 @@ describe("loadConfig — layers", () => {
     expectConfigError(() => loadConfig({ projectDir: blank.projectDir, userConfigPath: blank.userConfigPath }), "pr.language", "fewer than 2")
   })
 
+  it("defaults chat.language to auto, loads a concrete value and rejects values shorter than 2 characters", () => {
+    const defaults = workspace()
+    defaults.project(minimalProject)
+    const loaded = loadConfig({ projectDir: defaults.projectDir, userConfigPath: defaults.userConfigPath })
+    assert.equal(loaded.config.chat.language, "auto")
+    assert.equal(loaded.sources["chat.language"], "default")
+    assert.equal(loaded.config.tracker.language, "en")
+    assert.equal(loaded.config.pr.language, "en")
+
+    for (const language of ["it", "en"]) {
+      const ws = workspace()
+      ws.project({ ...minimalProject, chat: { language } })
+      const result = loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath })
+      assert.equal(result.config.chat.language, language)
+      assert.equal(result.sources["chat.language"], ".dev-rover/config.jsonc")
+      assert.equal(result.config.tracker.language, "en")
+      assert.equal(result.config.pr.language, "en")
+    }
+
+    for (const language of ["", "x"]) {
+      const ws = workspace()
+      ws.project({ ...minimalProject, chat: { language } })
+      expectConfigError(() => loadConfig({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath }), "chat.language")
+    }
+  })
+
   it("lets the project override the user layer", () => {
     const ws = workspace()
     ws.user({ drive_mode: { default: "cruise", eco: "fake/fast#low", cruise: "fake/strong#medium" } })

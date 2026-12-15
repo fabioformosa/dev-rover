@@ -12,6 +12,7 @@ export function defaults(): Record<string, unknown> {
       "dev-rover-signature": "dev-rover",
       hierarchy: { container_types: ["epic"] },
     },
+    chat: { language: "auto" },
     pr: { language: "en", "dev-rover-signature": "dev-rover" },
     forge: { adapter: "none", options: {} },
     ci: { adapter: "none", options: {} },

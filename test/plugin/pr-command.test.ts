@@ -4,7 +4,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { refinePrompt } from "../../src/engine/verdict.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, chatLanguageDirective, PR_DECISION_KEY, PR_EXPLAIN_KEY, prDecisionInstructions, prExplainContext } from "../../src/plugin/prompts.ts"
 import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
@@ -187,7 +187,7 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
   const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
   const contexts: string[] = []
   const notices: string[] = []
-  const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string }> = []
+  const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string; chatLanguage?: string }> = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
   const gateAnswers: boolean[] = []
   const generated: string[] = []
@@ -379,6 +379,38 @@ describe("/dev-rover pr", () => {
     assert.match(h.replies[1]!.report, /the GitHub CLI is not authenticated/)
     assert.equal(JSON.stringify(h.stored(key)), before)
     assert.equal(h.pullKeys().length, 1)
+  })
+
+  it("puts the chat language directive in the explanation context and the decision turn from the project config", async () => {
+    for (const language of ["it", "auto"] as const) {
+      const h = harness({
+        config: { chat: { language }, forge: { adapter: "script", options: { module: "./fake-forge.mjs" } } },
+        answers: { "7": pull() },
+      })
+      await h.command("pr 7")
+      const context = h.contexts.at(-1)!
+      const directive = chatLanguageDirective(language)
+      if (directive) {
+        assert.ok(context.includes(directive))
+        assert.match(context, /"it"/)
+      } else {
+        assert.ok(!context.includes(chatLanguageDirective("it")))
+        assert.equal(context, prExplainContext(h.brief()))
+      }
+      // Tracker language and PR prose are untouched by the chat setting.
+      assert.match(h.replies[0]!.report, /^\*\*Pull request #7\*\* — https:\/\/github\.com\/acme\/app\/pull\/7$/m)
+
+      await h.command("pr 7 decide")
+      const decision = h.decisions.at(-1)!
+      assert.equal(decision.chatLanguage, language)
+      const instructions = prDecisionInstructions(decision as never)
+      if (directive) {
+        assert.ok(instructions.includes(directive))
+        assert.match(instructions, /"it"/)
+      } else {
+        assert.ok(!instructions.includes(chatLanguageDirective("it")))
+      }
+    }
   })
 })
 
@@ -914,11 +946,11 @@ describe("dev_rover_pr", () => {
 
   it("records \"Go on with the reviewers\" as review, never accept, with or without the head", async () => {
     for (const withHead of [false, true]) {
-      const h = harness({ answers: { "7": pull() } })
+      const h = harness({ answers: { "7": pull() }, config: { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } }, run: { reviewers: [] } } })
       await h.command("pr 7")
       await h.tool({ number: 7, head })
       const reply = await h.tool({ number: 7, ...(withHead ? { head } : {}), action: "Go on with the reviewers" })
-      assert.equal(reply, 'Recorded `review` ("Go on with the reviewers") for pull request #7 at `aaaaaaa`: the reviewers read this head the next time this pull request is read, with the next `/dev-rover pr 7`. Nothing has been written to the forge.')
+      assert.equal(reply, 'Recorded `review` ("Go on with the reviewers") for pull request #7 at `aaaaaaa`: the reviewers read this head now, in the same turn. Nothing has been written to the forge.\n\nNo reviewers are selected in `run.reviewers`: nothing was reviewed.')
       const record = h.stored(h.pullKeys()[0]!)
       assert.equal(record.nextAction, "review")
       assert.notEqual(record.nextAction, "accept")
@@ -992,7 +1024,7 @@ describe("dev_rover_pr", () => {
   it("records a choice made with no head after the turn, resolving it from the record, for all four actions", async () => {
     // The answer arrives once the explanation turn has ended, so the brief and its full head are gone
     // from the session: the tool resolves the head from the record the turn wrote.
-    const h = harness({ answers: { "7": pull() } })
+    const h = harness({ answers: { "7": pull() }, config: { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } }, run: { reviewers: [] } } })
     await h.command("pr 7")
     await h.tool({ number: 7, head })
     const key = h.pullKeys()[0]!
@@ -1029,12 +1061,12 @@ describe("dev_rover_pr", () => {
   })
 
   it("states what each choice triggers and that nothing was written to the forge", async () => {
-    const h = harness({ answers: { "7": pull() } })
+    const h = harness({ answers: { "7": pull() }, config: { forge: { adapter: "script", options: { module: "./fake-forge.mjs" } }, run: { reviewers: [] } } })
     await h.command("pr 7")
     await h.tool({ number: 7, head })
     const expected: Record<string, RegExp> = {
       comment: /posting a comment is not wired to an invocation yet/,
-      review: /reviewers read this head the next time this pull request is read[\s\S]*next `\/dev-rover pr 7`/,
+      review: /reviewers read this head now, in the same turn/,
       accept: /`\/dev-rover pr 7 decide` asks the verdict/,
       reject: /`\/dev-rover pr 7 decide` asks the verdict/,
     }
@@ -1048,7 +1080,11 @@ describe("dev_rover_pr", () => {
       const reply = await h.tool({ number: 7, action })
       assert.match(reply, new RegExp(`Recorded \`${action}\` \\("${labels[action]}"\\)`))
       assert.match(reply, trigger)
-      assert.match(reply, /Nothing has been written to the forge\.$/)
+      assert.match(reply, /Nothing has been written to the forge\./)
+      if (action === "review") {
+        assert.match(reply, /No reviewers are selected in `run\.reviewers`: nothing was reviewed\./)
+        assert.doesNotMatch(reply, /next time this pull request is read|next `\/dev-rover pr 7`/)
+      }
     }
   })
 

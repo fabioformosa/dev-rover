@@ -163,8 +163,18 @@ export interface PrConfig {
   "dev-rover-signature": string
 }
 
+/**
+ * The language of dev-rover's conversational replies in chat. It never changes tracker content or
+ * pull-request prose, which keep `tracker.language` and `pr.language`.
+ */
+export interface ChatConfig {
+  /** "auto" infers it from the conversation; any other value of at least two characters is passed verbatim. */
+  language: string
+}
+
 export interface DevRoverConfig {
   tracker: TrackerConfig
+  chat: ChatConfig
   pr: PrConfig
   forge: PortConfig
   ci: PortConfig

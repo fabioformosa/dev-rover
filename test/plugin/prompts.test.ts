@@ -2,10 +2,99 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import {
-  capturePrompt, extractReport, isPrExplainRequest, isWorkerReport, playbook, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain,
-  withoutPullExplainMessages,
+  botContext, capturePrompt, chatLanguageDirective, commandReplyInstructions, extractReport, isPrExplainRequest, isWorkerReport, phaseContext, playbook,
+  PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain, withoutPullExplainMessages,
 } from "../../src/plugin/prompts.ts"
-import { prDecisionInstructions } from "../../src/plugin/prompts.ts"
+import { prDecisionInstructions, type PrDecision } from "../../src/plugin/prompts.ts"
+
+describe("chat language directive", () => {
+  const brief = { task: { id: "1", title: "Say hello" }, language: "en" }
+  const fields = [{ key: "assignee", prompt: "Assignee", required: false }]
+  const decision: PrDecision = {
+    number: 7, headSha: "a".repeat(40), actions: ["approve", "comment"],
+    mergeMethod: "merge", warnNoReview: false, report: "**Pull request #7**",
+  }
+  const explainBrief: PullExplainBrief = {
+    mode: "explain",
+    pull: {
+      number: 7, url: "https://github.com/acme/app/pull/7", title: "Export", description: "D", author: "octocat",
+      state: "open", merged: false, draft: false, base: "main", headSha: "a".repeat(40), headRef: "b", headRepo: "acme/app", fork: false,
+    },
+    commits: [], files: [], filesTruncated: false,
+    actions: [
+      { key: "comment", label: "Comment" },
+      { key: "review", label: "Go on with the reviewers" },
+      { key: "accept", label: "Accept" },
+      { key: "reject", label: "Reject" },
+    ],
+  }
+
+  it("returns nothing for auto and a binding directive naming the configured language otherwise", () => {
+    assert.equal(chatLanguageDirective("auto"), "")
+    assert.equal(chatLanguageDirective(undefined), "")
+    for (const language of ["it", "en"]) {
+      const directive = chatLanguageDirective(language)
+      assert.match(directive, new RegExp(`"${language}"`))
+      assert.match(directive, /conversational prose/i)
+      assert.match(directive, /even when the human writes in another language/i)
+    }
+  })
+
+  it("leaves every covered context and prompt byte-for-byte unchanged for auto", () => {
+    const auto = "auto"
+    assert.equal(phaseContext("plan", brief, "", auto), phaseContext("plan", brief))
+    assert.equal(phaseContext("explore", brief, "", auto), phaseContext("explore", brief))
+    assert.equal(botContext("greeting", auto), botContext("greeting"))
+    assert.equal(prExplainContext(explainBrief, auto), prExplainContext(explainBrief))
+    assert.equal(prDecisionInstructions({ ...decision, chatLanguage: auto }), prDecisionInstructions(decision))
+    assert.equal(commandReplyInstructions("report", true, auto), commandReplyInstructions("report", true))
+    assert.equal(commandReplyInstructions("report", false, auto), commandReplyInstructions("report", false))
+    assert.equal(capturePrompt("en", [], auto), capturePrompt("en"))
+    assert.equal(capturePrompt("en", fields, auto), capturePrompt("en", fields))
+    for (const text of [
+      phaseContext("plan", brief, "", auto), phaseContext("explore", brief, "", auto), botContext("greeting", auto),
+      prDecisionInstructions({ ...decision, chatLanguage: auto }), commandReplyInstructions("report", true, auto),
+      commandReplyInstructions("report", false, auto), capturePrompt("en", [], auto),
+    ]) assert.doesNotMatch(text, /configured chat language/i)
+  })
+
+  it("puts the binding directive in every covered context and prompt when a concrete language is configured", () => {
+    const directive = chatLanguageDirective("it")
+    for (const text of [
+      phaseContext("plan", brief, "", "it"),
+      phaseContext("explore", brief, "", "it"),
+      botContext("greeting", "it"),
+      prDecisionInstructions({ ...decision, chatLanguage: "it" }),
+    ]) {
+      assert.ok(text.includes(directive), text.slice(0, 300))
+      assert.match(text, /"it"/)
+    }
+    assert.ok(prDecisionInstructions({ ...decision, chatLanguage: "it" }).includes(directive))
+    // The tracker content language stays the one the brief and capture prompt carry.
+    assert.match(phaseContext("plan", brief, "", "it"), /"language": "en"/)
+    const capture = capturePrompt("en", fields, "it")
+    assert.ok(capture.includes(directive))
+    assert.match(capture, /tracker language: "en"/)
+    assert.match(capture, /Declared placement fields/)
+  })
+
+  it("replaces the init summary language line with the directive only for a concrete language", () => {
+    const automatic = commandReplyInstructions("report", true, "auto")
+    assert.match(automatic, /Write in the user's language if known, otherwise use the system locale/)
+    const italian = commandReplyInstructions("report", true, "it")
+    assert.ok(italian.includes(chatLanguageDirective("it")))
+    assert.doesNotMatch(italian, /user's language if known/)
+    assert.match(italian, /"it"/)
+  })
+
+  it("adds no directive to fixed reports", () => {
+    for (const report of ["report", "**dev-rover doctor**", "**dev-rover setup**"]) {
+      const text = commandReplyInstructions(report, false, "it")
+      assert.equal(text, commandReplyInstructions(report, false))
+      assert.ok(!text.includes(chatLanguageDirective("it")))
+    }
+  })
+})
 
 /**
  * A worker owes the engine one JSON report. The check is only a shape test (the engine validates the
@@ -159,7 +248,7 @@ describe("pr explain prompt", () => {
     const text = playbook("phases/pr-explain.md")
     const actions = text.slice(text.indexOf("## The four actions"), text.indexOf("These are intents, not executions"))
     assert.match(actions, /\*\*Comment\*\* — Records the choice: nothing is posted to the pull request yet\./)
-    assert.match(actions, /\*\*Go on with the reviewers\*\* — Records the choice: the reviewers read this head the next time this pull request is read\./)
+    assert.match(actions, /\*\*Go on with the reviewers\*\* — Records the choice and runs the reviewers and the coordinator on this head in the same turn\./)
     assert.match(actions, /\*\*Accept\*\* — Records the choice: nothing is sent to the pull request yet\./)
     assert.match(actions, /\*\*Reject\*\* — Records the choice: nothing is sent to the pull request yet\./)
     assert.doesNotMatch(actions, /`(?:comment|review|accept|reject)`/, "no label-to-key table")
@@ -171,6 +260,16 @@ describe("pr explain prompt", () => {
     assert.match(text, /four action labels are fixed English labels[\s\S]*never translate them/)
     assert.match(text, /Pass the chosen label verbatim to `dev_rover_pr`/)
     assert.match(text, /"action": "Go on with the reviewers"/)
+  })
+
+  it("tells the turn to show the same-turn review output verbatim and never claim the next invocation runs it", () => {
+    const text = playbook("phases/pr-explain.md")
+    assert.match(text, /Choosing \*\*Go on with the reviewers\*\*\s+records the choice and\s+immediately runs the selected reviewers and the coordinator on this head in the\s+same turn/)
+    assert.match(text, /Show the tool's review output verbatim in\s+chat, without summarizing it/)
+    assert.match(text, /cannot run or is blocked[\s\S]*show that reason verbatim/)
+    assert.match(text, /already reviewed[\s\S]*show the tool's skipped line verbatim/)
+    assert.doesNotMatch(text, /next time this pull request is read/)
+    assert.doesNotMatch(text, /next `\/dev-rover pr/)
   })
 
   it("tells the turn to repeat the tool's line and claim no execution", () => {

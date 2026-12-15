@@ -112,7 +112,7 @@ export class Notifier {
 
   /** Record the slash command and render the report as an assistant message, without tools. */
   async reply(invocation: string, report: string, options: {
-    title: string; summarize: boolean; delivery?: "steer" | "queue"; ensureVisible?: boolean; signal?: AbortSignal
+    title: string; summarize: boolean; chatLanguage?: string; delivery?: "steer" | "queue"; ensureVisible?: boolean; signal?: AbortSignal
   }): Promise<void> {
     if (options.signal?.aborted) return
     try {
@@ -123,7 +123,13 @@ export class Notifier {
       const prompt = await this.ctx.session.prompt({
         sessionID: this.sessionID,
         text: invocation,
-        metadata: { [COMMAND_REPORT_KEY]: { report, summarize: options.summarize } },
+        metadata: {
+          [COMMAND_REPORT_KEY]: {
+            report,
+            summarize: options.summarize,
+            ...(options.chatLanguage !== undefined ? { chatLanguage: options.chatLanguage } : {}),
+          },
+        },
         ...(options.delivery ? { delivery: options.delivery } : {}),
       }, options.signal ? { signal: options.signal } : undefined)
       if (options.ensureVisible) {

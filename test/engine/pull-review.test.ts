@@ -313,6 +313,18 @@ describe("pull review — what stops it", () => {
     assert.equal(h.worker.calls.length, 0)
   })
 
+  it("says one line for a closed, unmerged pull request, starting nothing", async () => {
+    const h = harness({ pull: { state: "closed", merged: false } })
+
+    const result = await h.run()
+
+    assert.equal(result.text, "Pull request #7 is closed: there is nothing to review.")
+    assert.equal(result.wrote, false)
+    assert.equal(h.git.pullCheckouts.length, 0)
+    assert.equal(h.worker.calls.length, 0)
+    assert.deepEqual(h.store.pullSaves, [])
+  })
+
   it("starts no turn when the head cannot be fetched", async () => {
     const h = harness()
     h.git.pullFailure = "git fetch failed: couldn't find remote ref refs/pull/7/head"

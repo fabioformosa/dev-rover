@@ -8,6 +8,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "tracker": { "$ref": "#/definitions/tracker" },
+    "chat": { "$ref": "#/definitions/chat" },
     "pr": { "$ref": "#/definitions/pr" },
     "forge": { "$ref": "#/definitions/port" },
     "ci": { "$ref": "#/definitions/port" },
@@ -187,6 +188,19 @@
               "uniqueItems": true
             }
           }
+        }
+      }
+    },
+    "chat": {
+      "description": "The language of dev-rover's conversational replies in chat. It never changes tracker content or pull-request prose, which keep tracker.language and pr.language.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "description": "Language of dev-rover's conversational replies in plan, explore, bot, pr explanation and decision, bare capture and init. \"auto\" (default) infers it from the conversation; any other value of at least two characters (such as \"it\" or \"en\") is passed verbatim to the model. Default: \"auto\".",
+          "type": "string",
+          "minLength": 2,
+          "default": "auto"
         }
       }
     },
