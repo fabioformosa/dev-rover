@@ -9,6 +9,7 @@
     "../../scripts",
     "../../presets",
     "../../*.ts",
+    "../../.dev-rover/**/*.mjs",
     "./*.js"
   ],
   "exclude": ["../../node_modules", "../../dist"]

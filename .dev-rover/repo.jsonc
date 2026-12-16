@@ -22,5 +22,9 @@
     { "id": "test-plugin", "run": "node scripts/test-shard.ts plugin", "timeout": "30m" },
     { "id": "test-contract", "run": "node scripts/test-shard.ts contract", "timeout": "20m" },
     { "id": "test-rest", "run": "node scripts/test-shard.ts rest", "timeout": "30m" }
-  ]
+  ],
+  "worktree": {
+    "run": "node .dev-rover/worktree-setup.mjs",
+    "watch": ["package.json", "package-lock.json", "tooling/sonar/package.json"]
+  }
 }
