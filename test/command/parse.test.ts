@@ -288,6 +288,21 @@ describe("parseCommand — plan", () => {
   })
 })
 
+describe("parseCommand — directions", () => {
+  it("opens the guided directions conversation without arguments", () => {
+    assert.deepEqual(parseCommand("directions"), { kind: "directions" })
+  })
+
+  it("takes no arguments and no flags", () => {
+    assert.throws(() => parseCommand("directions project"), /directions takes no arguments/)
+    assert.throws(() => parseCommand("directions --edit"), /directions takes no flags/)
+  })
+
+  it("lists directions in the usage text", () => {
+    assert.match(USAGE, /\/dev-rover directions\s+explain, list, create, ask about, rewrite or delete directions/)
+  })
+})
+
 describe("parseCommand — subcommands", () => {
   it("shows help without arguments", () => {
     assert.deepEqual(parseCommand(""), { kind: "help" })

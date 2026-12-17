@@ -859,7 +859,7 @@ export interface RouterPort {
 }
 
 
-export type GateAction = "capture" | "explore" | "plan" | "run" | "pr" | "publish" | "reply" | "merge" | "push"
+export type GateAction = "capture" | "explore" | "plan" | "directions" | "run" | "pr" | "publish" | "reply" | "merge" | "push"
 
 export interface GatePort {
   /** `taskId` is absent when explore creates the first work item. */

@@ -46,9 +46,9 @@ Oppure solo per questo progetto, nell'`opencode.jsonc`:
 ```
 
 **I gate vanno dichiarati: senza regola nessun gate chiede conferma.** Le approvazioni di dev-rover
-(capture, explore, plan, run, pr, publish, reply, merge, push) sono normali permessi di OpenCode: con
+(capture, explore, plan, directions, run, pr, publish, reply, merge, push) sono normali permessi di OpenCode: con
 una regola `allow`, o senza alcuna regola, passano senza prompt; `ask` apre il prompt; `deny` rifiuta
-senza prompt. Per un progetto nuovo aggiungi al suo `opencode.jsonc` le nove regole `ask`, che
+senza prompt. Per un progetto nuovo aggiungi al suo `opencode.jsonc` le dieci regole `ask`, che
 riproducono il comportamento chiesto da ogni gate:
 
 ```jsonc
@@ -59,6 +59,7 @@ riproducono il comportamento chiesto da ogni gate:
     { "action": "dev-rover.capture", "resource": "*", "effect": "ask" },
     { "action": "dev-rover.explore", "resource": "*", "effect": "ask" },
     { "action": "dev-rover.plan",    "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.directions", "resource": "*", "effect": "ask" },
     { "action": "dev-rover.run",     "resource": "*", "effect": "ask" },
     { "action": "dev-rover.pr",      "resource": "*", "effect": "ask" },
     { "action": "dev-rover.publish", "resource": "*", "effect": "ask" },

@@ -15,6 +15,7 @@ import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
+import { applyDirectionsChange, directionsOpening, listDirections } from "../directions/index.ts"
 import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome, type ContainerPlan } from "../engine/container.ts"
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
@@ -43,6 +44,7 @@ import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
 import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { describeDirectionsChange, DIRECTIONS_KICKOFF, directionsBrief, directionsRepositories, directionsToolInput } from "./directions.ts"
 import { pullRepositories, resolvePullTarget } from "./pull-target.ts"
 import { RunLog } from "./run-log.ts"
 import { runProgress } from "./run-progress.ts"
@@ -177,6 +179,8 @@ export class DevRover {
         return this.dispatchCapture(sessionID, command, notifier, ack, reply, trackSubstitution, delivery)
       case "bot":
         return this.startBot(sessionID, ack, delivery)
+      case "directions":
+        return this.startDirections(sessionID, ack, reply, trackSubstitution, delivery)
       case "init":
       case "plan":
       case "explore":
@@ -825,6 +829,57 @@ export class DevRover {
     })
   }
 
+  /**
+   * `/dev-rover directions`: no tracker interaction. The plugin explains directions, lists every
+   * existing file grouped by level, offers the four choices, then starts the guided conversation in
+   * this session. The `dev_rover_directions` tool is the only writer and always asks its gate.
+   */
+  private async startDirections(
+    sessionID: string,
+    ack: Acknowledgement,
+    reply: CommandReply,
+    trackSubstitution: (value: string) => void,
+    delivery?: "steer" | "queue",
+  ) {
+    await ack.step("resolving the project")
+    const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
+    await ack.step("listing directions")
+    const repositories = directionsRepositories(project)
+    const existing = listDirections(project.dir, repositories)
+    await reply(directionsOpening(existing, project.dir), false, undefined, true)
+    const brief = directionsBrief(project, repositories, existing)
+    await this.ctx.session.instructions.entry.put({
+      sessionID, key: "dev-rover",
+      value: phaseContext("directions", brief, await this.phaseSkills("directions", project.dir), project.config.chat.language),
+    })
+    await ack.step("starting the directions conversation")
+    await this.ctx.session.prompt({ sessionID, text: DIRECTIONS_KICKOFF, ...(delivery ? { delivery } : {}) })
+  }
+
+  /** The dev_rover_directions tool: validation, the directions guard, the human gate, the write or delete. */
+  async directionsTool(input: unknown, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
+    try {
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_directions cannot run in a dev-rover worker session: nobody is there to approve a directions change."
+      }
+      const parsed = directionsToolInput(input)
+      if ("error" in parsed) return parsed.error
+      const project = await this.project(call.sessionID)
+      const source = call.messageID !== undefined && call.id !== undefined ? { messageID: call.messageID, id: call.id } : undefined
+      const outcome = await applyDirectionsChange(
+        {
+          projectDir: project.dir,
+          repositories: directionsRepositories(project),
+          gate: this.gate({ sessionID: call.sessionID, ...(source ? { source } : {}) }),
+        },
+        parsed.input,
+      )
+      return describeDirectionsChange(outcome)
+    } catch (error) {
+      return describeError(error)
+    }
+  }
+
   private async startPlan(sessionID: string, id: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
     await ack.step("resolving the project")
     const project = await this.project(sessionID)
@@ -855,7 +910,7 @@ export class DevRover {
   }
 
   /** The skills of a phase, put in the main session's context with its playbook. */
-  private async phaseSkills(phase: "explore" | "plan", directory: string): Promise<string> {
+  private async phaseSkills(phase: "explore" | "plan" | "directions", directory: string): Promise<string> {
     const available = (await this.ctx.skill.list({ location: { directory } })).data.map((s) => ({ id: String(s.id), path: String(s.path), content: s.content }))
     return skillsSection(PHASE_SKILLS[phase], available)
   }

@@ -1839,7 +1839,7 @@ Human gates use `ctx.permission.assert` with `dev-rover.merge` / `dev-rover.push
 seven other gates). They behave as any other OpenCode permission: with no rule, or an `allow` rule,
 the gate proceeds and nothing asks; `ask` prompts and `deny` refuses with no prompt, and a `deny` wins.
 "Always allow" saves the action for every resource. An installation that declares no `dev-rover.*`
-rule therefore runs without confirmations: `docs/getting-started.md` carries the nine `ask` rules that
+rule therefore runs without confirmations: `docs/getting-started.md` carries the ten `ask` rules that
 restore them, `docs/reference.md` lists each action and its resource, and `doctor` warns when no
 `opencode.json(c)` declares one. What a human gate shows while it waits — the `approval needed` line
 and the `waiting` beacon — hangs off the `permission.asked` event, never off the gate call.

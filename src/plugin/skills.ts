@@ -18,16 +18,17 @@ export const ROLE_SKILLS: Record<WorkerRole, string[]> = {
   "ci-fixer": ["ci-cd-and-automation", "debugging-and-error-recovery"],
 }
 
-export const PHASE_SKILLS: Record<"explore" | "plan", string[]> = {
+export const PHASE_SKILLS: Record<"explore" | "plan" | "directions", string[]> = {
   explore: ["idea-refine", "interview-me", "spec-driven-development", "planning-and-task-breakdown"],
   plan: ["interview-me", "spec-driven-development", "planning-and-task-breakdown"],
+  directions: ["idea-refine", "interview-me"],
 }
 
 /** The skills the phases and the roles of a run with this configuration put in context. */
 export function requiredSkills(config: DevRoverConfig): string[] {
   const roles: WorkerRole[] = ["dev", "check-fixer", "coordinator", ...config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)]
   if (config.ci.adapter !== "none") roles.push("ci-fixer")
-  return [...new Set([...PHASE_SKILLS.explore, ...PHASE_SKILLS.plan, ...roles.flatMap((role) => ROLE_SKILLS[role])])]
+  return [...new Set([...PHASE_SKILLS.explore, ...PHASE_SKILLS.plan, ...PHASE_SKILLS.directions, ...roles.flatMap((role) => ROLE_SKILLS[role])])]
 }
 
 export interface SkillText {

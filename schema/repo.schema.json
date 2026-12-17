@@ -22,6 +22,7 @@
     },
     "checks": { "$ref": "config.schema.json#/definitions/checks" },
     "worktree": { "$ref": "config.schema.json#/definitions/worktree" },
+    "directions_group": { "$ref": "config.schema.json#/definitions/directionsGroup" },
     "forge": { "$ref": "config.schema.json#/definitions/port" },
     "ci": {
       "type": "object",

@@ -523,6 +523,7 @@ export function firstActivity(command: Command): string {
     case "capture": return command.description ? "recording the work item" : "preparing the capture"
     case "explore": return "starting the exploration"
     case "plan": return "starting the plan"
+    case "directions": return "reading directions"
     case "run": return "preparing the run"
     case "resume": return "resuming the run"
     case "status": return "reading the run status"

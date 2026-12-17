@@ -8,7 +8,7 @@ All commands start with `/dev-rover`. See the [workflow overview](../README.md#w
 session of its own: it is refused in a session bound to a phase, and `explore`, `plan`, `run` and
 `resume` are refused in a bot session.
 
-Every command gets a reply in the chat, including command errors. `explore`, `plan` and `bot` start
+Every command gets a reply in the chat, including command errors. `explore`, `plan`, `directions` and `bot` start
 a conversation, and a bare `capture` starts one agent turn in the current session; `setup` posts a
 startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
 one `dev_rover_run` tool call, so the session stays busy while the run works: approvals appear as
@@ -54,6 +54,7 @@ before sending the report to the model.
 | [`/dev-rover capture <description>`](#capture) | Records one unplanned work item after approval, without refinement. |
 | [`/dev-rover explore new [<idea>]` or `/dev-rover explore <ID>`](#explore) | Turns a new idea or a large work item, such as an epic, into draft work items. |
 | [`/dev-rover plan <ID>`](#plan) | Defines the spec for one work item and saves it in the work item’s description after you approve it. |
+| [`/dev-rover directions`](#directions) | Explains and lists project, group and repository directions, answers questions from them, and creates, rewrites or deletes them after approval. |
 | [`/dev-rover run <ID> [flags]`](#run) | Implements, checks, and reviews a planned work item, or runs eligible work items in a container. |
 | [`/dev-rover resume <ID>`](#resume) | Continues a stopped run from its last checkpoint. |
 | [`/dev-rover setup`](#setup) | Creates or revises configuration interactively, then runs `doctor`. |
@@ -224,6 +225,42 @@ issue description in Jira or GitHub, or the description in the work item’s Mar
 | Argument | Effect |
 |---|---|
 | `<ID>` | The [ID](#work-item-ids) of one implementable work item, not the epic that contains it. You can plan an existing issue without running `explore` first. |
+
+### `directions`
+
+Use `/dev-rover directions` for persistent guidance shared at three levels: the **project**
+(`.dev-rover/directions.md`), a **group** of repositories
+(`.dev-rover/directions/groups/<group>.md`) and one **repository**
+(`<repo>/.dev-rover/directions.md`). The command runs in the current session without tracker
+writes. It first explains what directions are, lists every existing directions file grouped by level
+as a Markdown bullet list with each target, path and stored content (or says none exist), and offers
+four choices: create new directions, ask questions about existing directions, rewrite an existing
+file or delete an existing file.
+
+The conversation asks one question at a time. Creating gathers evidence from the chosen scope's
+repository code, `README`, `CONTRIBUTING`, ADRs, `AGENTS.md` and `.dev-rover/config.jsonc`, then
+proposes a Markdown bullet-list draft; rewriting starts from the existing file and revises it through
+the same review. The human can request changes until explicitly approving. Asking questions is
+read-only and answers only from the stored directions. Files contain one direction per bullet;
+empty or whitespace-only files are rejected. Deleting requires explicit confirmation.
+
+The conversation never writes files itself. The `dev_rover_directions` tool is the only writer: it
+derives and validates the exact allowed path for the chosen scope, refuses to delete a group file
+while any discovered repository still declares that group (listing the repositories that must be
+updated first), and opens the `dev-rover.directions` approval gate showing the target path and
+exact new content or deletion target. Nothing is written or deleted when the gate is declined, the
+conversation is cancelled or a question is only asked. The command never edits `repo.jsonc` or
+assigns repositories to groups; creating a new group file only makes that group name available for
+later repository declarations.
+
+A repository may declare one optional `directions_group` safe lowercase name
+(`^[a-z0-9][a-z0-9_-]*$`) in its `.dev-rover/repo.jsonc` or in the project's
+`.dev-rover/repos/<repo>.jsonc`; project, user and local configuration refuse the key. Membership is
+never inferred from names, folders or contents, and a repository without the field has no group
+level. Directions precedence is project → group → repository: a narrower level may specialize but
+never weaken a broader one, and a contradiction stops to ask the human. This version stores and
+loads directions; the automatic planner does not consume them yet, and `/dev-rover plan` is
+unchanged.
 
 ### `run`
 
@@ -1069,6 +1106,7 @@ prompt. A `deny` wins over an `allow` or an `ask`.
 | `dev-rover.capture` | the new work item (`new`) | writing the captured work item |
 | `dev-rover.explore` | the work item or container id, or `new` | writing what the exploration shaped |
 | `dev-rover.plan` | the work item id | writing the refined work item |
+| `dev-rover.directions` | `new` | writing or deleting one directions file |
 | `dev-rover.run` | the work item or container id | launching the run |
 | `dev-rover.pr` | `#<number>` of the pull request | recording the explanation, and sending a verdict other than a merge |
 | `dev-rover.publish` | `#<number>` | publishing the review findings on the pull request |
@@ -1086,6 +1124,7 @@ Windows). The last matching rule wins, so a specific exception follows a broad r
     { "action": "dev-rover.capture", "resource": "*", "effect": "ask" },
     { "action": "dev-rover.explore", "resource": "*", "effect": "ask" },
     { "action": "dev-rover.plan",    "resource": "*", "effect": "ask" },
+    { "action": "dev-rover.directions", "resource": "*", "effect": "ask" },
     { "action": "dev-rover.run",     "resource": "*", "effect": "ask" },
     { "action": "dev-rover.pr",      "resource": "*", "effect": "ask" },
     { "action": "dev-rover.publish", "resource": "*", "effect": "ask" },
@@ -1126,10 +1165,10 @@ sessions nobody watches, not gates, and no permission rule changes them.
 ## Workflow configuration
 
 Configure shared project settings in `.dev-rover/config.jsonc`. A project groups one or more
-repositories. Repository settings (checks, main branch, worktree hook) are derived from each repository; only the
+repositories. Repository settings (checks, main branch, worktree hook, directions group) are derived from each repository; only the
 exceptions go in `<repo>/.dev-rover/repo.jsonc` or, for a repository the team doesn't own, in
 `.dev-rover/repos/<repo>.jsonc` of the project. The project, user and local files refuse `checks`,
-`vcs.main_branch` and `worktree`; `/dev-rover setup` migrates them. User and
+`vcs.main_branch` and `worktree` (`/dev-rover setup` migrates them) and `directions_group`. User and
 personal local configuration can also supply settings. See
 [configuration layers](../README.md#how-do-team-settings-and-personal-settings-interact) and the
 [configuration schema](../schema/config.schema.json) for constraints. The `$schema` URL for
@@ -1167,6 +1206,7 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
 | `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), `blocking`, and `timeout` (a positive duration that overrides `run.check_timeout` for that check; `--check-timeout` overrides both). `[]` means none. |
 | `worktree` | Repository files only. Optional hook that prepares and cleans up the repository's task worktrees. `run` is a required non-empty shell command; `watch` is an optional list of repository-relative globs (`*` within a segment, `**` across segments, `?` one character); `timeout` is an optional positive duration, default `30m`. Omitting it preserves the behavior without a hook. See [Worktree hook](#worktree-hook). |
+| `directions_group` | Repository files only. Optional directions group name: a safe lowercase identifier matching `^[a-z0-9][a-z0-9_-]*$` (letters, digits, dashes and underscores, no dots or path separators) mapping to `.dev-rover/directions/groups/<group>.md`. Absent means no group level; membership is never inferred. |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |
 | `explore.target_state` | Logical draft target for `capture` and `explore`; must be accepted by `plan.entry_states`. Capture always uses it; explore keeps other plan-accepted states. |
 | `plan.templates` | Choose a [work item template](#work-item-templates) by type, with a fallback for any other type. |

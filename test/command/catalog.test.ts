@@ -30,6 +30,19 @@ describe("command catalog", () => {
     assert.equal(explore.positionals[1]?.required, false)
   })
 
+  it("documents directions with no arguments, no flags and as a help topic", () => {
+    const directions = commandHelp("directions")
+    assert.ok(directions)
+    assert.equal(directions.sample, "directions")
+    assert.equal(directions.usage, "/dev-rover directions")
+    assert.deepEqual(directions.positionals, [])
+    assert.deepEqual(directions.flags, [])
+    assert.match(directions.summary, /create, ask about, rewrite or delete directions/i)
+    const help = commandHelp("help")
+    assert.ok(help)
+    assert.ok(help.positionals[0]?.values?.some((value) => value.value === "directions"), "directions is a help topic")
+  })
+
   it("documents bot with no arguments and no flags", () => {
     const bot = commandHelp("bot")
     assert.ok(bot)

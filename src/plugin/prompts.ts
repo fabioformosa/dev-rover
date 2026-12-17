@@ -255,7 +255,7 @@ export function botContext(greeting: string, chatLanguage?: string): string {
 }
 
 /** What the main session receives when an explore or a plan starts: the playbook, its skills, the chat language directive when configured and the brief. */
-export function phaseContext(phase: "explore" | "plan", brief: unknown, skills = "", chatLanguage?: string): string {
+export function phaseContext(phase: "explore" | "plan" | "directions", brief: unknown, skills = "", chatLanguage?: string): string {
   const directive = chatLanguageDirective(chatLanguage)
   return [
     playbook(`phases/${phase}.md`),

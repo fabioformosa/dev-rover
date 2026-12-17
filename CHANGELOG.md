@@ -5,6 +5,28 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Added
+
+- **`/dev-rover directions`: persistent guidance shared at project, group and repository level.**
+  The command explains directions, lists existing files grouped by level with their target, path and
+  content, and guides you through creating, asking about, rewriting or deleting them one question at
+  a time in the current session, without tracker writes. Files live at
+  `.dev-rover/directions.md` (project), `.dev-rover/directions/groups/<group>.md` (group) and
+  `<repo>/.dev-rover/directions.md` (repository), are Markdown bullet lists with one direction per
+  bullet, and are written or deleted only by the `dev_rover_directions` tool after you approve the
+  new `dev-rover.directions` gate showing the target path and exact content or deletion target.
+  Asking questions, cancelling or declining leaves the filesystem unchanged; a group file is not
+  deleted while any discovered repository still declares that group.
+- **`directions_group` in repository configuration**: optionally declare one safe lowercase group
+  name (`^[a-z0-9][a-z0-9_-]*$`) in `.dev-rover/repo.jsonc` or the project's
+  `.dev-rover/repos/<repo>.jsonc` to join that group's directions; project, user and local
+  configuration reject the key. Membership is never inferred from repository names, folders or
+  contents, and precedence is project → group → repository, where a narrower level may specialize
+  but never weaken a broader one and a contradiction stops for the human. Add an `ask` rule for
+  `dev-rover.directions` to keep confirming direction writes.
+
 ## [0.11.0] - 2026-12-16
 
 ### Added

@@ -199,6 +199,8 @@ export interface DevRoverConfig {
   checks: CheckConfig[]
   /** Repository files only: the hook preparing and cleaning up task worktrees. */
   worktree?: WorktreeConfig
+  /** Repository files only: the optional directions group the repository belongs to. */
+  directions_group?: string
   explore: ExploreConfig
   plan: PlanConfig
   run: RunSettings

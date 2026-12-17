@@ -8,6 +8,10 @@ describe("skills of a role", () => {
     assert.ok(PHASE_SKILLS.plan.includes("planning-and-task-breakdown"))
   })
 
+  it("preloads the interview skills for the directions conversation", () => {
+    assert.deepEqual(PHASE_SKILLS.directions, ["idea-refine", "interview-me"])
+  })
+
   it("preloads simplification, API design and UI engineering for developers", () => {
     for (const id of ["code-simplification", "api-and-interface-design", "frontend-ui-engineering"]) {
       assert.ok(ROLE_SKILLS.dev.includes(id), id)

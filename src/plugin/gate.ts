@@ -24,8 +24,8 @@ export interface GateOptions {
 }
 
 /**
- * Human gates are OpenCode permissions (`dev-rover.capture`, `.explore`, `.plan`, `.run`, `.pr`,
- * `.publish`, `.reply`, `.merge`, `.push`) and behave like any other permission: no rule or an
+ * Human gates are OpenCode permissions (`dev-rover.capture`, `.explore`, `.plan`, `.directions`,
+ * `.run`, `.pr`, `.publish`, `.reply`, `.merge`, `.push`) and behave like any other permission: no rule or an
  * `allow` lets the gate through without asking, `ask` prompts and `deny` refuses with no prompt.
  * A rejection of any kind is a no, never an error of the run.
  *

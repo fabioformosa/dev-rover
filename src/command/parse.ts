@@ -5,6 +5,7 @@ export type Command =
   | { kind: "capture"; description?: string }
   | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
   | { kind: "plan"; task: string }
+  | { kind: "directions" }
   | { kind: "run"; task: string; overrides: ConfigOverride[]; yes: boolean }
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
   | { kind: "status"; task?: string }
@@ -25,13 +26,14 @@ export class CommandError extends Error {
   }
 }
 
-export const SUBCOMMANDS = ["capture", "explore", "plan", "run", "resume", "status", "stop", "pr", "setup", "init", "doctor", "config", "bot", "help"] as const
+export const SUBCOMMANDS = ["capture", "explore", "plan", "directions", "run", "resume", "status", "stop", "pr", "setup", "init", "doctor", "config", "bot", "help"] as const
 
 export const USAGE = `Usage:
   /dev-rover capture [<description>]  quickly record one work item
   /dev-rover explore new [<idea>]       shape an idea into work items (or drop it)
   /dev-rover explore <TASK-ID>          shape a work item too large for one run
   /dev-rover plan <TASK-ID>             refine one work item until a run can develop it
+  /dev-rover directions                 explain, list, create, ask about, rewrite or delete directions
   /dev-rover run <TASK-ID> [flags]      develop a planned work item
   /dev-rover resume <TASK-ID> [flags]   resume a stopped run, from any machine
   /dev-rover status [<TASK-ID>]         show the status board
@@ -68,6 +70,8 @@ export function parseCommand(text: string): Command {
       return parseExplore(rest)
     case "plan":
       return parsePlan(rest)
+    case "directions":
+      return parseDirections(rest)
     case "run":
       return parseRun(rest)
     case "resume":
@@ -109,6 +113,12 @@ function parsePlan(rest: string[]): Command {
     throw new CommandError(`a plan works on one work item: got "${task}" and "${extra.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
   }
   return { kind: "plan", task }
+}
+
+function parseDirections(rest: string[]): Command {
+  if (rest.some((word) => word.startsWith("--"))) throw new CommandError("directions takes no flags")
+  if (rest.length > 0) throw new CommandError(`directions takes no arguments: ${rest.join(" ")}`)
+  return { kind: "directions" }
 }
 
 function parseStop(rest: string[]): Command {

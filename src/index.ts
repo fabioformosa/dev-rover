@@ -82,6 +82,18 @@ export const PR_INPUT = {
   additionalProperties: false,
 } as const
 
+const DIRECTIONS_INPUT = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["write", "delete"], description: "Write or delete one directions file." },
+    scope: { type: "string", enum: ["project", "group", "repository"], description: "The level of the directions file." },
+    target: { type: "string", description: "Group name for scope group (safe lowercase identifier matching ^[a-z0-9][a-z0-9_-]*$); repository name for scope repository; omit for project." },
+    content: { type: "string", description: "Exact Markdown bullet list to write, one direction per bullet (required for action write)." },
+  },
+  required: ["action", "scope"],
+  additionalProperties: false,
+} as const
+
 const DOCS_INPUT = {
   type: "object",
   properties: {
@@ -316,7 +328,7 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "dev-rover",
-        description: "capture · explore · plan · run · resume · status · stop · pr · setup · init · doctor · config · bot · help",
+        description: "capture · explore · plan · directions · run · resume · status · stop · pr · setup · init · doctor · config · bot · help",
         execute: ({ sessionID, prompt, delivery }) => rover.command(sessionID, prompt.text, delivery),
       })
     })
@@ -349,6 +361,13 @@ export default Plugin.define({
         input: PR_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
+        name: "dev_rover_directions",
+        description: "Write or delete one directions file for /dev-rover directions. The plugin derives and validates the exact allowed project, group or repository path, rejects empty or non-bullet content and a group delete while any discovered repository declares that group, asks the human the dev-rover.directions approval showing the path and exact new content or deletion target, and writes or deletes only after explicit approval. Use only in the /dev-rover directions conversation.",
+        input: DIRECTIONS_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.directionsTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
         name: "dev_rover_docs",

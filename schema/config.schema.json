@@ -119,6 +119,11 @@
   },
   "definitions": {
     "adapterName": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "directionsGroup": {
+      "description": "Repository files only. Optional directions group name: safe lowercase identifier mapping to .dev-rover/directions/groups/<group>.md.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
     "port": {
       "type": "object",
       "additionalProperties": false,

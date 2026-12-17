@@ -23,6 +23,7 @@ function effectiveSchema() {
   schema.$id = "urn:dev-rover:effective.schema.json"
   schema.properties.checks = { $ref: "#/definitions/checks" }
   schema.properties.worktree = { $ref: "#/definitions/worktree" }
+  schema.properties.directions_group = { $ref: "#/definitions/directionsGroup" }
   schema.definitions.vcs.properties.main_branch = (repoSchema.properties.vcs.properties as Record<string, unknown>).main_branch
   return schema
 }
@@ -101,6 +102,7 @@ const FORMAT_HINTS: Array<[definition: string, noun: string, hint: string]> = [
   ["/duration/", "a duration", `expected a duration such as "90s", "10m" or "1h"`],
   ["/positiveDuration/", "a positive duration", `expected a positive duration such as "30m" or "2h"`],
   ["/adapterName/", "an adapter name", "expected lowercase letters, digits and dashes"],
+  ["/directionsGroup/", "a directions group name", "expected lowercase letters, digits, dashes and underscores, starting with a letter or digit"],
   ["/paramName/", "a parameter name", "expected lowercase letters, digits, dashes and underscores"],
   ["/signature/", "a single-line non-blank signature", "it cannot be blank or contain line breaks"],
 ]

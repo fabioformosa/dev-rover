@@ -135,6 +135,15 @@ export const COMMANDS: readonly CommandHelp[] = [
     note: "Plan takes no flags.",
   },
   {
+    name: "directions",
+    summary: "Explain, list, create, ask about, rewrite or delete directions.",
+    usage: "/dev-rover directions",
+    sample: "directions",
+    positionals: [],
+    flags: [],
+    note: "Directions are persistent guidance at project, group and repository level; nothing is written or deleted without your approval.",
+  },
+  {
     name: "run",
     summary: "Develop a planned work item.",
     usage: "/dev-rover run <TASK-ID> [flags]",
@@ -283,7 +292,7 @@ export const COMMANDS: readonly CommandHelp[] = [
         label: "[<topic>]",
         description: "A subcommand to describe.",
         required: false,
-        values: ["capture", "explore", "plan", "run", "resume", "status", "stop", "pr", "setup", "init", "doctor", "config", "bot", "help"].map((value) => ({
+        values: ["capture", "explore", "plan", "directions", "run", "resume", "status", "stop", "pr", "setup", "init", "doctor", "config", "bot", "help"].map((value) => ({
           value,
           description: `Help for /dev-rover ${value}.`,
         })),
