@@ -61,7 +61,7 @@ function filesUnder(dir: string): string[] {
     }
   }
   walk(dir)
-  return found.sort()
+  return found.sort((a, b) => a.localeCompare(b))
 }
 
 /** Runs `/dev-rover directions` and answers the conversation with one scripted tool call. */

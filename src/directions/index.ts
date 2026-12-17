@@ -15,7 +15,7 @@ export interface DirectionsRepository {
   path: string
   /** True when this repository is the project directory itself. */
   root?: boolean
-  config?: { directions_group?: unknown } | undefined
+  config?: { directions_group?: unknown }
 }
 
 /** One stored directions file, with its provenance and full content. */
@@ -252,7 +252,9 @@ export const DIRECTIONS_EXPLANATION =
 
 function entryBullet(entry: DirectionsEntry, projectDir: string): string {
   const where = directionsDisplayPath(entry.path, projectDir)
-  const lines = entry.content.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n")
+  let text = entry.content.replace(/\r\n/g, "\n")
+  while (text.endsWith("\n")) text = text.slice(0, -1)
+  const lines = text.split("\n")
   if (lines.length === 1) return `- **${entry.target}** · \`${where}\`: ${lines[0]}`
   const body = lines.map((line) => (line ? `  ${line}` : "")).join("\n")
   return `- **${entry.target}** · \`${where}\`:\n${body}`

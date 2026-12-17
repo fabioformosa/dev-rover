@@ -63,19 +63,39 @@ export function directionsToolInput(raw: unknown): DirectionsToolInput {
   }
   const target = typeof value.target === "string" && value.target.trim() !== "" ? value.target.trim() : undefined
   const scope = value.scope as DirectionsScope
-  if (value.action === "write") {
-    if (typeof value.content !== "string") {
-      return { error: "dev_rover_directions with action write needs content: the exact Markdown bullet list to write." }
-    }
-    return { input: { action: "write", scope, ...(target !== undefined ? { target } : {}), content: value.content } }
+  if (value.action === "write") return directionsWriteInput(value, scope, target)
+  return directionsDeleteInput(value, scope, target)
+}
+
+function directionsWriteInput(
+  value: Record<string, unknown>,
+  scope: DirectionsScope,
+  target: string | undefined,
+): DirectionsToolInput {
+  if (typeof value.content !== "string") {
+    return { error: "dev_rover_directions with action write needs content: the exact Markdown bullet list to write." }
   }
+  return { input: { action: "write", scope, ...(target !== undefined ? { target } : {}), content: value.content } }
+}
+
+function directionsDeleteInput(
+  value: Record<string, unknown>,
+  scope: DirectionsScope,
+  target: string | undefined,
+): DirectionsToolInput {
   if (value.content !== undefined) return { error: "dev_rover_directions with action delete takes no content." }
   return { input: { action: "delete", scope, ...(target !== undefined ? { target } : {}) } }
 }
 
 /** What the model reads after calling the writer tool. */
+function describeDirectionsScope(scope: DirectionsScope, target: string): string {
+  if (scope === "project") return "project"
+  if (scope === "group") return `group "${target}"`
+  return `repository "${target}"`
+}
+
 export function describeDirectionsChange(outcome: DirectionsChangeOutcome): string {
-  const what = outcome.scope === "project" ? "project" : outcome.scope === "group" ? `group "${outcome.target}"` : `repository "${outcome.target}"`
+  const what = describeDirectionsScope(outcome.scope, outcome.target)
   if (outcome.status === "written") return `Wrote directions for ${what} at \`${outcome.path}\`.`
   if (outcome.status === "deleted") return `Deleted directions for ${what} at \`${outcome.path}\`. Only that file was removed.`
   return `The human did not approve changing directions for ${what} at \`${outcome.path}\`. Nothing was changed.`
