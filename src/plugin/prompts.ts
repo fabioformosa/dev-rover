@@ -125,10 +125,51 @@ export function prExplainTools<T>(tools: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(tools).filter(([name]) => PR_EXPLAIN_TOOLS.has(name)))
 }
 
+/**
+ * The directions conversation: the key of the instructions entry its brief lives in, and of the metadata
+ * its kickoff message carries. The brief carries stored directions and repository configuration written in
+ * the project, so every request made while that entry exists keeps the read-only reads, the native question
+ * and the `dev_rover_directions` writer only, and the entry is removed when the turn ends.
+ */
+export const DIRECTIONS_KEY = "dev-rover.directions"
+
+/** The tools the directions conversation keeps: read-only reads, question and the one writer. */
+const DIRECTIONS_TOOLS: ReadonlySet<string> = new Set(["dev_rover_directions", "question", "read", "glob", "grep", "list"])
+
+/** Whether a message is the directions conversation's kickoff. Only a fallback: the entry is the turn's exact lifetime. */
+export function isDirectionsRequest(message: { role?: string; metadata?: Record<string, unknown> } | undefined): boolean {
+  return message?.role === "user" && message.metadata?.[DIRECTIONS_KEY] === true
+}
+
+/** The directions conversation's tool set: everything but read-only reads, question and the writer is withdrawn. */
+export function directionsTools<T>(tools: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(Object.entries(tools).filter(([name]) => DIRECTIONS_TOOLS.has(name)))
+}
+
 /** The opening of the context block an instruction entry renders into the system prompt. */
 const PR_EXPLAIN_BLOCK = `<context key="${PR_EXPLAIN_KEY}">`
+const DIRECTIONS_BLOCK = `<context key="${DIRECTIONS_KEY}">`
 /** The line that closes a rendered block; a value of the block cannot produce one at the start of a line. */
 const BLOCK_END = "\n</context>"
+
+/** The system prompt without the rendered context block of one turn. Every other part, and every other block, stays. */
+function withoutContextBlock<T extends { text?: string }>(system: T[], block: string): T[] {
+  return system.map((part) => {
+    const text = typeof part.text === "string" ? part.text : ""
+    const start = text.indexOf(block)
+    if (start === -1) return part
+    const end = text.indexOf(BLOCK_END, start)
+    return { ...part, text: end === -1 ? text.slice(0, start) : `${text.slice(0, start)}${text.slice(end + BLOCK_END.length)}` }
+  })
+}
+
+/** The session's messages without the messages carrying any of the given markers. */
+function withoutContextMessages<M extends { content?: unknown }>(messages: M[], markers: readonly string[]): M[] {
+  return messages.filter((message) => {
+    const text = messageText(message.content)
+    return !markers.some((marker) => text.includes(marker))
+  })
+}
 
 /**
  * The system prompt without the explanation turn's brief. The turn's entry leaves the session when the
@@ -137,13 +178,7 @@ const BLOCK_END = "\n</context>"
  * never replayed to a turn whose tools are open. Every other part, and every other block, stays.
  */
 export function withoutPullExplain<T extends { text?: string }>(system: T[]): T[] {
-  return system.map((part) => {
-    const text = typeof part.text === "string" ? part.text : ""
-    const start = text.indexOf(PR_EXPLAIN_BLOCK)
-    if (start === -1) return part
-    const end = text.indexOf(BLOCK_END, start)
-    return { ...part, text: end === -1 ? text.slice(0, start) : `${text.slice(0, start)}${text.slice(end + BLOCK_END.length)}` }
-  })
+  return withoutContextBlock(system, PR_EXPLAIN_BLOCK)
 }
 
 /** The notice the host writes when the turn's entry is removed: the block above no longer applies. */
@@ -156,10 +191,20 @@ const PR_EXPLAIN_REMOVED = `The context under "${PR_EXPLAIN_KEY}" no longer appl
  * the block is dropped, and so is the host's notice that cancels it; every other message stays.
  */
 export function withoutPullExplainMessages<M extends { content?: unknown }>(messages: M[]): M[] {
-  return messages.filter((message) => {
-    const text = messageText(message.content)
-    return !text.includes(PR_EXPLAIN_BLOCK) && !text.includes(PR_EXPLAIN_REMOVED)
-  })
+  return withoutContextMessages(messages, [PR_EXPLAIN_BLOCK, PR_EXPLAIN_REMOVED])
+}
+
+/** The notice the host writes when the directions entry is removed: the block above no longer applies. */
+const DIRECTIONS_REMOVED = `The context under "${DIRECTIONS_KEY}" no longer applies`
+
+/** The system prompt without the directions conversation's brief. */
+export function withoutDirections<T extends { text?: string }>(system: T[]): T[] {
+  return withoutContextBlock(system, DIRECTIONS_BLOCK)
+}
+
+/** The session's messages without the directions brief or the host's notice that cancels it. */
+export function withoutDirectionsMessages<M extends { content?: unknown }>(messages: M[]): M[] {
+  return withoutContextMessages(messages, [DIRECTIONS_BLOCK, DIRECTIONS_REMOVED])
 }
 
 /** A message's text, whatever shape its content has: the hook hands parts, a provider a string. */

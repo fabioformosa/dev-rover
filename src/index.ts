@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
+import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -185,6 +185,36 @@ async function endPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: s
   }
 }
 
+/**
+ * Whether this request belongs to the directions conversation `/dev-rover directions` started. Its brief
+ * carries stored directions and repository configuration written in the project, so the turn is the
+ * lifetime of the instructions entry that holds it, not the kickoff message, which stays in the transcript.
+ */
+async function explainingDirections(
+  ctx: Pick<Plugin.Context, "session">,
+  event: { sessionID: string; messages: Array<TurnMessage> },
+): Promise<boolean> {
+  if (!event.messages.some((message) => isDirectionsRequest(message))) return false
+  // A lookup that fails narrows: the brief may still be in the context.
+  return hasDirectionsBrief(ctx, event.sessionID).catch(() => true)
+}
+
+/** Whether the session's instructions carry the directions conversation's brief. */
+async function hasDirectionsBrief(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+  const entries = await ctx.session.instructions.entry.list({ sessionID })
+  return entries.some((entry) => entry.key === DIRECTIONS_KEY)
+}
+
+/** Drops the directions conversation's brief once the turn is over: its text leaves the session with it. */
+async function endDirectionsBrief(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<void> {
+  try {
+    if (!(await hasDirectionsBrief(ctx, sessionID))) return
+    await ctx.session.instructions.entry.remove({ sessionID, key: DIRECTIONS_KEY })
+  } catch (error) {
+    console.error(`[dev-rover] could not clear the directions brief of session ${sessionID}:`, error)
+  }
+}
+
 /** The verdict decision this turn asks the human for, when its latest user message is one. */
 function prDecision(latest: TurnMessage | undefined): PrDecision | undefined {
   const decision = latest?.role === "user" ? latest.metadata?.[PR_DECISION_KEY] : undefined
@@ -316,13 +346,25 @@ export default Plugin.define({
         event.messages = withoutPullExplainMessages(event.messages)
       }
 
+      // The directions conversation carries stored directions and repository configuration written in the
+      // project in its instructions entry: every request while that entry exists keeps the read-only
+      // reads, the native question and the one directions writer only, so the repository's text cannot
+      // drive a shell, an edit, the web or a run. Once the entry is gone the conversation is over, and the
+      // brief leaves the prompt with it.
+      if (await explainingDirections(ctx, event)) event.tools = directionsTools(event.tools)
+      else {
+        event.system = withoutDirections(event.system)
+        event.messages = withoutDirectionsMessages(event.messages)
+      }
+
       await trimWorkerWake(ctx, event)
     })
 
     await ctx.session.hook("experimental.idle", async (event) => {
-      // The explanation turn is over: its brief leaves the session with it, so the pull request's text
-      // is neither in the context of whatever the human says next nor the reason a tool set is narrowed.
+      // A turn is over: its brief leaves the session with it, so the pull request's text and the project's
+      // directions are neither in the context of whatever the human says next nor the reason a tool set is narrowed.
       await endPullExplain(ctx, event.sessionID)
+      await endDirectionsBrief(ctx, event.sessionID)
     })
 
     await ctx.command.transform((editor) => {

@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
+import { DIRECTIONS_KEY } from "../../src/plugin/prompts.ts"
+import type { LlmRequest } from "../support/fake-llm.ts"
 import {
   type PermissionRequest,
   WAIT_TIMEOUT,
@@ -15,6 +17,40 @@ import {
   until,
 } from "../support/plugin-host.ts"
 import { tempDir } from "../support/temp.ts"
+
+/** The tools every request of the directions turn may offer: read-only reads, question and the one writer. */
+const DIRECTIONS_TURN_TOOLS = ["question", "read", "glob", "grep", "list", "dev_rover_directions"]
+
+function toolNames(request: LlmRequest): string[] {
+  return (request.body.tools ?? []).map((tool) => tool.function?.name ?? "")
+}
+
+function requestText(request: LlmRequest): string {
+  const body = request.body as LlmRequest["body"] & { system?: unknown }
+  return [body.messages ?? [], body.system ?? []].flatMap(textOf).join("\n")
+}
+
+function textOf(value: unknown): string[] {
+  if (typeof value === "string") return [value]
+  if (Array.isArray(value)) return value.flatMap(textOf)
+  if (value && typeof value === "object") return Object.values(value).flatMap(textOf)
+  return []
+}
+
+/** Whether a request belongs to the directions turn: its kickoff is in the transcript. */
+function inDirectionsTurn(request: LlmRequest): boolean {
+  return JSON.stringify(request.body.messages ?? []).includes("continue the guided directions conversation")
+}
+
+function assertDirectionsNarrowed(request: LlmRequest) {
+  const names = toolNames(request)
+  assert.ok(names.includes("dev_rover_directions"), "the one writer stays available")
+  assert.ok(names.includes("question"), "the native question tool stays available")
+  for (const forbidden of ["fixture_edit", "shell", "edit", "write"]) {
+    assert.ok(!names.includes(forbidden), `the directions turn must not offer ${forbidden}`)
+  }
+  assert.deepEqual(names.filter((name) => !DIRECTIONS_TURN_TOOLS.includes(name)), [], "nothing beyond read-only reads, question and the writer")
+}
 
 interface FixtureOptions {
   project?: string
@@ -95,13 +131,28 @@ describe("plugin in OpenCode — directions", { timeout: 600_000 }, () => {
     })
     const before = filesUnder(ws.dir)
     const sessionID = await mainSession(ws.dir, "directions")
+    let release!: () => void
+    const modelMayAnswer = new Promise<void>((resolve) => { release = resolve })
     state.script = (request) => {
       const report = commandReport(request)
       if (report) return report
-      return { text: "The stored project direction says to keep decisions explicit." }
+      return modelMayAnswer.then(() => ({ text: "The stored project direction says to keep decisions explicit." }))
     }
 
     await host.session.command({ sessionID, name: "dev-rover", text: "directions" })
+    await until("the directions turn's request", () => requestsOf(sessionID).some(inDirectionsTurn))
+    try {
+      // The brief lives in its own entry for the whole turn: inspect it while the turn is running.
+      const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string; value?: string }>
+      const context = entries.find((entry) => entry.key === DIRECTIONS_KEY)?.value ?? ""
+      assert.match(context, /# dev-rover — Directions/)
+      assert.match(context, /"precedence"/)
+      assert.match(context, /Project keeps decisions explicit/, "the brief carries the stored project directions")
+      assert.match(context, /svc-b/, "the brief carries discovered repositories even without a directions file")
+      assert.match(context, /"directions_group": "backend"/, "the brief carries the declared repository group")
+    } finally {
+      release()
+    }
     const answer = await assistantSays(sessionID, /The stored project direction says/)
     await host.session.wait({ sessionID })
 
@@ -124,12 +175,49 @@ describe("plugin in OpenCode — directions", { timeout: 600_000 }, () => {
     assert.match(answer, /keep decisions explicit/)
     assert.deepEqual(filesUnder(ws.dir), before, "asking questions writes nothing")
     assert.equal(existsSync(path.join(ws.dir, ".dev-rover", "directions.md")), true)
-    const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string; value?: string }>
-    const context = entries.find((entry) => entry.key === "dev-rover")?.value ?? ""
-    assert.match(context, /# dev-rover — Directions/)
-    assert.match(context, /"precedence"/)
-    const offered = requestsOf(sessionID).some((request) => (request.body.tools ?? []).some((tool) => tool.function?.name === "dev_rover_directions"))
-    assert.equal(offered, true, "the directions turn offers the writer tool")
+    const turns = requestsOf(sessionID).filter(inDirectionsTurn)
+    assert.ok(turns.length > 0, "the directions turn reached the model")
+    for (const turn of turns) assertDirectionsNarrowed(turn)
+  })
+
+  it("keeps the directions turn to read-only reads, question and the writer, and drops the brief after idle", async () => {
+    const ws = fixture({
+      project: "- Project keeps decisions explicit\n",
+      backend: "- Backend keeps APIs stable\n",
+      svcA: "- Service A uses TypeScript\n",
+      svcB: "- Service B is read-only\n",
+    })
+    const sessionID = await mainSession(ws.dir, "directions")
+    state.script = (request) => {
+      const report = commandReport(request)
+      if (report) return report
+      return { text: "The stored directions say decisions stay explicit." }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "directions" })
+    await assistantSays(sessionID, /The stored directions say decisions stay explicit/)
+    await until("the directions turn's request", () => requestsOf(sessionID).some(inDirectionsTurn))
+    const [turn] = requestsOf(sessionID).filter(inDirectionsTurn)
+    assert.ok(turn, "the directions turn's request reached the model")
+    assertDirectionsNarrowed(turn)
+    const turnText = requestText(turn)
+    assert.match(turnText, /(?:<context key="dev-rover\.directions">|&lt;context key="dev-rover\.directions"&gt;)/, "the brief reaches the turn as its instruction entry")
+    assert.match(turnText, /Project keeps decisions explicit/, "the turn carries the stored directions")
+    assert.match(turnText, /svc-b/, "the turn carries a discovered repository with no directions file")
+    assert.match(turnText, /"directions_group": "backend"/, "the turn carries the declared group")
+    await host.session.wait({ sessionID })
+
+    state.script = () => ({ text: "Va bene." })
+    await host.session.prompt({ sessionID, text: "Grazie, ci penso io." })
+    await assistantSays(sessionID, /Va bene\./)
+    const after = requestsOf(sessionID).find((request) => JSON.stringify(request.body.messages ?? []).includes("Grazie, ci penso io."))
+    assert.ok(after, "the human's request reached the model")
+    const afterNames = toolNames(after)
+    assert.ok(afterNames.includes("fixture_edit") || afterNames.includes("shell") || afterNames.includes("edit"), "the full tool set is back")
+    const afterText = requestText(after)
+    assert.doesNotMatch(afterText, /<context key="dev-rover\.directions">|&lt;context key="dev-rover\.directions"&gt;/, "the directions brief block left the session")
+    assert.doesNotMatch(afterText, /"precedence":/, "the directions brief is gone from the request")
+    assert.doesNotMatch(afterText, /"directions_group": "backend"/, "the brief's repository declarations are gone from the request")
   })
 
   it("creates, rewrites and deletes directions only at the chosen approved paths", async () => {

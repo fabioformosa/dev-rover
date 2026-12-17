@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { applyDirectionsChange, directionsOpening, directionsDisplayPath, DirectionsError, groupDirectionsFile, isValidDirectionsGroup, listDirections, loadDirections, projectDirectionsFile, renderDirectionsListing, repositoryDirectionsFile, resolveDirectionsTarget, validateDirectionsContent, type DirectionsRepository } from "../../src/directions/index.ts"
@@ -190,6 +190,119 @@ describe("directions — listing and presentation", () => {
     assert.match(opening, /No directions exist yet\./)
     assert.match(opening, /create new directions/)
     assert.equal(directionsDisplayPath(path.join(ws.root, "elsewhere.md"), ws.projectDir), path.join(ws.root, "elsewhere.md"))
+  })
+})
+
+describe("directions — path safety", () => {
+  const linkFile = (target: string, link: string) => {
+    mkdirSync(path.dirname(link), { recursive: true })
+    symlinkSync(target, link, "file")
+  }
+  const linkDir = (target: string, link: string) => {
+    mkdirSync(path.dirname(link), { recursive: true })
+    symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir")
+  }
+
+  it("refuses to list, load, write or delete a directions file symlinked outside the project or repository root", async () => {
+    const ws = fixture()
+    const outside = tempDir("dev-rover-directions-outside-")
+    const externalProjectFile = ws.write(path.join(outside, "project", "directions.md"), "- External project rule\n")
+    const projectLink = projectDirectionsFile(ws.projectDir)
+    linkFile(externalProjectFile, projectLink)
+    const projectGate = gate()
+
+    assert.throws(() => listDirections(ws.projectDir, []), (error: unknown) => {
+      assert.ok(error instanceof DirectionsError)
+      assert.match(error.message, /resolves outside/)
+      return true
+    })
+    assert.throws(() => loadDirections({ projectDir: ws.projectDir, repositories: [], targets: [] }), /resolves outside/)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: projectGate.port }, { action: "write", scope: "project", content: "- Written\n" }),
+      /resolves outside/,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: projectGate.port }, { action: "delete", scope: "project" }),
+      /resolves outside/,
+    )
+    assert.equal(projectGate.calls.length, 0, "an escaping path is refused before any gate")
+    assert.equal(readFileSync(externalProjectFile, "utf8"), "- External project rule\n", "the external project file is untouched")
+
+    const repoWs = fixture()
+    const repo = repoWs.repo("svc-a")
+    const externalRepoFile = repoWs.write(path.join(outside, "repository", "directions.md"), "- External repository rule\n")
+    linkFile(externalRepoFile, repositoryDirectionsFile(repo.path))
+    const repoGate = gate()
+
+    assert.throws(() => listDirections(repoWs.projectDir, [repo]), /resolves outside/)
+    assert.throws(() => loadDirections({ projectDir: repoWs.projectDir, repositories: [repo], targets: ["svc-a"] }), /resolves outside/)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: repoWs.projectDir, repositories: [repo], gate: repoGate.port }, { action: "write", scope: "repository", target: "svc-a", content: "- Written\n" }),
+      /resolves outside/,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: repoWs.projectDir, repositories: [repo], gate: repoGate.port }, { action: "delete", scope: "repository", target: "svc-a" }),
+      /resolves outside/,
+    )
+    assert.equal(repoGate.calls.length, 0)
+    assert.equal(readFileSync(externalRepoFile, "utf8"), "- External repository rule\n", "the external repository file is untouched")
+  })
+
+  it("refuses to follow a symlinked directory outside the project root for project, group and declared-group directions", async () => {
+    const ws = fixture()
+    const outside = tempDir("dev-rover-directions-outside-")
+    const externalProjectFile = ws.write(path.join(outside, "directions.md"), "- External project rule\n")
+    const roverDir = path.join(ws.projectDir, ".dev-rover")
+    rmSync(roverDir, { recursive: true, force: true })
+    linkDir(outside, roverDir)
+    const g = gate()
+
+    assert.throws(() => listDirections(ws.projectDir, []), /resolves outside/)
+    assert.throws(() => loadDirections({ projectDir: ws.projectDir, repositories: [], targets: [] }), /resolves outside/)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: g.port }, { action: "write", scope: "project", content: "- Written\n" }),
+      /resolves outside/,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: g.port }, { action: "delete", scope: "project" }),
+      /resolves outside/,
+    )
+    assert.equal(g.calls.length, 0)
+    assert.equal(readFileSync(externalProjectFile, "utf8"), "- External project rule\n", "the external project file is untouched")
+
+    // A declared group whose file lives behind a symlinked groups directory is refused with the repository and expected path.
+    const groupWs = fixture()
+    const groupOutside = tempDir("dev-rover-directions-groups-outside-")
+    const groupExternal = groupWs.write(path.join(groupOutside, "backend.md"), "- External group rule\n")
+    groupWs.write(projectDirectionsFile(groupWs.projectDir), "- Safe project rule\n")
+    const repo = groupWs.repo("svc-a", { directions_group: "backend" })
+    const groupsDir = path.join(groupWs.projectDir, ".dev-rover", "directions", "groups")
+    mkdirSync(path.dirname(groupsDir), { recursive: true })
+    linkDir(groupOutside, groupsDir)
+    const groupGate = gate()
+
+    assert.throws(() => listDirections(groupWs.projectDir, [repo]), (error: unknown) => {
+      assert.ok(error instanceof DirectionsError)
+      assert.match(error.message, /resolves outside/)
+      return true
+    })
+    assert.throws(() => loadDirections({ projectDir: groupWs.projectDir, repositories: [repo], targets: ["svc-a"] }), (error: unknown) => {
+      assert.ok(error instanceof DirectionsError)
+      assert.match(error.message, /svc-a/)
+      assert.match(error.message, /backend/)
+      assert.ok(error.message.includes(groupDirectionsFile(groupWs.projectDir, "backend")))
+      return true
+    })
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: groupWs.projectDir, repositories: [repo], gate: groupGate.port }, { action: "write", scope: "group", target: "backend", content: "- Written\n" }),
+      /resolves outside/,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: groupWs.projectDir, repositories: [repo], gate: groupGate.port }, { action: "delete", scope: "group", target: "backend" }),
+      /resolves outside/,
+    )
+    assert.equal(groupGate.calls.length, 0)
+    assert.equal(readFileSync(groupExternal, "utf8"), "- External group rule\n", "the external group file is untouched")
   })
 })
 

@@ -43,7 +43,7 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { botContext, capturePrompt, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { botContext, capturePrompt, DIRECTIONS_KEY, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
 import { describeDirectionsChange, DIRECTIONS_KICKOFF, directionsBrief, directionsRepositories, directionsToolInput } from "./directions.ts"
 import { pullRepositories, resolvePullTarget } from "./pull-target.ts"
 import { RunLog } from "./run-log.ts"
@@ -849,11 +849,13 @@ export class DevRover {
     await reply(directionsOpening(existing, project.dir), false, undefined, true)
     const brief = directionsBrief(project, repositories, existing)
     await this.ctx.session.instructions.entry.put({
-      sessionID, key: "dev-rover",
+      sessionID, key: DIRECTIONS_KEY,
       value: phaseContext("directions", brief, await this.phaseSkills("directions", project.dir), project.config.chat.language),
     })
     await ack.step("starting the directions conversation")
-    await this.ctx.session.prompt({ sessionID, text: DIRECTIONS_KICKOFF, ...(delivery ? { delivery } : {}) })
+    // The entry is the turn: while it exists the plugin withdraws every tool but the read-only reads,
+    // the native question and the one directions writer, and the entry leaves the session when the turn ends.
+    await this.ctx.session.prompt({ sessionID, text: DIRECTIONS_KICKOFF, metadata: { [DIRECTIONS_KEY]: true }, ...(delivery ? { delivery } : {}) })
   }
 
   /** The dev_rover_directions tool: validation, the directions guard, the human gate, the write or delete. */

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { GatePort } from "../engine/types.ts"
 
@@ -113,6 +113,37 @@ export interface ResolvedDirectionsTarget {
   path: string
 }
 
+interface ResolvedDirectionsTargetInfo extends ResolvedDirectionsTarget {
+  /** The project or repository root the directions file must stay inside. */
+  root: string
+}
+
+function resolveDirectionsTargetInfo(
+  projectDir: string,
+  repositories: readonly DirectionsRepository[],
+  scope: DirectionsScope,
+  target?: string,
+): ResolvedDirectionsTargetInfo {
+  if (scope === "project") {
+    return { scope, target: "project", path: projectDirectionsFile(projectDir), root: projectDir }
+  }
+  if (scope === "group") {
+    if (typeof target !== "string" || target.trim() === "") {
+      throw new DirectionsError("directions for a group need the group name as target")
+    }
+    const group = target.trim()
+    return { scope, target: group, path: groupDirectionsFile(projectDir, group), root: projectDir }
+  }
+  if (scope === "repository") {
+    if (typeof target !== "string" || target.trim() === "") {
+      throw new DirectionsError("directions for a repository need the repository name as target")
+    }
+    const repository = findRepository(repositories, target, projectDir)
+    return { scope, target: repository.name, path: repositoryDirectionsFile(repository.path), root: repository.path }
+  }
+  throw new DirectionsError(`unknown directions scope ${JSON.stringify(scope)}: expected project, group or repository`)
+}
+
 /** Derives and validates the one allowed directions path of the chosen scope and target. */
 export function resolveDirectionsTarget(
   projectDir: string,
@@ -120,28 +151,83 @@ export function resolveDirectionsTarget(
   scope: DirectionsScope,
   target?: string,
 ): ResolvedDirectionsTarget {
-  if (scope === "project") {
-    return { scope, target: "project", path: projectDirectionsFile(projectDir) }
-  }
-  if (scope === "group") {
-    if (typeof target !== "string" || target.trim() === "") {
-      throw new DirectionsError("directions for a group need the group name as target")
-    }
-    const group = target.trim()
-    return { scope, target: group, path: groupDirectionsFile(projectDir, group) }
-  }
-  if (scope === "repository") {
-    if (typeof target !== "string" || target.trim() === "") {
-      throw new DirectionsError("directions for a repository need the repository name as target")
-    }
-    const repository = findRepository(repositories, target, projectDir)
-    return { scope, target: repository.name, path: repositoryDirectionsFile(repository.path) }
-  }
-  throw new DirectionsError(`unknown directions scope ${JSON.stringify(scope)}: expected project, group or repository`)
+  const { scope: resolvedScope, target: resolvedTarget, path: file } = resolveDirectionsTargetInfo(projectDir, repositories, scope, target)
+  return { scope: resolvedScope, target: resolvedTarget, path: file }
 }
 
-function readDirectionsFile(file: string, label: string): string | undefined {
-  if (!existsSync(file)) return undefined
+function isWithinRoot(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate)
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+}
+
+function pathLexists(file: string): boolean {
+  try {
+    lstatSync(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The real path of a directions target, refusing any target whose resolved path is not below the
+ * expected project or repository root. Symbolic links on the target or on any existing parent are
+ * followed only while they stay inside the root; an escaping link or a dangling/cyclic link is an error.
+ */
+function resolveDirectionsPath(file: string, root: string, label: string): string {
+  const lexicalRoot = path.resolve(root)
+  const target = path.resolve(file)
+  const relativeToRoot = path.relative(lexicalRoot, target)
+  const outside = () => new DirectionsError(
+    `${label} at ${file} resolves outside its allowed root ${root}: refusing to follow a symbolic link outside the project or repository`,
+  )
+  if (relativeToRoot === "" || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) throw outside()
+  let realRoot = lexicalRoot
+  try {
+    realRoot = realpathSync.native(lexicalRoot)
+  } catch {
+    // The root does not exist yet: its lexical path is the boundary the target must stay under.
+  }
+  const ensureInside = (candidate: string) => {
+    if (!isWithinRoot(realRoot, candidate)) throw outside()
+  }
+  try {
+    const real = realpathSync.native(target)
+    ensureInside(real)
+    return real
+  } catch (error) {
+    if (error instanceof DirectionsError) throw error
+  }
+  const segments = relativeToRoot.split(path.sep)
+  let current = realRoot
+  let index = 0
+  while (index < segments.length) {
+    const next = path.join(current, segments[index]!)
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(next)
+    } catch {
+      break
+    }
+    let resolved: string
+    try {
+      resolved = realpathSync.native(next)
+    } catch {
+      throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is a dangling or cyclic symbolic link`)
+    }
+    ensureInside(resolved)
+    current = resolved
+    index++
+    if (!stat.isDirectory()) break
+  }
+  const finalPath = index >= segments.length ? current : path.join(current, ...segments.slice(index))
+  ensureInside(finalPath)
+  return finalPath
+}
+
+function readDirectionsFile(file: string, label: string, root: string): string | undefined {
+  if (!pathLexists(file)) return undefined
+  resolveDirectionsPath(file, root, label)
   const content = readFileSync(file, "utf8")
   if (content.trim() === "") throw new DirectionsError(`${label} is empty or whitespace-only: expected a Markdown bullet list at ${file}`)
   return content
@@ -162,16 +248,16 @@ export function loadDirections(input: {
   const entries: DirectionsEntry[] = []
   const seenFiles = new Set<string>()
 
-  const pushEntry = (scope: DirectionsScope, target: string, file: string, label: string) => {
+  const pushEntry = (scope: DirectionsScope, target: string, file: string, label: string, root: string) => {
     const key = repoKey(file)
     if (seenFiles.has(key)) return
     seenFiles.add(key)
-    const content = readDirectionsFile(file, label)
+    const content = readDirectionsFile(file, label, root)
     if (content === undefined) return
     entries.push({ scope, target, path: file, content })
   }
 
-  pushEntry("project", "project", projectDirectionsFile(projectDir), "project directions")
+  pushEntry("project", "project", projectDirectionsFile(projectDir), "project directions", projectDir)
 
   const resolved = targets.map((target) => findRepository(repositories, target, projectDir))
   const groupOrder: string[] = []
@@ -187,50 +273,57 @@ export function loadDirections(input: {
       )
     }
     const file = groupDirectionsFile(projectDir, declared)
-    if (!existsSync(file)) {
+    if (!pathLexists(file)) {
       throw new DirectionsError(
         `repository "${repository.name}" declares directions group "${declared}", but its directions file does not exist: expected ${file}`,
       )
     }
+    resolveDirectionsPath(file, projectDir, `directions for group "${declared}" declared by repository "${repository.name}"`)
     if (!groupOrder.includes(declared)) groupOrder.push(declared)
   }
   for (const group of groupOrder) {
-    pushEntry("group", group, groupDirectionsFile(projectDir, group), `directions for group "${group}"`)
+    pushEntry("group", group, groupDirectionsFile(projectDir, group), `directions for group "${group}"`, projectDir)
   }
 
   for (const repository of uniqueRepositories(resolved)) {
     if (isRootRepository(repository, projectDir)) continue
-    pushEntry("repository", repository.name, repositoryDirectionsFile(repository.path), `directions for repository "${repository.name}"`)
+    pushEntry("repository", repository.name, repositoryDirectionsFile(repository.path), `directions for repository "${repository.name}"`, repository.path)
   }
 
   return { entries, precedence: DIRECTIONS_PRECEDENCE }
 }
 
 /** Every existing directions file of the project, grouped in scope order for display and targeting. */
+function directionsEntryLabel(scope: DirectionsScope, target: string): string {
+  return scope === "project" ? "directions for project" : `directions for ${scope} "${target}"`
+}
+
 export function listDirections(projectDir: string, repositories: readonly DirectionsRepository[]): DirectionsEntry[] {
   const entries: DirectionsEntry[] = []
   const seenFiles = new Set<string>()
-  const push = (scope: DirectionsScope, target: string, file: string) => {
+  const push = (scope: DirectionsScope, target: string, file: string, root: string) => {
     const key = repoKey(file)
-    if (seenFiles.has(key) || !existsSync(file)) return
+    if (seenFiles.has(key) || !pathLexists(file)) return
+    resolveDirectionsPath(file, root, directionsEntryLabel(scope, target))
     seenFiles.add(key)
     entries.push({ scope, target, path: file, content: readFileSync(file, "utf8") })
   }
 
-  push("project", "project", projectDirectionsFile(projectDir))
+  push("project", "project", projectDirectionsFile(projectDir), projectDir)
   const groupsDir = directionsGroupsDir(projectDir)
-  if (existsSync(groupsDir)) {
+  if (pathLexists(groupsDir)) {
+    resolveDirectionsPath(groupsDir, projectDir, "directions groups directory")
     const groups = readdirSync(groupsDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+      .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith(".md"))
       .map((entry) => entry.name.slice(0, -3))
       .filter(isValidDirectionsGroup)
       .sort((a, b) => a.localeCompare(b))
-    for (const group of groups) push("group", group, groupDirectionsFile(projectDir, group))
+    for (const group of groups) push("group", group, groupDirectionsFile(projectDir, group), projectDir)
   }
   const named = uniqueRepositories(repositories).sort((a, b) => a.name.localeCompare(b.name))
   for (const repository of named) {
     if (isRootRepository(repository, projectDir)) continue
-    push("repository", repository.name, repositoryDirectionsFile(repository.path))
+    push("repository", repository.name, repositoryDirectionsFile(repository.path), repository.path)
   }
   return entries
 }
@@ -361,13 +454,14 @@ export async function applyDirectionsChange(
   deps: DirectionsChangeDeps,
   input: DirectionsChangeInput,
 ): Promise<DirectionsChangeOutcome> {
-  const resolved = resolveDirectionsTarget(deps.projectDir, deps.repositories, input.scope, input.target)
+  const resolved = resolveDirectionsTargetInfo(deps.projectDir, deps.repositories, input.scope, input.target)
+  resolveDirectionsPath(resolved.path, resolved.root, `directions ${input.action} (${scopeLabel(resolved.scope, resolved.target)})`)
   const summary = input.action === "write"
     ? writeSummary(resolved, validateDirectionsContent(input.content))
     : deleteSummary(resolved)
 
   if (input.action === "delete") {
-    if (!existsSync(resolved.path)) {
+    if (!pathLexists(resolved.path)) {
       throw new DirectionsError(`no directions file exists to delete at ${resolved.path}`)
     }
     if (resolved.scope === "group") {
