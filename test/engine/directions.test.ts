@@ -304,6 +304,157 @@ describe("directions — path safety", () => {
     assert.equal(groupGate.calls.length, 0)
     assert.equal(readFileSync(groupExternal, "utf8"), "- External group rule\n", "the external group file is untouched")
   })
+
+  const symbolicLinkRefusal = (error: unknown) => {
+    assert.ok(error instanceof DirectionsError)
+    assert.match(error.message, /symbolic link/i)
+    return true
+  }
+
+  it("refuses to list, load, write or delete an in-root directions file that is a symbolic link", async () => {
+    const ws = fixture()
+    const projectUnrelated = ws.write(path.join(ws.projectDir, "README.md"), "- Unrelated project file\n")
+    linkFile(projectUnrelated, projectDirectionsFile(ws.projectDir))
+    const projectGate = gate()
+
+    assert.throws(() => listDirections(ws.projectDir, []), symbolicLinkRefusal)
+    assert.throws(() => loadDirections({ projectDir: ws.projectDir, repositories: [], targets: [] }), symbolicLinkRefusal)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: projectGate.port }, { action: "write", scope: "project", content: "- Written\n" }),
+      symbolicLinkRefusal,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: projectGate.port }, { action: "delete", scope: "project" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(projectGate.calls.length, 0, "an in-root symlink is refused before any gate")
+    assert.equal(readFileSync(projectUnrelated, "utf8"), "- Unrelated project file\n", "the project link target is untouched")
+
+    const repoWs = fixture()
+    const repo = repoWs.repo("svc-a")
+    const repoUnrelated = repoWs.write(path.join(repo.path, "README.md"), "- Unrelated repository file\n")
+    linkFile(repoUnrelated, repositoryDirectionsFile(repo.path))
+    const repoGate = gate()
+
+    assert.throws(() => listDirections(repoWs.projectDir, [repo]), symbolicLinkRefusal)
+    assert.throws(() => loadDirections({ projectDir: repoWs.projectDir, repositories: [repo], targets: ["svc-a"] }), symbolicLinkRefusal)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: repoWs.projectDir, repositories: [repo], gate: repoGate.port }, { action: "write", scope: "repository", target: "svc-a", content: "- Written\n" }),
+      symbolicLinkRefusal,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: repoWs.projectDir, repositories: [repo], gate: repoGate.port }, { action: "delete", scope: "repository", target: "svc-a" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(repoGate.calls.length, 0)
+    assert.equal(readFileSync(repoUnrelated, "utf8"), "- Unrelated repository file\n", "the repository link target is untouched")
+  })
+
+  it("refuses to list, load, write or delete directions behind an in-root symlinked directory", async () => {
+    const ws = fixture()
+    const realConfig = path.join(ws.projectDir, "real-config")
+    const realProjectFile = ws.write(path.join(realConfig, "directions.md"), "- Real project rule\n")
+    const roverDir = path.join(ws.projectDir, ".dev-rover")
+    rmSync(roverDir, { recursive: true, force: true })
+    linkDir(realConfig, roverDir)
+    const projectGate = gate()
+
+    assert.throws(() => listDirections(ws.projectDir, []), symbolicLinkRefusal)
+    assert.throws(() => loadDirections({ projectDir: ws.projectDir, repositories: [], targets: [] }), symbolicLinkRefusal)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: projectGate.port }, { action: "write", scope: "project", content: "- Written\n" }),
+      symbolicLinkRefusal,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: projectGate.port }, { action: "delete", scope: "project" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(projectGate.calls.length, 0)
+    assert.equal(readFileSync(realProjectFile, "utf8"), "- Real project rule\n", "the file behind the project symlink is untouched")
+
+    const groupWs = fixture()
+    const groupReal = path.join(groupWs.projectDir, "real-groups")
+    const realGroupFile = groupWs.write(path.join(groupReal, "backend.md"), "- Real group rule\n")
+    const groupRepo = groupWs.repo("svc-a", { directions_group: "backend" })
+    const groupsDir = path.join(groupWs.projectDir, ".dev-rover", "directions", "groups")
+    mkdirSync(path.dirname(groupsDir), { recursive: true })
+    linkDir(groupReal, groupsDir)
+    const groupGate = gate()
+
+    assert.throws(() => listDirections(groupWs.projectDir, [groupRepo]), symbolicLinkRefusal)
+    assert.throws(() => loadDirections({ projectDir: groupWs.projectDir, repositories: [groupRepo], targets: ["svc-a"] }), symbolicLinkRefusal)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: groupWs.projectDir, repositories: [groupRepo], gate: groupGate.port }, { action: "write", scope: "group", target: "backend", content: "- Written\n" }),
+      symbolicLinkRefusal,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: groupWs.projectDir, repositories: [groupRepo], gate: groupGate.port }, { action: "delete", scope: "group", target: "backend" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(groupGate.calls.length, 0)
+    assert.equal(readFileSync(realGroupFile, "utf8"), "- Real group rule\n", "the file behind the group symlink is untouched")
+
+    const repoWs = fixture()
+    const repo = repoWs.repo("svc-a")
+    const realRepoConfig = path.join(repo.path, "real-config")
+    const realRepoFile = repoWs.write(path.join(realRepoConfig, "directions.md"), "- Real repository rule\n")
+    rmSync(path.join(repo.path, ".dev-rover"), { recursive: true, force: true })
+    linkDir(realRepoConfig, path.join(repo.path, ".dev-rover"))
+    const repoGate = gate()
+
+    assert.throws(() => listDirections(repoWs.projectDir, [repo]), symbolicLinkRefusal)
+    assert.throws(() => loadDirections({ projectDir: repoWs.projectDir, repositories: [repo], targets: ["svc-a"] }), symbolicLinkRefusal)
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: repoWs.projectDir, repositories: [repo], gate: repoGate.port }, { action: "write", scope: "repository", target: "svc-a", content: "- Written\n" }),
+      symbolicLinkRefusal,
+    )
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: repoWs.projectDir, repositories: [repo], gate: repoGate.port }, { action: "delete", scope: "repository", target: "svc-a" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(repoGate.calls.length, 0)
+    assert.equal(readFileSync(realRepoFile, "utf8"), "- Real repository rule\n", "the file behind the repository symlink is untouched")
+  })
+
+  it("refuses a target replaced by a symbolic link while waiting for approval", async () => {
+    const ws = fixture()
+    const unrelated = ws.write(path.join(ws.projectDir, "README.md"), "- Unrelated\n")
+    const link = projectDirectionsFile(ws.projectDir)
+    let calls = 0
+    const writeGate: GatePort = {
+      async approve() {
+        calls++
+        mkdirSync(path.dirname(link), { recursive: true })
+        symlinkSync(unrelated, link, "file")
+        return true
+      },
+    }
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: ws.projectDir, repositories: [], gate: writeGate }, { action: "write", scope: "project", content: "- Written\n" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(calls, 1)
+    assert.equal(readFileSync(unrelated, "utf8"), "- Unrelated\n", "the write never follows the swapped symlink")
+
+    const deleteWs = fixture()
+    const deleteUnrelated = deleteWs.write(path.join(deleteWs.projectDir, "README.md"), "- Keep me\n")
+    const existing = deleteWs.write(projectDirectionsFile(deleteWs.projectDir), "- Existing\n")
+    let deleteCalls = 0
+    const deleteGate: GatePort = {
+      async approve() {
+        deleteCalls++
+        rmSync(existing)
+        symlinkSync(deleteUnrelated, existing, "file")
+        return true
+      },
+    }
+    await assert.rejects(
+      applyDirectionsChange({ projectDir: deleteWs.projectDir, repositories: [], gate: deleteGate }, { action: "delete", scope: "project" }),
+      symbolicLinkRefusal,
+    )
+    assert.equal(deleteCalls, 1)
+    assert.equal(readFileSync(deleteUnrelated, "utf8"), "- Keep me\n", "the delete never follows the swapped symlink")
+  })
 })
 
 describe("directions — content validation and approved writes", () => {

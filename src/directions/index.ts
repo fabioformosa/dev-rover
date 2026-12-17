@@ -170,9 +170,9 @@ function pathLexists(file: string): boolean {
 }
 
 /**
- * The real path of a directions target, refusing any target whose resolved path is not below the
- * expected project or repository root. Symbolic links on the target or on any existing parent are
- * followed only while they stay inside the root; an escaping link or a dangling/cyclic link is an error.
+ * The validated path of a directions target below the expected project or repository root. Any
+ * symbolic link on the target or on any path component below the root is refused, even when it
+ * stays inside the root; an escaping link is reported as resolving outside the root.
  */
 function resolveDirectionsPath(file: string, root: string, label: string): string {
   const lexicalRoot = path.resolve(root)
@@ -188,47 +188,45 @@ function resolveDirectionsPath(file: string, root: string, label: string): strin
   } catch {
     // The root does not exist yet: its lexical path is the boundary the target must stay under.
   }
-  const ensureInside = (candidate: string) => {
-    if (!isWithinRoot(realRoot, candidate)) throw outside()
-  }
-  try {
-    const real = realpathSync.native(target)
-    ensureInside(real)
-    return real
-  } catch (error) {
-    if (error instanceof DirectionsError) throw error
-  }
   const segments = relativeToRoot.split(path.sep)
   let current = realRoot
-  let index = 0
-  while (index < segments.length) {
+  for (let index = 0; index < segments.length; index++) {
     const next = path.join(current, segments[index]!)
     let stat: ReturnType<typeof lstatSync>
     try {
       stat = lstatSync(next)
     } catch {
-      break
+      // The first component that does not exist: no link can hide below it.
+      return path.join(current, ...segments.slice(index))
     }
-    let resolved: string
-    try {
-      resolved = realpathSync.native(next)
-    } catch {
-      throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is a dangling or cyclic symbolic link`)
+    if (stat.isSymbolicLink()) {
+      let resolved: string | undefined
+      try {
+        resolved = realpathSync.native(next)
+      } catch {
+        resolved = undefined
+      }
+      if (resolved !== undefined && !isWithinRoot(realRoot, resolved)) throw outside()
+      if (resolved === undefined) {
+        throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is a symbolic link that is dangling or cyclic`)
+      }
+      throw new DirectionsError(
+        `${label} at ${file} must not traverse a symbolic link: ${next} is a symbolic link; ` +
+        `directions must live at the expected path below ${root} without symbolic links`,
+      )
     }
-    ensureInside(resolved)
-    current = resolved
-    index++
-    if (!stat.isDirectory()) break
+    if (!stat.isDirectory() && index < segments.length - 1) {
+      throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is not a directory`)
+    }
+    current = next
   }
-  const finalPath = index >= segments.length ? current : path.join(current, ...segments.slice(index))
-  ensureInside(finalPath)
-  return finalPath
+  return current
 }
 
 function readDirectionsFile(file: string, label: string, root: string): string | undefined {
-  if (!pathLexists(file)) return undefined
-  resolveDirectionsPath(file, root, label)
-  const content = readFileSync(file, "utf8")
+  const validated = resolveDirectionsPath(file, root, label)
+  if (!pathLexists(validated)) return undefined
+  const content = readFileSync(validated, "utf8")
   if (content.trim() === "") throw new DirectionsError(`${label} is empty or whitespace-only: expected a Markdown bullet list at ${file}`)
   return content
 }
@@ -273,12 +271,12 @@ export function loadDirections(input: {
       )
     }
     const file = groupDirectionsFile(projectDir, declared)
-    if (!pathLexists(file)) {
+    const validated = resolveDirectionsPath(file, projectDir, `directions for group "${declared}" declared by repository "${repository.name}"`)
+    if (!pathLexists(validated)) {
       throw new DirectionsError(
         `repository "${repository.name}" declares directions group "${declared}", but its directions file does not exist: expected ${file}`,
       )
     }
-    resolveDirectionsPath(file, projectDir, `directions for group "${declared}" declared by repository "${repository.name}"`)
     if (!groupOrder.includes(declared)) groupOrder.push(declared)
   }
   for (const group of groupOrder) {
@@ -303,16 +301,16 @@ export function listDirections(projectDir: string, repositories: readonly Direct
   const seenFiles = new Set<string>()
   const push = (scope: DirectionsScope, target: string, file: string, root: string) => {
     const key = repoKey(file)
-    if (seenFiles.has(key) || !pathLexists(file)) return
-    resolveDirectionsPath(file, root, directionsEntryLabel(scope, target))
+    if (seenFiles.has(key)) return
+    const validated = resolveDirectionsPath(file, root, directionsEntryLabel(scope, target))
+    if (!pathLexists(validated)) return
     seenFiles.add(key)
-    entries.push({ scope, target, path: file, content: readFileSync(file, "utf8") })
+    entries.push({ scope, target, path: file, content: readFileSync(validated, "utf8") })
   }
 
   push("project", "project", projectDirectionsFile(projectDir), projectDir)
-  const groupsDir = directionsGroupsDir(projectDir)
+  const groupsDir = resolveDirectionsPath(directionsGroupsDir(projectDir), projectDir, "directions groups directory")
   if (pathLexists(groupsDir)) {
-    resolveDirectionsPath(groupsDir, projectDir, "directions groups directory")
     const groups = readdirSync(groupsDir, { withFileTypes: true })
       .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith(".md"))
       .map((entry) => entry.name.slice(0, -3))
@@ -455,13 +453,16 @@ export async function applyDirectionsChange(
   input: DirectionsChangeInput,
 ): Promise<DirectionsChangeOutcome> {
   const resolved = resolveDirectionsTargetInfo(deps.projectDir, deps.repositories, input.scope, input.target)
-  resolveDirectionsPath(resolved.path, resolved.root, `directions ${input.action} (${scopeLabel(resolved.scope, resolved.target)})`)
-  const summary = input.action === "write"
-    ? writeSummary(resolved, validateDirectionsContent(input.content))
-    : deleteSummary(resolved)
+  const label = `directions ${input.action} (${scopeLabel(resolved.scope, resolved.target)})`
+  const validatedBeforeGate = resolveDirectionsPath(resolved.path, resolved.root, label)
+  let content = ""
+  if (input.action === "write") {
+    content = validateDirectionsContent(input.content)
+  }
+  const summary = input.action === "write" ? writeSummary(resolved, content) : deleteSummary(resolved)
 
   if (input.action === "delete") {
-    if (!pathLexists(resolved.path)) {
+    if (!pathLexists(validatedBeforeGate)) {
       throw new DirectionsError(`no directions file exists to delete at ${resolved.path}`)
     }
     if (resolved.scope === "group") {
@@ -480,11 +481,13 @@ export async function applyDirectionsChange(
   const approved = await deps.gate.approve({ action: "directions", summary })
   if (!approved) return { status: "not-approved", scope: resolved.scope, target: resolved.target, path: resolved.path }
 
+  // Revalidate after the approval wait so a path replaced by a symbolic link meanwhile is never written or deleted.
+  const validatedPath = resolveDirectionsPath(resolved.path, resolved.root, label)
   if (input.action === "write") {
-    mkdirSync(path.dirname(resolved.path), { recursive: true })
-    writeFileSync(resolved.path, input.content, "utf8")
+    mkdirSync(path.dirname(validatedPath), { recursive: true })
+    writeFileSync(validatedPath, content, "utf8")
     return { status: "written", scope: resolved.scope, target: resolved.target, path: resolved.path }
   }
-  rmSync(resolved.path)
+  rmSync(validatedPath)
   return { status: "deleted", scope: resolved.scope, target: resolved.target, path: resolved.path }
 }
