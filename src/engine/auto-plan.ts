@@ -478,7 +478,7 @@ function applyDecisions(
   const current = sections[key] ?? ""
   const additions = decisions
     .map((decision) => ({ decision, line: `Human decision — ${decision.question}: ${decision.answer}` }))
-    .filter(({ decision, line }) => !containsWholeText(current, decision.answer) && !containsWholeText(current, line))
+    .filter(({ line }) => !containsWholeText(current, line) && !(format === "html" && containsWholeText(current, escapeHtml(line))))
   let content = current
   for (const { line } of additions) {
     const item = format === "html" ? `<p>${escapeHtml(line)}</p>` : `- ${line}`

@@ -555,8 +555,17 @@ describe("automatic plan — prompt hygiene", () => {
     assert.match(q, /Keep the endpoint\./)
     assert.match(a, /Keep the endpoint\./)
     assert.match(a, /Keep APIs stable/)
-    const already = applyRecordedResolutions({ sections: { Context: "Already has Keep the endpoint." } }, record.decisions, [], "markdown") as { sections: Record<string, string> }
-    assert.equal(already.sections.Context, "Already has Keep the endpoint.", "a decision already in Context is not duplicated")
+    const prose = applyRecordedResolutions({ sections: { Context: "Already has Keep the endpoint." } }, record.decisions, [], "markdown") as { sections: Record<string, string> }
+    assert.match(prose.sections.Context!, /Human decision — Contract\?: Keep the endpoint\./, "unrelated prose does not hide the binding decision")
+    assert.match(prose.sections.Context!, /Already has Keep the endpoint\./)
+
+    const already = applyRecordedResolutions(
+      { sections: { Context: "Already has Human decision — Contract?: Keep the endpoint." } },
+      record.decisions,
+      [],
+      "markdown",
+    ) as { sections: Record<string, string> }
+    assert.equal(already.sections.Context, "Already has Human decision — Contract?: Keep the endpoint.", "the recorded decision line is not duplicated")
   })
 
   it("appends short decisions and open questions even when their text appears inside a longer word, and creates a missing Context section", () => {
@@ -577,5 +586,15 @@ describe("automatic plan — prompt hygiene", () => {
       "markdown",
     ) as { sections: Record<string, string> }
     assert.match(missing.sections.Context ?? "", /Human decision — Which helper\?: Reuse the existing one\./)
+  })
+
+  it("appends a short decision even when the bare answer appears as a standalone word in unrelated Context", () => {
+    const applied = applyRecordedResolutions(
+      { sections: { Context: "There is no existing helper. The service currently has no retry limit." } },
+      [{ question: "Allow overwrite?", answer: "no" }],
+      [],
+      "markdown",
+    ) as { sections: Record<string, string> }
+    assert.match(applied.sections.Context!, /Human decision — Allow overwrite\?: no/)
   })
 })
