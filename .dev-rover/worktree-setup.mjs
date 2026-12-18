@@ -111,40 +111,92 @@ function requireMainModules(mainWorktree) {
   return mainModules
 }
 
+// Each workspace can keep its own node_modules when npm does not hoist its dependencies
+// (tooling/sonar has its own eslint, @typescript-eslint/parser and typescript). A run in the
+// worktree must resolve them the same way the main checkout does, so link every workspace that
+// has a node_modules directory in the main checkout, not just the root one.
+function moduleRoots(worktree) {
+  const roots = [""]
+  const packageJsonPath = path.join(worktree, "package.json")
+  if (!fs.existsSync(packageJsonPath)) return roots
+  let manifest
+  try {
+    manifest = JSON.parse(fs.readFileSync(packageJsonPath, "utf8"))
+  } catch (error) {
+    fail(`cannot read ${packageJsonPath}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const workspaces = Array.isArray(manifest.workspaces)
+    ? manifest.workspaces
+    : Array.isArray(manifest.workspaces?.packages)
+      ? manifest.workspaces.packages
+      : []
+  for (const pattern of workspaces) {
+    if (typeof pattern !== "string") continue
+    const matches =
+      typeof fs.globSync === "function"
+        ? fs.globSync(pattern, { cwd: worktree, withFileTypes: true })
+        : []
+    for (const match of matches) {
+      const relative = path
+        .relative(worktree, path.resolve(worktree, match.parentPath ?? ".", match.name ?? match))
+        .split(path.sep)
+        .join("/")
+      if (relative && !relative.startsWith("..") && !roots.includes(relative)) roots.push(relative)
+    }
+  }
+  return roots
+}
+
 function prepare({ worktree, mainWorktree }) {
   if (!fs.existsSync(path.join(worktree, "package.json"))) {
     console.log("skipped: no package.json in worktree")
     return
   }
-  const linkPath = path.join(worktree, "node_modules")
-  const existing = lstatOrNull(linkPath)
-  if (existing && !existing.isSymbolicLink()) {
-    console.log(existing.isDirectory() ? "skipped: node_modules is a real directory" : "skipped: node_modules exists")
-    return
+  const roots = moduleRoots(worktree)
+  requireMainModules(mainWorktree)
+  for (const relative of roots) {
+    const label = relative ? `${relative}/node_modules` : "node_modules"
+    const linkPath = path.join(worktree, relative, "node_modules")
+    const mainModules = path.join(mainWorktree, relative, "node_modules")
+    if (relative) {
+      const mainStats = lstatOrNull(mainModules)
+      if (!mainStats || !fs.statSync(mainModules).isDirectory()) continue
+    }
+    const existing = lstatOrNull(linkPath)
+    if (existing && !existing.isSymbolicLink()) {
+      console.log(existing.isDirectory() ? `skipped: ${label} is a real directory` : `skipped: ${label} exists`)
+      continue
+    }
+    if (existing && isLinkedTo(linkPath, mainModules)) {
+      console.log(`already linked ${label}`)
+      continue
+    }
+    if (existing) removeLink(linkPath)
+    createLink(mainModules, linkPath)
+    console.log(`linked ${label}`)
   }
-  if (existing && isLinkedTo(linkPath, path.join(mainWorktree, "node_modules"))) {
-    console.log("already linked")
-    return
-  }
-  const mainModules = requireMainModules(mainWorktree)
-  if (existing) removeLink(linkPath)
-  createLink(mainModules, linkPath)
-  console.log("linked node_modules")
 }
 
 function cleanup({ worktree }) {
-  const linkPath = path.join(worktree, "node_modules")
-  const existing = lstatOrNull(linkPath)
-  if (!existing) {
-    console.log("skipped: no node_modules")
+  if (!fs.existsSync(path.join(worktree, "package.json"))) {
+    console.log("skipped: no package.json in worktree")
     return
   }
-  if (!existing.isSymbolicLink()) {
-    console.log(existing.isDirectory() ? "skipped: node_modules is a real directory" : "skipped: node_modules exists")
-    return
+  for (const relative of moduleRoots(worktree)) {
+    const label = relative ? `${relative}/node_modules` : "node_modules"
+    const linkPath = path.join(worktree, relative, "node_modules")
+    const existing = lstatOrNull(linkPath)
+    if (!existing) {
+      console.log(`skipped: no ${label}`)
+      continue
+    }
+    if (!existing.isSymbolicLink()) {
+      console.log(existing.isDirectory() ? `skipped: ${label} is a real directory` : `skipped: ${label} exists`)
+      continue
+    }
+    removeLink(linkPath)
+    console.log(`removed link ${label}`)
   }
-  removeLink(linkPath)
-  console.log("removed link")
 }
 
 try {
