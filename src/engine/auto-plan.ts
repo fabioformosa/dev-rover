@@ -630,7 +630,10 @@ async function requestCapContinuation(ctx: AutoPlanContext): Promise<AutoPlanToo
   return pendingResult(ctx.record)
 }
 
-async function nextQuestionerTurn(ctx: AutoPlanContext, lastAnswer: DecisionRef | undefined): Promise<QuestionerTurn> {
+async function nextQuestionerTurn(
+  ctx: AutoPlanContext,
+  lastAnswer: DecisionRef | undefined,
+): Promise<Exclude<QuestionerTurn, { kind: "invalid" }>> {
   let rejection: string | undefined
   for (let attempt = 0; attempt < 2; attempt++) {
     const reply = await ctx.askQuestioner(questionerPrompt({
