@@ -50,6 +50,13 @@ export const MONO = {
   replay: withVS15("↺"),
   square: "■",
   question: "?",
+  parameters: "≡",
+  run: "▸",
+  plan: "▤",
+  explore: "◎",
+  doctor: "✚",
+  status: "▦",
+  plus: "+",
 } as const
 
 /**
@@ -78,7 +85,15 @@ export function cardBlock(glyph: string, title: string, fact: string, body?: str
 
 /** The first line of a card: the same grammar, the state as the title and `id · label` as the fact. */
 export function cardTitle(glyph: string, state: string, id: string, label?: string): string {
-  return formatLine(glyph, state.toLowerCase(), [id, label].filter(Boolean).join(" · "))
+  return formatLine(glyph, state, [id, label].filter(Boolean).join(" · "))
+}
+
+/** The route block of a main-session message: the flag glyph, the route fact and the route table. */
+export function routeBlock(taskId: string, board: string): string {
+  const [header, ...rest] = board.split("\n")
+  const fact = /^\*\*Route of .+?\*\*: (.+)$/.exec(header ?? "")?.[1] ?? header ?? ""
+  const table = rest.join("\n").replace(/^\n+/, "")
+  return formatBlock(MONO.flag, `route ${taskId}`, fact, table)
 }
 
 /** The live block of a card: what runs now, with its elapsed time. */
