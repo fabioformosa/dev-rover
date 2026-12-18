@@ -412,11 +412,15 @@ export class DevRover {
     const brief = pullStepBrief({ step, pull: live, record })
     if (brief.actions.length === 0) return
     const entry = this.ctx.session.instructions?.entry
+    const context = prActionsContext(brief, project.config.chat.language)
     if (entry?.remove) await entry.remove({ sessionID, key: PR_EXPLAIN_KEY }).catch(() => undefined)
-    if (entry) await entry.put({ sessionID, key: PR_ACTIONS_KEY, value: prActionsContext(brief, project.config.chat.language) })
+    if (entry) await entry.put({ sessionID, key: PR_ACTIONS_KEY, value: context })
+    // The action prompt can arrive inside the tool turn that completed the step, where a newly
+    // written instruction entry is not rendered yet: carry the brief on the prompt itself too.
+    const block = `<context key="${PR_ACTIONS_KEY}">\n${context}\n</context>`
     await this.ctx.session.prompt({
       sessionID,
-      text: prActionsKickoff(brief),
+      text: `${prActionsKickoff(brief)}\n\n${block}`,
       metadata: { [PR_ACTIONS_KEY]: true },
     })
   }

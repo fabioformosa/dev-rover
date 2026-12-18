@@ -132,6 +132,14 @@ function toolNames(request: LlmRequest): string[] {
   return (request.body.tools ?? []).map((tool) => tool.function?.name ?? "")
 }
 
+function actionTurnRequest(request: LlmRequest): boolean {
+  return requestText(request).includes("dev-rover.pr-actions")
+}
+
+function explanationRequest(request: LlmRequest): boolean {
+  return requestText(request).includes("dev-rover.pr-explain")
+}
+
 /** Every tool the request offers is one the explanation turn keeps. */
 function assertNarrowed(request: LlmRequest) {
   const names = toolNames(request)
@@ -607,6 +615,49 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     assert.ok(after, "the human's request reached the model")
     assert.ok(toolNames(after).includes("shell") || toolNames(after).includes("edit"), "the full tool set is back")
     assert.doesNotMatch(requestText(after), new RegExp(PR_DESCRIPTION), "the pull request's text left the session with the turn")
+  })
+
+  it("restricts the step-actions turn to the recorder and read-only reads, and clears its brief after it ends", async () => {
+    const sessionID = await mainSession(pullExplainProject())
+    let explained = 0
+    state.script = (request) => {
+      if (actionTurnRequest(request)) return { text: "Azioni." }
+      if (explanationRequest(request)) {
+        explained += 1
+        return explained === 1
+          ? { tool: { name: "dev_rover_pr", input: { number: 7, head: PR_HEAD } } }
+          : { text: "Spiegazione." }
+      }
+      return commandReport(request)
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: "pr 7" })
+    await until("the step-actions turn's request", () => requestsOf(sessionID).some(actionTurnRequest), 60_000)
+    await assistantSays(sessionID, /Azioni\./)
+    await host.session.wait({ sessionID })
+
+    const action = requestsOf(sessionID).find(actionTurnRequest)
+    assert.ok(action, "the step-actions turn's request reached the model")
+    const actionText = requestText(action)
+    assert.match(actionText, /(?:<context key="dev-rover\.pr-actions">|&lt;context key="dev-rover\.pr-actions"&gt;)/, "the action brief reaches the turn as its instruction entry")
+    assert.match(actionText, /"step": "explain"/)
+    assert.match(actionText, /"label": "Redo the explanation"/)
+    assert.doesNotMatch(actionText, new RegExp(PR_DESCRIPTION), "the action brief carries no forge-authored text")
+    const actionTools = toolNames(action).sort((a, b) => a.localeCompare(b))
+    assert.ok(actionTools.every((name) => EXPLAIN_TOOLS.includes(name)), "nothing but the recorder and the read-only reads stay available")
+    assert.deepEqual(actionTools, ["dev_rover_pr", "glob", "grep", "read"], "exactly the recorder and the host's read-only reads")
+
+    state.script = () => ({ text: "Va bene." })
+    await host.session.prompt({ sessionID, text: "Grazie, ci penso io." })
+    await assistantSays(sessionID, /Va bene\./)
+    await host.session.wait({ sessionID })
+
+    const [after] = requestsOf(sessionID).filter((request) => JSON.stringify(request.body.messages ?? []).includes("Grazie, ci penso io."))
+    assert.ok(after, "the human's request reached the model")
+    const afterText = requestText(after)
+    assert.doesNotMatch(afterText, /dev-rover\.pr-actions/, "the action brief left the session with the turn")
+    assert.doesNotMatch(afterText, /"step": "explain"/, "the action brief's content is gone")
+    assert.ok(toolNames(after).includes("shell") || toolNames(after).includes("edit"), "the full tool set is back")
   })
 
   it("puts the chat language directive in the real PR decision turn's system prompt only when concrete", async () => {
