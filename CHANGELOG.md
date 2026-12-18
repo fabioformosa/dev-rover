@@ -16,7 +16,7 @@ release replaces the marker with its version and date.
 
 ### Changed
 
-- **Unified live message grammar and glyph palette.** Acknowledgements, stage lines, worker notices, container lines and live card blocks/logs use `<glyph> dev-rover▸ <title> - <fact>`, closed single-width glyphs (`⧗` for CI waits, no `⏳`), adapter titles, `<role> turn #<n>` worker turns and live blocks `▶️ <what> · <elapsed>`. Line breaks and control characters in message text collapse to spaces so worker or repository text cannot forge a session line.
+- **Unified live message grammar and glyphs.** Acknowledgements, stage lines, worker notices, container lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`), adapter titles and `<role> turn #<n>` worker turns; card blocks show `▶️ <what> · <elapsed>`; control characters collapse to spaces.
 
 ### Fixed
 
