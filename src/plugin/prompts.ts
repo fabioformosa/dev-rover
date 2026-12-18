@@ -133,6 +133,15 @@ export function prExplainTools<T>(tools: Record<string, T>): Record<string, T> {
  */
 export const DIRECTIONS_KEY = "dev-rover.directions"
 
+/**
+ * The automatic plan's instructions entry on the main plan session. While it exists the
+ * `dev_rover_auto_plan` tool is offered; without it the tool is withdrawn, so a normal plan keeps
+ * exactly the tool set it always had. The entry lives across the pauses of the dialogue until the
+ * plan is submitted.
+ */
+export const AUTO_PLAN_KEY = "dev-rover.auto-plan"
+export const AUTO_PLAN_TOOL = "dev_rover_auto_plan"
+
 /** The tools the directions conversation keeps: read-only reads, question and the one writer. */
 const DIRECTIONS_TOOLS: ReadonlySet<string> = new Set(["dev_rover_directions", "question", "read", "glob", "grep", "list"])
 
@@ -310,6 +319,28 @@ export function phaseContext(phase: "explore" | "plan" | "directions", brief: un
     "```json",
     JSON.stringify(brief, null, 2),
     "```",
+  ].join("\n\n")
+}
+
+/** What the main session receives when an opted-in automatic plan starts. */
+export function autoPlanContext(brief: unknown, skills = "", chatLanguage?: string): string {
+  const directive = chatLanguageDirective(chatLanguage)
+  return [
+    playbook("phases/auto-plan.md"),
+    ...(skills ? [skills] : []),
+    ...(directive ? [directive] : []),
+    "## Brief",
+    "```json",
+    JSON.stringify(brief, null, 2),
+    "```",
+  ].join("\n\n")
+}
+
+/** What a stable automatic-plan child session receives: its read-only role playbook and the work item. */
+export function autoPlanChildContext(role: "questioner" | "answerer", taskId: string): string {
+  return [
+    playbook(`roles/auto-plan-${role}.md`),
+    `Work item: ${taskId}`,
   ].join("\n\n")
 }
 

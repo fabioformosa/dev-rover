@@ -1,0 +1,509 @@
+import assert from "node:assert/strict"
+import { mkdirSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { describe, it } from "node:test"
+import {
+  advanceAutoPlan,
+  answererPrompt,
+  applyRecordedResolutions,
+  AUTO_PLAN_EXCHANGE_BLOCK,
+  newAutoPlanRecord,
+  questionerPrompt,
+  verifyAnswer,
+  verifyCitation,
+  type AutoPlanChildPort,
+  type AutoPlanLogEntry,
+  type AutoPlanRecord,
+  type AutoPlanStorePort,
+} from "../../src/engine/auto-plan.ts"
+import { startPlan, validatePlanDraft } from "../../src/engine/plan.ts"
+import { planHarness, refined, testTask } from "../support/fakes.ts"
+import { tempDir } from "../support/temp.ts"
+
+class MemoryAutoPlanStore implements AutoPlanStorePort {
+  records = new Map<string, AutoPlanRecord>()
+  logs = new Map<string, AutoPlanLogEntry[]>()
+
+  private key(taskId: string, planSessionId: string) {
+    return `${taskId}/${planSessionId}`
+  }
+
+  async loadAutoPlan(taskId: string, planSessionId: string) {
+    const record = this.records.get(this.key(taskId, planSessionId))
+    return record ? structuredClone(record) : undefined
+  }
+
+  async saveAutoPlan(record: AutoPlanRecord) {
+    this.records.set(this.key(record.taskId, record.planSessionId), structuredClone(record))
+  }
+
+  async loadAutoPlanLog(taskId: string, planSessionId: string) {
+    return structuredClone(this.logs.get(this.key(taskId, planSessionId)) ?? [])
+  }
+
+  async appendAutoPlanLog(taskId: string, planSessionId: string, entry: AutoPlanLogEntry) {
+    const key = this.key(taskId, planSessionId)
+    this.logs.set(key, [...(this.logs.get(key) ?? []), structuredClone(entry)])
+  }
+}
+
+class FakeChildren implements AutoPlanChildPort {
+  questionerPrompts: string[] = []
+  answererPrompts: string[] = []
+  private questions: Array<string | Error>
+  private answers: Array<string | Error>
+
+  constructor(questions: Array<string | Error>, answers: Array<string | Error> = []) {
+    this.questions = [...questions]
+    this.answers = [...answers]
+  }
+
+  private next(queue: Array<string | Error>, label: string): string {
+    const value = queue.shift()
+    if (value === undefined) throw new Error(`no scripted ${label} reply left`)
+    if (value instanceof Error) throw value
+    return value
+  }
+
+  async askQuestioner(prompt: string) {
+    this.questionerPrompts.push(prompt)
+    return this.next(this.questions, "questioner")
+  }
+
+  async askAnswerer(prompt: string) {
+    this.answererPrompts.push(prompt)
+    return this.next(this.answers, "answerer")
+  }
+}
+
+const directionContent = "- Export files stay deterministic.\n- Money is never rounded twice.\n"
+const parentTask = testTask({
+  id: "EPIC-1",
+  title: "Invoices epic",
+  description: "## Summary\n\nInvoices stay downloadable.\n\n## Context\n\nExports belong to the billing bounded context.",
+  acceptanceCriteria: ["Invoice downloads stay available"],
+})
+
+function setup(options: { amending?: boolean; record?: boolean } = {}) {
+  const dir = tempDir("auto-plan-")
+  mkdirSync(path.join(dir, "src"), { recursive: true })
+  writeFileSync(path.join(dir, "src", "export.ts"), [
+    "export function exportCsv(rows: string[]) {",
+    "  return rows.join(',')",
+    "}",
+    "",
+  ].join("\n"))
+  const directionPath = path.join(dir, ".dev-rover", "directions.md")
+  mkdirSync(path.dirname(directionPath), { recursive: true })
+  writeFileSync(directionPath, directionContent)
+  const h = planHarness({ task: testTask({ status: "Draft", description: "Export invoices.", acceptanceCriteria: [] }) })
+  const deps = h.deps
+  const sessionId = "ses_plan"
+  const recordStore = new MemoryAutoPlanStore()
+  const task = h.tracker.items.get("ABC-1")!
+  const make = async () => {
+    const brief = await startPlan(deps, "ABC-1")
+    const record = newAutoPlanRecord({
+      taskId: "ABC-1",
+      planSessionId: sessionId,
+      questionerSessionId: "ses_q",
+      answererSessionId: "ses_a",
+      brief: { ...brief, parent: { task: parentTask, siblings: [] } },
+      directions: [{ scope: "project", target: "project", path: directionPath, content: directionContent }],
+      parent: { id: parentTask.id, title: parentTask.title, description: parentTask.description, acceptanceCriteria: parentTask.acceptanceCriteria },
+    })
+    await recordStore.saveAutoPlan(record)
+    return { brief: record.brief, record }
+  }
+  const advance = async (children: FakeChildren, input?: { answer?: string; leaveOpen?: boolean }) => {
+    const stored = await recordStore.loadAutoPlan("ABC-1", sessionId)
+    assert.ok(stored)
+    return advanceAutoPlan({
+      store: recordStore,
+      taskId: "ABC-1",
+      planSessionId: sessionId,
+      children,
+      verification: { projectDir: dir, repos: [{ name: ".", path: dir }] },
+      brief: stored.brief,
+      validateDraft: (raw) => validatePlanDraft(deps, task, options.amending === true, raw),
+      ...(input ? { input } : {}),
+    })
+  }
+  return { dir, directionPath, h, deps, task, sessionId, recordStore, make, advance }
+}
+
+const question = (text: string, category = "ordinary") => JSON.stringify({ type: "question", question: text, category })
+const draftTurn = (draft: unknown = refined) => JSON.stringify({ type: "draft", draft })
+const goodAnswer = JSON.stringify({
+  answer: "Reuse the existing export helper.",
+  reversibility: "reversible",
+  citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "export function exportCsv(rows: string[]) {" }],
+})
+
+describe("automatic plan — protocol and verification", () => {
+  it("accepts an ordinary question answered with reversible choices and valid direction, code and container citations", async () => {
+    const f = setup()
+    await f.make()
+    const answer = JSON.stringify({
+      answer: "Use the existing export path and the project direction.",
+      reversibility: "reversible",
+      citations: [
+        { kind: "direction", path: ".dev-rover/directions.md", quote: "Export files stay deterministic." },
+        { kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" },
+        { kind: "container", path: "parent.description", quote: "Exports belong to the billing bounded context." },
+      ],
+    })
+    const children = new FakeChildren([question("Which export path?"), draftTurn()], [answer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft")
+    assert.ok(result.status === "draft")
+    assert.equal(result.draft.title, refined.title)
+    assert.deepEqual(children.answererPrompts.length, 1)
+    assert.match(children.answererPrompts[0]!, /Export files stay deterministic/)
+    assert.match(children.answererPrompts[0]!, /Which export path\?/)
+    assert.deepEqual(f.h.journal, [], "the automatic dialogue writes nothing to the tracker")
+  })
+
+  it("skips the answerer for a sensitive category and returns one blocking question for the human", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      question("Which API contract should the export expose?", "contract"),
+      draftTurn(),
+    ])
+
+    const first = await f.advance(children)
+
+    assert.deepEqual(first, {
+      status: "question",
+      question: "Which API contract should the export expose?",
+      reason: "sensitive",
+      category: "contract",
+    })
+    assert.equal(children.answererPrompts.length, 0, "a sensitive question never reaches the answerer")
+  })
+
+  it("rejects non-reversible, uncertain, uncited and unresolvable answers, retrying once in the same answerer", async () => {
+    const cases: Array<{ name: string; reply: string; expected: RegExp }> = [
+      { name: "non-reversible", reply: JSON.stringify({ answer: "Change the API.", reversibility: "irreversible", citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "exportCsv" }] }), expected: /reversibility/ },
+      { name: "uncertain", reply: JSON.stringify({ answer: "Maybe.", reversibility: "uncertain", citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "exportCsv" }] }), expected: /reversibility/ },
+      { name: "missing citation", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [] }), expected: /at least one citation/ },
+      { name: "missing direction quote", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "direction", path: ".dev-rover/directions.md", quote: "A quote that is not there" }] }), expected: /not present/ },
+      { name: "missing file", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "code", path: "src/missing.ts", startLine: 1, endLine: 1, excerpt: "x" }] }), expected: /does not exist/ },
+      { name: "wrong line range", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "code", path: "src/export.ts", startLine: 2, endLine: 2, excerpt: "export function" }] }), expected: /excerpt is not in/ },
+      { name: "unknown container path", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "container", path: "parent.unknown", quote: "x" }] }), expected: /container path/ },
+      { name: "malformed reply", reply: "not json", expected: /not a JSON object/ },
+    ]
+    for (const testCase of cases) {
+      const f = setup()
+      await f.make()
+      const children = new FakeChildren([
+        question("How should this work?"),
+        draftTurn(),
+      ], [testCase.reply, testCase.reply])
+
+      const result = await f.advance(children)
+
+      assert.equal(result.status, "question", testCase.name)
+      assert.ok(result.status === "question")
+      assert.equal(result.question, "How should this work?", `${testCase.name}: presents the concrete question to the human`)
+      assert.equal(result.reason, "invalid-answer", testCase.name)
+      assert.match(result.detail ?? "", testCase.expected, testCase.name)
+      assert.equal(children.answererPrompts.length, 2, `${testCase.name}: answerer is prompted once and retried once`)
+      assert.match(children.answererPrompts[1]!, /previous answer was rejected/, testCase.name)
+      assert.match(children.answererPrompts[1]!, testCase.expected, testCase.name)
+      const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+      assert.equal(log.filter((entry) => entry.type === "answer-rejected").length, 2, testCase.name)
+      assert.ok(log.some((entry) => entry.type === "human-question"), testCase.name)
+    }
+  })
+
+  it("retries an invalid answer once and accepts a valid retry in the same answerer session", async () => {
+    const f = setup()
+    await f.make()
+    const bad = JSON.stringify({ answer: "No citation", reversibility: "reversible", citations: [] })
+    const children = new FakeChildren([question("How should this work?"), draftTurn()], [bad, goodAnswer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft")
+    assert.equal(children.answererPrompts.length, 2)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), ["question", "answer-rejected", "answer", "draft"])
+  })
+
+  it("verifies citations directly against loaded directions, repository code and parent indications", () => {
+    const dir = tempDir("auto-plan-verify-")
+    mkdirSync(path.join(dir, "src"), { recursive: true })
+    writeFileSync(path.join(dir, "src", "a.ts"), "const one = 1\nconst two = 2\n")
+    const verification = {
+      projectDir: dir,
+      repos: [{ name: ".", path: dir }],
+      directions: [{ scope: "project" as const, target: "project", path: path.join(dir, ".dev-rover", "directions.md"), content: "- Keep it simple\n" }],
+      parent: { id: "EPIC-1", title: "Epic", description: "The billing boundary stays.", acceptanceCriteria: ["One invoice at a time"] },
+    }
+
+    assert.equal(verifyCitation({ kind: "direction", path: ".dev-rover/directions.md", quote: "Keep it simple" }, verification), undefined)
+    assert.match(verifyCitation({ kind: "direction", path: ".dev-rover/directions.md", quote: "Other" }, verification) ?? "", /not present/)
+    assert.equal(verifyCitation({ kind: "code", path: "src/a.ts", startLine: 1, endLine: 2, excerpt: "const two = 2" }, verification), undefined)
+    assert.match(verifyCitation({ kind: "code", path: "src/a.ts", startLine: 1, endLine: 1, excerpt: "const two = 2" }, verification) ?? "", /excerpt is not in/)
+    assert.equal(verifyCitation({ kind: "container", path: "parent.acceptanceCriteria", quote: "One invoice at a time" }, verification), undefined)
+    assert.match(verifyCitation({ kind: "container", path: "parent.description", quote: "Missing" }, verification) ?? "", /not present/)
+    assert.equal(verifyAnswer(JSON.stringify({ answer: "ok", reversibility: "reversible", citations: [{ kind: "container", path: "parent.description", quote: "billing boundary" }] }), verification).ok, true)
+  })
+})
+
+describe("automatic plan — human resolution, bounds and drafts", () => {
+  it("resumes with a binding human decision recorded in Context, keeps an open question in Open questions and returns the validated draft", async () => {
+    const f = setup()
+    await f.make()
+    const drafted = {
+      ...refined,
+      sections: { ...refined.sections, Context: "The invoice list page already loads every invoice of the period." },
+    }
+    const children = new FakeChildren([
+      question("Which API contract?", "contract"),
+      draftTurn(drafted),
+    ])
+    await f.advance(children)
+    assert.equal(children.answererPrompts.length, 0)
+
+    const result = await f.advance(children, { answer: "Keep the existing CSV endpoint contract." })
+
+    assert.equal(result.status, "draft")
+    assert.ok(result.status === "draft")
+    assert.match(result.draft.sections.Context!, /Human decision — Which API contract\?: Keep the existing CSV endpoint contract\./)
+    assert.match(children.questionerPrompts[1]!, /Keep the existing CSV endpoint contract\./)
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.deepEqual(record?.decisions, [{ question: "Which API contract?", answer: "Keep the existing CSV endpoint contract." }])
+    assert.deepEqual(f.h.journal, [])
+  })
+
+  it("records a question left open in Open questions and continues to the draft", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([question("Which legacy format?", "data"), draftTurn()])
+    await f.advance(children)
+
+    const result = await f.advance(children, { leaveOpen: true })
+
+    assert.equal(result.status, "draft")
+    assert.ok(result.status === "draft")
+    assert.match(result.draft.sections["Open questions"] ?? "", /Which legacy format\?/)
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.deepEqual(record?.openQuestions, ["Which legacy format?"])
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), ["question", "human-question", "human-open", "draft"])
+  })
+
+  it("keeps the answerer prompt carrying binding human decisions on later exchanges", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      question("Which security boundary?", "security"),
+      question("Which helper?"),
+      draftTurn(),
+    ], [goodAnswer])
+    await f.advance(children)
+    await f.advance(children, { answer: "Do not log invoice rows." })
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft")
+    assert.match(children.answererPrompts[0]!, /Do not log invoice rows\./)
+    assert.match(children.questionerPrompts[1]!, /Do not log invoice rows\./)
+  })
+
+  it("sends back an invalid draft once with the problems and stops with an explicit error on the second failure", async () => {
+    const f = setup()
+    await f.make()
+    const invalid = { title: "", repos: [], sections: { Summary: "TBD" } }
+    const children = new FakeChildren([draftTurn(invalid), draftTurn(invalid)])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "error")
+    assert.ok(result.status === "error")
+    assert.match(result.error, /still invalid after one retry/)
+    assert.equal(children.questionerPrompts.length, 2, "the draft is sent back exactly once")
+    assert.match(children.questionerPrompts[1]!, /The final draft was rejected/)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.equal(log.filter((entry) => entry.type === "draft-rejected").length, 2)
+    assert.equal(log.at(-1)?.type, "error")
+    assert.deepEqual(f.h.journal, [], "an invalid draft writes nothing")
+  })
+
+  it("accepts a corrected draft sent back once with the problems", async () => {
+    const f = setup()
+    await f.make()
+    const invalid = { title: "", repos: [], sections: { Summary: "TBD" } }
+    const children = new FakeChildren([draftTurn(invalid), draftTurn()])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft")
+    assert.equal(children.questionerPrompts.length, 2)
+    assert.match(children.questionerPrompts[1]!, /Acceptance criteria/)
+  })
+
+  it("requests an amendment for a stopped-run plan before returning the draft", async () => {
+    const f = setup({ amending: true })
+    await f.make()
+    const children = new FakeChildren([draftTurn(), draftTurn()])
+
+    const first = await f.advance(children)
+
+    assert.equal(first.status, "error")
+    assert.ok(first.status === "error")
+    assert.match(first.error, /amendment/)
+
+    const f2 = setup({ amending: true })
+    await f2.make()
+    const amended = { ...refined, amendment: "Close the failed check gap." }
+    const children2 = new FakeChildren([draftTurn(amended)])
+    const result = await f2.advance(children2)
+    assert.equal(result.status, "draft")
+    assert.ok(result.status === "draft")
+    assert.equal(result.draft.amendment, "Close the failed check gap.")
+  })
+
+  it("stops at 25 exchanges and asks whether to continue with another block or stop", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      ...Array.from({ length: AUTO_PLAN_EXCHANGE_BLOCK }, (_, index) => question(`Question ${index + 1}?`)),
+      question("Question 26?"),
+      draftTurn(),
+    ], [
+      ...Array.from({ length: AUTO_PLAN_EXCHANGE_BLOCK + 1 }, () => goodAnswer),
+    ])
+
+    const capped = await f.advance(children)
+
+    assert.equal(capped.status, "question")
+    assert.ok(capped.status === "question")
+    assert.equal(capped.reason, "cap")
+    assert.match(capped.question, /Reached 25 exchanges\. Continue with another block of 25 or stop\?/)
+    assert.equal(children.questionerPrompts.length, AUTO_PLAN_EXCHANGE_BLOCK)
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(record?.exchanges, AUTO_PLAN_EXCHANGE_BLOCK)
+    assert.equal(record?.cap, 25)
+
+    const continued = await f.advance(children, { answer: "continue" })
+
+    assert.equal(continued.status, "draft")
+    const after = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(after?.exchanges, 26)
+    assert.equal(after?.cap, 50)
+  })
+
+  it("stops the flow when the human answers stop at the exchange cap", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      ...Array.from({ length: AUTO_PLAN_EXCHANGE_BLOCK }, (_, index) => question(`Question ${index + 1}?`)),
+    ], Array.from({ length: AUTO_PLAN_EXCHANGE_BLOCK }, () => goodAnswer))
+    await f.advance(children)
+
+    const stopped = await f.advance(children, { answer: "stop" })
+
+    assert.equal(stopped.status, "stopped")
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(record?.status, "stopped")
+  })
+
+  it("retries a malformed questioner reply once in the same session and fails explicitly after a second one", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren(["not json", "still not json"])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "error")
+    assert.ok(result.status === "error")
+    assert.match(result.error, /questioner produced malformed output twice/)
+    assert.equal(children.questionerPrompts.length, 2)
+    assert.match(children.questionerPrompts[1]!, /previous reply was rejected/)
+  })
+
+  it("fails explicitly when a child session throws, keeping the state and log for a retry", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([new Error("child session stalled")])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "error")
+    assert.ok(result.status === "error")
+    assert.match(result.error, /questioner session failed: child session stalled/)
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(record?.status, "failed")
+    assert.ok((await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")).some((entry) => entry.type === "error"))
+  })
+
+  it("appends the full ordered exchange log with rejected attempts, human resolution and final draft", async () => {
+    const f = setup()
+    await f.make()
+    const bad = JSON.stringify({ answer: "Uncited", reversibility: "reversible", citations: [] })
+    const children = new FakeChildren([
+      question("Which contract?", "contract"),
+      question("Which helper?"),
+      draftTurn(),
+    ], [bad, goodAnswer])
+    await f.advance(children)
+    await f.advance(children, { answer: "Keep the public contract." })
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft")
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), [
+      "question", "human-question", "human-answer",
+      "question", "answer-rejected", "answer",
+      "draft",
+    ])
+    const accepted = log.find((entry) => entry.type === "answer")
+    assert.ok(accepted && accepted.type === "answer")
+    assert.equal(accepted.answer, "Reuse the existing export helper.")
+    assert.equal(accepted.citations.length, 1)
+    const final = log.at(-1)
+    assert.ok(final && final.type === "draft")
+    assert.equal(final.draft.title, refined.title)
+    assert.deepEqual(f.h.journal, [], "nothing from the log reaches the tracker")
+    assert.equal(f.h.tracker.updates.length, 0)
+    assert.equal(f.h.tracker.comments.length, 0)
+  })
+})
+
+describe("automatic plan — prompt hygiene", () => {
+  it("send the decisions and directions to the agents as data, and leave them out of the reverts", () => {
+    const record = newAutoPlanRecord({
+      taskId: "ABC-1",
+      planSessionId: "ses_plan",
+      questionerSessionId: "ses_q",
+      answererSessionId: "ses_a",
+      brief: {
+        task: testTask({ status: "Draft" }),
+        template: { name: "builtin:work-item", sections: [] } as never,
+        conformance: [],
+        blockedBy: [],
+        targetState: "Ready",
+        language: "en",
+        descriptionFormat: "markdown",
+        repos: ["."],
+      },
+      directions: [{ scope: "project", target: "project", path: "/tmp/p/.dev-rover/directions.md", content: "- Keep APIs stable\n" }],
+    })
+    record.decisions.push({ question: "Contract?", answer: "Keep the endpoint." })
+
+    const q = questionerPrompt({ record, brief: record.brief, projectDir: "/tmp/p" })
+    const a = answererPrompt({ record, question: "How?", projectDir: "/tmp/p", repos: [{ name: ".", path: "/tmp/p" }] })
+
+    assert.match(q, /Keep APIs stable/)
+    assert.match(q, /Keep the endpoint\./)
+    assert.match(a, /Keep the endpoint\./)
+    assert.match(a, /Keep APIs stable/)
+    const already = applyRecordedResolutions({ sections: { Context: "Already has Keep the endpoint." } }, record.decisions, [], "markdown") as { sections: Record<string, string> }
+    assert.equal(already.sections.Context, "Already has Keep the endpoint.", "a decision already in Context is not duplicated")
+  })
+})

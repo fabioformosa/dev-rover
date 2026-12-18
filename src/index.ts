@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
+import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -91,6 +91,15 @@ const DIRECTIONS_INPUT = {
     content: { type: "string", description: "Exact Markdown bullet list to write, one direction per bullet (required for action write)." },
   },
   required: ["action", "scope"],
+  additionalProperties: false,
+} as const
+
+const AUTO_PLAN_INPUT = {
+  type: "object",
+  properties: {
+    answer: { type: "string", description: "The human's answer to the blocking question returned by the previous call; it resumes the same two child sessions as a binding decision." },
+    leaveOpen: { type: "boolean", description: "True when the human leaves the blocking question open: it is written in the draft's Open questions and the flow continues." },
+  },
   additionalProperties: false,
 } as const
 
@@ -203,6 +212,16 @@ async function explainingDirections(
 async function hasDirectionsBrief(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
   const entries = await ctx.session.instructions.entry.list({ sessionID })
   return entries.some((entry) => entry.key === DIRECTIONS_KEY)
+}
+
+/** Whether this is an opted-in automatic plan session: only then is the auto-plan tool offered. */
+async function hasAutoPlan(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+  try {
+    const entries = await ctx.session.instructions.entry.list({ sessionID })
+    return entries.some((entry) => entry.key === AUTO_PLAN_KEY)
+  } catch {
+    return false
+  }
 }
 
 /** Drops the directions conversation's brief once the turn is over: its text leaves the session with it. */
@@ -357,6 +376,12 @@ export default Plugin.define({
         event.messages = withoutDirectionsMessages(event.messages)
       }
 
+      // The auto-plan tool exists only for an opted-in plan: every other session, including a plain
+      // `/dev-rover plan`, keeps exactly the tool set it had without it.
+      if (!(await hasAutoPlan(ctx, event.sessionID))) {
+        event.tools = Object.fromEntries(Object.entries(event.tools).filter(([name]) => name !== AUTO_PLAN_TOOL))
+      }
+
       await trimWorkerWake(ctx, event)
     })
 
@@ -389,6 +414,13 @@ export default Plugin.define({
         input: PLAN_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.planTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+      })
+      editor.add({
+        name: AUTO_PLAN_TOOL,
+        description: "Advance the opted-in automatic planning dialogue of /dev-rover plan <ID> --auto by one step: returns one concrete blocking question for the human, or the validated finished draft. Call again with the human's answer or leaveOpen to resume the same questioner and answerer sessions.",
+        input: AUTO_PLAN_INPUT,
+        options: { codemode: false },
+        execute: async (input, context) => ({ content: await rover.autoPlanTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
       })
       editor.add({
         name: "dev_rover_explore",

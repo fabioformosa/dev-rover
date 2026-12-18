@@ -122,18 +122,32 @@ export async function startPlan(deps: PlanDeps, id: string): Promise<PlanBrief> 
   return brief
 }
 
-export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutcome> {
-  const { config, tracker } = deps
-  const record = await checkSession(deps.store, deps.sessionId, "plan")
-  const plan = record?.activePlan
-  if (!record || !plan) throw new PlanRefusedError("no plan in progress in this session: start one with /dev-rover plan <ID>")
-  const { task, amending } = plan
+export interface PreparedPlan {
+  draft: PlanDraft
+  template: Template
+  description: string
+  canonicalRepos: string[]
+  renames: Array<[string, string]>
+  changed: string[]
+  readinessNotes: string[]
+}
 
+export type PlanValidation =
+  | { ok: true; plan: PreparedPlan }
+  | { ok: false; problems: string[] }
+
+/**
+ * The draft validation every plan shares: parse the draft, conform it to the template, resolve
+ * mentions and route repositories, check readiness and the amendment field. It writes nothing and
+ * asks no gate: the same checks guard automatic planning before returning a draft and a submission
+ * before its approval gate.
+ */
+export function validatePlanDraft(deps: PlanDeps, task: Task, amending: boolean, raw: unknown): PlanValidation {
   const parsed = parseDraft(raw)
-  if ("problems" in parsed) return { status: "rejected", problems: parsed.problems }
+  if ("problems" in parsed) return { ok: false, problems: parsed.problems }
   const { draft } = parsed
   const template = templateFor(deps.templates, task.type)
-  const format = tracker.descriptionFormat ?? "markdown"
+  const format = deps.tracker.descriptionFormat ?? "markdown"
   const conformed = conform(template, Object.entries(draft.sections).map(([title, content]): SectionContent => ({ title, content })), format)
   const requestedRepos = draft.repos
   const resolved = applyRenames(conformed.sections, resolveMentions(deps, [...(draft.mentions ?? []), ...requestedRepos]))
@@ -148,19 +162,41 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
   if (amending && !draft.amendment) {
     problems.push(`a run already started on ${task.id}: "amendment" must say which gap the plan closes and the decisions taken`)
   }
-  if (problems.length > 0) return { status: "rejected", problems }
-
+  if (problems.length > 0) return { ok: false, problems }
   const description = renderWorkItem(resolved.sections, format)
-  const changed = changedSections(task.description, description, format)
-  const mapping = resolved.renames.map(([from, to]) => `${from} → ${to}`)
-  const reposNote = `\n\nRepositories to modify: ${canonical.join(", ")}.`
+  return {
+    ok: true,
+    plan: {
+      draft,
+      template,
+      description,
+      canonicalRepos: canonical,
+      renames: resolved.renames,
+      changed: changedSections(task.description, description, format),
+      readinessNotes: readiness.notes,
+    },
+  }
+}
+
+export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutcome> {
+  const { config, tracker } = deps
+  const record = await checkSession(deps.store, deps.sessionId, "plan")
+  const plan = record?.activePlan
+  if (!record || !plan) throw new PlanRefusedError("no plan in progress in this session: start one with /dev-rover plan <ID>")
+  const { task, amending } = plan
+
+  const validated = validatePlanDraft(deps, task, amending, raw)
+  if (!validated.ok) return { status: "rejected", problems: validated.problems }
+  const { draft, template, description, canonicalRepos, renames, changed, readinessNotes } = validated.plan
+  const mapping = renames.map(([from, to]) => `${from} → ${to}`)
+  const reposNote = `\n\nRepositories to modify: ${canonicalRepos.join(", ")}.`
   const summary = planSummary({
     heading: planHeading(amending, task.id, changed),
     title: draft.title,
-    repos: canonical,
+    repos: canonicalRepos,
     renames: mapping,
     description,
-    notes: readiness.notes,
+    notes: readinessNotes,
   })
   const approved = await deps.gate.approve({ action: "plan", taskId: task.id, summary })
   deps.observe?.({ type: "gate", action: "plan", approved })
@@ -168,11 +204,11 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
 
   await tracker.update(task.id, { title: draft.title, description })
   let state = task.status
-  const repositories = resolved.renames.length > 0 ? { repositories: Object.fromEntries(resolved.renames) } : {}
+  const repositories = renames.length > 0 ? { repositories: Object.fromEntries(renames) } : {}
   if (amending) {
     // The run keeps its state: resume picks the amendment up as a rework turn.
     const sections = changed.join(", ") || "none"
-    await comment(deps, task.id, "Plan amendment", `${draft.amendment}\n\nSections changed: ${sections}.${repositoryNote(mapping)}${reposNote}`, { sections: changed, repos: canonical, ...repositories })
+    await comment(deps, task.id, "Plan amendment", `${draft.amendment}\n\nSections changed: ${sections}.${repositoryNote(mapping)}${reposNote}`, { sections: changed, repos: canonicalRepos, ...repositories })
   } else {
     const target = config.plan.target_state
     if (!stateNames(config, config.tracker.entry_states).includes(state)) {
@@ -181,7 +217,7 @@ export async function submitPlan(deps: PlanDeps, raw: unknown): Promise<PlanOutc
       deps.observe?.({ type: "transition", id: task.id, to: target, state })
     }
     const planned = `Planned with the template ${template.name}. Next: \`/dev-rover run ${task.id}\` in a new session.${repositoryNote(mapping)}${reposNote}`
-    await comment(deps, task.id, "Planned", planned, { repos: canonical, ...repositories })
+    await comment(deps, task.id, "Planned", planned, { repos: canonicalRepos, ...repositories })
   }
 
   delete record.activePlan

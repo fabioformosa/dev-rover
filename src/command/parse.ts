@@ -4,7 +4,7 @@ import { PARAM_NAME, RELEASE_FLAG, RUN_FLAGS, type FlagKind } from "./flags.ts"
 export type Command =
   | { kind: "capture"; description?: string }
   | { kind: "explore"; source: { kind: "work-item"; id: string } | { kind: "idea"; idea?: string } }
-  | { kind: "plan"; task: string }
+  | { kind: "plan"; task: string; auto?: true }
   | { kind: "directions" }
   | { kind: "run"; task: string; overrides: ConfigOverride[]; yes: boolean }
   | { kind: "resume"; task: string; overrides: ConfigOverride[] }
@@ -32,7 +32,7 @@ export const USAGE = `Usage:
   /dev-rover capture [<description>]  quickly record one work item
   /dev-rover explore new [<idea>]       shape an idea into work items (or drop it)
   /dev-rover explore <TASK-ID>          shape a work item too large for one run
-  /dev-rover plan <TASK-ID>             refine one work item until a run can develop it
+  /dev-rover plan <TASK-ID> [--auto]    refine one work item until a run can develop it
   /dev-rover directions                 explain, list, create, ask about, rewrite or delete directions
   /dev-rover run <TASK-ID> [flags]      develop a planned work item
   /dev-rover resume <TASK-ID> [flags]   resume a stopped run, from any machine
@@ -108,11 +108,21 @@ function parsePlan(rest: string[]): Command {
   const [task, ...extra] = rest
   if (task === undefined || task.startsWith("--")) throw new CommandError("plan needs a task id")
   if (task === "new") throw new CommandError("an idea starts with /dev-rover explore new <idea>; plan refines a work item that exists")
-  if (extra.some((word) => word.startsWith("--"))) throw new CommandError("plan takes no flags")
-  if (extra.length > 0) {
-    throw new CommandError(`a plan works on one work item: got "${task}" and "${extra.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
+  let auto = false
+  const others: string[] = []
+  for (const word of extra) {
+    if (word === "--auto") {
+      if (auto) throw new CommandError("--auto given more than once")
+      auto = true
+      continue
+    }
+    if (word.startsWith("--")) throw new CommandError("plan takes no flags other than --auto")
+    others.push(word)
   }
-  return { kind: "plan", task }
+  if (others.length > 0) {
+    throw new CommandError(`a plan works on one work item: got "${task}" and "${others.join(" ")}"; to start from an idea, /dev-rover explore new <idea>`)
+  }
+  return { kind: "plan", task, ...(auto ? { auto: true as const } : {}) }
 }
 
 function parseDirections(rest: string[]): Command {

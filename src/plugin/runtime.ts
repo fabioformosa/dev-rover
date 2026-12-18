@@ -15,11 +15,12 @@ import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
-import { applyDirectionsChange, directionsOpening, listDirections } from "../directions/index.ts"
+import { applyDirectionsChange, directionsOpening, listDirections, loadDirections } from "../directions/index.ts"
 import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome, type ContainerPlan } from "../engine/container.ts"
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
-import { startPlan, submitPlan, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
+import { startPlan, submitPlan, validatePlanDraft, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
+import { advanceAutoPlan, newAutoPlanRecord, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
 import { nextPullRecord, PULL_ACTIONS, pullActionLabel, pullExplainBrief, pullReport, resolvePullAction, shortSha, type PullAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { developPull } from "../engine/pull-develop.ts"
@@ -43,7 +44,8 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { botContext, capturePrompt, DIRECTIONS_KEY, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { autoPlanContext, AUTO_PLAN_KEY, botContext, capturePrompt, DIRECTIONS_KEY, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { createAutoPlanChildPort, openAutoPlanChildren } from "./auto-plan.ts"
 import { describeDirectionsChange, DIRECTIONS_KICKOFF, directionsBrief, directionsRepositories, directionsToolInput } from "./directions.ts"
 import { pullRepositories, resolvePullTarget } from "./pull-target.ts"
 import { RunLog } from "./run-log.ts"
@@ -593,6 +595,7 @@ export class DevRover {
         return reply(initReport(notes), false, undefined, false, await this.chatLanguageIn(dir))
       }
       case "plan":
+        if (command.auto) return this.startAutoPlan(sessionID, command.task, ack, delivery)
         return this.startPlan(sessionID, command.task, ack, delivery)
       case "explore":
         return this.startExplore(sessionID, command.source, ack, delivery)
@@ -882,6 +885,57 @@ export class DevRover {
     }
   }
 
+  /**
+   * `/dev-rover plan <ID> --auto`: validate and load directions before any child session opens, open
+   * the one questioner and one answerer as read-only native children of this plan session, persist
+   * the state, then hand the main session the auto-plan playbook. The work item is written only by
+   * the unchanged `dev_rover_plan` path after the human approves.
+   */
+  private async startAutoPlan(sessionID: string, id: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
+    await ack.step("resolving the project")
+    const project = await this.project(sessionID)
+    await ack.step("validating directions")
+    let directions
+    try {
+      directions = loadDirections({
+        projectDir: project.dir,
+        repositories: directionsRepositories(project),
+        targets: [".", ...project.repos.map((repo) => repo.name)],
+      })
+    } catch (error) {
+      throw new Refusal(`automatic plan cannot start: ${describeError(error)}`)
+    }
+    await ack.step("reading the work item")
+    const brief = await startPlan(this.planDeps(project, sessionID), id)
+    const parentTask = brief.parent?.task
+    const parent: AutoPlanParent | undefined = parentTask
+      ? { id: parentTask.id, title: parentTask.title, description: parentTask.description, acceptanceCriteria: parentTask.acceptanceCriteria }
+      : undefined
+    await ack.step("opening the automatic planner")
+    const children = await openAutoPlanChildren(this.ctx, { mainSessionID: sessionID, directory: project.dir, taskId: id })
+    const store = this.store(project)
+    await store.saveAutoPlan(newAutoPlanRecord({
+      taskId: id,
+      planSessionId: sessionID,
+      questionerSessionId: children.questionerSessionId,
+      answererSessionId: children.answererSessionId,
+      brief,
+      directions: directions.entries,
+      ...(parent ? { parent } : {}),
+    }))
+    await this.ctx.session.instructions.entry.put({
+      sessionID,
+      key: AUTO_PLAN_KEY,
+      value: autoPlanContext({ brief, directions: directions.entries.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, await this.phaseSkills("plan", project.dir), project.config.chat.language),
+    })
+    await ack.step("starting the plan turn")
+    await this.ctx.session.prompt({
+      sessionID,
+      text: `/dev-rover plan ${id} --auto: start the automatic plan of this work item. Follow the dev-rover auto-plan playbook in the dev-rover context; advance with the dev_rover_auto_plan tool and deliver the validated draft with the unchanged dev_rover_plan tool.`,
+      ...(delivery ? { delivery } : {}),
+    })
+  }
+
   private async startPlan(sessionID: string, id: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
     await ack.step("resolving the project")
     const project = await this.project(sessionID)
@@ -951,8 +1005,63 @@ export class DevRover {
   /** The dev_rover_plan tool: validation, the human gate, the write. */
   async planTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
     try {
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_plan cannot run in a dev-rover worker or child session: only the main plan session writes a plan."
+      }
       const project = await this.project(call.sessionID)
-      return describePlan(await submitPlan(this.planDeps(project, call.sessionID, call), input))
+      const outcome = await submitPlan(this.planDeps(project, call.sessionID, call), input)
+      if (outcome.status === "written") {
+        await this.ctx.session.instructions.entry.remove({ sessionID: call.sessionID, key: AUTO_PLAN_KEY }).catch(() => {})
+      }
+      return describePlan(outcome)
+    } catch (error) {
+      return describeError(error)
+    }
+  }
+
+  /** The dev_rover_auto_plan tool: advances the opted-in dialogue by one call. */
+  async autoPlanTool(input: unknown, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
+    try {
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_auto_plan cannot run in a dev-rover worker or child session: only the main plan session drives the automatic plan."
+      }
+      const sessions = this.sessionStore()
+      const session = await sessions.loadSession(call.sessionID)
+      if (!session || session.kind !== "plan" || !session.activePlan) {
+        return "dev_rover_auto_plan runs only in a /dev-rover plan session. Start automatic planning with `/dev-rover plan <ID> --auto`."
+      }
+      const parsed = autoPlanToolInput(input)
+      if ("error" in parsed) return parsed.error
+      const project = await this.project(call.sessionID)
+      const store = this.store(project)
+      const record = await store.loadAutoPlan(session.activePlan.id, call.sessionID)
+      if (!record) return `No automatic plan is in progress in this session for ${session.activePlan.id}: start one with \`/dev-rover plan ${session.activePlan.id} --auto\` in a new session.`
+      const children = createAutoPlanChildPort(this.ctx, {
+        questionerSessionId: record.questionerSessionId,
+        answererSessionId: record.answererSessionId,
+      })
+      const result = await advanceAutoPlan({
+        store,
+        taskId: record.taskId,
+        planSessionId: call.sessionID,
+        children,
+        verification: {
+          projectDir: project.dir,
+          repos: [
+            { name: DEFAULT_REPO, path: project.dir },
+            ...project.discovered.map((hit) => ({ name: hit.name, path: hit.path })),
+          ],
+        },
+        brief: record.brief,
+        validateDraft: (raw) => validatePlanDraft(
+          this.planDeps(project, call.sessionID),
+          session.activePlan!.task,
+          session.activePlan!.amending,
+          raw,
+        ),
+        input: parsed.input,
+      })
+      return JSON.stringify(result)
     } catch (error) {
       return describeError(error)
     }
@@ -961,6 +1070,9 @@ export class DevRover {
   /** The dev_rover_explore tool. */
   async exploreTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
     try {
+      if (await isWorkerSession(this.ctx, call.sessionID)) {
+        return "dev_rover_explore cannot run in a dev-rover worker or child session: only a main session writes an exploration."
+      }
       const project = await this.project(call.sessionID)
       return describeExplore(await submitExplore(this.exploreDeps(project, call.sessionID, call), input))
     } catch (error) {
@@ -1735,6 +1847,26 @@ function initReport(notes: string[]): string {
   const lines = notes.map((note) => `- ${note}`).join("\n")
   const actions = actionsBlock([{ kind: "doctor", label: "Run doctor", detail: "`/dev-rover doctor` next, to check the configuration." }])
   return `**dev-rover init**\n\n${lines}\n\n${actions}`
+}
+
+/** The input of `dev_rover_auto_plan`: a human answer to the pending question, or leaveOpen. */
+export function autoPlanToolInput(raw: unknown): { input: AutoPlanToolInput } | { error: string } {
+  const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+  if (value.answer !== undefined && typeof value.answer !== "string") {
+    return { error: "dev_rover_auto_plan answer must be a string: the human's answer to the pending question." }
+  }
+  if (value.leaveOpen !== undefined && typeof value.leaveOpen !== "boolean") {
+    return { error: "dev_rover_auto_plan leaveOpen must be a boolean." }
+  }
+  if (typeof value.answer === "string" && value.leaveOpen === true) {
+    return { error: "dev_rover_auto_plan takes either an answer or leaveOpen, not both." }
+  }
+  return {
+    input: {
+      ...(typeof value.answer === "string" ? { answer: value.answer } : {}),
+      ...(value.leaveOpen === true ? { leaveOpen: true } : {}),
+    },
+  }
 }
 
 /** The title and description the agent submits for a bare capture, and the placement it asked as strings. */

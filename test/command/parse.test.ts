@@ -283,8 +283,16 @@ describe("parseCommand — plan", () => {
     assert.throws(() => parseCommand("plan Export invoices as CSV"), /\/dev-rover explore new <idea>/)
   })
 
-  it("takes no flags", () => {
+  it("takes no flags other than --auto", () => {
     assert.throws(() => parseCommand("plan ABC-12 --drive-mode=eco"), /plan takes no flags/)
+    assert.throws(() => parseCommand("plan ABC-12 --auto --drive-mode=eco"), /plan takes no flags/)
+  })
+
+  it("accepts the opt-in automatic mode on plan only", () => {
+    assert.deepEqual(parseCommand("plan ABC-12 --auto"), { kind: "plan", task: "ABC-12", auto: true })
+    assert.throws(() => parseCommand("plan ABC-12 --auto --auto"), /more than once/)
+    assert.throws(() => parseCommand("run ABC-12 --auto"), /unknown flag --auto/)
+    assert.throws(() => parseCommand("explore ABC-12 --auto"), /explore takes no flags/)
   })
 })
 

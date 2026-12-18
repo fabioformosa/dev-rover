@@ -1,3 +1,4 @@
+import type { AutoPlanLogEntry, AutoPlanRecord, AutoPlanStorePort } from "../engine/auto-plan.ts"
 import type { PullRecord, RunState, SessionRecord, StorePort } from "../engine/types.ts"
 
 /** The part of the plugin storage dev-rover uses. */
@@ -11,15 +12,19 @@ export interface KeyValue {
  * The local cache of the runs (ctx.storage), scoped to the project: the checkpoint that counts is on
  * the tracker. Session bindings are global, as session ids are.
  */
-export class PluginStore implements StorePort {
+export class PluginStore implements StorePort, AutoPlanStorePort {
   private readonly storage: KeyValue
   private readonly prefix: string
   private readonly pulls: string
+  private readonly autoPlans: string
+  private readonly autoPlanLogs: string
 
   constructor(storage: KeyValue, projectKey: string) {
     this.storage = storage
     this.prefix = `projects/${projectKey}/runs/`
     this.pulls = `projects/${projectKey}/prs/`
+    this.autoPlans = `projects/${projectKey}/auto-plan/`
+    this.autoPlanLogs = `projects/${projectKey}/auto-plan-log/`
   }
 
   async load(taskId: string): Promise<RunState | undefined> {
@@ -49,6 +54,35 @@ export class PluginStore implements StorePort {
   /** `projects/<projectKey>/prs/<owner>/<repo>/<n>`: one home for dev-rover's memory, nothing to gitignore. */
   private pullKey(repository: string, number: number): string {
     return `${this.pulls}${repository.toLowerCase()}/${number}`
+  }
+
+  /** The persisted state of one automatic plan, keyed to its work item and plan session. */
+  async loadAutoPlan(taskId: string, planSessionId: string): Promise<AutoPlanRecord | undefined> {
+    return ((await this.storage.get(this.autoPlanKey(taskId, planSessionId))) ?? undefined) as AutoPlanRecord | undefined
+  }
+
+  async saveAutoPlan(record: AutoPlanRecord): Promise<void> {
+    await this.storage.set(this.autoPlanKey(record.taskId, record.planSessionId), JSON.parse(JSON.stringify(record)) as never)
+  }
+
+  /** The complete ordered exchange log of one automatic plan, for the transcript work item to read. */
+  async loadAutoPlanLog(taskId: string, planSessionId: string): Promise<AutoPlanLogEntry[]> {
+    const entries = await this.storage.get(this.autoPlanLogKey(taskId, planSessionId))
+    return Array.isArray(entries) ? entries as AutoPlanLogEntry[] : []
+  }
+
+  async appendAutoPlanLog(taskId: string, planSessionId: string, entry: AutoPlanLogEntry): Promise<void> {
+    const entries = await this.loadAutoPlanLog(taskId, planSessionId)
+    await this.storage.set(this.autoPlanLogKey(taskId, planSessionId), JSON.parse(JSON.stringify([...entries, entry])) as never)
+  }
+
+  private autoPlanKey(taskId: string, planSessionId: string): string {
+    return `${this.autoPlans}${encodeURIComponent(taskId)}/${encodeURIComponent(planSessionId)}`
+  }
+
+  /** `projects/<projectKey>/auto-plan-log/<taskId>/<planSessionId>`: the transcript log, never in the tracker or repository. */
+  private autoPlanLogKey(taskId: string, planSessionId: string): string {
+    return `${this.autoPlanLogs}${encodeURIComponent(taskId)}/${encodeURIComponent(planSessionId)}`
   }
 
   /** Every run of the project this machine knows. */

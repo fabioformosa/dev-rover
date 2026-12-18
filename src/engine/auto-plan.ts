@@ -1,0 +1,703 @@
+import { existsSync, readFileSync } from "node:fs"
+import path from "node:path"
+import { directionsDisplayPath, type DirectionsEntry } from "../directions/index.ts"
+import type { PlanBrief, PlanDraft, PlanValidation } from "./plan.ts"
+
+/** One block of automatic exchanges: at the cap the human is asked whether to continue. */
+export const AUTO_PLAN_EXCHANGE_BLOCK = 25
+
+export const QUESTION_CATEGORIES = ["ordinary", "contract", "data", "security", "shared-environment", "irreversible"] as const
+export type QuestionCategory = (typeof QUESTION_CATEGORIES)[number]
+
+export const SENSITIVE_CATEGORIES: ReadonlySet<QuestionCategory> = new Set([
+  "contract", "data", "security", "shared-environment", "irreversible",
+])
+
+export interface DirectionCitation {
+  kind: "direction"
+  /** Path of one loaded directions file, as displayed (project-relative) or absolute. */
+  path: string
+  quote: string
+}
+
+export interface CodeCitation {
+  kind: "code"
+  /** Repository-relative path of an existing file. */
+  path: string
+  /** Optional repository name or path; when absent the repository holding the file is found. */
+  repo?: string
+  startLine: number
+  endLine: number
+  excerpt: string
+}
+
+export interface ContainerCitation {
+  kind: "container"
+  /** `parent.description`, `parent.acceptanceCriteria`, or `parent.brief`. */
+  path: string
+  quote: string
+}
+
+export type Citation = DirectionCitation | CodeCitation | ContainerCitation
+
+export interface AutoPlanAnswer {
+  answer: string
+  reversibility: "reversible" | "irreversible" | "uncertain"
+  citations: Citation[]
+}
+
+export interface AutoPlanQuestion {
+  question: string
+  category: QuestionCategory
+}
+
+export interface AutoPlanParent {
+  id: string
+  title: string
+  description: string
+  acceptanceCriteria: string[]
+}
+
+export interface AutoPlanRepository {
+  name: string
+  path: string
+}
+
+export interface AutoPlanVerification {
+  projectDir: string
+  /** Every repository root a code citation may name, including the project root. */
+  repos: readonly AutoPlanRepository[]
+}
+
+export type BlockingReason = "sensitive" | "invalid-answer" | "cap"
+
+export interface AutoPlanPendingQuestion {
+  question: string
+  reason: BlockingReason
+  category?: string
+  detail?: string
+}
+
+export interface AutoPlanDecision {
+  question: string
+  answer: string
+}
+
+export type AutoPlanStatus = "active" | "draft-ready" | "failed" | "stopped"
+
+/** Persisted state of one automatic plan, keyed to the work item and the plan session. */
+export interface AutoPlanRecord {
+  version: 1
+  taskId: string
+  planSessionId: string
+  questionerSessionId: string
+  answererSessionId: string
+  /** Accepted exchanges (question plus answer or human resolution) in the current block. */
+  exchanges: number
+  /** Cap of the current block: 25, 50, … */
+  cap: number
+  decisions: AutoPlanDecision[]
+  openQuestions: string[]
+  pending?: AutoPlanPendingQuestion
+  status: AutoPlanStatus
+  draft?: PlanDraft
+  error?: string
+  brief: PlanBrief
+  directions: DirectionsEntry[]
+  parent?: AutoPlanParent
+  startedAt: string
+  updatedAt: string
+}
+
+export type AutoPlanLogEntry =
+  | { at: string; type: "question"; question: string; category: QuestionCategory }
+  | { at: string; type: "answer"; question: string; answer: string; reversibility: string; citations: Citation[] }
+  | { at: string; type: "answer-rejected"; question: string; attempt: number; reason: string }
+  | { at: string; type: "human-question"; question: string; reason: BlockingReason; category?: string; detail?: string }
+  | { at: string; type: "human-answer"; question: string; answer: string }
+  | { at: string; type: "human-open"; question: string }
+  | { at: string; type: "draft-rejected"; problems: string[]; attempt: number }
+  | { at: string; type: "draft"; draft: PlanDraft }
+  | { at: string; type: "error"; message: string }
+  | { at: string; type: "stopped"; message: string }
+
+type AutoPlanLogEntryInput = AutoPlanLogEntry extends infer Entry
+  ? Entry extends { at: string } ? Omit<Entry, "at"> : never
+  : never
+
+export interface AutoPlanStorePort {
+  loadAutoPlan(taskId: string, planSessionId: string): Promise<AutoPlanRecord | undefined>
+  saveAutoPlan(record: AutoPlanRecord): Promise<void>
+  loadAutoPlanLog(taskId: string, planSessionId: string): Promise<AutoPlanLogEntry[]>
+  appendAutoPlanLog(taskId: string, planSessionId: string, entry: AutoPlanLogEntry): Promise<void>
+}
+
+/** The two stable child sessions of an opted-in plan: one questioner, one answerer, for the whole work item. */
+export interface AutoPlanChildPort {
+  askQuestioner(prompt: string): Promise<string>
+  askAnswerer(prompt: string): Promise<string>
+}
+
+export interface AutoPlanToolInput {
+  answer?: string
+  leaveOpen?: boolean
+}
+
+export type AutoPlanToolResult =
+  | { status: "question"; question: string; reason: BlockingReason; category?: string; detail?: string }
+  | { status: "draft"; draft: PlanDraft }
+  | { status: "stopped"; message: string }
+  | { status: "error"; error: string }
+
+export class AutoPlanError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "AutoPlanError"
+  }
+}
+
+/** Extracts one JSON object from a child answer: bare JSON, a fenced block, or its outermost object. */
+export function extractJsonObject(text: string): Record<string, unknown> | undefined {
+  const trimmed = text.trim()
+  const candidates = [trimmed, ...[...trimmed.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/g)].map((m) => m[1]!).reverse()]
+  const first = trimmed.indexOf("{")
+  const last = trimmed.lastIndexOf("}")
+  if (first !== -1 && last > first) candidates.push(trimmed.slice(first, last + 1))
+  for (const candidate of candidates) {
+    try {
+      const value: unknown = JSON.parse(candidate)
+      if (typeof value === "object" && value !== null && !Array.isArray(value)) return value as Record<string, unknown>
+    } catch {
+      // try the next candidate
+    }
+  }
+  return undefined
+}
+
+export type QuestionerTurn =
+  | { kind: "question"; question: AutoPlanQuestion }
+  | { kind: "draft"; draft: Record<string, unknown> }
+  | { kind: "invalid"; reason: string }
+
+/** Parses the questioner's structured answer: one ordinary question or one final draft. */
+export function parseQuestionerTurn(raw: string): QuestionerTurn {
+  const value = extractJsonObject(raw)
+  if (!value) return { kind: "invalid", reason: "the reply is not a JSON object" }
+  const question = typeof value.question === "string" ? value.question.trim() : ""
+  const draft = value.draft
+  if (value.type === "question") {
+    if (!question) return { kind: "invalid", reason: "a question needs a non-empty \"question\" string" }
+    if (!QUESTION_CATEGORIES.includes(value.category as QuestionCategory)) {
+      return { kind: "invalid", reason: `category must be one of ${QUESTION_CATEGORIES.join(", ")}` }
+    }
+    return { kind: "question", question: { question, category: value.category as QuestionCategory } }
+  }
+  if (value.type === "draft") {
+    if (typeof draft !== "object" || draft === null || Array.isArray(draft)) {
+      return { kind: "invalid", reason: "a draft turn needs a JSON object in \"draft\"" }
+    }
+    return { kind: "draft", draft: draft as Record<string, unknown> }
+  }
+  return { kind: "invalid", reason: 'the reply needs "type": "question" or "type": "draft"' }
+}
+
+const CONTAINER_SOURCES = ["parent.description", "parent.acceptanceCriteria", "parent.brief"] as const
+
+function normalized(text: string): string {
+  return text.replace(/\r\n?/g, "\n")
+}
+
+function parentSources(parent: AutoPlanParent | undefined): Record<(typeof CONTAINER_SOURCES)[number], string> | undefined {
+  if (!parent) return undefined
+  return {
+    "parent.description": normalized(parent.description),
+    "parent.acceptanceCriteria": normalized(parent.acceptanceCriteria.join("\n")),
+    "parent.brief": normalized(JSON.stringify(parent)),
+  }
+}
+
+function verifyDirectionCitation(citation: DirectionCitation, verification: AutoPlanVerification & { directions: readonly DirectionsEntry[] }): string | undefined {
+  if (typeof citation.path !== "string" || citation.path.trim() === "") return "a direction citation needs a file path"
+  if (typeof citation.quote !== "string" || citation.quote.trim() === "") return "a direction citation needs a non-empty quote"
+  const wanted = citation.path.trim()
+  const entry = verification.directions.find((candidate) => {
+    const display = directionsDisplayPath(candidate.path, verification.projectDir)
+    return wanted === display || path.resolve(verification.projectDir, wanted) === path.resolve(candidate.path)
+  })
+  if (!entry) return `direction file "${wanted}" is not one of the plan's loaded directions`
+  if (!normalized(entry.content).includes(citation.quote.trim())) {
+    return `the quote is not present in direction file "${wanted}"`
+  }
+  return undefined
+}
+
+function verifyCodeCitation(citation: CodeCitation, verification: AutoPlanVerification): string | undefined {
+  if (typeof citation.path !== "string" || citation.path.trim() === "") return "a code citation needs a repository-relative path"
+  if (typeof citation.excerpt !== "string" || citation.excerpt.trim() === "") return "a code citation needs a non-empty excerpt"
+  if (!Number.isInteger(citation.startLine) || !Number.isInteger(citation.endLine) || citation.startLine < 1 || citation.endLine < citation.startLine) {
+    return "a code citation needs a valid line range (startLine >= 1, endLine >= startLine)"
+  }
+  const relative = citation.path.trim().replaceAll("\\", "/")
+  if (path.isAbsolute(relative) || relative.split("/").includes("..")) return "a code citation path must stay inside its repository"
+  const roots = citation.repo !== undefined
+    ? verification.repos.filter((repo) => repo.name === citation.repo || path.resolve(repo.path) === path.resolve(String(citation.repo)))
+    : verification.repos
+  if (roots.length === 0) return `unknown repository "${citation.repo}" for the code citation`
+  for (const root of roots) {
+    const file = path.join(root.path, relative)
+    if (!existsSync(file)) continue
+    const lines = normalized(readFileSync(file, "utf8")).split("\n")
+    if (citation.endLine > lines.length) return `line range ${citation.startLine}-${citation.endLine} exceeds ${relative} (${lines.length} lines)`
+    const range = lines.slice(citation.startLine - 1, citation.endLine).join("\n")
+    if (!range.includes(citation.excerpt.trim())) {
+      return `the excerpt is not in ${relative}:${citation.startLine}-${citation.endLine}`
+    }
+    return undefined
+  }
+  return `code file "${relative}" does not exist in the repositories of the plan`
+}
+
+function verifyContainerCitation(citation: ContainerCitation, parent: AutoPlanParent | undefined): string | undefined {
+  if (typeof citation.path !== "string" || citation.path.trim() === "") return "a container citation needs a path"
+  if (typeof citation.quote !== "string" || citation.quote.trim() === "") return "a container citation needs a non-empty quote"
+  const sources = parentSources(parent)
+  if (!sources) return "there is no parent container indication to cite"
+  const source = sources[citation.path.trim() as (typeof CONTAINER_SOURCES)[number]]
+  if (source === undefined) return `container path must be one of ${CONTAINER_SOURCES.join(", ")}`
+  if (!source.includes(citation.quote.trim())) return `the quote is not present in "${citation.path}"`
+  return undefined
+}
+
+/** Verifies one citation resolves to real text in the named source. */
+export function verifyCitation(
+  raw: unknown,
+  verification: AutoPlanVerification & { directions: readonly DirectionsEntry[]; parent?: AutoPlanParent },
+): string | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "a citation must be a JSON object"
+  const citation = raw as Partial<Citation> & Record<string, unknown>
+  if (citation.kind === "direction") return verifyDirectionCitation(citation as DirectionCitation, verification)
+  if (citation.kind === "code") return verifyCodeCitation(citation as CodeCitation, verification)
+  if (citation.kind === "container") return verifyContainerCitation(citation as ContainerCitation, verification.parent)
+  return 'citation kind must be "direction", "code" or "container"'
+}
+
+export type VerifiedAnswer =
+  | { ok: true; value: AutoPlanAnswer }
+  | { ok: false; reason: string }
+
+/** Accepts an answerer reply only when reversible, cited, and every citation resolves. */
+export function verifyAnswer(
+  raw: string,
+  verification: AutoPlanVerification & { directions: readonly DirectionsEntry[]; parent?: AutoPlanParent },
+): VerifiedAnswer {
+  const value = extractJsonObject(raw)
+  if (!value) return { ok: false, reason: "the reply is not a JSON object" }
+  const answer = typeof value.answer === "string" ? value.answer.trim() : ""
+  if (!answer) return { ok: false, reason: 'the answer needs a non-empty "answer" string' }
+  const reversibility = value.reversibility
+  if (reversibility !== "reversible") {
+    return { ok: false, reason: `reversibility must be exactly "reversible", got ${JSON.stringify(reversibility)}` }
+  }
+  if (!Array.isArray(value.citations) || value.citations.length === 0) {
+    return { ok: false, reason: "the answer needs at least one citation" }
+  }
+  for (const citation of value.citations) {
+    const problem = verifyCitation(citation, verification)
+    if (problem) return { ok: false, reason: problem }
+  }
+  return { ok: true, value: { answer, reversibility: "reversible", citations: value.citations as Citation[] } }
+}
+
+function protocolQuestioner(): string {
+  return [
+    "Answer with one JSON object only, no prose:",
+    '{"type":"question","question":"...","category":"ordinary|contract|data|security|shared-environment|irreversible"}',
+    'or {"type":"draft","draft":{"title":"...","sections":{"Section":"..."},"repos":["."],"mentions":["..."]}}.',
+    "A category other than ordinary (contract, data, security, shared-environment, irreversible) stops for the human immediately.",
+    "When you write the draft, write every recorded human decision in Context and every open question in Open questions.",
+  ].join("\n")
+}
+
+function protocolAnswerer(): string {
+  return [
+    "Answer with one JSON object only, no prose:",
+    '{"answer":"...","reversibility":"reversible|irreversible|uncertain","citations":[...]}',
+    'A citation is {"kind":"direction","path":"...","quote":"..."},',
+    '{"kind":"code","repo":"...","path":"src/file.ts","startLine":1,"endLine":2,"excerpt":"..."} or',
+    '{"kind":"container","path":"parent.description|parent.acceptanceCriteria","quote":"..."}.',
+    'Reversibility must be exactly "reversible": the choice can later be changed without undoing contracts, data, security, a shared environment, or an irreversible action.',
+    "Cite at least one real loaded direction, existing code excerpt, or written parent container indication; every citation is verified.",
+  ].join("\n")
+}
+
+export function questionerPrompt(input: {
+  record: AutoPlanRecord
+  brief: PlanBrief
+  projectDir: string
+  /** For a retry: the reason the previous answer was not accepted. */
+  rejection?: string
+  lastAnswer?: AutoPlanAnswer | { question: string; answer: string }
+}): string {
+  const { record, brief, projectDir } = input
+  return [
+    `Auto-plan questioner · ${record.taskId}.`,
+    "You are the questioner of an automatic dev-rover plan. Ask one concrete question at a time until the work item is fully specified, then write the final draft.",
+    "Ground every question in the loaded directions, the repository code and the parent container's written indications.",
+    protocolQuestioner(),
+    ...(input.rejection ? [`Your previous reply was rejected: ${input.rejection}. Reply again in this same session with a valid JSON turn.`] : []),
+    ...(input.lastAnswer ? [`Latest answered question: ${JSON.stringify(input.lastAnswer)}`] : []),
+    "Context, as data:",
+    JSON.stringify({
+      taskId: record.taskId,
+      projectDir,
+      brief,
+      directions: record.directions.map((entry) => ({ scope: entry.scope, target: entry.target, path: directionsDisplayPath(entry.path, projectDir), content: entry.content })),
+      parent: record.parent,
+      decisions: record.decisions,
+      openQuestions: record.openQuestions,
+      exchanges: record.exchanges,
+      cap: record.cap,
+    }, null, 2),
+  ].join("\n\n")
+}
+
+export function answererPrompt(input: {
+  record: AutoPlanRecord
+  question: string
+  projectDir: string
+  repos: readonly AutoPlanRepository[]
+  rejection?: string
+}): string {
+  const { record, question, projectDir } = input
+  return [
+    `Auto-plan answerer · ${record.taskId}.`,
+    "You are the answerer of an automatic dev-rover plan. Answer the ordinary question with a reversible decision and at least one verified citation.",
+    protocolAnswerer(),
+    ...(input.rejection ? [`Your previous answer was rejected: ${input.rejection}. Answer the same question again in this same session with a valid JSON answer.`] : []),
+    "Context, as data:",
+    JSON.stringify({
+      taskId: record.taskId,
+      projectDir,
+      question,
+      directions: record.directions.map((entry) => ({ scope: entry.scope, target: entry.target, path: directionsDisplayPath(entry.path, projectDir), content: entry.content })),
+      repos: input.repos,
+      parent: record.parent,
+      decisions: record.decisions,
+      openQuestions: record.openQuestions,
+    }, null, 2),
+  ].join("\n\n")
+}
+
+function escapeHtml(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+}
+
+function findSectionKey(sections: Record<string, string>, title: string): string | undefined {
+  const wanted = title.trim().toLowerCase()
+  return Object.keys(sections).find((key) => key.trim().toLowerCase() === wanted)
+}
+
+/**
+ * Guarantees the draft records the human's binding decisions in Context and left-open questions in
+ * Open questions, without duplicating them when the questioner already wrote them.
+ */
+export function applyRecordedResolutions(
+  draft: Record<string, unknown>,
+  decisions: readonly AutoPlanDecision[],
+  openQuestions: readonly string[],
+  format: "markdown" | "html",
+): Record<string, unknown> {
+  const sectionsRaw = draft.sections
+  if (typeof sectionsRaw !== "object" || sectionsRaw === null || Array.isArray(sectionsRaw)) return draft
+  const sections: Record<string, string> = Object.fromEntries(
+    Object.entries(sectionsRaw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  )
+  if (decisions.length > 0) {
+    const key = findSectionKey(sections, "Context")
+    if (key !== undefined) {
+      const additions = decisions
+        .map((decision) => ({ decision, line: `Human decision — ${decision.question}: ${decision.answer}` }))
+        .filter(({ decision, line }) => !sections[key]!.includes(decision.answer) && !sections[key]!.includes(line))
+      for (const { line } of additions) {
+        sections[key] = format === "html"
+          ? `${sections[key]!.trimEnd()}\n<p>${escapeHtml(line)}</p>`
+          : `${sections[key]!.trimEnd()}\n\n- ${line}`
+      }
+    }
+  }
+  if (openQuestions.length > 0) {
+    const key = findSectionKey(sections, "Open questions") ?? "Open questions"
+    let content = sections[key] ?? ""
+    for (const question of openQuestions) {
+      if (content.includes(question)) continue
+      content = format === "html"
+        ? `${content.trimEnd()}${content.trim() ? "\n" : ""}<ul><li>${escapeHtml(question)}</li></ul>`
+        : `${content.trimEnd()}${content.trim() ? "\n" : ""}- ${question}`
+    }
+    sections[key] = content
+  }
+  return { ...draft, sections }
+}
+
+export interface AdvanceAutoPlanInput {
+  store: AutoPlanStorePort
+  taskId: string
+  planSessionId: string
+  children: AutoPlanChildPort
+  verification: AutoPlanVerification
+  brief: PlanBrief
+  validateDraft: (raw: unknown) => PlanValidation
+  input?: AutoPlanToolInput
+}
+
+/**
+ * Advances one opted-in plan until it needs the human (one blocking question) or has a validated
+ * draft. The same two child sessions are used on every call; persisted state and the ordered log
+ * survive pauses and failures.
+ */
+export async function advanceAutoPlan(input: AdvanceAutoPlanInput): Promise<AutoPlanToolResult> {
+  const { store, taskId, planSessionId, children } = input
+  const record = await store.loadAutoPlan(taskId, planSessionId)
+  if (!record) throw new AutoPlanError(`no automatic plan is in progress for ${taskId} in this session`)
+  if (record.status === "draft-ready" && record.draft) return { status: "draft", draft: record.draft }
+  if (record.status === "failed") return { status: "error", error: record.error ?? "the automatic plan failed" }
+  if (record.status === "stopped") return { status: "stopped", message: record.error ?? "the automatic plan was stopped" }
+
+  const log = async (entry: AutoPlanLogEntryInput) => {
+    await store.appendAutoPlanLog(taskId, planSessionId, { ...entry, at: new Date().toISOString() } as AutoPlanLogEntry)
+  }
+  const save = async () => {
+    record.updatedAt = new Date().toISOString()
+    await store.saveAutoPlan(record)
+  }
+  const fail = async (message: string): Promise<AutoPlanToolResult> => {
+    record.status = "failed"
+    record.error = message
+    await log({ type: "error", message })
+    await save()
+    return { status: "error", error: message }
+  }
+  const uniqueVerification = {
+    projectDir: input.verification.projectDir,
+    repos: input.verification.repos,
+    directions: record.directions,
+    parent: record.parent,
+  }
+
+  const askQuestioner = async (prompt: string): Promise<string> => {
+    try {
+      return await children.askQuestioner(prompt)
+    } catch (error) {
+      throw new AutoPlanError(`the questioner session failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const askAnswerer = async (prompt: string): Promise<string> => {
+    try {
+      return await children.askAnswerer(prompt)
+    } catch (error) {
+      throw new AutoPlanError(`the answerer session failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  let lastAnswer: { question: string; answer: string } | undefined
+  let draftAttempts = 0
+
+  try {
+    // A blocking question from an earlier call: resolve it before anything else.
+    if (record.pending) {
+      const pending = record.pending
+      const toolInput = input.input ?? {}
+      if (pending.reason === "cap") {
+        const answer = toolInput.answer?.trim() ?? ""
+        if (!answer) return pendingResult(record)
+        await log({ type: "human-answer", question: pending.question, answer })
+        if (/^(continue|yes|y)\b/i.test(answer)) {
+          record.cap += AUTO_PLAN_EXCHANGE_BLOCK
+          record.pending = undefined
+          await save()
+        } else {
+          const message = `Automatic planning stopped at ${record.exchanges} exchanges on the human's request.`
+          record.status = "stopped"
+          record.error = message
+          await log({ type: "stopped", message })
+          await save()
+          return { status: "stopped", message }
+        }
+      } else if (toolInput.leaveOpen === true) {
+        await log({ type: "human-open", question: pending.question })
+        record.openQuestions.push(pending.question)
+        record.pending = undefined
+        record.exchanges++
+        await save()
+      } else {
+        const answer = toolInput.answer?.trim() ?? ""
+        if (!answer) return pendingResult(record)
+        await log({ type: "human-answer", question: pending.question, answer })
+        record.decisions.push({ question: pending.question, answer })
+        record.pending = undefined
+        record.exchanges++
+        lastAnswer = { question: pending.question, answer }
+        await save()
+      }
+    }
+
+    for (;;) {
+      if (record.exchanges >= record.cap) {
+        const question = `Reached ${record.cap} exchanges. Continue with another block of ${AUTO_PLAN_EXCHANGE_BLOCK} or stop?`
+        record.pending = { question, reason: "cap" }
+        await log({ type: "human-question", question, reason: "cap" })
+        await save()
+        return pendingResult(record)
+      }
+
+      // Ask the questioner, retrying one malformed reply in the same session.
+      let turn: QuestionerTurn = { kind: "invalid", reason: "no reply" }
+      let questionerRejection: string | undefined
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const reply = await askQuestioner(questionerPrompt({
+          record, brief: input.brief, projectDir: input.verification.projectDir,
+          ...(questionerRejection ? { rejection: questionerRejection } : {}),
+          ...(lastAnswer ? { lastAnswer } : {}),
+        }))
+        turn = parseQuestionerTurn(reply)
+        if (turn.kind !== "invalid") break
+        questionerRejection = turn.reason
+        if (attempt === 1) return await fail(`the questioner produced malformed output twice: ${turn.reason}`)
+      }
+      if (turn.kind === "invalid") return await fail("the questioner produced no valid turn")
+
+      if (turn.kind === "draft") {
+        if (record.pending) return pendingResult(record)
+        draftAttempts++
+        const candidate = applyRecordedResolutions(
+          turn.draft, record.decisions, record.openQuestions,
+          input.brief.descriptionFormat,
+        )
+        const validation = input.validateDraft(candidate)
+        if (!validation.ok) {
+          await log({ type: "draft-rejected", problems: validation.problems, attempt: draftAttempts })
+          if (draftAttempts >= 2) return await fail(`the draft is still invalid after one retry: ${validation.problems.join("; ")}`)
+          // Ask the questioner once more with the problems; the loop continues at the next draft turn.
+          const problems = validation.problems
+          let retried: QuestionerTurn = { kind: "invalid", reason: "no reply" }
+          let retryReason: string | undefined
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const reply = await askQuestioner([
+              questionerPrompt({ record, brief: input.brief, projectDir: input.verification.projectDir }),
+              `The final draft was rejected with these problems: ${problems.join("; ")}.`,
+              "Fix exactly these problems and reply with the full corrected draft JSON object.",
+            ].join("\n\n"))
+            retried = parseQuestionerTurn(reply)
+            if (retried.kind === "draft") break
+            retryReason = retried.kind === "invalid" ? retried.reason : "the reply was not a draft"
+            if (attempt === 1) return await fail(`the questioner produced malformed output twice: ${retryReason}`)
+          }
+          if (retried.kind !== "draft") return await fail("the questioner produced no valid corrected draft")
+          const fixed = applyRecordedResolutions(retried.draft, record.decisions, record.openQuestions, input.brief.descriptionFormat)
+          const second = input.validateDraft(fixed)
+          if (!second.ok) {
+            await log({ type: "draft-rejected", problems: second.problems, attempt: 2 })
+            return await fail(`the draft is still invalid after one retry: ${second.problems.join("; ")}`)
+          }
+          record.status = "draft-ready"
+          record.draft = second.plan.draft
+          await log({ type: "draft", draft: second.plan.draft })
+          await save()
+          return { status: "draft", draft: second.plan.draft }
+        }
+        record.status = "draft-ready"
+        record.draft = validation.plan.draft
+        await log({ type: "draft", draft: validation.plan.draft })
+        await save()
+        return { status: "draft", draft: validation.plan.draft }
+      }
+
+      const { question, category } = turn.question
+      await log({ type: "question", question, category })
+
+      if (SENSITIVE_CATEGORIES.has(category)) {
+        record.pending = { question, reason: "sensitive", category }
+        await log({ type: "human-question", question, reason: "sensitive", category })
+        await save()
+        return pendingResult(record)
+      }
+
+      // Ordinary question: the answerer must satisfy the engine's verification, once retried in place.
+      let rejection: string | undefined
+      let accepted: AutoPlanAnswer | undefined
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const reply = await askAnswerer(answererPrompt({
+          record, question, projectDir: input.verification.projectDir,
+          repos: input.verification.repos,
+          ...(rejection ? { rejection } : {}),
+        }))
+        const verified = verifyAnswer(reply, uniqueVerification)
+        if (verified.ok) {
+          accepted = verified.value
+          break
+        }
+        rejection = verified.reason
+        await log({ type: "answer-rejected", question, attempt, reason: verified.reason })
+      }
+      if (!accepted) {
+        const detail = `The automatic answer was rejected: ${rejection}`
+        record.pending = { question, reason: "invalid-answer", ...(rejection ? { detail } : {}) }
+        await log({ type: "human-question", question, reason: "invalid-answer", detail: rejection ?? "invalid answer" })
+        await save()
+        return pendingResult(record)
+      }
+
+      await log({
+        type: "answer", question, answer: accepted.answer,
+        reversibility: accepted.reversibility, citations: accepted.citations,
+      })
+      record.exchanges++
+      lastAnswer = { question, answer: accepted.answer }
+      await save()
+    }
+  } catch (error) {
+    if (error instanceof AutoPlanError) return await fail(error.message)
+    throw error
+  }
+}
+
+function pendingResult(record: AutoPlanRecord): AutoPlanToolResult {
+  const pending = record.pending!
+  return {
+    status: "question",
+    question: pending.question,
+    reason: pending.reason,
+    ...(pending.category ? { category: pending.category } : {}),
+    ...(pending.detail ? { detail: pending.detail } : {}),
+  }
+}
+
+/** The opening record of an opted-in plan, before the first exchange. */
+export function newAutoPlanRecord(input: {
+  taskId: string
+  planSessionId: string
+  questionerSessionId: string
+  answererSessionId: string
+  brief: PlanBrief
+  directions: DirectionsEntry[]
+  parent?: AutoPlanParent
+}): AutoPlanRecord {
+  const now = new Date().toISOString()
+  return {
+    version: 1,
+    taskId: input.taskId,
+    planSessionId: input.planSessionId,
+    questionerSessionId: input.questionerSessionId,
+    answererSessionId: input.answererSessionId,
+    exchanges: 0,
+    cap: AUTO_PLAN_EXCHANGE_BLOCK,
+    decisions: [],
+    openQuestions: [],
+    status: "active",
+    brief: input.brief,
+    directions: input.directions,
+    ...(input.parent ? { parent: input.parent } : {}),
+    startedAt: now,
+    updatedAt: now,
+  }
+}

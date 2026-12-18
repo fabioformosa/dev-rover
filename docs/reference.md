@@ -53,7 +53,7 @@ before sending the report to the model.
 |---|---|
 | [`/dev-rover capture <description>`](#capture) | Records one unplanned work item after approval, without refinement. |
 | [`/dev-rover explore new [<idea>]` or `/dev-rover explore <ID>`](#explore) | Turns a new idea or a large work item, such as an epic, into draft work items. |
-| [`/dev-rover plan <ID>`](#plan) | Defines the spec for one work item and saves it in the work item’s description after you approve it. |
+| [`/dev-rover plan <ID> [--auto]`](#plan) | Defines the spec for one work item and saves it in the work item's description after you approve it. |
 | [`/dev-rover directions`](#directions) | Explains and lists project, group and repository directions, answers questions from them, and creates, rewrites or deletes them after approval. |
 | [`/dev-rover run <ID> [flags]`](#run) | Implements, checks, and reviews a planned work item, or runs eligible work items in a container. |
 | [`/dev-rover resume <ID>`](#resume) | Continues a stopped run from its last checkpoint. |
@@ -113,8 +113,8 @@ without the angle brackets:
 
 ## Command flags
 
-Flags change how a command runs. Only `run` and `init` accept flags; the tables for the other
-commands show which arguments they accept instead.
+Flags change how a command runs. Only `run`, `plan` (its opt-in `--auto`) and `init` accept flags;
+the tables for the other commands show which arguments they accept instead.
 
 ### `capture`
 
@@ -220,11 +220,13 @@ work item deliver, and how will we verify it?** In a fresh `plan` session, you a
 define the spec using a [work item template](#work-item-templates), including scope and acceptance
 criteria. Once you approve it, the rover saves the spec in the work item’s **description**: the
 issue description in Jira or GitHub, or the description in the work item’s Markdown file with
-`local-md`. `run` reads that spec from the work item, not from the chat. `plan` takes no flags.
+`local-md`. `run` reads that spec from the work item, not from the chat. Plain `plan` takes no
+flags; `--auto` opts that one invocation into automatic planning.
 
 | Argument | Effect |
 |---|---|
 | `<ID>` | The [ID](#work-item-ids) of one implementable work item, not the epic that contains it. You can plan an existing issue without running `explore` first. |
+| `--auto` | Opts into automatic planning: two read-only child sessions (a questioner and an answerer) hold the dialogue grounded in loaded directions, repository code and the parent container's written indications. Only a sensitive category (`contract`, `data`, `security`, `shared-environment`, `irreversible`) or an answer that still fails verification after one retry becomes one concrete question for you. Your answer resumes the same two sessions and is recorded in Context; a question you leave open goes in Open questions. At most 25 exchanges run before you are asked to continue or stop. The draft still goes through the unchanged `dev_rover_plan` approval gate and write path. Missing or unknown `directions_group` files fail before any child session opens. Every exchange is logged in the plugin store keyed to the work item and plan session, never in the tracker or repository. |
 
 ### `directions`
 
@@ -258,9 +260,8 @@ A repository may declare one optional `directions_group` safe lowercase name
 `.dev-rover/repos/<repo>.jsonc`; project, user and local configuration refuse the key. Membership is
 never inferred from names, folders or contents, and a repository without the field has no group
 level. Directions precedence is project → group → repository: a narrower level may specialize but
-never weaken a broader one, and a contradiction stops to ask the human. This version stores and
-loads directions; the automatic planner does not consume them yet, and `/dev-rover plan` is
-unchanged.
+never weaken a broader one, and a contradiction stops to ask the human. Directions are consumed by
+automatic planning (`/dev-rover plan <ID> --auto`); plain `/dev-rover plan` is unchanged.
 
 ### `run`
 
