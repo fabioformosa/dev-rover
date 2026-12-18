@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { gitFixture } from "../support/git.ts"
@@ -81,7 +81,7 @@ function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "A
       assert.equal(permission.action, "dev-rover.capture")
       assert.equal(permission.metadata?.summary, summary)
       assert.ok(await until("the approval line", async () => (await pendingNotices(sessionID)).some((notice) =>
-        notice.payload.description === `**dev-rover · approval needed: capture**\n\n${summary}`)))
+        notice.payload.description === `🟥 dev-rover▸ approval - capture\n\n${summary}`)))
       const generation = requestsOf(sessionID).find((call) => JSON.stringify(call.body.messages).includes(request))
       assert.equal(generation?.body.model, "alternate")
       const prompt = generation?.body.messages?.at(-1)?.content
@@ -375,8 +375,8 @@ it("creates a typed capture without placement, and says so, because a command ha
     assert.match(reply, /placement not asked \(assignee\)/)
     assert.match(reply, /It is not planned\./)
     assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(reply, new RegExp(`^1\\. 📝 \\*\\*Plan the work item\\*\\* — \`/dev-rover plan ${id}\``, "m"))
-    assert.match(reply, new RegExp(`^2\\. 🧭 \\*\\*Explore the idea\\*\\* — \`/dev-rover explore ${id}\` if it needs shaping\\.$`, "m"))
+    assert.match(reply, new RegExp(`^1\\. ▤ \\*\\*Plan the work item\\*\\* — \`/dev-rover plan ${id}\``, "m"))
+    assert.match(reply, new RegExp(`^2\\. ◎ \\*\\*Explore the idea\\*\\* — \`/dev-rover explore ${id}\` if it needs shaping\\.$`, "m"))
     assert.deepEqual(questionCalls, [], "a form asked from the command executor has no call to be drawn on")
     assert.equal(issues.get(id!)!.assignee, undefined)
     assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
@@ -610,5 +610,21 @@ it("asks a bare capture to ask a missing required placement again instead of sen
   } finally {
     state.captureForms = undefined
   }
+})
+
+it("reports a capture failure as one red line with the capture title", async () => {
+  const directory = mkdtempSync(path.join(root, "capture-failure-"))
+  mkdirSync(path.join(directory, ".dev-rover"))
+  writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), "{ invalid")
+  const sessionID = await mainSession(directory)
+  state.script = commandReport
+
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices" })
+
+  const notice = await until("the capture failure line", async () =>
+    (await pendingNotices(sessionID)).find((item) => (item.payload.description ?? "").includes("capture - failed")))
+  const line = notice.payload.description ?? ""
+  assert.match(line, /^🟥 dev-rover▸ capture - failed · .+/)
+  assert.equal(line.includes("\n"), false, "the failure is one line")
 })
 })

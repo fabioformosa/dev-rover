@@ -165,8 +165,11 @@ Gli override locali e per repository restano intatti. Per uno scheletro senza do
 ```
 
 Se manca qualcosa, sotto al report `doctor` il messaggio chiude con **What do I do now?**: una riga
-numerata per ogni problema da risolvere, con l'icona della gravità (⚠️ warning, ❌ errore) e come
-risolverlo (es. *"MCP `atlassian` non disponibile: apri `/mcps` e fai login"*).
+numerata per ogni problema da risolvere, con l'icona della gravità (⚠️ warning, 🟥 errore) e come
+risolverlo (es. *"MCP `atlassian` non disponibile: apri `/mcps` e fai login"*). Ogni messaggio
+formattato dal plugin nella sessione principale segue `<glifo> dev-rover▸ <titolo> - <fatto>`:
+scheda e blocchi usano il glifo di stato o un glifo monocromatico, con il corpo invariato sotto la
+prima riga, e le azioni usano la stessa tavolozza monocromatica (`▸` come ripiego).
 Elenca le skill di Addy Osmani che le fasi e i ruoli del run useranno e, se ne manca
 qualcuna, il comando per installarle (`npx skills add addyosmani/agent-skills`). Gli agent di Osmani
 (`code-reviewer`, …) non servono: dev-rover dà ai reviewer le stesse skill.

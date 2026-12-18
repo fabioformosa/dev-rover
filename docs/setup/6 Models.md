@@ -22,9 +22,9 @@ Current: "eco" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### eco model
 
@@ -37,9 +37,9 @@ Current: "fake/fast" (<user-config>).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### cruise model
 
@@ -52,9 +52,9 @@ Current: "fake/fast" (<user-config>).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### expedition model
 
@@ -67,9 +67,9 @@ Current: "fake/fast" (<user-config>).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example fake/fast)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Router model
 
@@ -82,6 +82,6 @@ Current: not set (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example inherit or fake/fast)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example inherit or fake/fast)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving

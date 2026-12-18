@@ -17,10 +17,27 @@ when it stops or is done with a card that says why and what to do next. Every pl
 message in the main session follows one grammar: `<glyph> dev-rover▸ <title> - <fact>`. State glyphs
 are emoji with an explicit emoji presentation where the codepoint needs one (`▶️` running/start, `✅`
 done/success, `⚠️` attention/warning, `🟥` waiting/error/blocked, `⏸️` paused); every other glyph is
-monochrome and single-width with VS15 where the codepoint may render as emoji (`…`, `⇄`, `⚑`, `✓`,
-`✗`, `✎`, `◆`, `↻`, `⎇`, `⌫`, `↑`, `⊕`, `↧`, `⧗`, `✦`, `→`, `✉︎`, `↩`, `↺`, `■`, `?`). CI waits use
-`⧗` (U+29D7), never `⏳`. Tracker lines use the tracker adapter name as their title and CI lines use
-the CI adapter name; with `ci.adapter` set to `none` CI events produce no line and no live-card entry.
+monochrome and single-width with VS15 where the codepoint may render as emoji (`…`, `⇄`, `⚑︎`, `✓`,
+`✗`, `✎`, `◆`, `↻︎`, `⎇`, `⌫`, `↑`, `⊕`, `↧︎`, `⧗`, `✦`, `→`, `✉︎`, `↩︎`, `↺︎`, `■`, `?`, `≡`, `▸`,
+`▤`, `◎`, `✚`, `▦`, `+`). CI waits use `⧗` (U+29D7), never `⏳`. Tracker lines use the tracker adapter
+name as their title and CI lines use the CI adapter name; with `ci.adapter` set to `none` CI events
+produce no line and no live-card entry.
+
+The same grammar covers cards and multi-line blocks, whose bodies stay unchanged below the first
+line. Closing, error and container cards start with `<glyph> dev-rover▸ <KIND> - <ID>[ · <label>]`:
+`✅` for `DONE`; `⏸️` for `PAUSED` and `NOT STARTED`; `🟥` for `ACTION`, `DECISION`, `BUDGET`,
+`RED MAIN`, `ANALYSIS GAP`, `STOPPED`, `PARTLY DONE`, `DID NOT START` and `BROKEN OFF`. A capture
+failure is one line, `🟥 dev-rover▸ capture - failed · <error>`. A gate prompt is
+`🟥 dev-rover▸ approval - <action>[ <ID>]` above the unchanged summary. The parameters note is
+`≡ dev-rover▸ parameters <ID> - <N> flags` above its packed value/source rows. A route block is
+`⚑︎ dev-rover▸ route <ID> - <done> of <total> legs done · legs: <policy>` above its markdown table in
+run cards, `/dev-rover status` and the board stage notice; tracker comments keep their own header.
+The automatic-plan transcript is `▤ dev-rover▸ transcript - <ID> automatic plan` above the recorded
+dialogue, and an unreadable transcript is `🟥 dev-rover▸ transcript - <ID> automatic plan` above the
+reason. Every setup question is `? dev-rover▸ setup - <section>` above its text, option rows and
+action block. Action rows use the closed monochrome palette (`↩︎`, `✎`, `✗`, `▸`, `▤`, `◎`, `✚`,
+`↻︎`, `⊕`, `▦`, `+`) or the state emoji `⚠️` and `🟥`, with `▸` as fallback; setup options use the
+same palette.
 
 The stage lines — the development turn, checks, review, merge, push, CI wait and result, release,
 tracker transition, a gate, a stop and done — are also posted to the session: while the call is open
@@ -479,7 +496,7 @@ configured separately.
 
 Use `doctor` after setup or a configuration change to check settings, integrations, and
 prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
-numbered row per problem, with the severity icon (⚠️ warning, ❌ error) and the action to take.
+numbered row per problem, with the severity icon (⚠️ warning, 🟥 error) and the action to take.
 `setup` includes the same report and rows after saving. It also warns when the project's and the
 global `opencode.json(c)` declare no `dev-rover.*` permission: the gates would then proceed without
 asking — see [Permissions](#permissions).
@@ -1253,9 +1270,9 @@ outside the scan.
 
 **"Always" is per action, not per resource.** Answering *always* at a gate saves the rule for every
 resource of that action, for the project: an `always` given on work item 73 also covers 74 and the
-next pull request. *Once* answers that prompt only. The `approval needed` line and the `waiting`
-beacon of `/dev-rover status` appear only while a prompt is open, so a project that allows a gate sees
-neither.
+next pull request. *Once* answers that prompt only. The approval line (`🟥 dev-rover▸ approval -
+<action>[ <ID>]`) and the `waiting` beacon of `/dev-rover status` appear only while a prompt is open,
+so a project that allows a gate sees neither.
 
 A worker session runs unattended: a request that would ask is denied at once with the reason the
 model reads, and a review session's shell accepts only read-only git. Those two are policy for

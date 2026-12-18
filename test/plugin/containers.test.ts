@@ -58,6 +58,7 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
       assert.ok(texts.some((t) => t.includes(`✅ dev-rover▸ run ${epic.id}▸${id} - done`)), `missing done line for ${id}:\n${texts.join("\n")}`)
     }
     const done = texts.find((t) => t.includes("2 of 2 work items done"))!
+    assert.match(done, new RegExp(`^✅ dev-rover▸ DONE - ${epic.id} · Greetings$`, "m"))
     assert.doesNotMatch(done, /What do I do now\?/, "a finished container offers nothing to do")
     const preview = texts.find((t) => t.includes("up to 2 at a time"))
     assert.ok(preview, texts.join("\n"))
@@ -81,11 +82,12 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
     await host.permission.reply({ sessionID, requestID: merge.id, decision: "reject" }).catch(() => {})
 
-    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    const card = await reportSays(sessionID, new RegExp(`⏸️ dev-rover▸ PAUSED - ${epic}`))
+    assert.match(card, new RegExp(`^⏸️ dev-rover▸ PAUSED - ${epic} · Pausable greetings$`, "m"))
     assert.match(card, new RegExp(`- ${ids[0]}: stopped with /dev-rover stop`))
     assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    assert.match(card, new RegExp(`^1\\. ↻︎ \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
     const log = await messages(sessionID)
     assert.ok(log.some((t) => t.includes(`▶️ dev-rover▸ run ${epic}▸${ids[0]} - starting`)), `missing starting line:\n${log.join("\n")}`)
     assert.ok(log.some((t) => t.includes(`■ dev-rover▸ run ${epic}▸${ids[0]} - stopped: stopped with /dev-rover stop`)), `missing stopped line:\n${log.join("\n")}`)

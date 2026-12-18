@@ -41,7 +41,7 @@ import { PermissionGate, type GateOptions, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
-import { containerFinished, containerStarted } from "./format.ts"
+import { containerFinished, containerStarted, formatBlock, formatLine, MONO, routeBlock, STATE } from "./format.ts"
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -163,7 +163,7 @@ export class DevRover {
       await this.dispatch(sessionID, command, notifier, ack, reply, substitutions, delivery)
     } catch (error) {
       if (kind === "capture" || text.trim() === "capture") {
-        return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
+        return notifier.display(formatLine(STATE.blocked, "capture", `failed · ${redactSubstitutions(describeError(error), substitutions)}`))
       }
       const chatLanguage = kind === "init" ? await this.chatLanguageForSession(sessionID).catch(() => "auto") : undefined
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true, undefined, false, chatLanguage)
@@ -1185,11 +1185,11 @@ export class DevRover {
         throw new Error("the automatic plan record is unreadable")
       }
       const entries = await store.loadAutoPlanLog(taskId, sessionID)
-      await post(renderAutoPlanTranscript(entries))
+      await post(renderAutoPlanTranscript(entries, taskId))
     } catch (error) {
       const reason = describeError(error).replace(/\s+/g, " ").trim() || "unknown error"
       try {
-        await post(`**dev-rover · automatic plan transcript** — the transcript could not be shown: ${reason}`)
+        await post(formatBlock(STATE.blocked, "transcript", `${taskId} automatic plan`, `the transcript could not be shown: ${reason}`))
       } catch (postError) {
         console.error(`[dev-rover] could not report the automatic plan transcript failure in session ${sessionID}: ${String(postError)}`)
       }
@@ -1645,8 +1645,8 @@ export class DevRover {
         const crashed = deps ? (await deps.store.load(taskId))?.status === "active" : false
         if (crashed) {
           await notifier.beacon(taskId, "waiting", "broken off")
-          return [`🟥 **BROKEN OFF** · ${taskId}`, "", `**What happened** — ${describeError(error)}`, "",
-            actionsBlock([{ kind: "resume", label: "Resume the run", detail: `\`/dev-rover resume ${taskId}\` goes on from the last checkpoint.` }])].join("\n")
+          const resume = actionsBlock([{ kind: "resume", label: "Resume the run", detail: `\`/dev-rover resume ${taskId}\` goes on from the last checkpoint.` }])
+          return formatBlock(STATE.blocked, "BROKEN OFF", taskId, `**What happened** — ${describeError(error)}\n\n${resume}`)
         }
         if (error instanceof Stopped || error instanceof NotConfirmed) {
           const stopped = error instanceof Stopped
@@ -1654,13 +1654,13 @@ export class DevRover {
           const runWhenReady = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
           const runAgain = actionsBlock([{ kind: "run", label: "Run it again", detail: `\`${invocation}\` again, after you confirm the launch` }])
           return stopped
-            ? `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`
-            : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed.\n\n${runAgain}`
+            ? formatBlock(STATE.paused, "PAUSED", taskId, `${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`)
+            : formatBlock(STATE.paused, "NOT STARTED", taskId, `The launch was not confirmed: nothing changed.\n\n${runAgain}`)
         }
         if (controller.signal.aborted) {
           await notifier.beacon(taskId, "paused")
           const runWhenReady = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
-          return `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`
+          return formatBlock(STATE.paused, "PAUSED", taskId, `${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`)
         }
         await notifier.beacon(taskId, "waiting", "did not start")
         return didNotStart(taskId, describeError(error), invocation)
@@ -1930,7 +1930,7 @@ export class DevRover {
     }
     const state = await store.load(taskId)
     if (!state) return `This machine knows no run of ${taskId}. A run started elsewhere resumes here with \`/dev-rover resume ${taskId}\`.`
-    const board = state.route.length > 1 ? `\n\n${routeBoard(state, project.config.run.legs)}` : ""
+    const board = state.route.length > 1 ? `\n\n${routeBlock(taskId, routeBoard(state, project.config.run.legs))}` : ""
     const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
     const stopped = state.stopReason ? `\n\nStopped: ${state.stopReason}` : ""
     const pullRequests = prs.length > 0 ? `\n\nPull requests: ${prs.join(", ")}` : ""
@@ -2030,7 +2030,8 @@ export interface RunCall extends ToolSource {
 
 function didNotStart(id: string, reason: string, invocation: string): string {
   const again = { kind: "run" as const, label: "Run it again", detail: `\`${invocation}\` once the reason above is sorted out` }
-  return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again.", "", actionsBlock([again])].join("\n")
+  const body = `${MONO.square} ${id} did not start: ${reason}\n\nNothing changed: sort out the reason above, then run the command again.\n\n${actionsBlock([again])}`
+  return formatBlock(STATE.blocked, "DID NOT START", id, body)
 }
 
 /** The card's running line: how much is done, and which work items are in flight. */
@@ -2057,17 +2058,18 @@ async function containerReport(id: string, plan: ContainerPlan, outcome: Contain
   if (byHuman) {
     await notifier.beacon(id, "paused")
     const resume = actionsBlock([{ kind: "resume", label: "Resume the container", detail: `\`/dev-rover resume ${id}\` goes on with what is left.` }])
-    return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines, "", resume].join("\n")
+    const body = [`${id} stopped on your request: nothing waits.`, "", ...lines, "", resume].join("\n")
+    return formatBlock(STATE.paused, "PAUSED", `${id} · ${label}`, body)
   }
   if (outcome.stopped.length > 0 || outcome.left.length > 0) {
     const waiting = outcome.stopped.length > 0 ? `${outcome.stopped.length} stopped` : "partly done"
     const headline = outcome.stopped.length > 0 ? "STOPPED" : "PARTLY DONE"
     await notifier.beacon(id, "waiting", waiting)
     const resume = actionsBlock([{ kind: "resume", label: "Resume the container", detail: `once the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.` }])
-    return [`🟥 **${headline}** · ${id} · ${label}`, "", ...lines, "", resume].join("\n")
+    return formatBlock(STATE.blocked, headline, `${id} · ${label}`, [...lines, "", resume].join("\n"))
   }
   await notifier.beacon(id, "done")
-  return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
+  return formatBlock(STATE.done, "DONE", `${id} · ${label}`, lines.join("\n"))
 }
 
 /** Why a container launch did not run: a stop, a missing confirmation, or an error. */
@@ -2086,12 +2088,12 @@ async function containerFailure(error: unknown, id: string, invocation: string, 
 
 function stoppedLaunch(id: string, invocation: string): string {
   const block = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
-  return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed.\n\n${block}`
+  return formatBlock(STATE.paused, "PAUSED", id, `You stopped the launch: nothing changed.\n\n${block}`)
 }
 
 function unconfirmedLaunch(id: string, invocation: string): string {
   const block = actionsBlock([{ kind: "run", label: "Run it again", detail: `\`${invocation}\` again, after you confirm the launch` }])
-  return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed.\n\n${block}`
+  return formatBlock(STATE.paused, "NOT STARTED", id, `The launch was not confirmed: nothing changed.\n\n${block}`)
 }
 
 /** The skipped work items as a block added to a refusal; empty when none were left out. */
@@ -2422,7 +2424,7 @@ function headerParameters(config: Pick<DevRoverConfig, "run" | "drive_mode"> & {
 export function parametersNote(taskId: string, config: Pick<DevRoverConfig, "run" | "drive_mode">, sourceOf: (at: string) => string): string {
   const { flags } = parameterRows(config, sourceOf)
   const lines = packLines(flags.map(([value, source]) => `\`${value}\` ${source}`))
-  return `**Run parameters** · ${taskId}\n${lines}`
+  return formatBlock(MONO.parameters, `parameters ${taskId}`, `${flags.length} flags`, lines)
 }
 
 /** A few items to a line, about 100 columns wide. */

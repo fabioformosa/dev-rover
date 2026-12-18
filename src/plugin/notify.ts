@@ -4,7 +4,7 @@ import { formatDuration, formatModelRef } from "../config/index.ts"
 import { describeTally } from "../engine/findings.ts"
 import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
-import { commandTitle, formatBlock, formatLine, liveBlock, MONO, normalizeText, STATE } from "./format.ts"
+import { commandTitle, formatBlock, formatLine, liveBlock, MONO, normalizeText, routeBlock, STATE } from "./format.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY } from "./prompts.ts"
 import type { RunLogPort } from "./run-log.ts"
 import type { WorkerNotice } from "./worker.ts"
@@ -704,12 +704,8 @@ export function describeEvent(taskId: string, event: RunEvent, adapters: EventAd
       const url = event.url ? ` · ${event.url}` : ""
       return formatLine(MONO.mail, adapters.tracker, `${event.marker} comment${why}${url}`)
     }
-    case "board": {
-      const [header, ...rest] = event.text.split("\n")
-      const fact = /^\*\*Route of .+?\*\*: (.+)$/.exec(header ?? "")?.[1] ?? header ?? ""
-      const table = rest.join("\n").replace(/^\n+/, "")
-      return formatBlock(MONO.flag, `route ${taskId}`, fact, table)
-    }
+    case "board":
+      return routeBlock(taskId, event.text)
     case "warning":
       return formatLine(STATE.attention, "warning", event.message)
     case "stopped": {

@@ -9,18 +9,19 @@ release replaces the marker with its version and date.
 
 ### Added
 
-- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo the explanation; review Publish the findings (only with publishable MUST-FIX), Decide, Reply, Address, Redo the review; publish/reply/address Decide, Reply, Address, Redo the step; decide Redo the decision. `dev_rover_pr` accepts key or label (trimmed, case-insensitive) and starts the step in the same turn: publish/reply/address render their offer, drafts or split without posting or charging; decide opens verdict questions; redo re-explains the live head in full, reruns reviewers (overwriting only on success), re-renders or reopens a recorded verdict. It allows only `dev_rover_pr` and read-only tools.
-- **`/dev-rover plan <ID> --auto`: automatic planning in two stable read-only child sessions via `dev_rover_auto_plan`**, exchanges in the plugin store, ending with a read-only transcript after the gate or stop; paused plans show nothing and failures keep the outcome.
-- **`/dev-rover directions`: persistent project, group and repository guidance** edited one question at a time, no tracker writes. Bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md`, `<repo>/.dev-rover/directions.md` are written or deleted only by `dev_rover_directions` after the `dev-rover.directions` gate; declining changes nothing and group files stay while a repository declares them.
-- **`directions_group` in repository configuration**: optional safe lowercase group name (`^[a-z0-9][a-z0-9_-]*$`) joining that group's directions; other levels reject it. Membership is not inferred; precedence project → group → repository without weakening, contradictions stop for the human.
+- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Per step: explain Comment, Go on with the reviewers, Accept, Reject, Redo; review Publish, Decide, Reply, Address, Redo; publish/reply/address Decide, Reply, Address, Redo; decide Redo. `dev_rover_pr` accepts key or label (trimmed, case-insensitive), starts the step in the same turn, renders offers/drafts/split without posting or charging, and redo re-explains, reruns reviewers, re-renders or reopens the verdict; only `dev_rover_pr` and read-only tools are allowed.
+- **`/dev-rover plan <ID> --auto`: automatic planning in two stable read-only child sessions via `dev_rover_auto_plan`**, exchanges in the plugin store, ending with a read-only transcript after the gate or stop.
+- **`/dev-rover directions`: persistent project, group and repository guidance** edited one question at a time. Bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md` and `<repo>/.dev-rover/directions.md` change only through `dev_rover_directions` after the `dev-rover.directions` gate; declining changes nothing.
+- **`directions_group` in repository configuration**: optional safe lowercase group name (`^[a-z0-9][a-z0-9_-]*$`) joining that group's directions; other levels reject it. Precedence project → group → repository without weakening; contradictions stop for the human.
 
 ### Changed
 
-- **Unified live message grammar and glyphs.** Acknowledgements, stage lines, worker notices, container lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`), adapter titles and `<role> turn #<n>` worker turns; card blocks show `▶️ <what> · <elapsed>`; control characters collapse to spaces.
+- **Unified live message grammar and glyphs.** Acknowledgements, stage lines, worker notices, container lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`) and adapter titles; card blocks show `▶️ <what> · <elapsed>`; control characters collapse to spaces.
+- **Unified message grammar for cards, blocks and action icons.** Cards (`✅` DONE, `⏸️` PAUSED/NOT STARTED, `🟥` other uppercase kinds), capture failures, approval prompts, parameters notes, route blocks, automatic-plan transcripts and setup questions use `<glyph> dev-rover▸ <title> - <fact>` with bodies unchanged below the first line; action rows and setup options use only monochrome glyphs or `⚠️`/`🟥`, with `▸` as fallback.
 
 ### Fixed
 
-- **Check replay no longer misses a same-size edit within one filesystem timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
+- **Check replay rehashes racy files within one filesystem timestamp tick**, keeping the index timestamp so git cannot trust stale stat data.
 
 ## [0.11.0] - 2026-12-16
 
