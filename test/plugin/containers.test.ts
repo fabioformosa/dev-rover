@@ -93,4 +93,24 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     assert.ok(log.some((t) => t.includes(`■ dev-rover▸ run ${epic}▸${ids[0]} - stopped: stopped with /dev-rover stop`)), `missing stopped line:\n${log.join("\n")}`)
     launched.delete(sessionID)
   })
+
+  it("shows PARTLY DONE when a container ends with work items left and none stopped", async () => {
+    const { epic, ids } = await containerOf("Cyclic greetings", ["Say hi", "Say bye"])
+    await tracker.link(ids[0]!, ids[1]!, "blocks")
+    await tracker.link(ids[1]!, ids[0]!, "blocks")
+    const sessionID = await mainSession()
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+
+    const card = await reportSays(sessionID, new RegExp(`🟥 dev-rover▸ PARTLY DONE - ${epic}`))
+    assert.match(card, new RegExp(`^🟥 dev-rover▸ PARTLY DONE - ${epic} · Cyclic greetings$`, "m"))
+    assert.match(card, new RegExp(`^\\*\\*${epic}\\*\\*: 0 of 2 work items done\\.$`, "m"))
+    assert.match(card, /^Not started:$/m)
+    assert.match(card, new RegExp(`^- ${ids[0]}: blocked by ${ids[1]}$`, "m"))
+    assert.match(card, new RegExp(`^- ${ids[1]}: blocked by ${ids[0]}$`, "m"))
+    assert.match(card, /^\*\*Time\*\* — .+ in this session\.$/m)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ↻︎ \\*\\*Resume the container\\*\\* — once the stops are sorted out, \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    launched.delete(sessionID)
+  })
 })

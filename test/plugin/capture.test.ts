@@ -612,10 +612,15 @@ it("asks a bare capture to ask a missing required placement again instead of sen
   }
 })
 
-it("reports a capture failure as one red line with the capture title", async () => {
+it("reports a capture failure as one red line with the capture title and its resolved secret redacted", async () => {
   const directory = mkdtempSync(path.join(root, "capture-failure-"))
   mkdirSync(path.join(directory, ".dev-rover"))
-  writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), "{ invalid")
+  const secret = "capture-secret-value-94"
+  writeFileSync(path.join(directory, ".dev-rover", "secret.txt"), secret)
+  // The substituted secret becomes the unknown tracker adapter, so the real failure names it.
+  writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+    tracker: { adapter: "{file:secret.txt}" },
+  }))
   const sessionID = await mainSession(directory)
   state.script = commandReport
 
@@ -624,7 +629,9 @@ it("reports a capture failure as one red line with the capture title", async () 
   const notice = await until("the capture failure line", async () =>
     (await pendingNotices(sessionID)).find((item) => (item.payload.description ?? "").includes("capture - failed")))
   const line = notice.payload.description ?? ""
-  assert.match(line, /^🟥 dev-rover▸ capture - failed · .+/)
+  assert.ok(line.startsWith("🟥 dev-rover▸ capture - failed · "), line)
+  assert.equal(line.includes(secret), false, "the resolved secret substitution is redacted")
+  assert.ok(line.includes("[redacted]"), line)
   assert.equal(line.includes("\n"), false, "the failure is one line")
 })
 })
