@@ -115,28 +115,33 @@ function requireMainModules(mainWorktree) {
 // (tooling/sonar has its own eslint, @typescript-eslint/parser and typescript). A run in the
 // worktree must resolve them the same way the main checkout does, so link every workspace that
 // has a node_modules directory in the main checkout, not just the root one.
+function readWorkspaceManifest(packageJsonPath) {
+  try {
+    return JSON.parse(fs.readFileSync(packageJsonPath, "utf8"))
+  } catch (error) {
+    fail(`cannot read ${packageJsonPath}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function workspacePatterns(manifest) {
+  if (Array.isArray(manifest.workspaces)) return manifest.workspaces
+  if (Array.isArray(manifest.workspaces?.packages)) return manifest.workspaces.packages
+  return []
+}
+
+function globWorkspaceMatches(worktree, pattern) {
+  if (typeof pattern !== "string") return []
+  if (typeof fs.globSync !== "function") return []
+  return fs.globSync(pattern, { cwd: worktree, withFileTypes: true })
+}
+
 function moduleRoots(worktree) {
   const roots = [""]
   const packageJsonPath = path.join(worktree, "package.json")
   if (!fs.existsSync(packageJsonPath)) return roots
-  let manifest
-  try {
-    manifest = JSON.parse(fs.readFileSync(packageJsonPath, "utf8"))
-  } catch (error) {
-    fail(`cannot read ${packageJsonPath}: ${error instanceof Error ? error.message : String(error)}`)
-  }
-  const workspaces = Array.isArray(manifest.workspaces)
-    ? manifest.workspaces
-    : Array.isArray(manifest.workspaces?.packages)
-      ? manifest.workspaces.packages
-      : []
-  for (const pattern of workspaces) {
-    if (typeof pattern !== "string") continue
-    const matches =
-      typeof fs.globSync === "function"
-        ? fs.globSync(pattern, { cwd: worktree, withFileTypes: true })
-        : []
-    for (const match of matches) {
+  const manifest = readWorkspaceManifest(packageJsonPath)
+  for (const pattern of workspacePatterns(manifest)) {
+    for (const match of globWorkspaceMatches(worktree, pattern)) {
       const relative = path
         .relative(worktree, path.resolve(worktree, match.parentPath ?? ".", match.name ?? match))
         .split(path.sep)
@@ -147,6 +152,28 @@ function moduleRoots(worktree) {
   return roots
 }
 
+function linkModuleRoot({ worktree, mainWorktree, relative }) {
+  const label = relative ? `${relative}/node_modules` : "node_modules"
+  const linkPath = path.join(worktree, relative, "node_modules")
+  const mainModules = path.join(mainWorktree, relative, "node_modules")
+  if (relative) {
+    const mainStats = lstatOrNull(mainModules)
+    if (!mainStats || !fs.statSync(mainModules).isDirectory()) return
+  }
+  const existing = lstatOrNull(linkPath)
+  if (existing && !existing.isSymbolicLink()) {
+    console.log(existing.isDirectory() ? `skipped: ${label} is a real directory` : `skipped: ${label} exists`)
+    return
+  }
+  if (existing && isLinkedTo(linkPath, mainModules)) {
+    console.log(`already linked ${label}`)
+    return
+  }
+  if (existing) removeLink(linkPath)
+  createLink(mainModules, linkPath)
+  console.log(`linked ${label}`)
+}
+
 function prepare({ worktree, mainWorktree }) {
   if (!fs.existsSync(path.join(worktree, "package.json"))) {
     console.log("skipped: no package.json in worktree")
@@ -155,25 +182,7 @@ function prepare({ worktree, mainWorktree }) {
   const roots = moduleRoots(worktree)
   requireMainModules(mainWorktree)
   for (const relative of roots) {
-    const label = relative ? `${relative}/node_modules` : "node_modules"
-    const linkPath = path.join(worktree, relative, "node_modules")
-    const mainModules = path.join(mainWorktree, relative, "node_modules")
-    if (relative) {
-      const mainStats = lstatOrNull(mainModules)
-      if (!mainStats || !fs.statSync(mainModules).isDirectory()) continue
-    }
-    const existing = lstatOrNull(linkPath)
-    if (existing && !existing.isSymbolicLink()) {
-      console.log(existing.isDirectory() ? `skipped: ${label} is a real directory` : `skipped: ${label} exists`)
-      continue
-    }
-    if (existing && isLinkedTo(linkPath, mainModules)) {
-      console.log(`already linked ${label}`)
-      continue
-    }
-    if (existing) removeLink(linkPath)
-    createLink(mainModules, linkPath)
-    console.log(`linked ${label}`)
+    linkModuleRoot({ worktree, mainWorktree, relative })
   }
 }
 

@@ -8,7 +8,6 @@ import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL } from "../../src/plugin/prompts.ts"
 import type { LlmRequest } from "../support/fake-llm.ts"
 import { commitFile, gitFixture } from "../support/git.ts"
 import {
-  WAIT_TIMEOUT,
   assistantSays,
   childrenOf,
   commandReport,

@@ -477,6 +477,7 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
 
 describe("automatic plan — prompt hygiene", () => {
   it("send the decisions and directions to the agents as data, and leave them out of the reverts", () => {
+    const projectDir = path.resolve("fixture-project", "p")
     const record = newAutoPlanRecord({
       taskId: "ABC-1",
       planSessionId: "ses_plan",
@@ -492,12 +493,12 @@ describe("automatic plan — prompt hygiene", () => {
         descriptionFormat: "markdown",
         repos: ["."],
       },
-      directions: [{ scope: "project", target: "project", path: "/tmp/p/.dev-rover/directions.md", content: "- Keep APIs stable\n" }],
+      directions: [{ scope: "project", target: "project", path: path.join(projectDir, ".dev-rover", "directions.md"), content: "- Keep APIs stable\n" }],
     })
     record.decisions.push({ question: "Contract?", answer: "Keep the endpoint." })
 
-    const q = questionerPrompt({ record, brief: record.brief, projectDir: "/tmp/p" })
-    const a = answererPrompt({ record, question: "How?", projectDir: "/tmp/p", repos: [{ name: ".", path: "/tmp/p" }] })
+    const q = questionerPrompt({ record, brief: record.brief, projectDir })
+    const a = answererPrompt({ record, question: "How?", projectDir, repos: [{ name: ".", path: projectDir }] })
 
     assert.match(q, /Keep APIs stable/)
     assert.match(q, /Keep the endpoint\./)

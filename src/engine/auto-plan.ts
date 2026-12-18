@@ -262,8 +262,9 @@ function verifyContainerCitation(citation: ContainerCitation, parent: AutoPlanPa
   if (typeof citation.quote !== "string" || citation.quote.trim() === "") return "a container citation needs a non-empty quote"
   const sources = parentSources(parent)
   if (!sources) return "there is no parent container indication to cite"
-  const source = sources[citation.path.trim() as (typeof CONTAINER_SOURCES)[number]]
-  if (source === undefined) return `container path must be one of ${CONTAINER_SOURCES.join(", ")}`
+  const key = citation.path.trim()
+  if (!Object.hasOwn(sources, key)) return `container path must be one of ${CONTAINER_SOURCES.join(", ")}`
+  const source = sources[key as (typeof CONTAINER_SOURCES)[number]]!
   if (!source.includes(citation.quote.trim())) return `the quote is not present in "${citation.path}"`
   return undefined
 }
@@ -401,41 +402,64 @@ function findSectionKey(sections: Record<string, string>, title: string): string
  * Guarantees the draft records the human's binding decisions in Context and left-open questions in
  * Open questions, without duplicating them when the questioner already wrote them.
  */
+function stringSections(raw: unknown): Record<string, string> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  )
+}
+
+function applyDecisions(
+  sections: Record<string, string>,
+  decisions: readonly AutoPlanDecision[],
+  format: "markdown" | "html",
+): void {
+  if (decisions.length === 0) return
+  const key = findSectionKey(sections, "Context")
+  if (key === undefined) return
+  const current = sections[key]!
+  const additions = decisions
+    .map((decision) => ({ decision, line: `Human decision — ${decision.question}: ${decision.answer}` }))
+    .filter(({ decision, line }) => !current.includes(decision.answer) && !current.includes(line))
+  let content = current
+  for (const { line } of additions) {
+    content = format === "html"
+      ? `${content.trimEnd()}\n<p>${escapeHtml(line)}</p>`
+      : `${content.trimEnd()}\n\n- ${line}`
+  }
+  sections[key] = content
+}
+
+function openQuestionItem(question: string, format: "markdown" | "html"): string {
+  return format === "html" ? `<ul><li>${escapeHtml(question)}</li></ul>` : `- ${question}`
+}
+
+function applyOpenQuestions(
+  sections: Record<string, string>,
+  openQuestions: readonly string[],
+  format: "markdown" | "html",
+): void {
+  if (openQuestions.length === 0) return
+  const key = findSectionKey(sections, "Open questions") ?? "Open questions"
+  let content = sections[key] ?? ""
+  for (const question of openQuestions) {
+    if (content.includes(question)) continue
+    const separator = content.trim() ? "\n" : ""
+    content = `${content.trimEnd()}${separator}${openQuestionItem(question, format)}`
+  }
+  sections[key] = content
+}
+
 export function applyRecordedResolutions(
   draft: Record<string, unknown>,
   decisions: readonly AutoPlanDecision[],
   openQuestions: readonly string[],
   format: "markdown" | "html",
 ): Record<string, unknown> {
-  const sectionsRaw = draft.sections
-  if (typeof sectionsRaw !== "object" || sectionsRaw === null || Array.isArray(sectionsRaw)) return draft
-  const sections: Record<string, string> = Object.fromEntries(
-    Object.entries(sectionsRaw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  )
-  if (decisions.length > 0) {
-    const key = findSectionKey(sections, "Context")
-    if (key !== undefined) {
-      const additions = decisions
-        .map((decision) => ({ decision, line: `Human decision — ${decision.question}: ${decision.answer}` }))
-        .filter(({ decision, line }) => !sections[key]!.includes(decision.answer) && !sections[key]!.includes(line))
-      for (const { line } of additions) {
-        sections[key] = format === "html"
-          ? `${sections[key]!.trimEnd()}\n<p>${escapeHtml(line)}</p>`
-          : `${sections[key]!.trimEnd()}\n\n- ${line}`
-      }
-    }
-  }
-  if (openQuestions.length > 0) {
-    const key = findSectionKey(sections, "Open questions") ?? "Open questions"
-    let content = sections[key] ?? ""
-    for (const question of openQuestions) {
-      if (content.includes(question)) continue
-      content = format === "html"
-        ? `${content.trimEnd()}${content.trim() ? "\n" : ""}<ul><li>${escapeHtml(question)}</li></ul>`
-        : `${content.trimEnd()}${content.trim() ? "\n" : ""}- ${question}`
-    }
-    sections[key] = content
-  }
+  const sections = stringSections(draft.sections)
+  if (!sections) return draft
+  applyDecisions(sections, decisions, format)
+  applyOpenQuestions(sections, openQuestions, format)
   return { ...draft, sections }
 }
 
@@ -450,22 +474,40 @@ export interface AdvanceAutoPlanInput {
   input?: AutoPlanToolInput
 }
 
-/**
- * Advances one opted-in plan until it needs the human (one blocking question) or has a validated
- * draft. The same two child sessions are used on every call; persisted state and the ordered log
- * survive pauses and failures.
- */
-export async function advanceAutoPlan(input: AdvanceAutoPlanInput): Promise<AutoPlanToolResult> {
-  const { store, taskId, planSessionId, children } = input
-  const record = await store.loadAutoPlan(taskId, planSessionId)
-  if (!record) throw new AutoPlanError(`no automatic plan is in progress for ${taskId} in this session`)
-  if (record.status === "draft-ready" && record.draft) return { status: "draft", draft: record.draft }
-  if (record.status === "failed") return { status: "error", error: record.error ?? "the automatic plan failed" }
-  if (record.status === "stopped") return { status: "stopped", message: record.error ?? "the automatic plan was stopped" }
+interface DecisionRef {
+  question: string
+  answer: string
+}
 
-  const log = async (entry: AutoPlanLogEntryInput) => {
+interface TurnOutcome {
+  result?: AutoPlanToolResult
+  lastAnswer?: DecisionRef
+}
+
+interface AutoPlanContext {
+  input: AdvanceAutoPlanInput
+  record: AutoPlanRecord
+  log: (entry: AutoPlanLogEntryInput) => Promise<void>
+  save: () => Promise<void>
+  fail: (message: string) => Promise<AutoPlanToolResult>
+  askQuestioner: (prompt: string) => Promise<string>
+  askAnswerer: (prompt: string) => Promise<string>
+  verification: AutoPlanVerification & { directions: readonly DirectionsEntry[]; parent?: AutoPlanParent }
+}
+
+function contextLog(
+  store: AutoPlanStorePort,
+  taskId: string,
+  planSessionId: string,
+): (entry: AutoPlanLogEntryInput) => Promise<void> {
+  return async (entry) => {
     await store.appendAutoPlanLog(taskId, planSessionId, { ...entry, at: new Date().toISOString() } as AutoPlanLogEntry)
   }
+}
+
+function createContext(input: AdvanceAutoPlanInput, record: AutoPlanRecord): AutoPlanContext {
+  const { store, taskId, planSessionId, children } = input
+  const log = contextLog(store, taskId, planSessionId)
   const save = async () => {
     record.updatedAt = new Date().toISOString()
     await store.saveAutoPlan(record)
@@ -477,13 +519,6 @@ export async function advanceAutoPlan(input: AdvanceAutoPlanInput): Promise<Auto
     await save()
     return { status: "error", error: message }
   }
-  const uniqueVerification = {
-    projectDir: input.verification.projectDir,
-    repos: input.verification.repos,
-    directions: record.directions,
-    parent: record.parent,
-  }
-
   const askQuestioner = async (prompt: string): Promise<string> => {
     try {
       return await children.askQuestioner(prompt)
@@ -498,165 +533,258 @@ export async function advanceAutoPlan(input: AdvanceAutoPlanInput): Promise<Auto
       throw new AutoPlanError(`the answerer session failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  return {
+    input,
+    record,
+    log,
+    save,
+    fail,
+    askQuestioner,
+    askAnswerer,
+    verification: {
+      projectDir: input.verification.projectDir,
+      repos: input.verification.repos,
+      directions: record.directions,
+      parent: record.parent,
+    },
+  }
+}
 
-  let lastAnswer: { question: string; answer: string } | undefined
-  let draftAttempts = 0
+async function loadAdvanceRecord(
+  store: AutoPlanStorePort,
+  taskId: string,
+  planSessionId: string,
+): Promise<AutoPlanRecord> {
+  const record = await store.loadAutoPlan(taskId, planSessionId)
+  if (!record) throw new AutoPlanError(`no automatic plan is in progress for ${taskId} in this session`)
+  return record
+}
 
+function readyResult(record: AutoPlanRecord): AutoPlanToolResult | undefined {
+  if (record.status === "draft-ready" && record.draft) return { status: "draft", draft: record.draft }
+  if (record.status === "failed") return { status: "error", error: record.error ?? "the automatic plan failed" }
+  if (record.status === "stopped") return { status: "stopped", message: record.error ?? "the automatic plan was stopped" }
+  return undefined
+}
+
+async function resolveCapPending(
+  ctx: AutoPlanContext,
+  question: string,
+  toolInput: AutoPlanToolInput,
+): Promise<TurnOutcome> {
+  const answer = toolInput.answer?.trim() ?? ""
+  if (!answer) return { result: pendingResult(ctx.record) }
+  await ctx.log({ type: "human-answer", question, answer })
+  if (/^(continue|yes|y)\b/i.test(answer)) {
+    ctx.record.cap += AUTO_PLAN_EXCHANGE_BLOCK
+    ctx.record.pending = undefined
+    await ctx.save()
+    return {}
+  }
+  const message = `Automatic planning stopped at ${ctx.record.exchanges} exchanges on the human's request.`
+  ctx.record.status = "stopped"
+  ctx.record.error = message
+  await ctx.log({ type: "stopped", message })
+  await ctx.save()
+  return { result: { status: "stopped", message } }
+}
+
+async function resolveOpenPending(ctx: AutoPlanContext, question: string): Promise<TurnOutcome> {
+  await ctx.log({ type: "human-open", question })
+  ctx.record.openQuestions.push(question)
+  ctx.record.pending = undefined
+  ctx.record.exchanges++
+  await ctx.save()
+  return {}
+}
+
+async function resolveAnswerPending(
+  ctx: AutoPlanContext,
+  question: string,
+  toolInput: AutoPlanToolInput,
+): Promise<TurnOutcome> {
+  const answer = toolInput.answer?.trim() ?? ""
+  if (!answer) return { result: pendingResult(ctx.record) }
+  await ctx.log({ type: "human-answer", question, answer })
+  ctx.record.decisions.push({ question, answer })
+  ctx.record.pending = undefined
+  ctx.record.exchanges++
+  await ctx.save()
+  return { lastAnswer: { question, answer } }
+}
+
+async function resolvePending(ctx: AutoPlanContext): Promise<TurnOutcome> {
+  const pending = ctx.record.pending
+  if (!pending) return {}
+  const toolInput = ctx.input.input ?? {}
+  if (pending.reason === "cap") return resolveCapPending(ctx, pending.question, toolInput)
+  if (toolInput.leaveOpen === true) return resolveOpenPending(ctx, pending.question)
+  return resolveAnswerPending(ctx, pending.question, toolInput)
+}
+
+async function requestCapContinuation(ctx: AutoPlanContext): Promise<AutoPlanToolResult> {
+  const question = `Reached ${ctx.record.cap} exchanges. Continue with another block of ${AUTO_PLAN_EXCHANGE_BLOCK} or stop?`
+  ctx.record.pending = { question, reason: "cap" }
+  await ctx.log({ type: "human-question", question, reason: "cap" })
+  await ctx.save()
+  return pendingResult(ctx.record)
+}
+
+async function nextQuestionerTurn(ctx: AutoPlanContext, lastAnswer: DecisionRef | undefined): Promise<QuestionerTurn> {
+  let rejection: string | undefined
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await ctx.askQuestioner(questionerPrompt({
+      record: ctx.record, brief: ctx.input.brief, projectDir: ctx.verification.projectDir,
+      ...(rejection ? { rejection } : {}),
+      ...(lastAnswer ? { lastAnswer } : {}),
+    }))
+    const turn = parseQuestionerTurn(reply)
+    if (turn.kind !== "invalid") return turn
+    rejection = turn.reason
+    if (attempt === 1) throw new AutoPlanError(`the questioner produced malformed output twice: ${turn.reason}`)
+  }
+  throw new AutoPlanError("the questioner produced no valid turn")
+}
+
+async function askCorrectedDraft(
+  ctx: AutoPlanContext,
+  problems: string[],
+): Promise<{ kind: "draft"; draft: Record<string, unknown> }> {
+  const prompt = [
+    questionerPrompt({ record: ctx.record, brief: ctx.input.brief, projectDir: ctx.verification.projectDir }),
+    `The final draft was rejected with these problems: ${problems.join("; ")}.`,
+    "Fix exactly these problems and reply with the full corrected draft JSON object.",
+  ].join("\n\n")
+  let retryReason: string | undefined
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await ctx.askQuestioner(prompt)
+    const retried = parseQuestionerTurn(reply)
+    if (retried.kind === "draft") return retried
+    retryReason = retried.kind === "invalid" ? retried.reason : "the reply was not a draft"
+    if (attempt === 1) throw new AutoPlanError(`the questioner produced malformed output twice: ${retryReason}`)
+  }
+  throw new AutoPlanError("the questioner produced no valid corrected draft")
+}
+
+async function acceptDraft(ctx: AutoPlanContext, draft: PlanDraft): Promise<AutoPlanToolResult> {
+  ctx.record.status = "draft-ready"
+  ctx.record.draft = draft
+  await ctx.log({ type: "draft", draft })
+  await ctx.save()
+  return { status: "draft", draft }
+}
+
+async function completeDraft(ctx: AutoPlanContext, draft: Record<string, unknown>): Promise<AutoPlanToolResult> {
+  const candidate = applyRecordedResolutions(
+    draft, ctx.record.decisions, ctx.record.openQuestions,
+    ctx.input.brief.descriptionFormat,
+  )
+  const validation = ctx.input.validateDraft(candidate)
+  if (validation.ok) return acceptDraft(ctx, validation.plan.draft)
+  await ctx.log({ type: "draft-rejected", problems: validation.problems, attempt: 1 })
+  const corrected = await askCorrectedDraft(ctx, validation.problems)
+  const fixed = applyRecordedResolutions(
+    corrected.draft, ctx.record.decisions, ctx.record.openQuestions, ctx.input.brief.descriptionFormat,
+  )
+  const second = ctx.input.validateDraft(fixed)
+  if (!second.ok) {
+    await ctx.log({ type: "draft-rejected", problems: second.problems, attempt: 2 })
+    return ctx.fail(`the draft is still invalid after one retry: ${second.problems.join("; ")}`)
+  }
+  return acceptDraft(ctx, second.plan.draft)
+}
+
+async function collectVerifiedAnswer(
+  ctx: AutoPlanContext,
+  question: string,
+): Promise<{ accepted?: AutoPlanAnswer; rejection?: string }> {
+  let rejection: string | undefined
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const reply = await ctx.askAnswerer(answererPrompt({
+      record: ctx.record, question, projectDir: ctx.verification.projectDir,
+      repos: ctx.verification.repos,
+      ...(rejection ? { rejection } : {}),
+    }))
+    const verified = verifyAnswer(reply, ctx.verification)
+    if (verified.ok) return { accepted: verified.value }
+    rejection = verified.reason
+    await ctx.log({ type: "answer-rejected", question, attempt, reason: verified.reason })
+  }
+  return { rejection }
+}
+
+async function answerOrdinaryQuestion(ctx: AutoPlanContext, question: string): Promise<TurnOutcome> {
+  const { accepted, rejection } = await collectVerifiedAnswer(ctx, question)
+  if (!accepted) {
+    const detail = `The automatic answer was rejected: ${rejection}`
+    ctx.record.pending = { question, reason: "invalid-answer", ...(rejection ? { detail } : {}) }
+    await ctx.log({ type: "human-question", question, reason: "invalid-answer", detail: rejection ?? "invalid answer" })
+    await ctx.save()
+    return { result: pendingResult(ctx.record) }
+  }
+  await ctx.log({
+    type: "answer", question, answer: accepted.answer,
+    reversibility: accepted.reversibility, citations: accepted.citations,
+  })
+  ctx.record.exchanges++
+  await ctx.save()
+  return { lastAnswer: { question, answer: accepted.answer } }
+}
+
+async function handleQuestion(ctx: AutoPlanContext, question: AutoPlanQuestion): Promise<TurnOutcome> {
+  const { question: text, category } = question
+  await ctx.log({ type: "question", question: text, category })
+  if (SENSITIVE_CATEGORIES.has(category)) {
+    ctx.record.pending = { question: text, reason: "sensitive", category }
+    await ctx.log({ type: "human-question", question: text, reason: "sensitive", category })
+    await ctx.save()
+    return { result: pendingResult(ctx.record) }
+  }
+  return answerOrdinaryQuestion(ctx, text)
+}
+
+async function driveAutoPlan(
+  ctx: AutoPlanContext,
+  lastAnswer: DecisionRef | undefined,
+): Promise<AutoPlanToolResult> {
+  let latestAnswer = lastAnswer
+  for (;;) {
+    if (ctx.record.exchanges >= ctx.record.cap) return requestCapContinuation(ctx)
+
+    const turn = await nextQuestionerTurn(ctx, latestAnswer)
+    if (turn.kind === "draft") {
+      if (ctx.record.pending) return pendingResult(ctx.record)
+      return completeDraft(ctx, turn.draft)
+    }
+
+    const outcome = await handleQuestion(ctx, turn.question)
+    if (outcome.result) return outcome.result
+    latestAnswer = outcome.lastAnswer
+  }
+}
+
+/**
+ * Advances one opted-in plan until it needs the human (one blocking question) or has a validated
+ * draft. The same two child sessions are used on every call; persisted state and the ordered log
+ * survive pauses and failures.
+ */
+export async function advanceAutoPlan(input: AdvanceAutoPlanInput): Promise<AutoPlanToolResult> {
+  const record = await loadAdvanceRecord(input.store, input.taskId, input.planSessionId)
+  const ready = readyResult(record)
+  if (ready) return ready
+
+  const ctx = createContext(input, record)
   try {
+    let lastAnswer: DecisionRef | undefined
     // A blocking question from an earlier call: resolve it before anything else.
     if (record.pending) {
-      const pending = record.pending
-      const toolInput = input.input ?? {}
-      if (pending.reason === "cap") {
-        const answer = toolInput.answer?.trim() ?? ""
-        if (!answer) return pendingResult(record)
-        await log({ type: "human-answer", question: pending.question, answer })
-        if (/^(continue|yes|y)\b/i.test(answer)) {
-          record.cap += AUTO_PLAN_EXCHANGE_BLOCK
-          record.pending = undefined
-          await save()
-        } else {
-          const message = `Automatic planning stopped at ${record.exchanges} exchanges on the human's request.`
-          record.status = "stopped"
-          record.error = message
-          await log({ type: "stopped", message })
-          await save()
-          return { status: "stopped", message }
-        }
-      } else if (toolInput.leaveOpen === true) {
-        await log({ type: "human-open", question: pending.question })
-        record.openQuestions.push(pending.question)
-        record.pending = undefined
-        record.exchanges++
-        await save()
-      } else {
-        const answer = toolInput.answer?.trim() ?? ""
-        if (!answer) return pendingResult(record)
-        await log({ type: "human-answer", question: pending.question, answer })
-        record.decisions.push({ question: pending.question, answer })
-        record.pending = undefined
-        record.exchanges++
-        lastAnswer = { question: pending.question, answer }
-        await save()
-      }
+      const resolved = await resolvePending(ctx)
+      if (resolved.result) return resolved.result
+      lastAnswer = resolved.lastAnswer
     }
-
-    for (;;) {
-      if (record.exchanges >= record.cap) {
-        const question = `Reached ${record.cap} exchanges. Continue with another block of ${AUTO_PLAN_EXCHANGE_BLOCK} or stop?`
-        record.pending = { question, reason: "cap" }
-        await log({ type: "human-question", question, reason: "cap" })
-        await save()
-        return pendingResult(record)
-      }
-
-      // Ask the questioner, retrying one malformed reply in the same session.
-      let turn: QuestionerTurn = { kind: "invalid", reason: "no reply" }
-      let questionerRejection: string | undefined
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const reply = await askQuestioner(questionerPrompt({
-          record, brief: input.brief, projectDir: input.verification.projectDir,
-          ...(questionerRejection ? { rejection: questionerRejection } : {}),
-          ...(lastAnswer ? { lastAnswer } : {}),
-        }))
-        turn = parseQuestionerTurn(reply)
-        if (turn.kind !== "invalid") break
-        questionerRejection = turn.reason
-        if (attempt === 1) return await fail(`the questioner produced malformed output twice: ${turn.reason}`)
-      }
-      if (turn.kind === "invalid") return await fail("the questioner produced no valid turn")
-
-      if (turn.kind === "draft") {
-        if (record.pending) return pendingResult(record)
-        draftAttempts++
-        const candidate = applyRecordedResolutions(
-          turn.draft, record.decisions, record.openQuestions,
-          input.brief.descriptionFormat,
-        )
-        const validation = input.validateDraft(candidate)
-        if (!validation.ok) {
-          await log({ type: "draft-rejected", problems: validation.problems, attempt: draftAttempts })
-          if (draftAttempts >= 2) return await fail(`the draft is still invalid after one retry: ${validation.problems.join("; ")}`)
-          // Ask the questioner once more with the problems; the loop continues at the next draft turn.
-          const problems = validation.problems
-          let retried: QuestionerTurn = { kind: "invalid", reason: "no reply" }
-          let retryReason: string | undefined
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const reply = await askQuestioner([
-              questionerPrompt({ record, brief: input.brief, projectDir: input.verification.projectDir }),
-              `The final draft was rejected with these problems: ${problems.join("; ")}.`,
-              "Fix exactly these problems and reply with the full corrected draft JSON object.",
-            ].join("\n\n"))
-            retried = parseQuestionerTurn(reply)
-            if (retried.kind === "draft") break
-            retryReason = retried.kind === "invalid" ? retried.reason : "the reply was not a draft"
-            if (attempt === 1) return await fail(`the questioner produced malformed output twice: ${retryReason}`)
-          }
-          if (retried.kind !== "draft") return await fail("the questioner produced no valid corrected draft")
-          const fixed = applyRecordedResolutions(retried.draft, record.decisions, record.openQuestions, input.brief.descriptionFormat)
-          const second = input.validateDraft(fixed)
-          if (!second.ok) {
-            await log({ type: "draft-rejected", problems: second.problems, attempt: 2 })
-            return await fail(`the draft is still invalid after one retry: ${second.problems.join("; ")}`)
-          }
-          record.status = "draft-ready"
-          record.draft = second.plan.draft
-          await log({ type: "draft", draft: second.plan.draft })
-          await save()
-          return { status: "draft", draft: second.plan.draft }
-        }
-        record.status = "draft-ready"
-        record.draft = validation.plan.draft
-        await log({ type: "draft", draft: validation.plan.draft })
-        await save()
-        return { status: "draft", draft: validation.plan.draft }
-      }
-
-      const { question, category } = turn.question
-      await log({ type: "question", question, category })
-
-      if (SENSITIVE_CATEGORIES.has(category)) {
-        record.pending = { question, reason: "sensitive", category }
-        await log({ type: "human-question", question, reason: "sensitive", category })
-        await save()
-        return pendingResult(record)
-      }
-
-      // Ordinary question: the answerer must satisfy the engine's verification, once retried in place.
-      let rejection: string | undefined
-      let accepted: AutoPlanAnswer | undefined
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const reply = await askAnswerer(answererPrompt({
-          record, question, projectDir: input.verification.projectDir,
-          repos: input.verification.repos,
-          ...(rejection ? { rejection } : {}),
-        }))
-        const verified = verifyAnswer(reply, uniqueVerification)
-        if (verified.ok) {
-          accepted = verified.value
-          break
-        }
-        rejection = verified.reason
-        await log({ type: "answer-rejected", question, attempt, reason: verified.reason })
-      }
-      if (!accepted) {
-        const detail = `The automatic answer was rejected: ${rejection}`
-        record.pending = { question, reason: "invalid-answer", ...(rejection ? { detail } : {}) }
-        await log({ type: "human-question", question, reason: "invalid-answer", detail: rejection ?? "invalid answer" })
-        await save()
-        return pendingResult(record)
-      }
-
-      await log({
-        type: "answer", question, answer: accepted.answer,
-        reversibility: accepted.reversibility, citations: accepted.citations,
-      })
-      record.exchanges++
-      lastAnswer = { question, answer: accepted.answer }
-      await save()
-    }
+    return await driveAutoPlan(ctx, lastAnswer)
   } catch (error) {
-    if (error instanceof AutoPlanError) return await fail(error.message)
+    if (error instanceof AutoPlanError) return ctx.fail(error.message)
     throw error
   }
 }
