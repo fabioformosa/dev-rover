@@ -406,12 +406,14 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
   })
 
   it("refuses drafts with missing, non-integer, out-of-range or below-gate confidence with a clear reason", async () => {
-    const cases: Array<{ name: string; turn: string; expected: RegExp }> = [
-      { name: "missing", turn: draftWithoutConfidence(), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
-      { name: "non-integer", turn: draftTurn(refined, 95.5), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
-      { name: "string", turn: draftTurn(refined, "95"), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
-      { name: "out of range", turn: draftTurn(refined, 101), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
-      { name: "below the gate", turn: draftTurn(refined, 80), expected: /confidence[\s\S]*80[\s\S]*95/i },
+    const range = [/confidence/i, /integer/i, /0 to 100/]
+    const belowGate = [/confidence/i, /\b80\b/, /\b95\b/]
+    const cases: Array<{ name: string; turn: string; expected: RegExp[] }> = [
+      { name: "missing", turn: draftWithoutConfidence(), expected: range },
+      { name: "non-integer", turn: draftTurn(refined, 95.5), expected: range },
+      { name: "string", turn: draftTurn(refined, "95"), expected: range },
+      { name: "out of range", turn: draftTurn(refined, 101), expected: range },
+      { name: "below the gate", turn: draftTurn(refined, 80), expected: belowGate },
     ]
     for (const testCase of cases) {
       const f = setup()
@@ -432,7 +434,8 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
       assert.deepEqual(log.map((entry) => entry.type), ["question", "answer", "draft-rejected", "question", "answer", "draft"], testCase.name)
       const rejected = log[2]
       assert.ok(rejected && rejected.type === "draft-rejected", testCase.name)
-      assert.match(rejected.problems.join(" "), testCase.expected, testCase.name)
+      const reason = rejected.problems.join(" ")
+      for (const pattern of testCase.expected) assert.match(reason, pattern, testCase.name)
       assert.equal((await f.recordStore.loadAutoPlan("ABC-1", "ses_plan"))?.exchanges, 2, `${testCase.name}: refusals do not add exchanges`)
     }
   })
@@ -453,7 +456,9 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     assert.match(result.error, /two consecutive refused drafts/i)
     assert.equal(children.questionerPrompts.length, 3)
     assert.match(children.questionerPrompts[2]!, /Continue interviewing/i)
-    assert.match(children.questionerPrompts[2]!, /50[\s\S]*95|confidence 50/i)
+    assert.match(children.questionerPrompts[2]!, /confidence/i)
+    assert.match(children.questionerPrompts[2]!, /\b50\b/)
+    assert.match(children.questionerPrompts[2]!, /\b95\b/)
     const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
     assert.deepEqual(log.map((entry) => entry.type), ["question", "answer", "draft-rejected", "draft-rejected", "error"])
     const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
@@ -477,12 +482,16 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     assert.equal(result.status, "draft", JSON.stringify(result))
     assert.equal(children.questionerPrompts.length, 4)
     assert.match(children.questionerPrompts[3]!, /Continue interviewing/i)
-    assert.match(children.questionerPrompts[3]!, /confidence[\s\S]*80[\s\S]*95/i)
+    assert.match(children.questionerPrompts[3]!, /confidence/i)
+    assert.match(children.questionerPrompts[3]!, /\b80\b/)
+    assert.match(children.questionerPrompts[3]!, /\b95\b/)
     const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
     assert.deepEqual(log.map((entry) => entry.type), ["question", "answer", "draft-rejected", "draft-rejected", "draft"])
     const gateRejection = log[3]
     assert.ok(gateRejection && gateRejection.type === "draft-rejected")
-    assert.match(gateRejection.problems.join(" "), /confidence[\s\S]*80[\s\S]*95/i)
+    assert.match(gateRejection.problems.join(" "), /confidence/i)
+    assert.match(gateRejection.problems.join(" "), /\b80\b/)
+    assert.match(gateRejection.problems.join(" "), /\b95\b/)
     assert.equal((await f.recordStore.loadAutoPlan("ABC-1", "ses_plan"))?.exchanges, 1)
   })
 

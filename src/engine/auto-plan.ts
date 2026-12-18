@@ -914,6 +914,25 @@ async function handleQuestion(ctx: AutoPlanContext, question: AutoPlanQuestion):
   return answerOrdinaryQuestion(ctx, text)
 }
 
+type DraftTurn = Extract<QuestionerTurn, { kind: "draft" }>
+
+type DraftTurnOutcome =
+  | { kind: "result"; result: AutoPlanToolResult }
+  | { kind: "refused"; reason: string; attempt: number }
+
+async function handleDraftTurn(ctx: AutoPlanContext, turn: DraftTurn, refusedDrafts: number): Promise<DraftTurnOutcome> {
+  if (ctx.record.pending) return { kind: "result", result: pendingResult(ctx.record) }
+  const gateProblems = draftGateProblems(ctx.record, turn.confidence)
+  if (gateProblems.length > 0) return { kind: "refused", reason: gateProblems.join("; "), attempt: refusedDrafts + 1 }
+  const completed = await completeDraft(ctx, turn.draft)
+  if (completed.kind === "result") return { kind: "result", result: completed.result }
+  return { kind: "refused", reason: completed.reason, attempt: 1 }
+}
+
+function refusedDraftsError(reason: string): AutoPlanError {
+  return new AutoPlanError(`the questioner produced two consecutive refused drafts (refused twice with no question in between): ${reason}`)
+}
+
 async function driveAutoPlan(
   ctx: AutoPlanContext,
   lastAnswer: DecisionRef | undefined,
@@ -927,23 +946,12 @@ async function driveAutoPlan(
     const turn = await nextQuestionerTurn(ctx, latestAnswer, draftRefusal)
     draftRefusal = undefined
     if (turn.kind === "draft") {
-      if (ctx.record.pending) return pendingResult(ctx.record)
-      const gateProblems = draftGateProblems(ctx.record, turn.confidence)
-      if (gateProblems.length > 0) {
-        const reason = gateProblems.join("; ")
-        refusedDrafts++
-        await ctx.log({ type: "draft-rejected", problems: [reason], attempt: refusedDrafts })
-        if (refusedDrafts >= 2) throw new AutoPlanError(`the questioner produced two consecutive refused drafts: ${reason}`)
-        draftRefusal = reason
-        continue
-      }
-      refusedDrafts = 0
-      const completed = await completeDraft(ctx, turn.draft)
-      if (completed.kind === "result") return completed.result
-      refusedDrafts++
-      await ctx.log({ type: "draft-rejected", problems: [completed.reason], attempt: refusedDrafts })
-      if (refusedDrafts >= 2) throw new AutoPlanError(`the questioner produced two consecutive refused drafts: ${completed.reason}`)
-      draftRefusal = completed.reason
+      const outcome = await handleDraftTurn(ctx, turn, refusedDrafts)
+      if (outcome.kind === "result") return outcome.result
+      await ctx.log({ type: "draft-rejected", problems: [outcome.reason], attempt: outcome.attempt })
+      if (outcome.attempt >= 2) throw refusedDraftsError(outcome.reason)
+      refusedDrafts = outcome.attempt
+      draftRefusal = outcome.reason
       continue
     }
 
