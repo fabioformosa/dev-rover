@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { copyFileSync, existsSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, rmSync, statSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { exec } from "./exec.ts"
@@ -26,7 +26,13 @@ export async function contentFingerprint(dir: string, signal?: AbortSignal): Pro
   const index = path.resolve(dir, await git(["rev-parse", "--git-path", "index"]))
   const temp = path.join(tmpdir(), `dev-rover-index-${randomUUID()}`)
   try {
-    if (existsSync(index)) copyFileSync(index, temp)
+    if (existsSync(index)) {
+      // Keep the copied index's timestamp: a fresh mtime would look newer than a file edited in
+      // the same timestamp tick, letting git trust its cached stat and miss the edit.
+      const times = statSync(index)
+      copyFileSync(index, temp)
+      utimesSync(temp, times.atime, times.mtime)
+    }
     await git(["add", "--all", "--", "."], { GIT_INDEX_FILE: temp })
     return await git(["write-tree"], { GIT_INDEX_FILE: temp })
   } finally {

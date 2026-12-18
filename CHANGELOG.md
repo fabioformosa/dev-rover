@@ -27,6 +27,12 @@ release replaces the marker with its version and date.
   but never weaken a broader one and a contradiction stops for the human. Add an `ask` rule for
   `dev-rover.directions` to keep confirming direction writes.
 
+### Fixed
+
+- **Check replay no longer misses a same-size edit made within the filesystem timestamp tick.**
+  The copied index used for the content fingerprint had a fresh timestamp, so git could trust stale
+  stat data and return the previous tree; it now keeps the index timestamp and rehashes racy files.
+
 ## [0.11.0] - 2026-12-16
 
 ### Added
