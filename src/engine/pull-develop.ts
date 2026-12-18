@@ -644,7 +644,7 @@ async function devReport(
 ): Promise<{ kind: "ok"; report: WorkReport } | { kind: "blocked"; reason: string; action?: string }> {
   try {
     const report = parseWorkReport(await deps.worker.run({
-      role: "dev", name: `dev #${turn}`, model: turnModel(config), workspaces: [workspace],
+      role: "dev", name: `dev turn #${turn}`, model: turnModel(config), workspaces: [workspace],
       brief, limits: { idle: duration(config.run.turn_idle_timeout ?? "15m"), ceiling: duration(config.run.turn_ceiling ?? "6h") },
     }))
     if (report.status === "BLOCKED") {
@@ -706,7 +706,7 @@ async function runFixer(
 ): Promise<{ kind: "blocked"; reason: string; action?: string; warnings?: string[] } | { kind: "ok"; warnings?: string[] }> {
   try {
     const fix = parseWorkReport(await deps.worker.run({
-      role: "check-fixer", name: `check-fixer #${attempt}`, model: turnModel(config), workspaces: [workspace],
+      role: "check-fixer", name: `check-fixer turn #${attempt}`, model: turnModel(config), workspaces: [workspace],
       brief: { ...brief, role: "check-fixer", turn, failingChecks: failing },
     }))
     if (fix.status === "BLOCKED") {

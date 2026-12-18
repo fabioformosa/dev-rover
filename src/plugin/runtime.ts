@@ -41,6 +41,7 @@ import { PermissionGate, type GateOptions, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
+import { containerFinished, containerStarted } from "./format.ts"
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -1612,7 +1613,7 @@ export class DevRover {
       try {
         await checkSession(store, sessionID, "run")
         let task: Task | undefined
-        const observe = notifier.observer(taskId)
+        const observe = notifier.observer(taskId, { adapters: { tracker: project.config.tracker.adapter, ci: project.config.ci.adapter } })
         deps = await this.engineDeps({ project, sessionID, store, signal: controller.signal, worker, notifier, observe: (event) => {
           // A resumed run goes on with the settings it was launched with, unless this resume sets them again.
           if (event.type === "resumed" && event.config && task) {
@@ -1759,7 +1760,7 @@ export class DevRover {
         replay: this.replay,
         hooks: this.hooks,
       })
-      const observe = notifier.observer(taskId, { title: false })
+      const observe = notifier.observer(taskId, { title: false, adapters: { tracker: project.config.tracker.adapter, ci: project.config.ci.adapter } })
       const checkTimeoutFlag = checkTimeoutFlagOf(options.overrides)
       return {
         config: project.config, tracker: project.tracker, git: project.git, checks: project.checks,
@@ -1788,12 +1789,12 @@ export class DevRover {
         await this.confirmContainer({ project, plan, sessionID, signal: controller.signal, notifier, preview, yes, source })
         await title()
         const observe = (event: ContainerEvent) => {
-          if (event.type === "started") void notifier.say(`▸ ${id}: ${event.resumed ? "resuming" : "starting"} ${event.id}`)
+          if (event.type === "started") void notifier.say(containerStarted(id, event.id, event.resumed))
           if (event.type === "finished") {
             children.delete(event.id)
             this.active.delete(`${project.key}/${event.id}`)
             if (event.status === "done") finished++
-            void notifier.say(finishedLine(id, event))
+            void notifier.say(containerFinished(id, event.id, event.status, event.reason))
           }
           void title()
         }
@@ -2036,13 +2037,6 @@ function didNotStart(id: string, reason: string, invocation: string): string {
 function runningLine(finished: number, total: number, running: string[]): string {
   const active = running.length > 0 ? ` · ${running.join(", ")} running` : ""
   return `${finished} of ${total} done${active}`
-}
-
-/** The card line of a finished work item: its mark, status and, if any, why it stopped. */
-function finishedLine(id: string, event: Extract<ContainerEvent, { type: "finished" }>): string {
-  const mark = event.status === "done" ? "✓" : "■"
-  const reason = event.reason ? `: ${event.reason}` : ""
-  return `${mark} ${id}: ${event.id} ${event.status}${reason}`
 }
 
 /** The summary lines of a container run: what is done, what stopped, what is left, and how long it took. */

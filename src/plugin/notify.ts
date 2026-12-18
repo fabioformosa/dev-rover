@@ -4,11 +4,20 @@ import { formatDuration, formatModelRef } from "../config/index.ts"
 import { describeTally } from "../engine/findings.ts"
 import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
+import { commandTitle, formatBlock, formatLine, liveBlock, MONO, STATE } from "./format.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY } from "./prompts.ts"
 import type { RunLogPort } from "./run-log.ts"
 import type { WorkerNotice } from "./worker.ts"
 
 type Context = Pick<Plugin.Context, "session">
+
+/** The adapter names a run's tracker and CI lines carry as their title. */
+export interface EventAdapters {
+  tracker: string
+  ci: string
+}
+
+const DEFAULT_ADAPTERS: EventAdapters = { tracker: "tracker", ci: "ci" }
 
 /** Command replies and background notices to the main session. */
 export class Notifier {
@@ -157,10 +166,11 @@ export class Notifier {
   }
 
   /** The run's events, one milestone line each, and the live state in the session title. Fire-and-forget: the run never waits. */
-  observer(taskId: string, options: { title?: boolean } = {}): (event: RunEvent) => void {
+  observer(taskId: string, options: { title?: boolean; adapters?: EventAdapters } = {}): (event: RunEvent) => void {
+    const adapters = options.adapters ?? DEFAULT_ADAPTERS
     return (event) => {
-      this.track(taskId, event)
-      const text = describeEvent(taskId, event)
+      this.track(taskId, event, adapters)
+      const text = describeEvent(taskId, event, adapters)
       if (text) this.stage(text)
       if (options.title === false) return
       const beacon = beaconOf(event)
@@ -169,15 +179,15 @@ export class Notifier {
   }
 
   /**
-   * A stage line of a run. The base notifier — which has no card — posts it to the session as one
-   * line; a live card keeps it in its log instead and the session gets no run line at all.
+   * A stage line of a run. The base notifier — which has no card — posts it to the session; a live
+   * card keeps it in its log instead and the session gets no run line at all.
    */
   stage(text: string): void {
-    void this.say(oneLine(text))
+    void this.say(text)
   }
 
   /** What the run is doing now, from its events: only a live card shows it. */
-  protected track(_taskId: string, _event: RunEvent): void {
+  protected track(_taskId: string, _event: RunEvent, _adapters: EventAdapters): void {
     // The base notifier has no live card to update.
   }
 
@@ -237,7 +247,7 @@ export class ToolNotifier extends Notifier {
   /** The durable copy of `lines`: the card is an ephemeral event, this file is not. */
   private readonly log: RunLogPort | undefined
   /** What the run does now, by key, with when it started: the card's live block. */
-  private readonly doing = new Map<string, { what: string; since: number }>()
+  private readonly doing = new Map<string, { taskId: string; what: string; since: number }>()
   private lastLine: number
   private heartbeat: ReturnType<typeof setInterval> | undefined
   private readonly now: () => number
@@ -269,9 +279,9 @@ export class ToolNotifier extends Notifier {
     return this.render(text.split("\n")[0]!)
   }
 
-  /** A stage line stays on the card and in its log, and reaches the session after the run: one line each. */
+  /** A stage line stays on the card and in its log, and reaches the session after the run: the same line each. */
   override stage(text: string): void {
-    void super.say(oneLine(this.redact(text)))
+    void super.say(this.redact(text))
     void this.say(text)
   }
 
@@ -298,13 +308,18 @@ export class ToolNotifier extends Notifier {
   }
 
   /** The live block, from the run's events: what starts sets a line, what ends clears it. */
-  protected override track(taskId: string, event: RunEvent): void {
+  protected override track(taskId: string, event: RunEvent, adapters: EventAdapters): void {
     this.observe?.(taskId, event)
+    if (isCiEvent(event) && adapters.ci === "none") return
+    this.trackLive(taskId, event)
+  }
+
+  private trackLive(taskId: string, event: RunEvent): void {
     const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
     switch (event.type) {
       case "step": {
         const label = STEP_LABEL[event.step]
-        if (label) this.set(taskId, `${taskId} · ${label}${turnOf(event)}`, false)
+        if (label) this.set(taskId, `${taskId} · ${label}${turnOf(event)}`, false, taskId)
         break
       }
       case "checks-run":
@@ -338,9 +353,9 @@ export class ToolNotifier extends Notifier {
   beat(): void {
     const latest = [...this.doing.values()].at(-1)
     if (latest && this.now() - this.lastLine >= this.quiet) {
-      const still = `${latest.what}: still going (${elapsed(this.now() - latest.since)})`
+      const still = formatLine(MONO.ellipsis, `run ${latest.taskId}`, `${latest.what} still going (${elapsed(this.now() - latest.since)})`)
       // A run posts no chat line: the card keeps the news, its log keeps the durable copy.
-      void this.say(`  … ${still}`)
+      void this.say(still)
       return
     }
     void this.render()
@@ -351,7 +366,7 @@ export class ToolNotifier extends Notifier {
     this.heartbeat = undefined
   }
 
-  private set(key: string, what: string | undefined, keepSince: boolean) {
+  private set(key: string, what: string | undefined, keepSince: boolean, taskId = key.split("/")[0]!) {
     if (what === undefined) {
       this.doing.delete(key)
       return
@@ -362,13 +377,13 @@ export class ToolNotifier extends Notifier {
     if (current && keepSince) current.what = what
     else {
       this.doing.delete(key)
-      this.doing.set(key, { what, since: this.now() })
+      this.doing.set(key, { taskId, what, since: this.now() })
     }
   }
 
   private render(line?: string): Promise<void> {
     const now = this.now()
-    const live = [...this.doing.values()].map(({ what, since }) => `▶ ${what} · ${elapsed(now - since)}`)
+    const live = [...this.doing.values()].map(({ what, since }) => liveBlock(what, elapsed(now - since)))
     const output = [this.head, live.join("\n"), this.lines.slice(-MAX_CARD_LINES).join("\n")].filter(Boolean).join("\n\n")
     const latest = [...this.doing.values()].at(-1)
     // A collapsed card shows only its title: before the first line, the work item of the header.
@@ -415,6 +430,7 @@ export interface AckOptions {
 export class Acknowledgement {
   private readonly notifier: Notifier
   private readonly invocation: string
+  private readonly command: string
   private activity: string
   private readonly now: () => number
   private readonly quiet: number
@@ -430,6 +446,7 @@ export class Acknowledgement {
   constructor(notifier: Notifier, invocation: string, activity: string, options: AckOptions = {}) {
     this.notifier = notifier
     this.invocation = invocation
+    this.command = commandTitle(invocation)
     this.activity = activity
     this.now = options.now ?? Date.now
     this.quiet = options.quiet ?? QUIET_LINE
@@ -444,7 +461,7 @@ export class Acknowledgement {
 
   /** The first line of the command; await it before the step it announces, so a turn never starts without it. */
   ready(): Promise<void> {
-    this.first ??= this.announce(`▸ ${this.invocation} · ${this.activity}`)
+    this.first ??= this.announce(formatLine(STATE.running, this.command, this.activity))
     return this.first
   }
 
@@ -455,7 +472,7 @@ export class Acknowledgement {
     this.activity = activity
     this.since = this.now()
     this.lastLine = this.since
-    return this.announce(`  · ${activity}`)
+    return this.announce(formatLine(STATE.running, this.command, activity))
   }
 
   /** After a long silence, one line says the command still works; ten more minutes pass before another. */
@@ -464,7 +481,7 @@ export class Acknowledgement {
     const now = this.now()
     if (now - this.lastLine < this.quiet) return
     this.lastLine = now
-    this.post(`${this.activity}: still going (${elapsed(now - this.since)})`)
+    this.post(formatLine(MONO.ellipsis, this.command, `${this.activity} still going (${elapsed(now - this.since)})`))
   }
 
   /** The reply is in, or the command failed: nothing more is posted. */
@@ -584,27 +601,27 @@ export function workerNotices(notifier: Notifier, taskId: string, prefix = ""): 
       case "started": {
         const model = notice.model ? ` · ${notice.model}` : ""
         notifier.activity(key, `${name} working${model} · session ${notice.session}`)
-        notifier.stage(`  ▶ ${name} started${model} · session ${notice.session}`)
+        notifier.stage(formatLine(STATE.running, name, `worker started${model} · session ${notice.session}`))
         return
       }
       case "finished":
         notifier.activity(key, undefined)
         return
       case "nudged":
-        notifier.stage(`  ⚠ ${name} ended without its JSON report: asked again (${notice.attempt} of ${notice.max})`)
+        notifier.stage(formatLine(STATE.attention, name, `worker ended without its JSON report: asked again (${notice.attempt} of ${notice.max})`))
         return
       case "quiet":
-        notifier.stage(`  ⚠ ${name}: nothing new for ${elapsed(notice.silentFor)}; it is interrupted after ${elapsed(notice.idle)} of silence`)
+        notifier.stage(formatLine(STATE.attention, name, `worker interrupted · nothing new for ${elapsed(notice.silentFor)}; interrupted after ${elapsed(notice.idle)}`))
         return
       case "stalled":
-        notifier.stage(notice.stall.why === "idle"
-          ? `  ■ ${name} interrupted: nothing new for ${elapsed(notice.stall.silentFor)}`
-          : `  ■ ${name} interrupted: still working after ${elapsed(notice.stall.after)}`)
+        notifier.stage(formatLine(STATE.blocked, name, notice.stall.why === "idle"
+          ? `worker interrupted · nothing new for ${elapsed(notice.stall.silentFor)}`
+          : `worker interrupted · still working after ${elapsed(notice.stall.after)}`))
         return
       case "replayed": {
         const at = new Date(notice.at)
         const when = Number.isNaN(at.getTime()) ? notice.at : at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        notifier.stage(`  ↺ ${name} ran \`${notice.command}\` again on unchanged content: answered with its green result of ${when}, not run again`)
+        notifier.stage(formatLine(MONO.replay, `checks ${name}`, `ran ${notice.command} again on unchanged content: green of ${when}`))
         return
       }
     }
@@ -648,13 +665,13 @@ const STEP_LABEL: Partial<Record<Step, string>> = {
   close: "closing",
 }
 
-export function describeEvent(taskId: string, event: RunEvent): string | undefined {
+export function describeEvent(taskId: string, event: RunEvent, adapters: EventAdapters): string | undefined {
   const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
   switch (event.type) {
     case "step": {
       const label = STEP_LABEL[event.step]
       if (!label) return undefined
-      return `▸ ${taskId} · ${label}${turnOf(event)}`
+      return formatLine(STATE.running, `run ${taskId}`, `${label}${turnOf(event)}`)
     }
     case "worker":
     case "routed":
@@ -664,41 +681,47 @@ export function describeEvent(taskId: string, event: RunEvent): string | undefin
     case "review":
     case "rework":
     case "gate":
-      return describeWorkEvent(event)
+      return describeWorkEvent(event, adapters)
     case "workspace":
-      return `  ⎇ worktree${where(event.repo)} ${event.action}: ${event.path} · branch ${event.branch} (target ${event.target})`
+      return formatLine(MONO.worktree, `worktree${where(event.repo)}`, `${event.action}: ${event.path} · branch ${event.branch} (target ${event.target})`)
     case "cleanup":
-      return `  ⌫ cleanup${where(event.repo)}: removed ${event.removed.join(", ")}`
+      return formatLine(MONO.delete, `cleanup${where(event.repo)}`, `removed ${event.removed.join(", ")}`)
     case "publish":
-      return `  ↑ pushed branch ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)} — ${event.why}`
+      return formatLine(MONO.up, "publish", `${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)} — ${event.why}`)
     case "merge":
     case "push":
     case "landed":
     case "ci-wait":
     case "ci-run":
     case "ci":
-      return describeDeliveryEvent(event)
+      return describeDeliveryEvent(event, adapters)
     case "release":
-      return `  release of ${event.repo}: ${event.publication.status} — ${event.publication.summary}`
+      return formatLine(MONO.release, "release", `of ${event.repo}: ${event.publication.status} — ${event.publication.summary}`)
     case "transition":
-      return `  tracker: ${taskId} → ${event.state}`
+      return formatLine(MONO.arrow, adapters.tracker, `${taskId} → ${event.state}`)
     case "comment": {
       const why = event.why ? ` — ${event.why}` : ""
       const url = event.url ? ` · ${event.url}` : ""
-      return `  tracker: ${event.marker} comment${why}${url}`
+      return formatLine(MONO.mail, adapters.tracker, `${event.marker} comment${why}${url}`)
     }
-    case "board":
-      return event.text
+    case "board": {
+      const [header, ...rest] = event.text.split("\n")
+      const fact = /^\*\*Route of .+?\*\*: (.+)$/.exec(header ?? "")?.[1] ?? header ?? ""
+      const table = rest.join("\n").replace(/^\n+/, "")
+      return formatBlock(MONO.flag, `route ${taskId}`, fact, table)
+    }
     case "warning":
-      return `  ⚠ ${event.message}`
+      return formatLine(STATE.attention, "warning", event.message)
     case "stopped": {
-      const action = event.action ? `\n\nNext: ${event.action}` : ""
-      return `■ ${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}${action}\n\nResume with \`/dev-rover resume ${taskId}\`.`
+      const glyph = event.reason === STOPPED_BY_HUMAN ? STATE.paused : STATE.blocked
+      const next = event.action ? `Next: ${event.action}\n\n` : ""
+      const body = `${next}Resume with \`/dev-rover resume ${taskId}\`.`
+      return formatBlock(glyph, "stop", `${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}`, body)
     }
     case "done":
-      return `✓ ${taskId} is done.`
+      return formatLine(STATE.done, "done", `${taskId} is done.`)
     case "resumed":
-      return `▸ ${taskId} resumed from the ${event.from === "local" ? "local copy" : "tracker"} at ${event.step}`
+      return formatLine(STATE.running, `run ${taskId}`, `resumed from the ${event.from === "local" ? "local copy" : "tracker"} at ${event.step}`)
     default:
       return undefined
   }
@@ -708,77 +731,102 @@ type WorkEvent = Extract<RunEvent, { type: "worker" | "routed" | "checks-run" | 
 
 /** A rework line: with its bound when the turn has one, without it for an alignment with main. */
 function reworkLine(event: Extract<RunEvent, { type: "rework" }>): string {
-  if (event.max === undefined) return `  ↻ ${event.name}: ${event.why}`
-  return `  ↻ ${event.name} of ${event.max}: ${event.why}`
+  if (event.max === undefined) return formatLine(MONO.rework, "rework", `${event.name}: ${event.why}`)
+  return formatLine(MONO.rework, "rework", `${event.name} of ${event.max}: ${event.why}`)
 }
 
-function describeWorkEvent(event: WorkEvent): string | undefined {
+function describeWorkEvent(event: WorkEvent, adapters: EventAdapters): string | undefined {
   const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
   switch (event.type) {
     case "worker":
       return workerLine(event)
     case "routed": {
       const session = event.session ? ` · router session ${event.session}` : ""
-      return `  router: ${event.name ?? event.role} → ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${session}`
+      return formatLine(MONO.swap, "model router", `${event.name ?? event.role} → ${formatModelRef(event.model)} (${event.layer}) — ${event.reason}${session}`)
     }
     case "checks-run":
-      return event.commands.length > 0 ? `  running checks${where(event.repo)}: ${event.commands.join(" · ")}` : undefined
+      return event.commands.length > 0 ? formatLine(STATE.running, "checks", `running checks${where(event.repo)}: ${event.commands.join(" · ")}`) : undefined
     case "checks":
       return checksLine(event, where)
     case "check-fix":
-      return `  ✎ check-fixer #${event.attempt} of ${event.max}${where(event.repo)}: fixing ${event.failing.join(", ")}`
+      return formatLine(MONO.edit, "fix", `check-fixer #${event.attempt} of ${event.max}${where(event.repo)}: fixing ${event.failing.join(", ")}`)
     case "review": {
       const action = event.actionable > 0 ? `${event.actionable} to address` : "on to the merge"
-      return `  ◆ review: ${describeTally(event)} → ${action}`
+      return formatLine(MONO.diamond, "review", `${describeTally(event)} → ${action}`)
     }
     case "rework":
       return reworkLine(event)
     case "gate":
-      return `  ${event.action} gate: ${event.approved ? "approved" : "not approved"}`
+      return formatLine(event.approved ? MONO.check : MONO.cross, "gate", `${event.action} ${event.approved ? "approved" : "not approved"}`)
   }
 }
 
 function workerLine(event: Extract<WorkEvent, { type: "worker" }>): string {
   const outcome = event.review && event.status === "DONE" ? describeTally(event.review) : event.status
-  const model = event.model === "inherit" ? "" : ` (${formatModelRef(event.model)})`
+  const model = event.model === "inherit" ? "" : ` · ${formatModelRef(event.model)}`
   const took = event.durationMs !== undefined ? ` · ${formatDuration(event.durationMs)}` : ""
-  return `  ${event.name ?? event.role} → ${outcome}${model}${took}`
+  const glyph = event.status === "DONE" ? STATE.done : STATE.blocked
+  return formatLine(glyph, event.name ?? event.role, `worker ${outcome}${model}${took}`)
 }
 
 function checksLine(event: Extract<WorkEvent, { type: "checks" }>, where: (repo: string) => string): string {
   const took = event.durationMs !== undefined ? ` · ${formatDuration(event.durationMs)} total` : ""
-  return `  checks${where(event.repo)}: ${event.results.map(describeCheckResult).join(" · ") || "none configured"}${took}`
+  const glyph = event.results.every((result) => result.ok) ? MONO.check : MONO.cross
+  return formatLine(glyph, `checks${where(event.repo)}`, `${event.results.map(describeCheckResult).join(" · ") || "none configured"}${took}`)
 }
 
 type DeliveryEvent = Extract<RunEvent, { type: "merge" | "push" | "landed" | "ci-wait" | "ci-run" | "ci" }>
 
-function describeDeliveryEvent(event: DeliveryEvent): string {
-  const where = (repo: string) => (repo === DEFAULT_REPO ? "" : ` in ${repo}`)
+function isCiEvent(event: RunEvent): boolean {
+  return event.type === "ci-wait" || event.type === "ci-run" || event.type === "ci"
+}
+
+function repoWhere(repo: string): string {
+  return repo === DEFAULT_REPO ? "" : ` in ${repo}`
+}
+
+function describeDeliveryEvent(event: DeliveryEvent, adapters: EventAdapters): string | undefined {
+  if (isCiEvent(event) && adapters.ci === "none") return undefined
   switch (event.type) {
-    case "merge": {
-      const result = "sha" in event.result ? ` ${event.result.sha.slice(0, 10)}` : ` in ${event.result.files.join(", ")}`
-      return `  merge${where(event.repo)}: ${event.result.kind}${result}`
-    }
-    case "push": {
-      const result = event.ok ? `${event.sha.slice(0, 10)} pushed` : "refused"
-      return `  ↑ push to ${event.branch ?? "the target branch"}${where(event.repo)}: ${result}`
-    }
-    case "landed":
-      return `  ${event.commits.length} commit${event.commits.length === 1 ? "" : "s"} now on ${event.branch}${where(event.repo)}`
-    case "ci-wait":
-      return `  ⏳ CI of ${event.branch}${where(event.repo)} at ${event.sha.slice(0, 10)}: waiting for the pipeline to start`
-    case "ci-run": {
-      const result = event.run.url ? `running — ${event.run.url}` : "found, no link yet"
-      return `  ⏳ CI ${event.run.name ?? "pipeline"} of ${event.branch}${where(event.repo)}: ${result}`
-    }
-    case "ci": {
-      const icons = { success: "✓", failure: "✗", cancelled: "?", timeout: "?", unknown: "?" }
-      const icon = icons[event.result.result] ?? "?"
-      const branch = event.branch ? ` of ${event.branch}` : ""
-      const url = event.result.url ? ` — ${event.result.url}` : ""
-      return `  CI${branch}${where(event.repo)}: ${icon} ${event.result.result}${url}`
-    }
+    case "merge": return mergeLine(event)
+    case "push": return pushLine(event)
+    case "landed": return landedLine(event)
+    case "ci-wait": return ciWaitLine(event, adapters.ci)
+    case "ci-run": return ciRunLine(event, adapters.ci)
+    case "ci": return ciLine(event, adapters.ci)
   }
+}
+
+function mergeLine(event: Extract<DeliveryEvent, { type: "merge" }>): string {
+  const result = "sha" in event.result ? ` ${event.result.sha.slice(0, 10)}` : ` in ${event.result.files.join(", ")}`
+  return formatLine(MONO.merge, `merge${repoWhere(event.repo)}`, `${event.result.kind}${result}`)
+}
+
+function pushLine(event: Extract<DeliveryEvent, { type: "push" }>): string {
+  const result = event.ok ? `${event.sha.slice(0, 10)} pushed` : "refused"
+  return formatLine(MONO.up, "push", `${event.branch ?? "the target branch"}${repoWhere(event.repo)}: ${result}`)
+}
+
+function landedLine(event: Extract<DeliveryEvent, { type: "landed" }>): string {
+  const count = event.commits.length
+  return formatLine(MONO.landed, "landed", `${count} commit${count === 1 ? "" : "s"} now on ${event.branch}${repoWhere(event.repo)}`)
+}
+
+function ciWaitLine(event: Extract<DeliveryEvent, { type: "ci-wait" }>, ci: string): string {
+  return formatLine(MONO.wait, ci, `branch ${event.branch}${repoWhere(event.repo)} at ${event.sha.slice(0, 10)}: waiting for the pipeline`)
+}
+
+function ciRunLine(event: Extract<DeliveryEvent, { type: "ci-run" }>, ci: string): string {
+  const result = event.run.url ? `running — ${event.run.url}` : "found, no link yet"
+  return formatLine(STATE.running, ci, `pipeline of ${event.branch}${repoWhere(event.repo)}: ${result}`)
+}
+
+function ciLine(event: Extract<DeliveryEvent, { type: "ci" }>, ci: string): string {
+  const glyphs = { success: STATE.done, failure: MONO.cross, cancelled: MONO.question, timeout: MONO.question, unknown: MONO.question }
+  const glyph = glyphs[event.result.result] ?? MONO.question
+  const branch = event.branch ? ` of ${event.branch}` : ""
+  const url = event.result.url ? ` — ${event.result.url}` : ""
+  return formatLine(glyph, ci, `CI${branch}${repoWhere(event.repo)}: ${event.result.result}${url}`)
 }
 
 function describeCheckResult(result: CheckResult): string {

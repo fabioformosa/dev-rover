@@ -85,7 +85,7 @@ describe("worker report settle — strict validation in the retry loop", () => {
       proofs: [{ criterion: 1, test: "test/a.test.ts:1", mutation: "remove it and this test fails" }],
     })
     const nudged = script.notices.filter((notice) => notice.type === "nudged")
-    assert.deepEqual(nudged, [{ type: "nudged", name: "dev #1", attempt: 1, max: 2 }])
+    assert.deepEqual(nudged, [{ type: "nudged", name: "dev turn #1", attempt: 1, max: 2 }])
   })
 
   it("describes the complete shape for recon and BLOCKED reports", async () => {
@@ -161,8 +161,8 @@ describe("worker report settle — strict validation in the retry loop", () => {
     assert.match(script.prompts[1]!, /answers\[0\]\.source must be comment:<id>/)
     assert.match(script.prompts[2]!, /answers\[0\]\.source must be comment:<id>/)
     assert.deepEqual(script.notices.filter((notice) => notice.type === "nudged"), [
-      { type: "nudged", name: "dev #1", attempt: 1, max: 2 },
-      { type: "nudged", name: "dev #1", attempt: 2, max: 2 },
+      { type: "nudged", name: "dev turn #1", attempt: 1, max: 2 },
+      { type: "nudged", name: "dev turn #1", attempt: 2, max: 2 },
     ])
     assert.deepEqual(report, JSON.parse(badAnswer()))
   })

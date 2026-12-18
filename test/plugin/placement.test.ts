@@ -75,7 +75,7 @@ describe("plugin in OpenCode — placement", { timeout: 600_000 }, () => {
     const id = await planned("Resume the review")
     const sessionID = await mainSession()
     state.script = (request) => commandReport(request) ?? { text: REPORT }
-    state.placementFault = (session) => session.title === `dev-rover · ${id} · coordinator #1`
+    state.placementFault = (session) => session.title === `dev-rover · ${id} · coordinator turn #1`
       ? { ...session, location: { ...session.location, directory: fx.project } }
       : session
     try {
@@ -87,10 +87,10 @@ describe("plugin in OpenCode — placement", { timeout: 600_000 }, () => {
       state.placementFault = undefined
     }
     const original = await childrenOf(sessionID)
-    const dev = original.find((child) => child.title?.endsWith(" · dev #1"))
+    const dev = original.find((child) => child.title?.endsWith(" · dev turn #1"))
     assert.ok(dev)
     assert.ok((await messages(dev.id)).includes(REPORT))
-    const failed = original.find((child) => child.title?.endsWith(" · coordinator #1"))
+    const failed = original.find((child) => child.title?.endsWith(" · coordinator turn #1"))
     assert.ok(failed)
     assert.deepEqual(requestsOf(failed.id), [])
 
@@ -99,7 +99,7 @@ describe("plugin in OpenCode — placement", { timeout: 600_000 }, () => {
     await until("the resumed run to finish", async () => (await messages(resumedID)).find((text) => text.includes(`${id} is done`)), WAIT_TIMEOUT)
     const resumed = await childrenOf(resumedID)
     assert.equal(resumed.length, 1)
-    assert.match(resumed[0]!.title ?? "", / · coordinator #1$/)
+    assert.match(resumed[0]!.title ?? "", / · coordinator turn #1$/)
     assert.equal(resumed[0]!.location.directory, dev.location.directory)
     assert.deepEqual((await childrenOf(sessionID)).map((child) => child.id), original.map((child) => child.id))
   })
@@ -124,7 +124,7 @@ describe("plugin in OpenCode — placement", { timeout: 600_000 }, () => {
       const all = await messages(sessionID)
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
-    const line = texts.find((t) => t.includes("router: dev #1 → fake/fast (eco) — a one-line greeting"))
+    const line = texts.find((t) => t.includes("⇄ dev-rover▸ model router - dev turn #1 → fake/fast (eco) — a one-line greeting"))
     assert.ok(line, texts.join("\n"))
     const router = /router session (\S+)/.exec(line)![1]!
     const children = await childrenOf(sessionID)
@@ -154,7 +154,7 @@ describe("plugin in OpenCode — placement", { timeout: 600_000 }, () => {
       assert.equal((await tracker.fetch(id)).status, "blocked")
       const children = await childrenOf(sessionID)
       assert.equal(children.length, 1)
-      assert.match(children[0]!.title ?? "", / · router · dev #1$/)
+      assert.match(children[0]!.title ?? "", / · router · dev turn #1$/)
       assert.deepEqual(requestsOf(children[0]!.id), [])
       assert.deepEqual(await history(children[0]!.id), [])
       const standalone = (await host.session.list({ parentID: null, search: `dev-rover · ${id} ·` })).data as SessionInfo[]

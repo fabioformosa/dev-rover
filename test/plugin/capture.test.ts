@@ -365,9 +365,9 @@ it("creates a typed capture without placement, and says so, because a command ha
     await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
     const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
     await assertNotices(sessionID, [
-      "▸ /dev-rover capture Export invoices as CSV · recording the work item",
-      "  · resolving the project",
-      "  · validating and writing",
+      "▶️ dev-rover▸ capture - recording the work item",
+      "▶️ dev-rover▸ capture - resolving the project",
+      "▶️ dev-rover▸ capture - validating and writing",
     ])
     const id = /FT-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)

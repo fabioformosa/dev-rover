@@ -774,7 +774,7 @@ class Run {
     delete run.lastReview
     delete run.proofs
     for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
-    this.emit({ type: "rework", name: `dev #${run.turnNo}`, turn: run.turnNo, why: "the plan changed while the run was stopped" })
+    this.emit({ type: "rework", name: `dev turn #${run.turnNo}`, turn: run.turnNo, why: "the plan changed while the run was stopped" })
   }
 
   showBoard() {
@@ -1030,7 +1030,7 @@ class Run {
     const one = async (repo: string) => {
       const brief: Brief = { ...this.brief("dev"), changeRequest: findings.get(repo)!, parallel: { repos: repos.filter((r) => r !== repo) } }
       brief.repos = brief.repos.filter((r) => r.repo === repo)
-      const report = await this.work("dev", brief, "work", [repo], `dev #${brief.turn}${this.where(repo)}`)
+      const report = await this.work("dev", brief, "work", [repo], `dev turn #${brief.turn}${this.where(repo)}`)
       if (report?.status === "BLOCKED") blocked.push({ reason: `dev in ${repo} is blocked: ${report.blocker ?? report.summary}`, ...(report.action ? { action: report.action } : {}) })
       else if (report) this.recordProofs(report)
     }
@@ -1631,7 +1631,7 @@ class Run {
       ...(result.url ? { location: result.url } : {}),
     }]
     delete this.repo(repo).mergedSha
-    this.emit({ type: "rework", name: `ci-fixer fix ${this.s.fixTurns}`, turn: this.s.fixTurns, max: this.config.run.ci.max_fix_turns, why: `CI is red on ${main}${this.where(repo)}${where}` })
+    this.emit({ type: "rework", name: `ci-fixer fix turn ${this.s.fixTurns}`, turn: this.s.fixTurns, max: this.config.run.ci.max_fix_turns, why: `CI is red on ${main}${this.where(repo)}${where}` })
     await this.transition("in_progress")
     this.s.step = "dev"
   }
@@ -1770,7 +1770,7 @@ class Run {
         return false
       }
       this.emit({ type: "check-fix", repo, attempt: attempt + 1, max: fixes, failing: failing.map((result) => result.id) })
-      const report = await this.work("check-fixer", { ...this.brief("check-fixer"), failingChecks: failing }, "work", this.developmentRepos(), `check-fixer #${attempt + 1}`)
+      const report = await this.work("check-fixer", { ...this.brief("check-fixer"), failingChecks: failing }, "work", this.developmentRepos(), `check-fixer turn #${attempt + 1}`)
       if (!report) return false
       if (report.status === "BLOCKED") {
         const hookFailure = failing.find((result) => result.id === WORKTREE_HOOK_CHECK)
@@ -1903,7 +1903,7 @@ class Run {
     const failing = { id: "pre-push hook", ok: false, blocking: true, tail: detail, ...(repo === DEFAULT_REPO ? {} : { repo }) }
     this.emit({ type: "checks", repo, results: [failing] })
     this.emit({ type: "check-fix", repo, attempt: used + 1, max: fixes, failing: [failing.id] })
-    const report = await this.work("check-fixer", { ...this.brief("check-fixer"), failingChecks: [failing] }, "work", this.developmentRepos(), `check-fixer #${used + 1} (pre-push hook)`)
+    const report = await this.work("check-fixer", { ...this.brief("check-fixer"), failingChecks: [failing] }, "work", this.developmentRepos(), `check-fixer turn #${used + 1} (pre-push hook)`)
     if (!report) return
     if (report.status === "BLOCKED") return this.stop(`check-fixer is blocked on the pre-push hook: ${report.blocker ?? report.summary}`, false, report.action)
     // A merge done locally but not pushed is redone after the fix; the human approves the new content.
@@ -1970,9 +1970,9 @@ class Run {
   }
 
   private reworkName(cause: ReworkCause, preMerge: boolean): string {
-    if (cause === "alignment") return `dev #${this.s.turnNo} (alignment with main)`
-    if (preMerge) return `dev #${this.s.turnNo}`
-    return `ci-fixer fix ${this.s.fixTurns}`
+    if (cause === "alignment") return `dev turn #${this.s.turnNo} (alignment with main)`
+    if (preMerge) return `dev turn #${this.s.turnNo}`
+    return `ci-fixer fix turn ${this.s.fixTurns}`
   }
 
   /** The bound the event shows, when one bounds this kind of turn: a running turn ahead of the charged one has none. */
@@ -2449,7 +2449,7 @@ function describeTimedOutCheck(result: CheckResult, where: string): string {
 
 /** A turn as the human reads it, on the card and in the title of its session. */
 function turnName(role: WorkerRole, turn: number): string {
-  return role === "ci-fixer" ? `ci-fixer fix ${turn}` : `${role} #${turn}`
+  return role === "ci-fixer" ? `ci-fixer fix turn ${turn}` : `${role} turn #${turn}`
 }
 
 /** Turns already used by the role that escalates: a review and a coordinator have none. */

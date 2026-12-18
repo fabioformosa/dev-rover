@@ -305,9 +305,9 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     await host.session.command({ sessionID, name: "dev-rover", text: "init" })
     assert.equal(await chatReply(sessionID, "/dev-rover init"), summary)
     await assertNotices(sessionID, [
-      "▸ /dev-rover init · preparing the starter configuration",
-      "  · writing the starter configuration",
-      "  · proposing the drive modes",
+      "▶️ dev-rover▸ init - preparing the starter configuration",
+      "▶️ dev-rover▸ init - writing the starter configuration",
+      "▶️ dev-rover▸ init - proposing the drive modes",
     ])
     assert.deepEqual(await pendingNotices(sessionID), [])
     assert.equal((await host.session.get({ sessionID })).title, "dev-rover init · complete")
@@ -413,7 +413,7 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
       await host.session.command({ sessionID, name: "dev-rover", text })
       await chatReply(sessionID, `/dev-rover ${text}`)
 
-      await assertNotices(sessionID, [`▸ /dev-rover ${text} · ${activity}`])
+      await assertNotices(sessionID, [`▶️ dev-rover▸ ${text.split(" ")[0]} - ${activity}`])
     }
   })
 
@@ -484,8 +484,8 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     const report = await chatReply(sessionID, "/dev-rover doctor")
     assert.match(report, /^\*\*dev-rover doctor\*\*/)
     await assertNotices(sessionID, [
-      "▸ /dev-rover doctor · starting the check",
-      "  · checking the project",
+      "▶️ dev-rover▸ doctor - starting the check",
+      "▶️ dev-rover▸ doctor - checking the project",
     ])
     assert.match(report, /[✓⚠] skills +/)
     assert.doesNotMatch(report, /missing: [^\n]*test-driven-development/, "a skill of the project")
@@ -516,10 +516,10 @@ it("starts /dev-rover explore as a conversation in chat", async () => {
     assert.match(user?.text ?? "", /^\/dev-rover explore:/)
     assert.equal(await chatReply(sessionID, user!.text!), question)
     await assertNotices(sessionID, [
-      "▸ /dev-rover explore new A greeting · starting the exploration",
-      "  · resolving the project",
-      "  · shaping the idea",
-      "  · starting the explore turn",
+      "▶️ dev-rover▸ explore - starting the exploration",
+      "▶️ dev-rover▸ explore - resolving the project",
+      "▶️ dev-rover▸ explore - shaping the idea",
+      "▶️ dev-rover▸ explore - starting the explore turn",
     ])
     const system = requestsOf(sessionID)[0]!.body.messages?.filter((message) => message.role === "system").map((message) => message.content).join("\n") ?? ""
     const playbook = system.slice(system.indexOf("# dev-rover — Explore"))

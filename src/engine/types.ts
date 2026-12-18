@@ -805,7 +805,7 @@ export interface Brief {
 
 export interface WorkerInput {
   role: WorkerRole
-  /** The turn as the human reads it: "dev #2", "check-fixer #1", "ci-fixer fix 1". Defaults to "<role> #<turn>". */
+  /** The turn as the human reads it: "dev turn #2", "check-fixer turn #1", "ci-fixer fix turn 1". Defaults to "<role> turn #<turn>". */
   name?: string
   model: ModelRef | "inherit"
   workspaces: Workspace[]

@@ -41,7 +41,7 @@ describe("progress events — what the card is told", () => {
 
     const comments = only(h.events, "comment")
     assert.ok(comments.every((comment) => comment.why), "every comment says why")
-    assert.match(comments.find((c) => c.marker === "Change request")!.why!, /1 MUST-FIX from the review, for dev #2/)
+    assert.match(comments.find((c) => c.marker === "Change request")!.why!, /1 MUST-FIX from the review, for dev turn #2/)
     assert.match(comments.find((c) => c.marker === "Review report")!.why!, /^review NO-GO · 1 MUST-FIX · 0 notes$/)
   })
 
@@ -54,7 +54,7 @@ describe("progress events — what the card is told", () => {
     const devSteps = only(h.events, "step").filter((step) => step.step === "dev")
     assert.deepEqual(devSteps.map((step) => [step.turn, step.max]), [[1, 3], [2, 3]])
     assert.deepEqual(only(h.events, "review").map(({ verdict, mustFix: must, notes, actionable }) => [verdict, must, notes, actionable]), [["NO-GO", 1, 1, 1], ["GO", 0, 0, 0]])
-    assert.deepEqual(only(h.events, "rework"), [{ type: "rework", name: "dev #2", turn: 2, max: 3, why: "1 MUST-FIX from the review" }])
+    assert.deepEqual(only(h.events, "rework"), [{ type: "rework", name: "dev turn #2", turn: 2, max: 3, why: "1 MUST-FIX from the review" }])
   })
 
   it("gives each reviewer's verdict on its own worker line, and names every turn", async () => {
@@ -68,11 +68,11 @@ describe("progress events — what the card is told", () => {
     await startRun(h.deps, "ABC-1")
 
     const workers = only(h.events, "worker")
-    assert.equal(workers[0]!.name, "dev #1")
+    assert.equal(workers[0]!.name, "dev turn #1")
     const security = workers.find((worker) => worker.role === "reviewer.security")!
     assert.deepEqual(security.review, { verdict: "NO-GO", mustFix: 1, notes: 0 })
     assert.equal(workers.find((worker) => worker.role === "coordinator")!.review, undefined)
-    assert.deepEqual(h.worker.calls.map((call) => call.name), ["dev #1", "reviewer.code #1", "reviewer.security #1", "reviewer.test #1", "coordinator #1"])
+    assert.deepEqual(h.worker.calls.map((call) => call.name), ["dev turn #1", "reviewer.code turn #1", "reviewer.security turn #1", "reviewer.test turn #1", "coordinator turn #1"])
   })
 
   it("announces the checks it runs, and a check-fixer turn with its attempt and the checks it fixes", async () => {
@@ -83,7 +83,7 @@ describe("progress events — what the card is told", () => {
 
     assert.deepEqual(only(h.events, "checks-run")[0], { type: "checks-run", repo: ".", commands: ["npm test"], reused: [] })
     assert.deepEqual(only(h.events, "check-fix"), [{ type: "check-fix", repo: ".", attempt: 1, max: h.config.run.max_check_fixes, failing: ["test"] }])
-    assert.equal(h.worker.callsOf("check-fixer")[0]!.name, "check-fixer #1")
+    assert.equal(h.worker.callsOf("check-fixer")[0]!.name, "check-fixer turn #1")
   })
 
   it("follows the CI: the wait, the pipeline with its link as soon as it is found, the result on its branch", async () => {
@@ -143,7 +143,7 @@ describe("progress events — what the card is told", () => {
     assert.equal(state.status, "done")
     assert.equal(state.legs[0]!.repos["."]!.landed!.length, 2)
     const fix = only(h.events, "rework")[0]!
-    assert.equal(fix.name, "ci-fixer fix 1")
+    assert.equal(fix.name, "ci-fixer fix turn 1")
     assert.match(fix.why, /CI is red on main \(https:\/\/ci\.test\/red\)/)
   })
 

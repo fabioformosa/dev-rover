@@ -98,7 +98,7 @@ describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 9
       if (requester === sessionID) return commandReport(request) ?? { text: "Acknowledged." }
       if (request.body.messages?.some((message) => message.role === "tool")) return { text: REPORT }
       const session = await host.session.get({ sessionID: requester })
-      if (session.title?.includes(" · dev #")) {
+      if (session.title?.includes(" · dev turn #")) {
         dev = session
         return { tool: { name: "shell", input: { command: "node --version" } } }
       }

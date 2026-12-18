@@ -84,7 +84,7 @@ process.stdin.on("end", () => {
       const requester = String(request.headers["x-session-id"])
       if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
       const session: SessionInfo = await host.session.get({ sessionID: requester })
-      if (session.title?.includes(" · dev #")) {
+      if (session.title?.includes(" · dev turn #")) {
         dev = requester
         const results = (request.body.messages ?? []).filter((message) => message.role === "tool").length
         if (results === 0) return { tool: { name: "shell", input: { command: "echo SHOULD-NOT-RUN" } } }
@@ -93,7 +93,7 @@ process.stdin.on("end", () => {
         if (results === 3) return { tool: { name: "shell", input: { command: "echo SECOND-SHELL" } } }
         return { text: REPORT }
       }
-      if (session.title?.includes(" · reviewer.code #")) {
+      if (session.title?.includes(" · reviewer.code turn #")) {
         reviewer = requester
         const results = (request.body.messages ?? []).filter((message) => message.role === "tool").length
         if (results === 0) return { tool: { name: "shell", input: { command: "git status" } } }
@@ -216,11 +216,11 @@ process.exit(1);
       if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
       const session: SessionInfo = await host.session.get({ sessionID: requester })
       const results = (request.body.messages ?? []).filter((message) => message.role === "tool").length
-      if (session.title?.includes(" · dev #")) {
+      if (session.title?.includes(" · dev turn #")) {
         if (results === 0) return { tool: { name: "fixture_edit", input: {} } }
         return { text: REPORT }
       }
-      if (session.title?.includes(" · check-fixer #")) {
+      if (session.title?.includes(" · check-fixer turn #")) {
         checkFixer = requester
         if (results === 0) return { tool: { name: "shell", input: { command: "echo CHECK-FIXER-SHOULD-NOT-RUN" } } }
         if (results === 1) return { tool: { name: "fixture_edit", input: {} } }
@@ -320,11 +320,11 @@ require("node:fs").rmSync("greeting.txt", { force: true });
         if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
         const session: SessionInfo = await host.session.get({ sessionID: requester })
         const results = (request.body.messages ?? []).filter((message) => message.role === "tool").length
-        if (session.title?.includes(" · dev #")) {
+        if (session.title?.includes(" · dev turn #")) {
           if (results === 0) return { tool: { name: "fixture_edit", input: {} } }
           return { text: REPORT }
         }
-        if (session.title?.includes(" · ci-fixer fix ")) {
+        if (session.title?.includes(" · ci-fixer fix turn ")) {
           ciFixer = requester
           if (results === 0) return { tool: { name: "shell", input: { command: "echo CI-FIXER-SHOULD-NOT-RUN" } } }
           if (results === 1) return { tool: { name: "fixture_edit", input: {} } }

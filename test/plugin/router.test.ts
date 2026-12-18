@@ -45,7 +45,7 @@ describe("model router", () => {
 
     assert.deepEqual(decision, { layer: "eco", reason: "two precise findings", session: "ses_1" })
     assert.deepEqual(created[0]!.model, { providerID: "p", id: "router", variant: "low" })
-    assert.equal(created[0]!.title, "dev-rover · ABC-1 · router · dev #2")
+    assert.equal(created[0]!.title, "dev-rover · ABC-1 · router · dev turn #2")
     assert.equal(created[0]!.parentID, "ses_parent")
     assert.deepEqual(created[0]!.permissions, [{ action: "*", resource: "*", effect: "deny" }])
     const prompt = prompts[0]!

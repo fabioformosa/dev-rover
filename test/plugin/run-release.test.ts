@@ -46,10 +46,10 @@ describe("plugin in OpenCode — release and MCP tracker", { timeout: 600_000 },
       const all = await messages(sessionID)
       return all.some((text) => text.includes(`${id} is done`)) ? all : undefined
     }, WAIT_TIMEOUT)
-    assert.ok(texts.some((text) => text.includes("release of app: published — fixture snapshot")), texts.join("\n"))
+    assert.ok(texts.some((text) => text.includes("dev-rover▸ release - of app: published — fixture snapshot")), texts.join("\n"))
     assert.ok(texts.some((text) => text.includes("approval needed: merge") && text.includes("fixture snapshot v0.0.1")))
     const children = await childrenOf(sessionID)
-    const worker = children.find((child) => child.title?.endsWith(" · dev #1"))
+    const worker = children.find((child) => child.title?.endsWith(" · dev turn #1"))
     assert.ok(worker)
     const releases = children.filter((child) => child.title?.includes(" · release "))
     assert.deepEqual(releases.map((child) => child.title?.split(" · ").at(-1)).sort((a, b) => (a ?? "").localeCompare(b ?? "")), ["release check app", "release preview app", "release publish app"])

@@ -46,7 +46,7 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
       if (request.body.messages?.some((m) => m.role === "tool")) return { text: REPORT }
       const session = await host.session.get({ sessionID: requester })
-      if (session.title?.includes(" · dev #")) {
+      if (session.title?.includes(" · dev turn #")) {
         firstDev.resolve(session)
         await holdDev.promise
         return { tool: { name: "fixture_edit", input: {} } }
@@ -80,8 +80,8 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       const pending = (await pendingNotices(sessionID))
         .filter((item) => item.type === "synthetic")
         .map((item) => item.payload.text ?? "")
-      assert.ok(pending.some((line) => line.includes(`▸ ${id} · development, turn 1`)), pending.join("\n"))
-      assert.ok(pending.some((line) => line.includes("▶ dev #1 started")), pending.join("\n"))
+      assert.ok(pending.some((line) => line.includes(`▶️ dev-rover▸ run ${id} - development, turn 1`)), pending.join("\n"))
+      assert.ok(pending.some((line) => line.includes("▶️ dev-rover▸ dev turn #1 - worker started")), pending.join("\n"))
       holdDev.resolve()
 
       const merge = await gate("merge")
@@ -93,7 +93,7 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       assert.equal(readFileSync(path.join(worktree, "greeting.txt"), "utf8"), "Hello from the worker!\n")
       assert.equal(existsSync(path.join(fx.project, "greeting.txt")), false)
       const children = await childrenOf(sessionID)
-      assert.deepEqual(children.map((child) => child.title?.split(" · ").at(-1)).sort((a, b) => (a ?? "").localeCompare(b ?? "")), ["coordinator #1", "dev #1", "reviewer.code #1"])
+      assert.deepEqual(children.map((child) => child.title?.split(" · ").at(-1)).sort((a, b) => (a ?? "").localeCompare(b ?? "")), ["coordinator turn #1", "dev turn #1", "reviewer.code turn #1"])
       for (const child of children) {
         assert.equal(path.normalize(child.location.directory), worktree)
         assert.ok((await messages(child.id)).includes(REPORT), child.title ?? child.id)
@@ -111,10 +111,10 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
     // The stage lines the run posted while its call was open are in the transcript by the time the
     // closing card is, with the turn's duration and the checks' pass total.
     const notices = await noticeLines(sessionID)
-    assert.ok(notices.some((line) => line.includes(`▸ ${id} · development, turn 1`)), notices.join("\n"))
-    assert.ok(notices.some((line) => line.includes(`dev #1 → DONE`) && /· (?:<1s|\d)/.test(line)), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes(`▶️ dev-rover▸ run ${id} - development, turn 1`)), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes(`✅ dev-rover▸ dev turn #1 - worker DONE`) && /· (?:<1s|\d)/.test(line)), notices.join("\n"))
     assert.ok(notices.some((line) => line.includes("running checks")), notices.join("\n"))
-    assert.ok(notices.some((line) => line.includes("checks:") && line.includes("total")), notices.join("\n"))
+    assert.ok(notices.some((line) => line.includes("✓ dev-rover▸ checks -") && line.includes("total")), notices.join("\n"))
     assert.deepEqual((await tracker.markers(id)).map((m) => m.marker), ["Planned", "Started", "Reviews", "Review report", "Merge ready", "Merged", "Closed"])
     const dev = await firstDev.promise
     assert.ok(llm.requests.some((r) => r.headers["x-session-id"] === dev.id && JSON.stringify(r.body.messages).includes("RED-GREEN-MARKER")), "the dev worker has its skill in context")
@@ -144,7 +144,7 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       const session = await host.session.get({ sessionID: requester })
       const done = request.body.messages?.filter((m) => m.role === "tool").length ?? 0
       // The repository's instructions say "run the checks before finishing": the dev worker runs the check twice.
-      if (session.title?.includes(" · dev #") && done < 2) {
+      if (session.title?.includes(" · dev turn #") && done < 2) {
         dev = requester
         return { tool: { name: "shell", input: { command: "node --version" } } }
       }

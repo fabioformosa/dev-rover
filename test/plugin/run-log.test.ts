@@ -11,12 +11,12 @@ describe("the run log", () => {
   it("appends the lines in order, in one file per work item", () => {
     const dir = directory()
     const log = new RunLog("ABC-1", dir)
-    log.write("09:00 ▸ ABC-1 · checks")
-    log.write("09:01 running checks: npm test")
+    log.write("09:00 ▶️ dev-rover▸ run ABC-1 - checks")
+    log.write("09:01 ▶️ dev-rover▸ checks - running checks: npm test")
     assert.equal(log.path, join(dir, "ABC-1.log"))
-    assert.equal(readFileSync(log.path, "utf8"), "09:00 ▸ ABC-1 · checks\n09:01 running checks: npm test\n")
-    new RunLog("ABC-2", dir).write("09:02 ▸ ABC-2 · dev")
-    assert.equal(log.tail(5).join("|"), "09:00 ▸ ABC-1 · checks|09:01 running checks: npm test")
+    assert.equal(readFileSync(log.path, "utf8"), "09:00 ▶️ dev-rover▸ run ABC-1 - checks\n09:01 ▶️ dev-rover▸ checks - running checks: npm test\n")
+    new RunLog("ABC-2", dir).write("09:02 ▶️ dev-rover▸ run ABC-2 - development, turn 1")
+    assert.equal(log.tail(5).join("|"), "09:00 ▶️ dev-rover▸ run ABC-1 - checks|09:01 ▶️ dev-rover▸ checks - running checks: npm test")
   })
 
   it("gives back the last lines, and nothing at all from a file that is not there", () => {

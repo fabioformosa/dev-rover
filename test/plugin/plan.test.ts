@@ -120,10 +120,10 @@ describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 6
     assert.match(user?.text ?? "", /^\/dev-rover plan /)
     assert.equal(await chatReply(sessionID, user!.text!), "Planned.")
     await assertNotices(sessionID, [
-      `▸ /dev-rover plan ${id} · starting the plan`,
-      "  · resolving the project",
-      "  · reading the work item",
-      "  · starting the plan turn",
+      "▶️ dev-rover▸ plan - starting the plan",
+      "▶️ dev-rover▸ plan - resolving the project",
+      "▶️ dev-rover▸ plan - reading the work item",
+      "▶️ dev-rover▸ plan - starting the plan turn",
     ])
     const task = await tracker.fetch(id)
     assert.equal(task.status, "ready")
@@ -150,8 +150,8 @@ describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 6
     await host.session.wait({ sessionID })
 
     await assertNotices(sessionID, [
-      "▸ /dev-rover bot · reading the installed package",
-      "  · starting the greeting turn",
+      "▶️ dev-rover▸ bot - reading the installed package",
+      "▶️ dev-rover▸ bot - starting the greeting turn",
     ])
     const first = await entryText()
     assert.match(first, /dev_rover_docs/)

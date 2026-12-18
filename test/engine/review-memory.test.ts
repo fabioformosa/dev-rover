@@ -65,9 +65,9 @@ describe("review memory — an approval survives an alignment", () => {
     assert.equal(h.worker.callsOf("dev").length, 3)
     assert.equal(h.git.pushes.length, 1)
     const alignment = h.events.find((event) => event.type === "rework" && /alignment/.test(event.name))!
-    assert.equal(alignment.type === "rework" ? alignment.name : undefined, "dev #3 (alignment with main)")
+    assert.equal(alignment.type === "rework" ? alignment.name : undefined, "dev turn #3 (alignment with main)")
     assert.equal(alignment.type === "rework" ? alignment.max : -1, undefined)
-    assert.deepEqual(h.worker.callsOf("dev").map((call) => call.name), ["dev #1", "dev #2", "dev #3"])
+    assert.deepEqual(h.worker.callsOf("dev").map((call) => call.name), ["dev turn #1", "dev turn #2", "dev turn #3"])
     const devStep = h.events.filter((event) => event.type === "step" && event.step === "dev")[2]!
     assert.equal(devStep.type === "step" ? devStep.turn : -1, 3, "the step line shows the running turn")
     assert.equal(devStep.type === "step" ? devStep.max : -1, undefined, "an alignment has no budget")
@@ -85,7 +85,7 @@ describe("review memory — an approval survives an alignment", () => {
     assert.equal(state.devTurn, 2, "only the review-driven rework is charged")
     assert.equal(state.turnNo, 3, "the running turn counts the alignment")
     assert.equal(h.worker.callsOf("dev").length, 3)
-    const rework = h.events.find((event) => event.type === "rework" && event.name === "dev #3")!
+    const rework = h.events.find((event) => event.type === "rework" && event.name === "dev turn #3")!
     assert.equal(rework.type === "rework" ? rework.turn : -1, 3)
     assert.equal(rework.type === "rework" ? rework.max : -1, undefined, "the running turn is not bounded by the charged budget")
   })

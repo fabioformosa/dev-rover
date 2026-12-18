@@ -41,12 +41,12 @@ describe("plugin in OpenCode — review and rework", { timeout: 600_000 }, () =>
       if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
       const session = await host.session.get({ sessionID: requester })
       const answers = request.body.messages?.filter((message) => message.role === "tool").length ?? 0
-      if (session.title?.includes(" · reviewer.code #")) {
+      if (session.title?.includes(" · reviewer.code turn #")) {
         reviewer = session
         // Read-only git goes through; anything else would be denied.
         return answers === 0 ? { tool: { name: "shell", input: { command: "git diff HEAD~1 --stat" } } } : { text: REPORT }
       }
-      if (session.title?.includes(" · coordinator #")) {
+      if (session.title?.includes(" · coordinator turn #")) {
         coordinator = session
         // The declared check is already green on this content: a review must neither replay nor run it.
         if (answers === 0) return { tool: { name: "shell", input: { command: "node --version" } } }
@@ -219,7 +219,7 @@ export default function create() {
       if (requester === sessionID) return commandReport(request) ?? { text: "Worker update received." }
       if (request.body.messages?.some((message) => message.role === "tool")) return { text: REPORT }
       const session = await host.session.get({ sessionID: requester })
-      if (session.title?.includes(" · coordinator #")) {
+      if (session.title?.includes(" · coordinator turn #")) {
         const count = (asked.get(requester) ?? 0) + 1
         asked.set(requester, count)
         // A turn that ends while its background command still runs: prose, no report.
@@ -231,7 +231,7 @@ export default function create() {
     await launch(sessionID, `run ${id}`)
     await until("the done message", async () => (await messages(sessionID)).some((text) => text.includes(`${id} is done`)))
 
-    const coordinator = (await childrenOf(sessionID)).find((child) => child.title?.includes("coordinator #"))
+    const coordinator = (await childrenOf(sessionID)).find((child) => child.title?.includes("coordinator turn #"))
     assert.ok(coordinator, "the coordinator ran")
     const requests = requestsOf(coordinator.id)
     assert.equal(requests.length, 2, "the engine asked again in the same session")

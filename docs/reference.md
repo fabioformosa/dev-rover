@@ -13,13 +13,28 @@ a conversation, and a bare `capture` starts one agent turn in the current sessio
 startup message and asks questions through OpenCode's interactive forms or in chat. The remaining commands use one model reply with no tools. `run` and `resume` run inside
 one `dev_rover_run` tool call, so the session stays busy while the run works: approvals appear as
 OpenCode permission prompts on that call (allow, deny, or ask, as for any tool), and the run answers
-when it stops or is done with a card that says why and what to do next. The stage lines — the
-development turn, checks, review, merge, push, CI wait and result, release, tracker transition, a
-gate, a stop and done — are also posted to the session: while the call is open they wait in the
-inbox, and they appear in the transcript when it closes, before the closing card. A turn line names
-how long the worker took, and a checks line names each check's duration and the pass's total. The
-call's card opens with the work item, its summary and the run parameters (defaults included), shows
-what runs now and for how long, and logs the same steps. In the terminal, a compact status also
+when it stops or is done with a card that says why and what to do next. Every plugin-formatted live
+message in the main session follows one grammar: `<glyph> dev-rover▸ <title> - <fact>`. State glyphs
+are emoji with an explicit emoji presentation where the codepoint needs one (`▶️` running/start, `✅`
+done/success, `⚠️` attention/warning, `🟥` waiting/error/blocked, `⏸️` paused); every other glyph is
+monochrome and single-width with VS15 where the codepoint may render as emoji (`…`, `⇄`, `⚑`, `✓`,
+`✗`, `✎`, `◆`, `↻`, `⎇`, `⌫`, `↑`, `⊕`, `↧`, `⧗`, `✦`, `→`, `✉︎`, `↩`, `↺`, `■`, `?`). CI waits use
+`⧗` (U+29D7), never `⏳`. Tracker lines use the tracker adapter name as their title and CI lines use
+the CI adapter name; with `ci.adapter` set to `none` CI events produce no line and no live-card entry.
+
+The stage lines — the development turn, checks, review, merge, push, CI wait and result, release,
+tracker transition, a gate, a stop and done — are also posted to the session: while the call is open
+they wait in the inbox, and they appear in the transcript when it closes, before the closing card. A
+stage line names its title, for example `▶️ dev-rover▸ run <ID> - development, turn 1 of 3` or
+`✅ dev-rover▸ dev turn #1 - worker DONE · model · 2 min`. Worker turns follow `<role> turn #<n>`
+(`ci-fixer fix turn #<n>`); container lines use `run <container>▸<child>` with `starting`,
+`resuming`, `done` or `stopped: <reason>`. A route board line is `⚑ dev-rover▸ route <ID> - <done> of
+<total> legs done · legs: <policy>` followed by its markdown table. A multi-line stop notice keeps
+its `Next:` and `Resume with` lines below the first line. A turn line names how long the worker took,
+and a checks line names each check's duration and the pass's total. The call's card opens with the
+work item, its summary and the run parameters (defaults included), shows what runs now and for how
+long (`▶️ <what> · <elapsed>`), and logs the same formatted lines. After a long silence the card
+writes `… dev-rover▸ run <ID> - <what> still going (<elapsed>)`. In the terminal, a compact status also
 appears above the input while the run tool is active; it clears when the tool ends. Those lines are
 also written to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log` (its path is in the card's
 header), because the card itself is a live event that is not stored: a resumed run opens its card
@@ -27,20 +42,22 @@ with the last lines of the turn it goes on with. The closing card
 of a finished run lists the repositories, the commits that reached the target branch, and the time.
 Each worker session says in one line what it starts before every phase. Press Esc to stop it at its next step; `/dev-rover resume` goes on from there.
 
-Every command acknowledges itself at once. The first line in the chat, `▸ /dev-rover <command> ·
-<activity>`, says the command was received and what dev-rover is doing; the session title carries the
-same activity (`<invocation> · <activity>`), so it stays readable in every client even when a message
-is admitted late. `bot`, `plan`, `explore`, `capture`, `init` and `doctor` post a `  · <activity>` line
-before each background step they start; `help` and `config` post the first line only. After ten
-silent minutes one line says `<activity>: still going (N min)`, and it is not repeated until a new
-line appears and ten more silent minutes pass. The reply or the error ends the lines: the
-acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials or
-substituted values.
+Every command acknowledges itself at once. The first line in the chat,
+`▶️ dev-rover▸ <command> - <activity>`, says the command was received and what dev-rover is doing;
+`<command>` is the command name without `/dev-rover` or its arguments (`setup answer` for
+`setup-answer`). The session title carries the same activity (`<invocation> · <activity>`), so it
+stays readable in every client even when a message is admitted late. `bot`, `plan`, `explore`,
+`capture`, `init` and `doctor` post a `▶️ dev-rover▸ <command> - <activity>` line before each
+background step they start; `help` and `config` post the first line only. After ten silent minutes
+one line says `… dev-rover▸ <command> - <activity> still going (N min)`, and it is not repeated
+until a new line appears and ten more silent minutes pass. The reply or the error ends the lines:
+the acknowledgement stays in the session, and nothing is posted after it. Lines carry no credentials
+or substituted values.
 
 During `run` and `resume` the stage lines are posted to the session too, but not live: while the run
 tool call is open they wait in the inbox and reach the transcript when it closes, before the closing
-card. The card keeps the same lines with the live elapsed block, the worker notices and the approvals,
-and the run log keeps the durable copy. The session title is the immediate signal while the run works:
+card. The card keeps the same formatted lines with the live elapsed block, the worker notices and the
+approvals, and the run log keeps the durable copy. The session title is the immediate signal while the run works:
 from the session list it shows ⚙️ working,
 🟥 waiting for you (an approval, a manual pull request, a stop to sort out), ⏸️ stopped by you or ✅
 done, followed by the stage it does or waits for and the work item title, including after the review

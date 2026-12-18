@@ -237,7 +237,7 @@ export interface SessionWorkerOptions {
   hooks?: WorktreeHooks
 }
 
-/** What a worker turn tells the card while it runs; `name` is the turn as the human reads it ("dev #2"). */
+/** What a worker turn tells the card while it runs; `name` is the turn as the human reads it ("dev turn #2"). */
 export type WorkerNotice =
   | { type: "started"; name: string; session: string; model?: string }
   | { type: "finished"; name: string }
@@ -258,7 +258,7 @@ interface Turn {
   skills: string[]
   context: (skills: string) => string
   kickoff: string
-  /** The turn as the human reads it: "dev #2", "releaser publish". */
+  /** The turn as the human reads it: "dev turn #2", "releaser publish". */
   name: string
   /** What the turn must end with. While the last message is not accepted, the returned nudge is sent and the turn waits again. */
   settle?: (text: string) => { ok: true } | { ok: false; nudge: string }
@@ -290,7 +290,7 @@ export class SessionWorker implements WorkerPort, SkillRunner {
     const { role, brief, workspaces } = input
     const idle = input.limits?.idle ?? this.options.idleTimeout ?? IDLE_TIMEOUT
     const ceiling = input.limits?.ceiling ?? this.options.turnCeiling ?? TURN_CEILING
-    const name = input.name ?? `${role} #${brief.turn}`
+    const name = input.name ?? `${role} turn #${brief.turn}`
     const result = await this.turn({
       title: `dev-rover · ${brief.task.id} · ${name}`,
       directory: input.directory ?? workspaces[0]!.path,

@@ -399,7 +399,7 @@ describe("the charged development turn", () => {
 
     const dev = h.worker.callsOf("dev")
     assert.equal(dev.length, 1)
-    assert.equal(dev[0]!.name, "dev #2")
+    assert.equal(dev[0]!.name, "dev turn #2")
     assert.deepEqual(dev[0]!.brief.repos.map((repo) => repo.repo), ["."])
     assert.deepEqual(dev[0]!.brief.changeRequest, [{
       severity: "MUST-FIX",

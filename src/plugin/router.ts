@@ -44,7 +44,7 @@ export class ModelRouter implements RouterPort {
     if (signal?.aborted) throw new Error("the run was stopped")
     const timeout = this.options.timeout ?? 5 * 60_000
     const { brief } = request
-    const turn = request.name ?? `${request.role} #${brief.turn}`
+    const turn = request.name ?? (request.role === "ci-fixer" ? `ci-fixer fix turn ${brief.turn}` : `${request.role} turn #${brief.turn}`)
     const session = await placeChild(this.ctx.session, this.options.parentID, this.options.directory, `router for ${turn}`, {
       title: `dev-rover · ${brief.task.id} · router · ${turn}`,
       ...(this.model ? { model: { providerID: this.model.providerID, id: this.model.id, ...(this.model.variant ? { variant: this.model.variant } : {}) } } : {}),
