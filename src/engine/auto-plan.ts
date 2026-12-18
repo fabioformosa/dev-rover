@@ -231,6 +231,49 @@ function verifyDirectionCitation(citation: DirectionCitation, verification: Auto
   return undefined
 }
 
+type CodeRootVerdict = { ok: true } | { skip: true } | { ok: false; reason: string }
+
+function verifyCodeCitationInRoot(citation: CodeCitation, relative: string, rootPath: string): CodeRootVerdict {
+  let realRoot: string
+  try {
+    realRoot = realpathSync.native(rootPath)
+  } catch {
+    return { skip: true }
+  }
+  let realFile: string
+  try {
+    realFile = realpathSync.native(path.join(realRoot, relative))
+  } catch {
+    return { skip: true }
+  }
+  const withinRoot = path.relative(realRoot, realFile)
+  if (withinRoot.startsWith("..") || path.isAbsolute(withinRoot)) {
+    return { ok: false, reason: `the code citation "${relative}" resolves outside its repository` }
+  }
+  let isFile: boolean
+  try {
+    isFile = statSync(realFile).isFile()
+  } catch {
+    return { ok: false, reason: `the code citation "${relative}" cannot be read` }
+  }
+  if (!isFile) return { ok: false, reason: `the code citation "${relative}" is not a regular file` }
+  let content: string
+  try {
+    content = readFileSync(realFile, "utf8")
+  } catch {
+    return { ok: false, reason: `the code citation "${relative}" cannot be read` }
+  }
+  const lines = normalized(content).split("\n")
+  if (citation.endLine > lines.length) {
+    return { ok: false, reason: `line range ${citation.startLine}-${citation.endLine} exceeds ${relative} (${lines.length} lines)` }
+  }
+  const range = lines.slice(citation.startLine - 1, citation.endLine).join("\n")
+  if (!range.includes(citation.excerpt.trim())) {
+    return { ok: false, reason: `the excerpt is not in ${relative}:${citation.startLine}-${citation.endLine}` }
+  }
+  return { ok: true }
+}
+
 function verifyCodeCitation(citation: CodeCitation, verification: AutoPlanVerification): string | undefined {
   if (typeof citation.path !== "string" || citation.path.trim() === "") return "a code citation needs a repository-relative path"
   if (typeof citation.excerpt !== "string" || citation.excerpt.trim() === "") return "a code citation needs a non-empty excerpt"
@@ -244,42 +287,9 @@ function verifyCodeCitation(citation: CodeCitation, verification: AutoPlanVerifi
     : verification.repos
   if (roots.length === 0) return `unknown repository "${citation.repo}" for the code citation`
   for (const root of roots) {
-    let realRoot: string
-    try {
-      realRoot = realpathSync.native(root.path)
-    } catch {
-      continue
-    }
-    const file = path.join(realRoot, relative)
-    let realFile: string
-    try {
-      realFile = realpathSync.native(file)
-    } catch {
-      continue
-    }
-    const withinRoot = path.relative(realRoot, realFile)
-    if (withinRoot.startsWith("..") || path.isAbsolute(withinRoot)) {
-      return `the code citation "${relative}" resolves outside its repository`
-    }
-    let isFile: boolean
-    try {
-      isFile = statSync(realFile).isFile()
-    } catch {
-      return `the code citation "${relative}" cannot be read`
-    }
-    if (!isFile) return `the code citation "${relative}" is not a regular file`
-    let content: string
-    try {
-      content = readFileSync(realFile, "utf8")
-    } catch {
-      return `the code citation "${relative}" cannot be read`
-    }
-    const lines = normalized(content).split("\n")
-    if (citation.endLine > lines.length) return `line range ${citation.startLine}-${citation.endLine} exceeds ${relative} (${lines.length} lines)`
-    const range = lines.slice(citation.startLine - 1, citation.endLine).join("\n")
-    if (!range.includes(citation.excerpt.trim())) {
-      return `the excerpt is not in ${relative}:${citation.startLine}-${citation.endLine}`
-    }
+    const verdict = verifyCodeCitationInRoot(citation, relative, root.path)
+    if ("skip" in verdict) continue
+    if (!verdict.ok) return verdict.reason
     return undefined
   }
   return `code file "${relative}" does not exist in the repositories of the plan`
@@ -438,7 +448,7 @@ function stringSections(raw: unknown): Record<string, string> | undefined {
 }
 
 function isWordChar(char: string | undefined): boolean {
-  return char !== undefined && /[A-Za-z0-9_]/.test(char)
+  return char !== undefined && /\w/.test(char)
 }
 
 /** Whether the text appears as a whole phrase, not embedded inside a longer word ("no" vs "cannot"). */
