@@ -19,9 +19,9 @@ Current: "dev-rover/{id}-{slug}" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example feature/{id}-{slug} → feature/APP-42-fix-login)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example feature/{id}-{slug} → feature/APP-42-fix-login)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Worktree directory
 
@@ -34,9 +34,9 @@ Current: "../worktrees" (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example ../worktrees)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example ../worktrees)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Merge strategy
 
@@ -51,9 +51,9 @@ Current: "ff-or-merge" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Merge workflow
 
@@ -67,9 +67,9 @@ Current: "local-merge" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Publish task branch
 
@@ -84,9 +84,9 @@ Current: true (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Pull request forge
 
@@ -96,13 +96,13 @@ Current: "none" (default).
 ```
 
 1. ▸ **Keep current: "none"** — Do not open pull requests.
-2. 🔀 **github** — Open and track pull requests using GitHub CLI.
+2. ⊕ **github** — Open and track pull requests using GitHub CLI.
 3. ▸ **atlassian-bitbucket** — Read, review, comment on and decide Bitbucket Cloud pull requests through Atlassian's official MCP server.
 4. ▸ **bitbucket-community** — Read, review, comment on and decide Bitbucket Cloud pull requests through a third-party MCP server that mirrors the Cloud API.
 5. ▸ **gitlab** — Read, review, comment on and decide GitLab.com merge requests through the GitLab MCP server.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving

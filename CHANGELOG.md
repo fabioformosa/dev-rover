@@ -9,19 +9,20 @@ release replaces the marker with its version and date.
 
 ### Added
 
-- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo; review Publish the findings (publishable MUST-FIX only), Decide, Reply, Address, Redo; publish/reply/address Decide, Reply, Address, Redo; decide Redo. `dev_rover_pr` takes key or case-insensitive label and starts the step: publish/reply/address render without posting; decide opens verdict questions; redo re-explains the head, reruns reviewers (overwriting only on success) and re-renders or reopens a verdict. Only `dev_rover_pr` and read-only tools.
-- **`/dev-rover plan <ID> --auto`: two stable read-only children via `dev_rover_auto_plan`**, plugin-store exchanges, and a read-only transcript after the gate or stop; paused plans show nothing, failures keep the outcome.
-- **`/dev-rover directions`: persistent project, group and repository guidance** edited one question at a time, no tracker writes. Bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md`, `<repo>/.dev-rover/directions.md` are written/deleted only by `dev_rover_directions` after `dev-rover.directions`; declining changes nothing; group files stay while declared.
-- **`directions_group` in repository configuration**: optional group name (`^[a-z0-9][a-z0-9_-]*$`) joining its directions; other levels reject it; membership is not inferred. Precedence project → group → repository without weakening; contradictions stop the human.
+- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo; review Publish, Decide, Reply, Address, Redo; publish/reply/address Decide, Reply, Address, Redo; decide Redo. `dev_rover_pr` takes key or trimmed, case-insensitive label, runs it same turn, renders offers/drafts/split without writes or charges, and redo re-explains, reruns reviewers, re-renders or reopens verdicts; only `dev_rover_pr` and read-only tools.
+- **`/dev-rover plan <ID> --auto`: automatic planning in two stable read-only child sessions (`dev_rover_auto_plan`)**, plugin-store exchanges, read-only transcript after gate or stop.
+- **`/dev-rover directions`: persistent project/group/repo guidance, one question at a time. Bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md` and `<repo>/.dev-rover/directions.md` change only via `dev_rover_directions` after the `dev-rover.directions` gate; declining changes nothing.
+- **`directions_group` in repository config**: optional group name (`^[a-z0-9][a-z0-9_-]*$`) joining its directions; other levels reject it. Precedence project → group → repository, no weakening; contradictions stop the human.
 
 ### Changed
 
-- **Unified live message grammar and glyphs.** All live lines and cards use `<glyph> dev-rover▸ <title> - <fact>` with closed glyphs (`⧗`, no `⏳`), adapter titles, `<role> turn #<n>` worker turns and `▶️ <what> · <elapsed>` blocks; control characters collapse to spaces.
+- **Unified live message grammar.** Live lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`) and adapter titles; card blocks show `▶️ <what> · <elapsed>`; control characters become spaces.
+- **Message grammar for cards, blocks, action icons.** Cards (`✅` DONE, `⏸️` PAUSED/NOT STARTED, `🟥` other uppercase kinds), capture failures, approvals, parameter notes, route blocks, auto-plan transcripts and setup questions use `<glyph> dev-rover▸ <title> - <fact>`, bodies unchanged below line one; action rows/setup options use monochrome glyphs/`⚠️`/`🟥`, `▸` fallback.
 
 ### Fixed
 
-- **`/dev-rover plan <ID> --auto` now interviews before drafting.** The questioner gets plan-phase skills and must report `confidence` (integer 0–100, 95+ accepted) with an exchange; refused drafts return the reason to interview on, two fail the plan, and non-string sections report name and type.
-- **Check replay no longer misses a same-size edit within one filesystem timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
+- **`/dev-rover plan <ID> --auto` now interviews before drafting.** The questioner gets plan-phase skills, must report integer `confidence` (0–100, 95+ accepted) with an exchange; refused drafts return the reason, two fail the plan, non-string sections report name and type.
+- **Check replay rehashes racy files in one timestamp tick**, keeping the index timestamp so git trusts no stale stats.
 
 ## [0.11.0] - 2026-12-16
 

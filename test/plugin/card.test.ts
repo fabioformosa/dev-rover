@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 import { STOPPED_BY_HUMAN } from "../../src/engine/engine.ts"
 import type { RunState } from "../../src/engine/types.ts"
 import { abstractOf, runCard, runHeader } from "../../src/plugin/card.ts"
+import { MONO } from "../../src/plugin/format.ts"
 
 function state(extra: Partial<RunState>): RunState {
   return {
@@ -18,11 +19,11 @@ describe("run card", () => {
   it("opens with the state and says what to do", () => {
     const card = runCard(state({ stopReason: "merge not approved by the human" }), "halt")
     const lines = card.split("\n")
-    assert.equal(lines[0], "🟥 **DECISION** · ABC-1 · Say hello to the world")
+    assert.equal(lines[0], "🟥 dev-rover▸ DECISION - ABC-1 · Say hello to the world")
     assert.match(card, /^\*\*Where\*\* — merge, dev turn 2\.$/m)
     assert.match(card, /^\*\*What happened\*\* — ABC-1 stopped: merge not approved by the human\.$/m)
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, /^1\. 🔁 \*\*Decide the next step\*\* — `\/dev-rover resume ABC-1` to be asked again/m)
+    assert.match(card, /^1\. ↻︎ \*\*Decide the next step\*\* — `\/dev-rover resume ABC-1` to be asked again/m)
   })
 
   it("gives every label its own block, so a chat renderer cannot join them", () => {
@@ -41,17 +42,24 @@ describe("run card", () => {
 
   it("shows the action the worker gave, then the resume", () => {
     const card = runCard(state({ stopReason: "check-fixer is blocked: the suite times out", stopAction: "raise the wait timeouts of test/plugin/plugin.test.ts" }), "halt")
-    assert.match(card, /^1\. ▶️ \*\*Unblock the run\*\* — raise the wait timeouts of test\/plugin\/plugin\.test\.ts\. Then `\/dev-rover resume ABC-1`\.$/m)
+    assert.match(card, /^🟥 dev-rover▸ ACTION - ABC-1 · Say hello to the world\n\n\*\*Where\*\* — merge, dev turn 2\.$/m)
+    assert.match(card, /^1\. ▸ \*\*Unblock the run\*\* — raise the wait timeouts of test\/plugin\/plugin\.test\.ts\. Then `\/dev-rover resume ABC-1`\.$/m)
+  })
+
+  it("names an analysis gap when the plan changed", () => {
+    const card = runCard(state({ stopReason: "plan changed since the run started" }), "halt")
+    assert.match(card, /^🟥 dev-rover▸ ANALYSIS GAP - ABC-1 · Say hello to the world\n/)
+    assert.match(card, /^1\. ▤ \*\*Refine the work item\*\*/m)
   })
 
   it("names a concrete step even when a blocked worker gave no action", () => {
     const card = runCard(state({ stopReason: "check-fixer is blocked: the suite times out" }), "halt")
-    assert.match(card, /^1\. ▶️ \*\*Provide what the worker named\*\* — provide what the worker named above/m)
+    assert.match(card, /^1\. ▸ \*\*Provide what the worker named\*\* — provide what the worker named above/m)
     assert.doesNotMatch(card, /sort out the cause above/)
   })
 
   it("names a red main first", () => {
-    assert.match(runCard(state({ stopReason: "CI failed on main", mainRed: true }), "halt"), /^🟥 \*\*RED MAIN\*\*/)
+    assert.match(runCard(state({ stopReason: "CI failed on main", mainRed: true }), "halt"), /^🟥 dev-rover▸ RED MAIN - ABC-1 · Say hello to the world\n/)
   })
 
   it("resumes a spent development budget only with the next value", () => {
@@ -60,7 +68,7 @@ describe("run card", () => {
       devBudgetSpent: 2,
     }), "halt")
 
-    assert.match(card, /\*\*BUDGET\*\*/)
+    assert.match(card, /^🟥 dev-rover▸ BUDGET - ABC-1 · Say hello to the world\n/)
     assert.match(card, /resume with `\/dev-rover resume ABC-1 --max-dev-turns=3`, which raises the budget\.$/)
     assert.doesNotMatch(card, /Then `\/dev-rover resume ABC-1`\./)
   })
@@ -81,16 +89,16 @@ describe("run card", () => {
 
   it("pauses without asking anything when the human stopped the run", () => {
     const card = runCard(state({ stopReason: STOPPED_BY_HUMAN }), "halt")
-    assert.match(card, /^⏸️ \*\*PAUSED\*\* · ABC-1/)
+    assert.match(card, /^⏸️ dev-rover▸ PAUSED - ABC-1 · Say hello to the world/)
     assert.match(card, /ABC-1 stopped on your request/)
     assert.match(card, /^\*\*Where\*\* — merge, dev turn 2\.$/m)
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, /^1\. 🔁 \*\*Resume the run\*\* — `\/dev-rover resume ABC-1`\.$/m)
+    assert.match(card, /^1\. ↻︎ \*\*Resume the run\*\* — `\/dev-rover resume ABC-1`\.$/m)
   })
 
   it("closes with done", () => {
     const card = runCard(state({ status: "done" }), "halt")
-    assert.match(card, /^✅ \*\*DONE\*\* · ABC-1[\s\S]+ABC-1 is done/)
+    assert.match(card, /^✅ dev-rover▸ DONE - ABC-1 · Say hello to the world\n\nABC-1 is done/)
     assert.doesNotMatch(card, /What do I do now\?/)
   })
 
@@ -101,7 +109,7 @@ describe("run card", () => {
       legs: [{ status: "done", repos: { a: { pullRequest: { url: "https://example.test/pr/1" } } } }, { status: "done", repos: {} }],
     } as Partial<RunState>), "halt")
     assert.match(card, /^\*\*Pull requests\*\* — https:\/\/example\.test\/pr\/1$/m)
-    assert.match(card, /^\*\*Route of ABC-1\*\*/m)
+    assert.match(card, new RegExp(`^${MONO.flag} dev-rover▸ route ABC-1 - 2 of 2 legs done · legs: halt\\n\\n\\| Leg \\| Repositories \\| Delivers \\| Status \\|$`, "m"))
     assert.match(card, /^\*\*Next\*\* — nothing/m)
   })
 
@@ -112,7 +120,7 @@ describe("run card", () => {
       legs: [{ status: "done", repos: { ".": { landed: [{ sha: "0123456789abcdef", subject: "ABC-1: add the export" }, { sha: "fedcba9876543210", subject: "ABC-1: fix the header" }] } } }],
     } as Partial<RunState>), "halt", { elapsed: 65 * 60_000 })
     const lines = card.split("\n")
-    assert.equal(lines[0], "✅ **DONE** · ABC-1 · Say hello to the world")
+    assert.equal(lines[0], "✅ dev-rover▸ DONE - ABC-1 · Say hello to the world")
     assert.match(card, /^\*\*Repositories\*\* — the project · 2 development turns\.$/m)
     assert.match(card, /^\*\*Commits on the target branch\*\*\n\n- main · `0123456789` ABC-1: add the export\n- main · `fedcba9876` ABC-1: fix the header$/m)
     assert.match(card, /^\*\*Time\*\* — 1 h 05 min in this session\.$/m)

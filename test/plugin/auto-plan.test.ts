@@ -26,7 +26,7 @@ async function transcriptTexts(sessionID: string): Promise<string[]> {
   return (await history(sessionID))
     .filter((message) => message.type === "synthetic")
     .map((message) => message.text ?? "")
-    .filter((text) => text.includes("Automatic plan dialogue transcript"))
+    .filter((text) => text.includes("dev-rover▸ transcript -"))
 }
 
 /** The plan session's transcript view, whether delivered into history or still a pending notice of the interrupted turn. */
@@ -36,7 +36,7 @@ async function sessionTranscriptTexts(sessionID: string): Promise<string[]> {
   const notices = pending
     .filter((item) => item.type === "synthetic")
     .map((item) => item.payload?.text ?? item.payload?.description ?? "")
-    .filter((text) => text.includes("Automatic plan dialogue transcript"))
+    .filter((text) => text.includes("dev-rover▸ transcript -"))
   return [...delivered, ...notices]
 }
 
@@ -45,7 +45,7 @@ async function transcriptNotices(sessionID: string): Promise<string[]> {
   return (await history(sessionID))
     .filter((message) => message.type === "synthetic")
     .map((message) => message.text ?? "")
-    .filter((text) => /automatic plan dialogue transcript|automatic plan transcript|could not be shown/i.test(text))
+    .filter((text) => /dev-rover▸ transcript -|could not be shown/i.test(text))
 }
 
 function assertNoTranscriptInModelRequests(sessionID: string, secret: string): void {
@@ -53,7 +53,7 @@ function assertNoTranscriptInModelRequests(sessionID: string, secret: string): v
   assert.ok(requests.length > 0, "the plan session made model requests")
   for (const request of requests) {
     const text = requestText(request)
-    assert.ok(!text.includes("Automatic plan dialogue transcript"), "the transcript never re-enters a model request")
+    assert.ok(!text.includes("dev-rover▸ transcript -"), "the transcript never re-enters a model request")
     assert.ok(!text.includes(secret), "transcript content never re-enters a model request")
   }
 }
@@ -282,6 +282,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     const transcripts = await transcriptTexts(sessionID)
     assert.equal(transcripts.length, 1, "one transcript message in the plan session")
     const transcript = transcripts[0]!
+    assert.ok(transcript.startsWith(`▤ dev-rover▸ transcript - ${id} automatic plan\n\n**Question** (ordinary)\nWhich helper should export use?`))
     const order = [
       "Which helper should export use?",
       "secret-auto-answer: reuse exportCsv",
@@ -304,7 +305,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     assert.doesNotMatch(transcript, /Planned with the template/, "the approval gate outcome is not part of the transcript")
     assert.ok(mainRequests.some((request) => requestText(request).includes("Written:")), "the main model made a follow-up request after the transcript was posted")
     assertNoTranscriptInModelRequests(sessionID, "secret-auto-answer")
-    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [], "the transcript is not written into repository files")
+    assert.deepEqual(filesContaining(f.project, "dev-rover▸ transcript -"), [], "the transcript is not written into repository files")
     assert.deepEqual(filesContaining(f.project, "secret-auto-answer"), [])
   })
 
@@ -488,7 +489,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
       .find((request: PermissionRequest) => request.action === "dev-rover.plan"))
     const summary = String(approval.metadata?.summary ?? "")
     assert.doesNotMatch(summary, /secret-declined-answer/, "the transcript stays out of the approval gate summary")
-    assert.doesNotMatch(summary, /Automatic plan dialogue transcript/, "the transcript stays out of the approval gate summary")
+    assert.doesNotMatch(summary, /dev-rover▸ transcript -/, "the transcript stays out of the approval gate summary")
     await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" })
     await until("the transcript after the declined gate", async () => (await transcriptTexts(sessionID)).length > 0 ? true : undefined)
     await host.session.wait({ sessionID })
@@ -508,7 +509,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     assert.equal(task.description, "## Summary\n\nTo do.", "the declined plan changed no description")
     assert.deepEqual(await f.tracker.markers(id), [], "the declined plan wrote no tracker comment or transition")
     assert.deepEqual(filesContaining(f.project, "secret-declined-answer"), [], "the transcript is not written into repository files")
-    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [])
+    assert.deepEqual(filesContaining(f.project, "dev-rover▸ transcript -"), [])
   })
 
   it("shows the transcript once when the automatic plan stops with an error, without changing the outcome or recording", async () => {
@@ -554,6 +555,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     const transcripts = await transcriptTexts(sessionID)
     assert.equal(transcripts.length, 1, "one transcript message at the error stop")
     const transcript = transcripts[0]!
+    assert.ok(transcript.startsWith(`▤ dev-rover▸ transcript - ${id} automatic plan\n\n`))
     assert.match(transcript, /Which helper should export use\?/)
     assert.match(transcript, /secret-error-answer: reuse exportCsv/)
     assert.match(transcript, /src\/export\.ts:1-3[\s\S]+return rows\.join\(','\)/)
@@ -563,7 +565,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     assert.equal(task.description, "## Summary\n\nTo do.", "the errored plan changed no description")
     assert.deepEqual(await f.tracker.markers(id), [], "the errored plan wrote no tracker comment or transition")
     assert.deepEqual(filesContaining(f.project, "secret-error-answer"), [], "the transcript is not written into repository files")
-    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [])
+    assert.deepEqual(filesContaining(f.project, "dev-rover▸ transcript -"), [])
     const prefix = `projects/${projectKeyOf(f.project)}`
     const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as { status: string }
     assert.equal(record.status, "failed")
@@ -759,7 +761,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     const lines = (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "")
     const failures = lines.filter((line) => /could not be shown/i.test(line))
     assert.equal(failures.length, 1, "one short failure line in the plan session")
-    assert.match(failures[0]!, /transcript/i)
+    assert.ok(failures[0]!.startsWith(`🟥 dev-rover▸ transcript - ${id} automatic plan\n\nthe transcript could not be shown: `))
     assert.ok(!failures[0]!.includes("secret-failure-answer"), "the failure line carries no transcript content")
     assert.ok(!(await history(sessionID)).some((message) => (message.text ?? "").includes("secret-failure-answer")), "the unreadable transcript content never reached the session")
     const logs = await readOriginal(`projects/${projectKeyOf(f.project)}/auto-plan-log/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
@@ -817,6 +819,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     const transcripts = await sessionTranscriptTexts(sessionID)
     assert.equal(transcripts.length, 1, "one transcript message at the interruption")
     const transcript = transcripts[0]!
+    assert.ok(transcript.startsWith(`▤ dev-rover▸ transcript - ${id} automatic plan\n\n`))
     assert.match(transcript, /Which helper should export use\?/)
     assert.match(transcript, /secret-interrupted-answer: reuse exportCsv/)
     assert.match(transcript, /src\/export\.ts:1-3[\s\S]+return rows\.join\(','\)/)
@@ -827,7 +830,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     assert.equal(task.description, "## Summary\n\nTo do.", "the interrupted plan changed no description")
     assert.deepEqual(await f.tracker.markers(id), [], "the interrupted plan wrote no tracker comment or transition")
     assert.deepEqual(filesContaining(f.project, "secret-interrupted-answer"), [], "the transcript is not written into repository files")
-    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [])
+    assert.deepEqual(filesContaining(f.project, "dev-rover▸ transcript -"), [])
     const prefix = `projects/${projectKeyOf(f.project)}`
     const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as { status: string; draft?: unknown }
     assert.equal(record.status, "failed", "the interrupted plan stopped without a draft")
@@ -893,7 +896,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     const summary = String(approval.metadata?.summary ?? "")
     assert.match(summary, /Amend the plan of/, "the plan runs as an amendment")
     const secretPieces = [
-      "Automatic plan dialogue transcript",
+      "dev-rover▸ transcript -",
       "secret-amendment-answer",
       "Which helper should export use?",
       "return rows.join(',')",
@@ -922,7 +925,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     for (const piece of secretPieces) {
       assert.ok(!tasksText.includes(piece), `tracker files omit transcript content: ${piece}`)
     }
-    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [], "the transcript is not written into repository files")
+    assert.deepEqual(filesContaining(f.project, "dev-rover▸ transcript -"), [], "the transcript is not written into repository files")
     assert.deepEqual(filesContaining(f.project, "secret-amendment-answer"), [])
     const transcripts = await transcriptTexts(sessionID)
     assert.equal(transcripts.length, 1, "the plan session shows the transcript")

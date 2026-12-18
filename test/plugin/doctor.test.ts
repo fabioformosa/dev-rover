@@ -25,7 +25,7 @@ describe("doctor: closing block", () => {
       ],
     })
     assert.match(report, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(report, /^1\. ❌ \*\*Config\*\* — Fix the configuration\.$/m)
+    assert.match(report, /^1\. 🟥 \*\*Config\*\* — Fix the configuration\.$/m)
     assert.match(report, /^2\. ⚠️ \*\*Skills\*\* — Install the recommended skills\.$/m)
   })
 

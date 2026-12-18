@@ -727,9 +727,9 @@ describe("automatic plan — terminal transcript", () => {
       { at: "8", type: "draft", draft: { title: "Export invoices", sections: { Summary: "x" }, repos: ["."] } },
     ]
 
-    const text = renderAutoPlanTranscript(entries)
+    const text = renderAutoPlanTranscript(entries, "ABC-1")
 
-    assert.match(text, /Automatic plan dialogue transcript/)
+    assert.ok(text.startsWith("▤ dev-rover▸ transcript - ABC-1 automatic plan\n\n**Question** (ordinary)\nWhich helper?"))
     assert.match(text, /Which helper\?/)
     assert.match(text, /Reuse exportCsv\./)
     assert.match(text, /\.dev-rover\/directions\.md/)
@@ -761,16 +761,16 @@ describe("automatic plan — terminal transcript", () => {
   })
 
   it("renders an empty recording as one empty transcript view", () => {
-    const text = renderAutoPlanTranscript([])
-    assert.match(text, /Automatic plan dialogue transcript/)
-    assert.match(text, /No dialogue was recorded\./)
+    const text = renderAutoPlanTranscript([], "ABC-1")
+    assert.equal(text, "▤ dev-rover▸ transcript - ABC-1 automatic plan\n\nNo dialogue was recorded.")
   })
 
   it("renders a question left open as one human intervention block", () => {
     const text = renderAutoPlanTranscript([
       { at: "1", type: "human-question", question: "Which legacy format?", reason: "sensitive", category: "data" },
       { at: "2", type: "human-open", question: "Which legacy format?" },
-    ])
+    ], "ABC-1")
+    assert.match(text, /^▤ dev-rover▸ transcript - ABC-1 automatic plan\n\n\*\*Human intervention\*\*/)
     assert.match(text, /Blocking question: Which legacy format\?/)
     assert.match(text, /Human answer: left open/)
   })

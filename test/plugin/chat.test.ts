@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import path from "node:path"
 import { after, describe, it } from "node:test"
 import type { PullRecord } from "../../src/engine/types.ts"
+import { MONO } from "../../src/plugin/format.ts"
 import { BACKGROUND_NOTICE_KEY, chatLanguageDirective } from "../../src/plugin/prompts.ts"
 import type { LlmRequest } from "../support/fake-llm.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -291,7 +292,7 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     const init = notices.find((notice) => notice.type === "synthetic" && /\/dev-rover init[\s\S]+wrote .*config\.jsonc/.test(notice.payload.description ?? ""))
     assert.ok(init)
     assert.match(init.payload.description ?? "", /^\*\*What do I do now\?\*\*$/m)
-    assert.match(init.payload.description ?? "", /^1\. 🩺 \*\*Run doctor\*\* — `\/dev-rover doctor`/m)
+    assert.match(init.payload.description ?? "", /^1\. ✚ \*\*Run doctor\*\* — `\/dev-rover doctor`/m)
   })
 
   it("shows init and its summary as chat messages, with one tool-free model call", async () => {
@@ -427,6 +428,28 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     assert.equal((await host.session.get({ sessionID })).title, "dev-rover status DR-404")
   })
 
+  it("shows the route block with the shared grammar in status", async () => {
+    const id = "ROUTE-1"
+    const sessionID = await mainSession(fx.project, "Status", false)
+    state.script = commandReport
+    // The dev-rover plugin loads with the first command of a fresh host process.
+    await host.session.command({ sessionID, name: "dev-rover", text: "help" })
+    await chatReply(sessionID, "/dev-rover help")
+    await state.pluginContext!.storage.set(`projects/${projectKeyOf(fx.project)}/runs/${id}`, {
+      taskId: id, task: { id, title: "Multi-leg run", status: "done", description: "", acceptanceCriteria: [] },
+      status: "done", step: "close", phase: "pre-merge", devTurn: 1, turnNo: 1, fixTurns: 0, mergeAttempts: 0, seq: 0,
+      route: [{ repos: ["."], release: false, summary: "one" }, { repos: ["."], release: false, summary: "two" }],
+      legs: [{ status: "done", repos: {} }, { status: "active", repos: {} }],
+      leg: 0, releaseParams: {}, changeRequest: [], integrity: [],
+    } as never)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `status ${id}` })
+
+    const reply = await chatReply(sessionID, `/dev-rover status ${id}`)
+    assert.match(reply, new RegExp(`^${MONO.flag} dev-rover▸ route ${id} - 1 of 2 legs done · legs: halt\\n\\n\\| Leg \\| Repositories \\| Delivers \\| Status \\|$`, "m"))
+    assert.match(reply, /^\| 1 \| \. \| one \| done: /m)
+  })
+
   it("shows a run that does not start in the chat, and says what the refusal rests on", async () => {
     const { id } = await tracker.create({ title: "Never planned", description: WORK_ITEM })
     await tracker.transition(id, "ready")
@@ -438,7 +461,8 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
     const didNotStart = await assistantSays(sessionID, /did not start: .*has not been planned/)
     assert.match(didNotStart, /no "\[dev-rover\] Planned" comment/)
     assert.match(didNotStart, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(didNotStart, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` once the reason above is sorted out$`, "m"))
+    assert.match(didNotStart, new RegExp(`^🟥 dev-rover▸ DID NOT START - ${id}$`, "m"))
+    assert.match(didNotStart, new RegExp(`^1\\. ▸ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` once the reason above is sorted out$`, "m"))
     assert.deepEqual((await pendingNotices(sessionID)).filter((notice) => /did not start/.test(notice.payload.description ?? "")), [])
     assert.equal((await host.session.get({ sessionID })).title, `🟥 ${id} · did not start · Never planned`)
   })
@@ -499,9 +523,9 @@ describe("plugin in OpenCode — chat", { timeout: 900_000 }, () => {
 
     // A pending inbox notice is folded away in Desktop: the reason has to reach the transcript.
     const reply = await assistantSays(sessionID, /■ DR-404 did not start: no work item DR-404/)
-    assert.match(reply, /DID NOT START/)
+    assert.match(reply, /^🟥 dev-rover▸ DID NOT START - DR-404$/m)
     assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(reply, /^1\. ▶️ \*\*Run it again\*\* — `\/dev-rover resume DR-404` once the reason above is sorted out$/m)
+    assert.match(reply, /^1\. ▸ \*\*Run it again\*\* — `\/dev-rover resume DR-404` once the reason above is sorted out$/m)
   })
 
 it("starts /dev-rover explore as a conversation in chat", async () => {

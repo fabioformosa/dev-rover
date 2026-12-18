@@ -21,9 +21,9 @@ Current: "before-merge" (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Automated review gate
 
@@ -34,13 +34,13 @@ Current: "must-fix" (default).
 
 1. ▸ **Keep current: "must-fix"** — Block on findings reviewers mark as must-fix.
 2. ▸ **all** — Block on any finding.
-3. ✖️ **none** — Do not block on reviewer findings.
+3. ✗ **none** — Do not block on reviewer findings.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Independent reviewers
 
@@ -53,9 +53,9 @@ Current: ["code","security","test"] (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example code, test)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example code, test)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Multi-leg approval
 
@@ -69,9 +69,9 @@ Current: "halt" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Max development turns
 
@@ -84,9 +84,9 @@ Current: 3 (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 3)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 3)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Stalled turn timeout
 
@@ -99,9 +99,9 @@ Current: "15m" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 15m (fifteen minutes))
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 15m (fifteen minutes))
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Longest turn
 
@@ -114,6 +114,6 @@ Current: "6h" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 6h (six hours))
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 6h (six hours))
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving

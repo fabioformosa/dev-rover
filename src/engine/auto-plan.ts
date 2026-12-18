@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { directionsDisplayPath, type DirectionsEntry } from "../directions/index.ts"
+import { formatBlock, MONO } from "../plugin/format.ts"
 import type { PlanBrief, PlanDraft, PlanValidation } from "./plan.ts"
 
 /** One block of automatic exchanges: at the cap the human is asked whether to continue. */
@@ -130,8 +131,6 @@ export type AutoPlanTranscriptBlock =
   | { kind: "answer"; question: string; answer: string; citations: Citation[] }
   | { kind: "human"; question: string; answer?: string; leftOpen?: boolean }
 
-const TRANSCRIPT_HEADING = "**Automatic plan dialogue transcript**"
-
 type HumanTranscriptBlock = Extract<AutoPlanTranscriptBlock, { kind: "human" }>
 
 function applyHumanResponse(
@@ -192,10 +191,12 @@ function renderBlock(block: AutoPlanTranscriptBlock): string[] {
 }
 
 /** One read-only transcript of the recorded dialogue for the plan session. */
-export function renderAutoPlanTranscript(entries: readonly AutoPlanLogEntry[]): string {
+export function renderAutoPlanTranscript(entries: readonly AutoPlanLogEntry[], taskId: string): string {
   const blocks = buildAutoPlanTranscript(entries)
-  if (blocks.length === 0) return [TRANSCRIPT_HEADING, "", "No dialogue was recorded."].join("\n")
-  return [TRANSCRIPT_HEADING, ...blocks.flatMap((block) => ["", ...renderBlock(block)])].join("\n")
+  const body = blocks.length === 0
+    ? "No dialogue was recorded."
+    : blocks.map((block) => renderBlock(block).join("\n")).join("\n\n")
+  return formatBlock(MONO.plan, "transcript", `${taskId} automatic plan`, body)
 }
 
 export interface AutoPlanStorePort {

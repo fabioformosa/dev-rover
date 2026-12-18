@@ -4,7 +4,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { describe, it } from "node:test"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
-import { git } from "../support/git.ts"
+import { commitFile, git, gitFixture } from "../support/git.ts"
 import {
   type PermissionRequest,
   REPORT,
@@ -15,15 +15,18 @@ import {
   childrenOf,
   commandReport,
   effectiveDirectory,
+  fixtureRoots,
   fx,
   host,
   launch,
+  launched,
   llm,
   mainSession,
   messages,
   noticeLines,
   pendingNotices,
   planned,
+  reportSays,
   requestsOf,
   root,
   state,
@@ -107,7 +110,7 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
       const all = await messages(sessionID)
       return all.some((t) => t.includes(`${id} is done`)) ? all : undefined
     })
-    assert.ok(texts.some((t) => t.includes("approval needed: run")))
+    assert.ok(texts.some((t) => t.includes(`🟥 dev-rover▸ approval - run ${id}\n\n`)))
     // The stage lines the run posted while its call was open are in the transcript by the time the
     // closing card is, with the turn's duration and the checks' pass total.
     const notices = await noticeLines(sessionID)
@@ -122,7 +125,7 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
     const mainRequests = requestsOf(sessionID)
     assert.deepEqual(mainRequests[0]!.body.tools?.map((t) => t.function?.name), ["dev_rover_run"], "the run request offers only the run tool")
     assert.ok(mainRequests.slice(1).every((r) => (r.body.tools?.length ?? 0) === 0))
-    assert.match(await assistantSays(sessionID, new RegExp(`✅ \\*\\*DONE\\*\\* · ${id}`)), /is done/)
+    assert.match(await assistantSays(sessionID, new RegExp(`✅ dev-rover▸ DONE - ${id}`)), /is done/)
     assert.equal(path.normalize((await host.session.get({ sessionID })).location.directory), fx.project)
     assert.equal(git(fx.origin, "branch", "--list", "dev-rover/*"), "")
     assert.equal((await host.session.get({ sessionID })).title, `✅ ${id} · Say hello`)
@@ -186,7 +189,8 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
     assert.equal((permission as { source?: { type: string } }).source?.type, "tool", "the approval belongs to the run's tool call")
     assert.deepEqual(permission.source, { type: "tool", messageID: runCall.messageID, id: runCall.part.id }, "the approval belongs to the run's call")
     await host.permission.reply({ sessionID, requestID: permission.id, decision: "reject" })
-    const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes("approval needed: run")), WAIT_TIMEOUT)
+    const preview = await until("the launch preview in the run log", async () => (await messages(sessionID)).find((text) => text.includes(`dev-rover▸ approval - run ${id}`)), WAIT_TIMEOUT)
+    assert.ok(preview.startsWith(`🟥 dev-rover▸ approval - run ${id}\n\n`), preview)
     assert.ok(preview.includes(`**${id}** · Preview a greeting`), preview)
     assert.match(preview, /Effective run parameters/)
     assert.match(preview, /--max-dev-turns=2\s+flag --max-dev-turns/)
@@ -198,9 +202,39 @@ describe("plugin in OpenCode — run pipeline", { timeout: 900_000 }, () => {
     assert.match(preview, /--release\.custom=\[redacted\]\s+\.dev-rover[/\\]config\.jsonc/)
     assert.doesNotMatch(`${preview}\n${JSON.stringify(permission.metadata)}`, /fake-(?:release-credential|inline-token)/)
     const refused = await assistantSays(sessionID, /NOT STARTED/)
+    assert.match(refused, new RegExp(`^⏸️ dev-rover▸ NOT STARTED - ${id}$`, "m"))
     assert.match(refused, /launch was not confirmed/)
     assert.match(refused, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(refused, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` again, after you confirm the launch$`, "m"))
+    assert.match(refused, new RegExp(`^1\\. ▸ \\*\\*Run it again\\*\\* — \`/dev-rover run ${id}\` again, after you confirm the launch$`, "m"))
     assert.equal((await localTracker.fetch(id)).status, "ready")
+  })
+
+  it("shows BROKEN OFF when the engine throws after the run checkpoint became active", async () => {
+    const other = gitFixture("broken-off")
+    fixtureRoots.push(other.root)
+    const localTracker = new LocalMdTracker({ dir: path.join(other.project, "tasks"), prefix: "DR", templates })
+    const { id } = await localTracker.create({ title: "Break the workspace", description: WORK_ITEM })
+    await localTracker.transition(id, "ready")
+    await localTracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    mkdirSync(path.join(other.project, ".dev-rover"), { recursive: true })
+    commitFile(other.project, ".dev-rover/config.jsonc", JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+      run: { reviewers: [] },
+    }))
+    commitFile(other.project, ".dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
+    // A file where the default ../worktrees directory belongs makes workspace creation fail after the active checkpoint.
+    writeFileSync(path.join(other.root, "worktrees"), "not a directory")
+    git(other.project, "push", "--quiet", "origin", "HEAD:main")
+    const sessionID = await mainSession(other.project)
+    state.script = commandReport
+
+    await launch(sessionID, `run ${id}`)
+
+    const card = await reportSays(sessionID, new RegExp(`🟥 dev-rover▸ BROKEN OFF - ${id}`))
+    assert.match(card, new RegExp(`^🟥 dev-rover▸ BROKEN OFF - ${id}$`, "m"))
+    assert.match(card, /^\*\*What happened\*\* — .+/m)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ↻︎ \\*\\*Resume the run\\*\\* — \`/dev-rover resume ${id}\` goes on from the last checkpoint\\.$`, "m"))
+    launched.delete(sessionID)
   })
 })

@@ -3,6 +3,7 @@ import { routeBoard } from "../engine/board.ts"
 import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type Commit, type RunState, type Task } from "../engine/types.ts"
 import { plainText, splitSections, type DescriptionFormat } from "../template/index.ts"
+import { cardTitle, routeBlock, STATE } from "./format.ts"
 import { beaconLabel, elapsed } from "./notify.ts"
 import { actionsBlock, type ActionKind } from "./presentation.ts"
 
@@ -23,7 +24,7 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
   const { taskId: id } = state
   const label = beaconLabel(state.task.title)
   const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
-  const board = state.route.length > 1 ? routeBoard(state, legs) : ""
+  const board = state.route.length > 1 ? routeBlock(id, routeBoard(state, legs)) : ""
   const details = `Details: \`/dev-rover status ${id}\`.`
   const landed = commitsBlock(state)
   const time = facts.elapsed !== undefined ? `**Time** — ${elapsed(facts.elapsed)} in this session.` : ""
@@ -31,7 +32,7 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
   if (state.status === "done") {
     const turns = turnSummary(state)
     return blocks(
-      `✅ **DONE** · ${id} · ${label}`,
+      cardTitle(STATE.done, "DONE", id, label),
       `${id} is done: ${state.task.title}.`,
       `**Repositories** — ${repositories(state).join(", ")}${turns}.`,
       landed,
@@ -45,7 +46,7 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
   const reason = state.stopReason ?? "the run stopped"
   if (reason === STOPPED_BY_HUMAN) {
     return blocks(
-      `⏸️ **PAUSED** · ${id} · ${label}`,
+      cardTitle(STATE.paused, "PAUSED", id, label),
       `${id} stopped on your request: nothing waits, the work stays where it is.`,
       `**Where** — ${period(where(state))}`,
       landed,
@@ -58,7 +59,7 @@ export function runCard(state: RunState, legs: LegsPolicy, facts: CardFacts = {}
 
   const next = nextStep(state, reason)
   return blocks(
-    `🟥 **${next.kind}** · ${id} · ${label}`,
+    cardTitle(STATE.blocked, next.kind, id, label),
     `**Where** — ${period(where(state))}`,
     `**What happened** — ${id} stopped: ${period(reason)}`,
     landed,

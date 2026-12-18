@@ -10,6 +10,7 @@ import {
   formatLine,
   liveBlock,
   MONO,
+  routeBlock,
   STATE,
   VS15,
   VS16,
@@ -68,6 +69,13 @@ describe("the shared message formatter", () => {
     assert.deepEqual(codepoints(MONO.replay), ["21ba", "fe0e"])
     assert.deepEqual(codepoints(MONO.square), ["25a0"])
     assert.deepEqual(codepoints(MONO.question), ["3f"])
+    assert.deepEqual(codepoints(MONO.parameters), ["2261"])
+    assert.deepEqual(codepoints(MONO.run), ["25b8"])
+    assert.deepEqual(codepoints(MONO.plan), ["25a4"])
+    assert.deepEqual(codepoints(MONO.explore), ["25ce"])
+    assert.deepEqual(codepoints(MONO.doctor), ["271a"])
+    assert.deepEqual(codepoints(MONO.status), ["25a6"])
+    assert.deepEqual(codepoints(MONO.plus), ["2b"])
     assert.ok(!Object.values(MONO).some((glyph) => glyph.includes("⏳")))
   })
 
@@ -81,8 +89,16 @@ describe("the shared message formatter", () => {
 
   it("renders the live block and a card title with the same grammar", () => {
     assert.equal(liveBlock("ABC-1 · development, turn 1 of 3", "12 min"), "▶️ ABC-1 · development, turn 1 of 3 · 12 min")
-    assert.equal(cardTitle(STATE.done, "DONE", "ABC-1", "Say hello"), "✅ dev-rover▸ done - ABC-1 · Say hello")
-    assert.equal(cardTitle(STATE.blocked, "DECISION", "ABC-1"), "🟥 dev-rover▸ decision - ABC-1")
+    assert.equal(cardTitle(STATE.done, "DONE", "ABC-1", "Say hello"), "✅ dev-rover▸ DONE - ABC-1 · Say hello")
+    assert.equal(cardTitle(STATE.blocked, "DECISION", "ABC-1"), "🟥 dev-rover▸ DECISION - ABC-1")
+  })
+
+  it("renders a route block with the flag glyph, the route fact and the unchanged table", () => {
+    const board = "**Route of ABC-1**: 1 of 2 legs done · legs: halt\n\n| Leg | Repositories |\n|---|---|\n| 1 | api |"
+    assert.equal(
+      routeBlock("ABC-1", board),
+      `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt\n\n| Leg | Repositories |\n|---|---|\n| 1 | api |`,
+    )
   })
 
   it("renders container lines with title run <container>▸<child>", () => {
