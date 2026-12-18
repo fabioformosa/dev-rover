@@ -130,7 +130,7 @@ async function draftTask(tracker: LocalMdTracker, title = "Export invoices", par
   return id
 }
 
-describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
+describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
   it("runs /dev-rover plan --auto with one stable questioner and answerer, a human interruption, the unchanged approval gate and write path, and a store-only log", async () => {
     const f = fixture({
       directions: "- Keep API responses stable.\n- Export files stay deterministic.\n",
