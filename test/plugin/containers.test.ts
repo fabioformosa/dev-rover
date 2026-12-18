@@ -66,6 +66,41 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     assert.match(preview, /--max-dev-turns=3\s+default/)
   })
 
+  it("starts a container child whose Route names a repository discovery found", async () => {
+    const epic = await tracker.create({ type: "epic", title: "Routed greetings", description: "## Summary\n\nGreetings." })
+    const routed = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app: say hello\n\n## Tasks")
+    const { id } = await tracker.create({ title: "Say hi", description: routed, parent: epic.id })
+    await tracker.transition(id, "ready")
+    await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    state.script = (request) => commandReport(request) ?? { text: REPORT }
+    const sessionID = await mainSession()
+
+    await launch(sessionID, `run ${epic.id}`)
+
+    const card = await reportSays(sessionID, new RegExp(`(?:✅ \\*\\*DONE\\*\\*|🟥 \\*\\*STOPPED\\*\\*) · ${epic.id}`))
+    assert.match(card, new RegExp(`^✅ \\*\\*DONE\\*\\* · ${epic.id}`))
+    assert.equal((await tracker.fetch(id)).status, "done")
+    const texts = await messages(sessionID)
+    assert.ok(texts.some((text) => text.includes(`▶️ dev-rover▸ run ${epic.id}▸${id} - starting`)), texts.join("\n"))
+    assert.ok(texts.some((text) => text.includes(`✅ dev-rover▸ run ${epic.id}▸${id} - done`)), texts.join("\n"))
+    assert.ok(!texts.some((text) => text.includes("repositories that were not found")), texts.join("\n"))
+  })
+
+  it("refuses a container child whose Route names a repository discovery did not find", async () => {
+    const epic = await tracker.create({ type: "epic", title: "Unknown route greetings", description: "## Summary\n\nGreetings." })
+    const routed = WORK_ITEM.replace("## Tasks", "## Route\n\n1. ledger: say hello\n\n## Tasks")
+    const { id } = await tracker.create({ title: "Say hi", description: routed, parent: epic.id })
+    await tracker.transition(id, "ready")
+    await tracker.comment(id, "Planned", "**[dev-rover] Planned**")
+    state.script = (request) => commandReport(request) ?? { text: REPORT }
+    const sessionID = await mainSession()
+
+    await launch(sessionID, `run ${epic.id}`)
+
+    const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic.id}`))
+    assert.match(card, new RegExp(`- ${id}: the route of ${id} names repositories that were not found under repos\\.discovery\\.roots: ledger`))
+  })
+
   it("pauses a container on request, lists what is left and offers the resume at the end", async () => {
     const { epic, ids } = await containerOf("Pausable greetings", ["Say hi", "Say bye"])
     const sessionID = await mainSession(fx.project, "main", false)

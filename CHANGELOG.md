@@ -21,6 +21,7 @@ release replaces the marker with its version and date.
 ### Fixed
 
 - **Check replay no longer misses a same-size edit within one filesystem timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
+- **`/dev-rover run <container-id>` no longer stops a child whose Route names a repository found under `repos.discovery.roots` with the "repositories that were not found" error.** The container run validated each child's Route without the project's discovered repositories, so valid plans stopped before starting; projects running a container whose children name a repository under `repos.discovery.roots` were affected. Standalone runs were already checked against the discovered repositories.
 
 ## [0.11.0] - 2026-12-16
 
