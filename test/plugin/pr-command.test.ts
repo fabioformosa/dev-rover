@@ -4,7 +4,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { refinePrompt } from "../../src/engine/verdict.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY, chatLanguageDirective, PR_DECISION_KEY, PR_EXPLAIN_KEY, prDecisionInstructions, prExplainContext } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, chatLanguageDirective, PR_ACTIONS_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY, prDecisionInstructions, prExplainContext } from "../../src/plugin/prompts.ts"
 import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
@@ -23,6 +23,7 @@ const offered = [
   { key: "review", label: "Go on with the reviewers" },
   { key: "accept", label: "Accept" },
   { key: "reject", label: "Reject" },
+  { key: "redo-explain", label: "Redo the explanation" },
 ]
 
 function pull(edit: Partial<ForgePull> = {}): ForgePull {
@@ -186,6 +187,7 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
   const replies: Array<{ invocation: string; report: string }> = []
   const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
   const contexts: string[] = []
+  const entries: Array<{ key?: string; value: string }> = []
   const notices: string[] = []
   const decisions: Array<{ number: number; headSha: string; actions: readonly string[]; mergeMethod: string; warnNoReview: boolean; report: string; chatLanguage?: string }> = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
@@ -219,8 +221,9 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
       async wait() {},
       instructions: {
         entry: {
-          async put(input: { value: string }) {
+          async put(input: { key?: string; value: string }) {
             contexts.push(input.value)
+            entries.push({ ...(input.key !== undefined ? { key: input.key } : {}), value: input.value })
           },
         },
       },
@@ -244,6 +247,8 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
   const stored = (key: string) => disk.values.get(key) as PullRecord
   /** The turns a `pr` read started: every prompt but the report replies. */
   const explanations = () => prompts.filter((prompt) => prompt.metadata?.[COMMAND_REPORT_KEY] === undefined)
+  const actionTurns = () => prompts.filter((prompt) => prompt.metadata?.[PR_ACTIONS_KEY] === true)
+  const actionEntry = () => entries.filter((entry) => entry.key === PR_ACTIONS_KEY).at(-1)?.value
   const brief = (): PullExplainBrief => {
     const context = contexts.at(-1)!
     const fence = /```json\n([\s\S]*?)\n```/.exec(context.slice(context.indexOf("## Brief")))
@@ -260,7 +265,7 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
     return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Array<Record<string, unknown>> : []
   }
   return {
-    command, tool, replies, prompts, contexts, notices, decisions, gates, gateAnswers, generated, verdictCalls, disk, answer, pullKeys, stored, explanations, brief, projectKey,
+    command, tool, replies, prompts, contexts, entries, notices, decisions, gates, gateAnswers, generated, verdictCalls, disk, answer, pullKeys, stored, explanations, actionTurns, actionEntry, brief, projectKey,
     script: (answer: () => string) => { generateAnswer = answer },
   }
 }
@@ -1228,5 +1233,145 @@ describe("/dev-rover pr on Bitbucket Cloud", () => {
     assert.equal(verdict?.action, "approve")
     assert.equal(verdict?.headSha, sha)
     assert.equal(verdict?.url, `${url}#approved`)
+  })
+})
+
+describe("/dev-rover pr step actions", () => {
+  const parseBrief = (value: string): Record<string, unknown> => {
+    const fence = /```json\n([\s\S]*?)\n```/.exec(value.slice(value.indexOf("## Brief")))
+    assert.ok(fence, value)
+    return JSON.parse(fence[1]!) as Record<string, unknown>
+  }
+
+  it("starts the restricted action turn after the explanation is recorded, with only actions and state", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    assert.equal(h.actionTurns().length, 0, "the explanation turn itself is not an action turn")
+
+    await h.tool({ number: 7, head })
+
+    assert.equal(h.actionTurns().length, 1)
+    assert.equal(h.actionTurns()[0]!.metadata?.[PR_ACTIONS_KEY], true)
+    const entry = h.actionEntry()!
+    const brief = parseBrief(entry)
+    assert.equal(brief.step, "explain")
+    assert.deepEqual(brief.pull, { number: 7, headSha: head, state: "open" })
+    assert.deepEqual(brief.actions, offered)
+    assert.doesNotMatch(entry, /Export invoices as CSV|Adds an export endpoint|@@ -1 \+1 @@/)
+  })
+
+  it("starts no action turn when the explanation is recorded on a closed or merged pull request", async () => {
+    for (const state of [{ state: "closed" as const }, { state: "closed" as const, merged: true }]) {
+      const h = harness({ answers: { "7": pull(state) } })
+      await h.command("pr 7")
+      await h.tool({ number: 7, head })
+      assert.equal(h.actionTurns().length, 0)
+    }
+  })
+
+  it("redo-explain starts a full explanation of the live head even when it was already explained, writing nothing", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const before = JSON.stringify(h.stored(h.pullKeys()[0]!))
+    const gates = h.gates.length
+
+    const reply = await h.tool({ number: 7, action: "Redo the explanation" })
+
+    assert.match(reply, /Redoing the explanation/)
+    assert.equal(h.prompts.at(-1)?.metadata?.[PR_EXPLAIN_KEY], true)
+    const brief = parseBrief(h.entries.filter((entry) => entry.key === PR_EXPLAIN_KEY).at(-1)!.value)
+    assert.equal(brief.mode, "explain")
+    assert.equal(brief.previousHead, head)
+    assert.equal(brief.changedSince, undefined)
+    assert.equal((brief.files as unknown[]).length, 1)
+    assert.equal((brief.commits as unknown[]).length, 2)
+    assert.deepEqual(brief.actions, offered)
+    assert.equal(JSON.stringify(h.stored(h.pullKeys()[0]!)), before, "the redo writes nothing")
+    assert.equal(h.gates.length, gates)
+    assert.deepEqual(h.verdictCalls(), [])
+  })
+
+  it("redo-explain re-explains a moved live head with the changedSince line once it was read", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const moved = "b".repeat(40)
+    h.answer({
+      "7": pull({
+        headSha: moved,
+        commits: [
+          { sha: "1".repeat(40), subject: "Add the export endpoint", author: "octocat" },
+          { sha: head, subject: "Add the button", author: "octocat" },
+          { sha: moved, subject: "Rework the export", author: "octocat" },
+        ],
+      }),
+    })
+    await h.command("pr 7")
+
+    const reply = await h.tool({ number: 7, action: "redo-explain" })
+
+    assert.match(reply, /Redoing the explanation/)
+    const brief = parseBrief(h.entries.filter((entry) => entry.key === PR_EXPLAIN_KEY).at(-1)!.value)
+    assert.equal(brief.mode, "explain")
+    assert.equal((brief.pull as { headSha: string }).headSha, moved)
+    assert.match(String(brief.changedSince), /1 new commit/)
+  })
+
+  it("redo-explain refuses an unread moved head with the existing moved-head line and writes nothing", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.answer({ "7": pull({ headSha: "b".repeat(40) }) })
+
+    const reply = await h.tool({ number: 7, action: "redo-explain" })
+
+    assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("refuses a redo action on a moved recorded head and writes nothing", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head })
+    const key = h.pullKeys()[0]!
+    const before = JSON.stringify(h.stored(key))
+    h.answer({ "7": pull({ headSha: "b".repeat(40) }) })
+
+    const reply = await h.tool({ number: 7, action: "Redo the review" })
+
+    assert.match(reply, /moved to `bbbbbbb`[\s\S]*Nothing was recorded/)
+    assert.equal(JSON.stringify(h.stored(key)), before)
+  })
+
+  it("starts the decide action turn after a verdict is sent and none after a refused verdict", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    await h.tool({ number: 7, action: "approve", delivery: "verbatim" })
+
+    assert.equal(h.actionTurns().length, 1)
+    const brief = parseBrief(h.actionEntry()!)
+    assert.equal(brief.step, "decide")
+    assert.deepEqual(brief.actions, [{ key: "redo-decide", label: "Redo the decision" }])
+    assert.doesNotMatch(h.actionEntry()!, /Export invoices as CSV/)
+
+    const refused = harness({ answers: { "7": pull() } })
+    await refused.command("pr 7")
+    refused.gateAnswers.push(false)
+    await refused.tool({ number: 7, action: "approve", delivery: "verbatim" })
+    assert.equal(refused.actionTurns().length, 0, "a refused verdict starts no action turn")
+  })
+
+  it("opens the native verdict questions from a Decide action on the live head", async () => {
+    const h = harness({ answers: { "7": pull() } })
+    await h.command("pr 7")
+    const reply = await h.tool({ number: 7, action: "Decide" })
+
+    assert.match(reply, /\*\*Verdict\*\* approve/)
+    assert.equal(h.decisions.length, 1)
+    assert.equal(h.decisions[0]!.number, 7)
+    assert.equal(h.decisions[0]!.headSha, head)
   })
 })

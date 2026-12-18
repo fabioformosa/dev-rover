@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, PULL_ACTION_TABLE, PULL_ACTIONS, pullActionLabel, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullReviewReport, pullStage, resolvePullAction, skippedReviewLine } from "../../src/engine/pull.ts"
+import { blockedReviewLine, closedPullLine, nextPullRecord, noReviewersLine, PULL_ACTION_TABLE, PULL_ACTIONS, PULL_STEP_ACTION_TABLE, PULL_STEP_ACTIONS, pullActionLabel, pullDelta, pullExplainBrief, pullNextStep, pullReport, pullReviewReport, pullStage, pullStepActionLabel, pullStepActions, pullStepBrief, resolvePullAction, resolvePullStepAction, skippedReviewLine } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
 
 const sha = "a".repeat(40)
@@ -10,6 +10,10 @@ const offeredActions = [
   { key: "review", label: "Go on with the reviewers" },
   { key: "accept", label: "Accept" },
   { key: "reject", label: "Reject" },
+]
+const offeredExplainActions = [
+  ...offeredActions,
+  { key: "redo-explain", label: "Redo the explanation" },
 ]
 
 function pull(edit: Partial<ForgePull> = {}): ForgePull {
@@ -312,7 +316,7 @@ describe("pull explain brief", () => {
       ["src/export.ts", "diff", "@@ -1 +1 @@"],
       ["docs/export.md", "diff", "@@ -0,0 +1 @@"],
     ])
-    assert.deepEqual(brief.actions, offeredActions)
+    assert.deepEqual(brief.actions, offeredExplainActions)
     assert.equal(brief.previousHead, undefined)
     assert.equal(brief.changedSince, undefined)
     assert.equal(brief.noAction, undefined)
@@ -428,7 +432,7 @@ describe("pull explain brief", () => {
     assert.deepEqual(brief.commits, [])
     assert.deepEqual(brief.files, [])
     assert.equal(brief.changedSince, undefined)
-    assert.deepEqual(brief.actions, offeredActions)
+    assert.deepEqual(brief.actions, offeredExplainActions)
   })
 
   it("offers no action for a closed or merged pull request", () => {
@@ -442,7 +446,7 @@ describe("pull explain brief", () => {
 
   it("keeps the four actions for a draft pull request", () => {
     const brief = pullExplainBrief({ pull: pull({ draft: true }) })
-    assert.deepEqual(brief.actions, offeredActions)
+    assert.deepEqual(brief.actions, offeredExplainActions)
     assert.equal(brief.pull.draft, true)
   })
 })
@@ -523,5 +527,106 @@ describe("pull review report", () => {
   it("shows a blocked review's blocker and the one step the human must take", () => {
     assert.equal(blockedReviewLine("the head could not be read", "check the repository"), "**Review blocked** — the head could not be read\n\n**Next** check the repository")
     assert.equal(blockedReviewLine("the head could not be read"), "**Review blocked** — the head could not be read")
+  })
+})
+
+describe("pull step action table", () => {
+  const reviewOf = (findings: NonNullable<PullRecord["review"]>["findings"]): PullRecord => record({
+    lastExplainedHead: sha,
+    lastReviewedHead: sha,
+    nextAction: "review",
+    chosenAt: "2026-01-02T00:00:00.000Z",
+    review: { headSha: sha, at: "2026-01-02T00:00:00.000Z", verdict: findings.some((f) => f.severity === "MUST-FIX") ? "NO-GO" : "GO", roles: [], findings },
+  })
+
+  it("defines every step action with its fixed English label in one table", () => {
+    assert.deepEqual(PULL_STEP_ACTION_TABLE.map((action) => [action.key, action.label]), [
+      ["comment", "Comment"],
+      ["review", "Go on with the reviewers"],
+      ["accept", "Accept"],
+      ["reject", "Reject"],
+      ["redo-explain", "Redo the explanation"],
+      ["publish", "Publish the findings"],
+      ["decide", "Decide"],
+      ["reply", "Reply"],
+      ["address", "Address"],
+      ["redo-review", "Redo the review"],
+      ["redo-publish", "Redo the publish"],
+      ["redo-reply", "Redo the reply"],
+      ["redo-address", "Redo the address"],
+      ["redo-decide", "Redo the decision"],
+    ])
+    assert.deepEqual([...PULL_STEP_ACTIONS], PULL_STEP_ACTION_TABLE.map((action) => action.key))
+    assert.equal(pullStepActionLabel("publish"), "Publish the findings")
+    assert.equal(pullStepActionLabel("redo-decide"), "Redo the decision")
+  })
+
+  it("resolves every step action by key or exact fixed label, trimmed and case-insensitive", () => {
+    for (const action of PULL_STEP_ACTION_TABLE) {
+      assert.equal(resolvePullStepAction(action.key), action.key)
+      assert.equal(resolvePullStepAction(`  ${action.label.toUpperCase()}  `), action.key)
+    }
+    assert.equal(resolvePullStepAction("Redo the reviewer"), undefined)
+    assert.equal(resolvePullStepAction(""), undefined)
+  })
+
+  it("offers the explanation actions on open and draft pull requests and none when closed or merged", () => {
+    assert.deepEqual(pullStepActions("explain", pull()), offeredExplainActions)
+    assert.deepEqual(pullStepActions("explain", pull({ draft: true })), offeredExplainActions)
+    assert.deepEqual(pullStepActions("explain", pull({ state: "closed" })), [])
+    assert.deepEqual(pullStepActions("explain", pull({ state: "closed", merged: true })), [])
+  })
+
+  it("offers publish only when the live head review kept publishable MUST-FIX findings", () => {
+    const mustFix = reviewOf([{ severity: "MUST-FIX", title: "Missing header", location: "src/export.ts:1" }])
+    assert.deepEqual(pullStepActions("review", pull(), mustFix).map((action) => action.key), ["publish", "decide", "reply", "address", "redo-review"])
+    const notesOnly = reviewOf([{ severity: "NOTE-SMALL", title: "Rename" }])
+    assert.deepEqual(pullStepActions("review", pull(), notesOnly).map((action) => action.key), ["decide", "reply", "address", "redo-review"])
+    const goReview = reviewOf([])
+    assert.deepEqual(pullStepActions("review", pull(), goReview).map((action) => action.key), ["decide", "reply", "address", "redo-review"])
+    const stale = { ...mustFix, lastReviewedHead: next }
+    assert.deepEqual(pullStepActions("review", pull(), stale).map((action) => action.key), ["decide", "reply", "address", "redo-review"])
+  })
+
+  it("offers the state-valid actions of every completed step", () => {
+    const mustFix = reviewOf([{ severity: "MUST-FIX", title: "Missing header", location: "src/export.ts:1" }])
+    assert.deepEqual(pullStepActions("publish", pull(), mustFix).map((action) => action.key), ["decide", "reply", "address", "redo-publish"])
+    assert.deepEqual(pullStepActions("reply", pull(), mustFix).map((action) => action.key), ["publish", "decide", "address", "redo-reply"])
+    assert.deepEqual(pullStepActions("reply", pull(), reviewOf([])).map((action) => action.key), ["decide", "address", "redo-reply"])
+    assert.deepEqual(pullStepActions("address", pull(), mustFix).map((action) => action.key), ["publish", "decide", "reply", "redo-address"])
+    assert.deepEqual(pullStepActions("address", pull(), reviewOf([])).map((action) => action.key), ["decide", "reply", "redo-address"])
+    assert.deepEqual(pullStepActions("decide", pull(), mustFix).map((action) => action.key), ["redo-decide"])
+  })
+
+  it("offers no action at all on a closed or merged pull request", () => {
+    const closed = pull({ state: "closed" })
+    const merged = pull({ state: "closed", merged: true })
+    for (const step of ["explain", "review", "publish", "reply", "address", "decide"] as const) {
+      assert.deepEqual(pullStepActions(step, closed), [], `${step} closed`)
+      assert.deepEqual(pullStepActions(step, merged), [], `${step} merged`)
+    }
+  })
+
+  it("builds a step brief with only the action table and state", () => {
+    const brief = pullStepBrief({
+      step: "review",
+      pull: pull(),
+      record: reviewOf([{ severity: "MUST-FIX", title: "Missing header", location: "src/export.ts:1" }]),
+    })
+    assert.equal(brief.step, "review")
+    assert.deepEqual(brief.pull, { number: 7, headSha: sha, state: "open" })
+    assert.deepEqual(brief.actions.map((action) => action.key), ["publish", "decide", "reply", "address", "redo-review"])
+    assert.equal(JSON.stringify(brief).includes("Export invoices as CSV"), false)
+    assert.equal(JSON.stringify(brief).includes("Adds an export endpoint"), false)
+  })
+
+  it("re-explains the live head in full on a redo even when it was already explained", () => {
+    const brief = pullExplainBrief({ pull: pull(), previous: record({ lastExplainedHead: sha }), redo: true })
+    assert.equal(brief.mode, "explain")
+    assert.equal(brief.previousHead, sha)
+    assert.equal(brief.changedSince, undefined)
+    assert.deepEqual(brief.commits.map((commit) => commit.subject), ["Add the export endpoint", "Add the button"])
+    assert.equal(brief.files.length, 2)
+    assert.equal(brief.files[0]!.read, "diff")
   })
 })

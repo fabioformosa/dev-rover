@@ -535,17 +535,20 @@ the ceiling — taken file by file in GitHub's order; the files the budget leave
 from their counts. The description, the commits with their first line and author, the files with
 status and counts, the patches that fit and the head repository of a fork all come from the read.
 
-An open or draft pull request ends with four actions whose labels are fixed English, the same in every
-language: **Comment**, **Go on with the reviewers**, **Accept**, **Reject**. The brief carries each as
-its `{ key, label }` pair, and the playbook offers the labels verbatim. Choosing one records
-`nextAction` and `chosenAt` in the pull request's record through the `dev_rover_pr` tool, which also
-records the head the explanation covered in `lastExplainedHead`. A later choice replaces the earlier
-one. **Comment**, **Accept** and **Reject** are intents, not executions: they record the choice, start
-nothing now and write nothing to the forge. **Go on with the reviewers** records the choice and runs
-the selected reviewers and the coordinator on that head in the same turn, read-only toward the forge
-(see [Reviewing the head](#reviewing-the-head)). The tool's answer after a choice is the turn's single
-source of truth, naming both the key and the chosen label: it returns the fixed review report plus the
-publish follow-up (the numbered publishable MUST-FIX texts, or the line saying the findings are already
+An open or draft pull request ends with five actions whose labels are fixed English, the same in every
+language: **Comment**, **Go on with the reviewers**, **Accept**, **Reject**, **Redo the explanation**.
+The brief carries each as its `{ key, label }` pair, and the playbook offers the labels verbatim.
+Choosing one records `nextAction` and `chosenAt` in the pull request's record through the
+`dev_rover_pr` tool, which also records the head the explanation covered in `lastExplainedHead`. A
+later choice replaces the earlier one. **Comment**, **Accept** and **Reject** are intents, not
+executions: they record the choice, start nothing now and write nothing to the forge. **Go on with the
+reviewers** records the choice and runs the selected reviewers and the coordinator on that head in the
+same turn, read-only toward the forge (see [Reviewing the head](#reviewing-the-head)). **Redo the
+explanation** starts a full seven-part explanation of the live head again, read-only, even when that
+head was already explained; on an unchanged head it omits the `changedSince` line and leaves
+`lastExplainedHead` at the live head. The tool's answer after a choice is the turn's single source of
+truth, naming both the key and the chosen label: it returns the fixed review report plus the publish
+follow-up (the numbered publishable MUST-FIX texts, or the line saying the findings are already
 covered) for the model to show verbatim, `comment` says that posting is not wired to an invocation yet,
 and `accept`/`reject` say that `/dev-rover pr <number> decide` asks the verdict. Every answer ends by
 saying that nothing has been written to the forge. A closed or merged pull request is still explained
@@ -584,10 +587,61 @@ force-push a publication of the earlier head is expired, not a claim about the n
 whose explanation has not recorded the human's choice reads `identified`, which is the correct stage
 and not a placeholder. The next step is a label, not a command.
 
-`dev_rover_pr` is the recorder of the explanation: it takes `{ number, head?, action? }`, where `head`
-is the head the explanation covered and `action` is one of the four explanation actions given as its
-key (`comment`, `review`, `accept`, `reject`) or its exact English label (`Comment`, `Go on with the
-reviewers`, `Accept`, `Reject`), trimmed and case-insensitive. The `head` may be the full sha or any
+Every completed `/dev-rover pr` step — explain, review, publish, reply, address or decide — ends with
+a restricted model turn that offers the actions valid for the pull request's current state. Its brief
+carries only the engine-built action table and state (`step`, number, head, state and the `{ key,
+label }` actions), never forge-authored text, and the turn allows only `dev_rover_pr` and the read-only
+tools (`read`, `glob`, `grep`, `list`). A failed or blocked step starts no action turn and keeps its own
+line; a closed or merged pull request offers no action at all (the explanation keeps its `noAction`
+line).
+
+The fixed English labels and keys, in the order each step offers them:
+
+| Step | Offered actions (`key` — fixed label) |
+|---|---|
+| explain | `comment` — Comment · `review` — Go on with the reviewers · `accept` — Accept · `reject` — Reject · `redo-explain` — Redo the explanation |
+| review | `publish` — Publish the findings (only when publishable MUST-FIX exist) · `decide` — Decide · `reply` — Reply · `address` — Address · `redo-review` — Redo the review |
+| publish | `decide` — Decide · `reply` — Reply · `address` — Address · `redo-publish` — Redo the publish |
+| reply | `publish` — Publish the findings (only with publishable MUST-FIX) · `decide` — Decide · `address` — Address · `redo-reply` — Redo the reply |
+| address | `publish` — Publish the findings (only with publishable MUST-FIX) · `decide` — Decide · `reply` — Reply · `redo-address` — Redo the address |
+| decide | `redo-decide` — Redo the decision |
+
+**Publish the findings** is offered only when the review of the live head kept publishable MUST-FIX
+findings. **Decide**, **Reply** and **Address** are omitted on a closed or merged pull request, which
+offers no action at all. The labels are the same in every language and are never translated.
+
+Choosing an action starts that step in the same turn through `dev_rover_pr`, with no new CLI syntax or
+flags: `publish`, `reply` and `address` render their numbered publish offer, reply drafts or address
+split with no forge write and no charged development turn; `decide` opens the native verdict questions;
+`redo-*` actions run the step again. Every forge write stays behind the existing selection,
+confirmation and `dev-rover.*` permission gates.
+
+Redo semantics:
+
+- **Redo the explanation** explains the live head in the full seven parts even when `lastExplainedHead`
+  equals it (no `unchanged` short-circuit); on an unchanged head it omits `changedSince`, writes
+  nothing, and leaves `lastExplainedHead` at the live head.
+- **Redo the review** runs the configured reviewers and coordinator on the live head even when
+  `lastReviewedHead` equals it (bypassing the skip path), read-only toward the forge; on success it
+  overwrites `lastReviewedHead` and `review` in one record write, and a blocked or failed redo writes
+  nothing and leaves the previous review intact.
+- **Redo the publish**, **Redo the reply** and **Redo the address** re-run the read and re-render the
+  numbered publish offer, reply drafts or address split; they never post and never charge a development
+  turn. When the findings are already published, the publish offer says the findings are already
+  published and posts nothing.
+- **Redo the decision** opens the native verdict questions on the live head even when a verdict is
+  already recorded, equivalent to `/dev-rover pr <number> decide`.
+
+Executing and redo actions add no stored action value: `nextAction` still holds only the four
+explanation keys (`comment`, `review`, `accept`, `reject`), while the record's other fields change only
+through the redone step's normal writes.
+
+`dev_rover_pr` is the recorder of the explanation and the runner of the chosen step action: it takes
+`{ number, head?, action? }`, where `head` is the head the explanation covered and `action` is any step
+action given as its key or its exact fixed English label, trimmed and case-insensitive (`comment`,
+`review`, `accept`, `reject`, `redo-explain`, `publish`, `decide`, `reply`, `address`, `redo-review`,
+`redo-publish`, `redo-reply`, `redo-address`, `redo-decide` and the labels in the table above). The
+`head` may be the full sha or any
 case-insensitive hexadecimal prefix of the live head of at least
 seven characters — the seven-character form the reports print and a human or a model copies. The
 record always stores the full sha in `lastExplainedHead`, never the abbreviation. A value shorter than
@@ -601,9 +655,11 @@ discovered checkout, and takes the only match — in a multi-repository project 
 a pull request read from a checkout. It refuses, with one actionable line and no write, when no
 repository holds a record for that number, when two do (naming both, because a bare number cannot
 say which one), when no head was ever explained, when that head is no longer the live head (the pull
-request moved), or when `action` is outside the four; a stored record is left exactly as it was. The
-stage raises to `explained` once `lastExplainedHead` is the live head; each later slice raises it with
-its own evidence.
+request moved), or when `action` is outside the step action table; a stored record is left exactly as
+it was and the refusal is one line naming the allowed values. A call carrying verdict `text` or
+`delivery` is a verdict rather than a step action, including `comment`, which stays the one label shared
+with a verdict action name; a call without them is the explanation or step action. The stage raises to
+`explained` once `lastExplainedHead` is the live head; each later slice raises it with its own evidence.
 
 #### Reviewing the head
 
@@ -626,7 +682,13 @@ After a successful review the record holds `lastReviewedHead` equal to the curre
 written once, while `nextAction: "review"` stays recorded. A later `/dev-rover pr <number>` on that
 head enters the review-skip path and reports that the head was already reviewed without running a
 reviewer or creating a worktree; repeating the `review` choice on that head returns the same skipped
-line.
+line. After a completed review — whether it ran or skipped as already reviewed — the restricted action
+turn offers **Publish the findings** only when the live head's review kept publishable MUST-FIX,
+**Decide**, **Reply**, **Address** and **Redo the review**; a GO review with no MUST-FIX omits
+**Publish the findings**. **Redo the review** bypasses the skip path and reruns the reviewers and
+coordinator on the live head even when `lastReviewedHead` equals it, read-only toward the forge; the
+new `lastReviewedHead` and `review` are written once only when every selected reviewer and the
+coordinator answered DONE, and a blocked or failed redo leaves the previous review intact.
 
 The review also runs in the same `/dev-rover pr <number>` invocation, after the report, when the
 record already says the live head was explained and the human chose to go on with the reviewers
@@ -709,6 +771,12 @@ Approve with `/dev-rover pr <number|url> publish <answer>`:
 | `1 3: <text>` | The same subset, with finding 3's body replaced by `<text>`, applied verbatim with no model turn. A rewrite selects its finding too, so `2: <text>` alone is a valid answer. |
 | `summary only` | Puts every selected finding in the review body and posts no inline comment. |
 | nothing | Renders the numbered offer again and posts nothing. |
+
+Choosing **Publish the findings** or **Redo the publish** from an action turn re-reads the pull request
+and re-renders the numbered offer with no forge write and no record write; when the findings are
+already published it reports that line and posts nothing. A rendered offer or a successful post ends
+the publish step with its action turn offering **Decide**, **Reply**, **Address** and **Redo the
+publish**; a declined, failed or empty-selection stop starts no action turn.
 
 The confirmation is the second render: the final texts only, each with the anchor it will use. It is
 the `dev-rover.publish` permission — a team can deny it with a permission rule, and the human answers
@@ -796,6 +864,10 @@ as, never a configured value; a login that cannot be read stops the invocation b
 prose around them follows `pr.language`. Reading the conversation works in any state of the pull
 request; writing to a closed or merged one is refused with one line.
 
+Choosing **Reply** or **Redo the reply** from an action turn re-reads the conversation and re-renders
+the reply drafts with no post, no gate and no record write. Rendered drafts or a completed post end
+the reply step with its action turn; a declined or failed stop starts none.
+
 The record is written once, after the posts: `conversed.answered` maps each answered comment id to the
 id of the reply the forge returned, and `conversed.dismissed` lists the skipped comment ids. A second
 invocation over an unchanged conversation reports nothing new and posts nothing. One POST per entry
@@ -825,6 +897,11 @@ the local cache — and applies three checks in order:
 | The head lives in this repository | The head branch is a branch of the pull request's own repository, not a fork or another repository. | A fork, or a head repository that was deleted. |
 | A run of this project recorded exactly this pull request | Same repository, number, url and head branch in the checkpoint, and the run is waiting at `pullRequest`. | A pull request no run published, a run that is done or active elsewhere, or a run at another step. |
 | The live head is the head that run wrote | The live head equals the recorded head, kept current by every development turn. | A third-party push or a force-push: a head dev-rover did not write is never developed. |
+
+Choosing **Address** or **Redo the address** from an action turn re-reads the conversation and
+re-renders the same split proposal with no development turn charged and no write; a rendered proposal
+or a finished turn ends the address step with its action turn, while a refused or blocked stop starts
+none.
 
 With no answer the command proposes the split and writes nothing: each new comment is numbered with
 its author, location and words, and proposed as **address in code**. A comment is new when another
@@ -860,10 +937,14 @@ comment twice and ownership is recomputed from the checkpoint when the record di
 A review that runs stops at its findings: they are read and agreed before a decision, so the
 verdict is offered on a later invocation, when no reviewer runs.
 
-Use `/dev-rover pr <number|url> decide` to ask for a verdict instead of the explanation. An open pull
+Use `/dev-rover pr <number|url> decide` to ask for a verdict instead of the explanation. The offered
+**Decide** and **Redo the decision** actions open the same native verdict questions in the same turn,
+on the live head and even when a verdict is already recorded. An open pull
 request also offers the decisions its forge declares, in the adapter's presentation order. The GitHub
 preset declares `approve`, `request-changes`, `comment`, `merge` and `close`; an adapter without merge
-never shows it. A merged or a closed pull request is reported with no actions.
+never shows it. A merged or a closed pull request is reported with no actions. After a verdict is sent
+the completed decide step ends with its restricted action turn offering **Redo the decision** on an
+open pull request; a closed or merged pull request offers no action.
 
 Choosing an action asks for its text only where the action takes one: required for comment and
 request changes, optional for approve, and never asked for merge and close. Before anything is sent,

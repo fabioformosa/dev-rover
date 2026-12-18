@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import {
-  botContext, capturePrompt, chatLanguageDirective, commandReplyInstructions, extractReport, isPrExplainRequest, isWorkerReport, phaseContext, playbook,
-  PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, prExplainTools, withoutPullExplain, withoutPullExplainMessages,
+  botContext, capturePrompt, chatLanguageDirective, commandReplyInstructions, extractReport, isPrActionsRequest, isPrExplainRequest, isWorkerReport, phaseContext, playbook,
+  PR_ACTIONS_KEY, PR_EXPLAIN_KEY, prActionsContext, prActionsKickoff, prActionsTools, prExplainContext, prExplainKickoff, prExplainTools, withoutPullActions, withoutPullActionsMessages, withoutPullExplain, withoutPullExplainMessages,
 } from "../../src/plugin/prompts.ts"
 import { prDecisionInstructions, type PrDecision } from "../../src/plugin/prompts.ts"
 
@@ -325,5 +325,53 @@ describe("pr explain prompt", () => {
     assert.equal(isPrExplainRequest({ role: "user", metadata: {} }), false)
     assert.equal(isPrExplainRequest({ role: "assistant", metadata: { [PR_EXPLAIN_KEY]: true } }), false)
     assert.equal(isPrExplainRequest(undefined), false)
+  })
+})
+
+describe("pr step actions prompt", () => {
+  const actionsBrief = {
+    step: "review" as const,
+    pull: { number: 7, headSha: "a".repeat(40), state: "open" as const },
+    actions: [
+      { key: "publish" as const, label: "Publish the findings" },
+      { key: "decide" as const, label: "Decide" },
+      { key: "reply" as const, label: "Reply" },
+      { key: "address" as const, label: "Address" },
+      { key: "redo-review" as const, label: "Redo the review" },
+    ],
+  }
+
+  it("carries only the engine-built action table and state, never forge-authored text", () => {
+    const context = prActionsContext(actionsBrief)
+    assert.match(context, /## Brief/)
+    assert.match(context, /"step": "review"/)
+    assert.match(context, /"state": "open"/)
+    assert.match(context, /"label": "Publish the findings"/)
+    assert.match(context, /"label": "Redo the review"/)
+    const briefSection = context.slice(context.indexOf("## Brief"))
+    assert.doesNotMatch(briefSection, /description|title|Export invoices|@@ -1 \+1 @@/)
+    assert.match(prActionsKickoff(actionsBrief), /^dev-rover pr #7 · review actions\./)
+    assert.match(prActionsKickoff(actionsBrief), /dev_rover_pr/)
+  })
+
+  it("narrows the step-actions turn to the recorder and the read-only tools", () => {
+    const all = { dev_rover_pr: {}, read: {}, glob: {}, grep: {}, list: {}, shell: {}, edit: {}, write: {}, webfetch: {}, websearch: {} }
+    assert.deepEqual(Object.keys(prActionsTools(all)).sort((a, b) => a.localeCompare(b)), ["dev_rover_pr", "glob", "grep", "list", "read"])
+    assert.equal(isPrActionsRequest({ role: "user", metadata: { [PR_ACTIONS_KEY]: true } }), true)
+    assert.equal(isPrActionsRequest({ role: "assistant", metadata: { [PR_ACTIONS_KEY]: true } }), false)
+    assert.equal(isPrActionsRequest(undefined), false)
+  })
+
+  it("drops the step-actions brief and removal notice once the turn is over, keeping the other parts", () => {
+    const block = `<context key="${PR_ACTIONS_KEY}">\n${prActionsContext(actionsBrief)}\n</context>`
+    const parts = [{ type: "text", text: "core instructions" }, { type: "text", text: block }, { type: "text", text: "plan instructions" }]
+    assert.deepEqual(withoutPullActions(parts).map((part) => part.text), ["core instructions", "", "plan instructions"])
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "the human's own words" }] },
+      { role: "system", content: [{ type: "text", text: block }] },
+      { role: "system", content: [{ type: "text", text: `The context under "${PR_ACTIONS_KEY}" no longer applies. Disregard it.` }] },
+      { role: "user", content: prActionsKickoff(actionsBrief) },
+    ]
+    assert.deepEqual(withoutPullActionsMessages(messages), [messages[0], messages[3]])
   })
 })

@@ -39,6 +39,8 @@ export interface PullReviewInput {
    * name the git port resolves.
    */
   repo: string
+  /** Redo the review of the live head even when the record says this head was already reviewed. */
+  redo?: boolean
 }
 
 export interface PullReviewResult {
@@ -46,6 +48,8 @@ export interface PullReviewResult {
   text: string
   /** True when a review ran and the record was written. */
   wrote: boolean
+  /** True when the review completed (ran or skipped as already reviewed); blocked or failed steps are false. */
+  completed?: boolean
   /**
    * Why a review that wrote nothing did not run. `no-reviewers` is a configured skip, not a failure:
    * with no reviewer selected nothing can block, so the round's outcome is a GO.
@@ -58,12 +62,12 @@ export interface PullReviewResult {
  * skipped without a worktree or a worker turn, a closed or merged pull request and a configuration
  * with no reviewer are one line each, and a blocked reviewer or coordinator writes nothing.
  */
-export async function reviewPull(deps: PullReviewDeps, { pull, record, repo }: PullReviewInput): Promise<PullReviewResult> {
-  if (pull.merged || pull.state === "closed") return { text: closedPullLine(pull), wrote: false }
+export async function reviewPull(deps: PullReviewDeps, { pull, record, repo, redo }: PullReviewInput): Promise<PullReviewResult> {
+  if (pull.merged || pull.state === "closed") return { text: closedPullLine(pull), wrote: false, completed: false }
   const roles = rolesOf(deps.config)
-  if (roles.length === 0) return { text: noReviewersLine(), wrote: false, skipped: "no-reviewers" }
-  if (record.lastReviewedHead === pull.headSha) {
-    return { text: skippedReviewLine({ headSha: pull.headSha, at: record.review?.at ?? record.seenAt }), wrote: false }
+  if (roles.length === 0) return { text: noReviewersLine(), wrote: false, completed: false, skipped: "no-reviewers" }
+  if (!redo && record.lastReviewedHead === pull.headSha) {
+    return { text: skippedReviewLine({ headSha: pull.headSha, at: record.review?.at ?? record.seenAt }), wrote: false, completed: true }
   }
   let checkout: PullCheckout
   try {
@@ -71,19 +75,19 @@ export async function reviewPull(deps: PullReviewDeps, { pull, record, repo }: P
       number: pull.number, repo, mainBranch: pull.base, headSha: pull.headSha, headRef: pull.headRef, fork: pull.fork,
     })
   } catch (error) {
-    return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
+    return { text: failedReviewLine(pull, messageOf(error)), wrote: false, completed: false }
   }
   try {
     let headSha: string
     try {
       headSha = await deps.git.head(checkout.workspace)
     } catch (error) {
-      return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
+      return { text: failedReviewLine(pull, messageOf(error)), wrote: false, completed: false }
     }
     // The forge read and the fetch are two moments: a push between them would attest one commit's
     // findings to another, and a later invocation would skip the sha never actually read.
     if (headSha !== pull.headSha) {
-      return { text: failedReviewLine(pull, `the fetch checked out \`${shortSha(headSha)}\`, not the pull request head \`${shortSha(pull.headSha)}\`: run the command again`), wrote: false }
+      return { text: failedReviewLine(pull, `the fetch checked out \`${shortSha(headSha)}\`, not the pull request head \`${shortSha(pull.headSha)}\`: run the command again`), wrote: false, completed: false }
     }
     return await runReview(deps, { pull, record, repo }, checkout, roles, headSha)
   } finally {
@@ -108,7 +112,7 @@ async function runReview(deps: PullReviewDeps, { pull, record, repo }: PullRevie
   try {
     reachable = previousHead !== undefined && previousHead !== headSha && await deps.git.contains(workspace, previousHead)
   } catch (error) {
-    return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
+    return { text: failedReviewLine(pull, messageOf(error)), wrote: false, completed: false }
   }
   // The previous head is the delta when it is still readable; a force-pushed head makes this a full review, said so.
   const reviewFrom = reachable ? previousHead : undefined
@@ -133,8 +137,8 @@ async function runReview(deps: PullReviewDeps, { pull, record, repo }: PullRevie
       brief: { ...briefOf("coordinator", repo, pull, workspace, reviewFrom, previous), reviews: answered }, limits,
     }))
   } catch (error) {
-    if (error instanceof MalformedReportError) return { text: failedReviewLine(pull, `the report is malformed: ${error.message}`), wrote: false }
-    return { text: failedReviewLine(pull, messageOf(error)), wrote: false }
+    if (error instanceof MalformedReportError) return { text: failedReviewLine(pull, `the report is malformed: ${error.message}`), wrote: false, completed: false }
+    return { text: failedReviewLine(pull, messageOf(error)), wrote: false, completed: false }
   }
   if (coordinator.status === "BLOCKED") return blockerOf(coordinator)
 
@@ -149,6 +153,7 @@ async function runReview(deps: PullReviewDeps, { pull, record, repo }: PullRevie
   return {
     text: pullReviewReport({ pull, verdicts, findings, summary: coordinator.summary, verdict, ...(fullReview ? { fullReview } : {}) }),
     wrote: true,
+    completed: true,
   }
 }
 
@@ -200,7 +205,7 @@ function briefOf(role: WorkerRole, repo: string, pull: ForgePull, workspace: Wor
 }
 
 function blockerOf(report: ReviewReport): PullReviewResult {
-  return { text: blockedReviewLine(report.blocker ?? report.summary, report.action), wrote: false }
+  return { text: blockedReviewLine(report.blocker ?? report.summary, report.action), wrote: false, completed: false }
 }
 
 function messageOf(error: unknown): string {

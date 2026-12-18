@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { SkillRun } from "../adapters/release.ts"
 import type { CaptureField } from "../config/capture-fields.ts"
-import type { PullExplainBrief } from "../engine/pull.ts"
+import type { PullExplainBrief, PullStepBrief } from "../engine/pull.ts"
 import { requiresText, takesText } from "../engine/verdict.ts"
 import type { Brief, MergeMethod, VerdictAction, WorkerRole, Workspace } from "../engine/types.ts"
 
@@ -111,6 +111,13 @@ export const RUN_TOOL = "dev_rover_run"
  */
 export const PR_EXPLAIN_KEY = "dev-rover.pr-explain"
 
+/**
+ * The restricted step-actions turn every completed `/dev-rover pr` step ends with: its brief carries
+ * only the engine-built action table and state. It keeps the same bare tool set as the explanation
+ * turn and its entry leaves the session when the turn ends.
+ */
+export const PR_ACTIONS_KEY = "dev-rover.pr-actions"
+
 /** The tools the explanation turn keeps: the recorder and read-only reads, never a shell, an edit, the web or a run. */
 const PR_EXPLAIN_TOOLS: ReadonlySet<string> = new Set(["dev_rover_pr", "read", "glob", "grep", "list"])
 
@@ -126,6 +133,14 @@ export function isPrExplainRequest(message: { role?: string; metadata?: Record<s
 export function prExplainTools<T>(tools: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(tools).filter(([name]) => PR_EXPLAIN_TOOLS.has(name)))
 }
+
+/** Whether a message is the step-actions turn's first one; the entry is the exact lifetime. */
+export function isPrActionsRequest(message: { role?: string; metadata?: Record<string, unknown> } | undefined): boolean {
+  return message?.role === "user" && message.metadata?.[PR_ACTIONS_KEY] === true
+}
+
+/** The step-actions turn keeps the same recorder and read-only tools as the explanation turn. */
+export const prActionsTools: typeof prExplainTools = prExplainTools
 
 /**
  * The directions conversation: the key of the instructions entry its brief lives in, and of the metadata
@@ -159,6 +174,7 @@ export function directionsTools<T>(tools: Record<string, T>): Record<string, T> 
 
 /** The opening of the context block an instruction entry renders into the system prompt. */
 const PR_EXPLAIN_BLOCK = `<context key="${PR_EXPLAIN_KEY}">`
+const PR_ACTIONS_BLOCK = `<context key="${PR_ACTIONS_KEY}">`
 const DIRECTIONS_BLOCK = `<context key="${DIRECTIONS_KEY}">`
 /** The line that closes a rendered block; a value of the block cannot produce one at the start of a line. */
 const BLOCK_END = "\n</context>"
@@ -203,6 +219,19 @@ const PR_EXPLAIN_REMOVED = `The context under "${PR_EXPLAIN_KEY}" no longer appl
  */
 export function withoutPullExplainMessages<M extends { content?: unknown }>(messages: M[]): M[] {
   return withoutContextMessages(messages, [PR_EXPLAIN_BLOCK, PR_EXPLAIN_REMOVED])
+}
+
+/** The notice the host writes when the step-actions entry is removed. */
+const PR_ACTIONS_REMOVED = `The context under "${PR_ACTIONS_KEY}" no longer applies`
+
+/** The system prompt without the step-actions turn's brief. */
+export function withoutPullActions<T extends { text?: string }>(system: T[]): T[] {
+  return withoutContextBlock(system, PR_ACTIONS_BLOCK)
+}
+
+/** The session's messages without the step-actions brief or the host's notice that cancels it. */
+export function withoutPullActionsMessages<M extends { content?: unknown }>(messages: M[]): M[] {
+  return withoutContextMessages(messages, [PR_ACTIONS_BLOCK, PR_ACTIONS_REMOVED])
 }
 
 /** The notice the host writes when the directions entry is removed: the block above no longer applies. */
@@ -346,12 +375,13 @@ export function autoPlanChildContext(role: "questioner" | "answerer", taskId: st
   ].join("\n\n")
 }
 
-/** What the explanation turn of `/dev-rover pr` receives: its playbook, the chat language directive when configured and the brief the engine read. */
-export function prExplainContext(brief: PullExplainBrief, chatLanguage?: string): string {
+/** The playbook, the chat language directive when configured and the engine's brief for one pull-request turn. */
+function prBriefContext(brief: PullExplainBrief | PullStepBrief, chatLanguage?: string, notice?: string): string {
   const directive = chatLanguageDirective(chatLanguage)
   return [
     playbook("phases/pr-explain.md"),
     ...(directive ? [directive] : []),
+    ...(notice ? [notice] : []),
     "## Brief",
     "```json",
     JSON.stringify(brief, null, 2),
@@ -359,9 +389,24 @@ export function prExplainContext(brief: PullExplainBrief, chatLanguage?: string)
   ].join("\n\n")
 }
 
+/** What the explanation turn of `/dev-rover pr` receives: its playbook, the chat language directive when configured and the brief the engine read. */
+export function prExplainContext(brief: PullExplainBrief, chatLanguage?: string): string {
+  return prBriefContext(brief, chatLanguage)
+}
+
 /** The first message of the explanation turn: the pull request it explains, and where its playbook is. */
 export function prExplainKickoff(brief: PullExplainBrief): string {
   return `dev-rover pr #${brief.pull.number}. Explain this pull request from the dev-rover pr-explain playbook and your brief, then record it with the dev_rover_pr tool.`
+}
+
+/** What the restricted step-actions turn receives: its playbook, the chat language directive and the engine-built actions brief. */
+export function prActionsContext(brief: PullStepBrief, chatLanguage?: string): string {
+  return prBriefContext(brief, chatLanguage, "This is the action turn of a completed step: offer only the actions your brief carries.")
+}
+
+/** The first message of the step-actions turn: the pull request and step whose actions it offers. */
+export function prActionsKickoff(brief: PullStepBrief): string {
+  return `dev-rover pr #${brief.pull.number} · ${brief.step} actions. Offer the actions from the dev-rover pr-explain playbook and your brief, and pass the human's choice to the dev_rover_pr tool.`
 }
 
 /**

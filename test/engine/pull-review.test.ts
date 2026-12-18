@@ -59,8 +59,9 @@ function harness(options: { reviewers?: ReviewerKind[]; record?: Partial<PullRec
   store.pulls.set("acme/app/7", structuredClone(seeded))
   const deps = { config, git, worker, store, directory: "/project", now: () => new Date("2026-02-01T00:00:00.000Z") }
   const run = () => reviewPull(deps, { pull: live, record: seeded, repo })
+  const runRedo = () => reviewPull(deps, { pull: live, record: seeded, repo, redo: true })
   const stored = () => store.pulls.get("acme/app/7")
-  return { deps, git, worker, store, live, seeded, run, stored }
+  return { deps, git, worker, store, live, seeded, run, runRedo, stored }
 }
 
 /** The diff of one touched file, in the format `changedPaths` reads. */
@@ -378,5 +379,62 @@ describe("pull review — a finished review", () => {
     assert.match(result.text, /^\*\*Verdict\*\* GO$/m)
     assert.match(result.text, /^The change is sound\.$/m)
     assert.match(result.text, /^\*\*Next\*\* agreeing the findings$/m)
+  })
+})
+
+describe("pull review - redo", () => {
+  it("runs the reviewers again on an already reviewed head and overwrites the review only on success", async () => {
+    const previousReview: PullReview = {
+      headSha: sha, at: "2026-01-15T09:00:00.000Z", verdict: "GO", roles: [], findings: [note("Old note")],
+    }
+    const h = harness({ record: record({ lastReviewedHead: sha, review: previousReview }) })
+    h.worker.script("reviewer.code", findings(mustFix("The header row is missing")))
+    h.worker.script("coordinator", findings(mustFix("The header row is missing")))
+
+    const result = await h.runRedo()
+
+    assert.equal(result.wrote, true)
+    assert.equal(result.completed, true)
+    assert.deepEqual(h.worker.roles(), ["reviewer.code", "reviewer.security", "reviewer.test", "coordinator"])
+    assert.equal(h.git.pullCheckouts.length, 1, "a redo materialises the head again")
+    const saved = h.stored()!
+    assert.equal(saved.lastReviewedHead, sha)
+    assert.equal(saved.review?.at, "2026-02-01T00:00:00.000Z")
+    assert.equal(saved.review?.verdict, "NO-GO")
+    assert.deepEqual(saved.review?.findings.map((finding) => finding.title), ["The header row is missing"])
+    assert.equal(saved.nextAction, "review", "a redo adds no stored action value")
+  })
+
+  it("leaves the previous review intact when a redo is blocked or fails", async () => {
+    const previousReview: PullReview = {
+      headSha: sha, at: "2026-01-15T09:00:00.000Z", verdict: "GO", roles: [], findings: [note("Old note")],
+    }
+    const h = harness({ record: record({ lastReviewedHead: sha, review: previousReview }) })
+    h.worker.script("reviewer.code", { status: "BLOCKED", summary: "cannot review", blocker: "the diff is missing", action: "restore the branch", findings: [] })
+
+    const blocked = await h.runRedo()
+
+    assert.equal(blocked.wrote, false)
+    assert.equal(blocked.completed, false)
+    assert.match(blocked.text, /\*\*Review blocked\*\* — the diff is missing/)
+    assert.deepEqual(h.stored(), h.seeded)
+    assert.equal(h.git.pullCheckouts.length, 1, "the worktree is still removed")
+    assert.equal(h.git.released.length, 1)
+  })
+
+  it("marks a normal skipped review as completed and a no-reviewer skip as not", async () => {
+    const reviewed = record({
+      lastReviewedHead: sha,
+      review: { headSha: sha, at: "2026-01-15T09:00:00.000Z", verdict: "GO", roles: [], findings: [] },
+    })
+    const skipped = harness({ record: reviewed })
+    const result = await skipped.run()
+    assert.equal(result.completed, true)
+    assert.equal(result.wrote, false)
+
+    const none = harness({ reviewers: [] })
+    const empty = await none.run()
+    assert.equal(empty.completed, false)
+    assert.equal(empty.skipped, "no-reviewers")
   })
 })

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, AUTO_PLAN_TRANSCRIPT_KEY, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
+import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, AUTO_PLAN_TRANSCRIPT_KEY, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrActionsRequest, isPrExplainRequest, PR_ACTIONS_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullActions, withoutPullActionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -73,7 +73,7 @@ export const PR_INPUT = {
     head: { type: "string", minLength: 1, description: "The head commit the explanation covered: the brief's pull.headSha, or any prefix of at least 7 characters (case-insensitive). Include it to record the explanation; omit it, and the head of the last recorded explanation is used, which is how a choice made after the turn is recorded." },
     action: {
       type: "string",
-      description: "Without `text` or `delivery`: the action the human chose after the explanation, either its key (comment, review, accept, reject) or its fixed English label (Comment, Go on with the reviewers, Accept, Reject), trimmed and case-insensitive; omitted when only recording the explanation. Choosing `review` or `Go on with the reviewers` records the choice and runs the configured reviewers and coordinator on the live head in the same call; the other actions only record the choice. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
+      description: "Without `text` or `delivery`: the step action the human chose, either its key or its fixed English label, trimmed and case-insensitive. Explanation intents: comment, review, accept, reject (Comment, Go on with the reviewers, Accept, Reject). Explain, review, publish, reply, address and decide also offer redo-explain, redo-review, redo-publish, redo-reply, redo-address and redo-decide (Redo the explanation, Redo the review, Redo the publish, Redo the reply, Redo the address, Redo the decision), plus publish, decide, reply and address (Publish the findings, Decide, Reply, Address) where valid for the state. Choosing review records the choice and runs the reviewers and coordinator on the live head in the same call; publish, reply and address render their offer, drafts or proposal with no forge write, decide opens the native verdict questions, and redo actions run their step again; comment, accept and reject only record the choice. With `text` or `delivery`: the one verdict the human chose (approve, request changes, comment, merge, close).",
     },
     text: { type: "string", description: "The human's own text, for a verdict: required for comment and request changes, optional for approve." },
     delivery: { type: "string", enum: ["verbatim", "refine"], description: "For a verdict: refine asks for a rewrite first and sends nothing; verbatim asks for the one confirmation and sends." },
@@ -194,6 +194,31 @@ async function endPullExplain(ctx: Pick<Plugin.Context, "session">, sessionID: s
   }
 }
 
+/** Whether this request belongs to the restricted step-actions turn after a completed `/dev-rover pr` step. */
+async function offeringPullActions(
+  ctx: Pick<Plugin.Context, "session">,
+  event: { sessionID: string; messages: Array<TurnMessage> },
+): Promise<boolean> {
+  if (!event.messages.some((message) => isPrActionsRequest(message))) return false
+  return hasPullActions(ctx, event.sessionID).catch(() => true)
+}
+
+/** Whether the session's instructions carry the step-actions turn's brief. */
+async function hasPullActions(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<boolean> {
+  const entries = await ctx.session.instructions.entry.list({ sessionID })
+  return entries.some((entry) => entry.key === PR_ACTIONS_KEY)
+}
+
+/** Drops the step-actions turn's brief once the turn is over. */
+async function endPullActions(ctx: Pick<Plugin.Context, "session">, sessionID: string): Promise<void> {
+  try {
+    if (!(await hasPullActions(ctx, sessionID))) return
+    await ctx.session.instructions.entry.remove({ sessionID, key: PR_ACTIONS_KEY })
+  } catch (error) {
+    console.error(`[dev-rover] could not clear the pull actions of session ${sessionID}:`, error)
+  }
+}
+
 /**
  * Whether this request belongs to the directions conversation `/dev-rover directions` started. Its brief
  * carries stored directions and repository configuration written in the project, so the turn is the
@@ -251,6 +276,30 @@ function runRequestTask(latest: TurnMessage | undefined): string | undefined {
 /** The card a tool message carries when the run is over. */
 function cardText(latest: TurnMessage | undefined): string | undefined {
   return latest?.role === "tool" ? runResult(latest) : undefined
+}
+
+/**
+ * The two restricted pull-request turns: the explanation carries forge-authored text, the action
+ * turn after a completed step carries only the engine-built action table and state. Both keep the
+ * recorder and the read-only tools; whatever the turn is not, its brief is stripped from the prompt.
+ */
+async function applyPullTurn(
+  ctx: Pick<Plugin.Context, "session">,
+  event: { sessionID: string; messages: Array<TurnMessage>; system: Array<{ type: string; text: string }>; tools: Record<string, unknown> },
+): Promise<void> {
+  const explanationTurn = await explainingPull(ctx, event)
+  const actionsTurn = explanationTurn ? false : await offeringPullActions(ctx, event)
+  if (explanationTurn || actionsTurn) event.tools = prExplainTools(event.tools)
+  if (actionsTurn) {
+    event.system = withoutPullExplain(event.system)
+    event.messages = withoutPullExplainMessages(event.messages)
+  } else if (explanationTurn) {
+    event.system = withoutPullActions(event.system)
+    event.messages = withoutPullActionsMessages(event.messages)
+  } else {
+    event.system = withoutPullExplain(withoutPullActions(event.system))
+    event.messages = withoutPullActionsMessages(withoutPullExplainMessages(event.messages))
+  }
 }
 
 /**
@@ -357,15 +406,12 @@ export default Plugin.define({
       // subjects, paths, patches — in its instructions entry. Every request made while that entry
       // exists keeps the recorder and the read-only tools only, so the text cannot drive a shell, an
       // edit, the web or a run: no message of the turn decides it, a tool result or a notice neither.
-      // Once the entry is gone the turn is over, and the brief leaves the prompt with it: the host
-      // writes an entry put mid-session as a message of its own, so its text leaves the messages too.
+      // The step-actions turn that ends every completed step is restricted the same way. Once the
+      // entry is gone the turn is over, and the brief leaves the prompt with it: the host writes an
+      // entry put mid-session as a message of its own, so its text leaves the messages too.
       // The branches above replace the tools and the system prompt wholesale, so a verdict turn keeps
       // its own set.
-      if (await explainingPull(ctx, event)) event.tools = prExplainTools(event.tools)
-      else {
-        event.system = withoutPullExplain(event.system)
-        event.messages = withoutPullExplainMessages(event.messages)
-      }
+      await applyPullTurn(ctx, event)
 
       // The directions conversation carries stored directions and repository configuration written in the
       // project in its instructions entry: every request while that entry exists keeps the read-only
@@ -391,6 +437,7 @@ export default Plugin.define({
       // A turn is over: its brief leaves the session with it, so the pull request's text and the project's
       // directions are neither in the context of whatever the human says next nor the reason a tool set is narrowed.
       await endPullExplain(ctx, event.sessionID)
+      await endPullActions(ctx, event.sessionID)
       await endDirectionsBrief(ctx, event.sessionID)
     })
 
@@ -433,7 +480,7 @@ export default Plugin.define({
       })
       editor.add({
         name: PR_TOOL,
-        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. Passing `head`, or one of the four explanation actions (comment, review, accept, reject, or their fixed English labels Comment, Go on with the reviewers, Accept, Reject) without `text` or `delivery`, writes dev-rover's own record only, never the forge; choosing `review` or `Go on with the reviewers` also runs the configured reviewers and coordinator on the live head in the same call and returns the review report, while the other actions only record the choice. A choice the human makes after the explanation turn carries no `head` and the record's last explained head is used. Any other call without `head` is a verdict: confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
+        description: "Record the dev-rover explanation of one pull request (its head and the action the human chose after it), run a step action chosen from an offered action list, or give the one verdict the human chose on a pull request read by /dev-rover pr: approve, request changes, comment, merge or close. Passing `head`, or a step action without `text` or `delivery`, writes dev-rover's own record only, never the forge; choosing `review` or `Go on with the reviewers` records the choice and runs the configured reviewers and coordinator on the live head in the same call; choosing `publish`, `reply` or `address` (or their redo forms) renders the numbered offer, reply drafts or address proposal with no forge write; `decide` and `redo-decide` open the native verdict questions on the live head; `redo-explain` starts a full explanation of the live head and `redo-review` reruns the reviewers on it; `comment`, `accept` and `reject` only record the choice. A choice the human makes after a turn carries no `head` and the record's head is used. Any other call without `head` is a verdict: confirmed once and sent once, and delivery \"refine\" only rewrites the text and sends nothing.",
         input: PR_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.prTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),

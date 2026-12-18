@@ -41,6 +41,135 @@ export function resolvePullAction(value: string): PullAction | undefined {
   return found?.key
 }
 
+/** The completed steps of `/dev-rover pr`, each ending with its own action table. */
+export type PullStep = "explain" | "review" | "publish" | "reply" | "address" | "decide"
+
+/** Every action a completed step may offer: the four explanation intents, execution and redo actions. */
+export type PullStepAction =
+  | PullAction
+  | "redo-explain"
+  | "publish"
+  | "decide"
+  | "reply"
+  | "address"
+  | "redo-review"
+  | "redo-publish"
+  | "redo-reply"
+  | "redo-address"
+  | "redo-decide"
+
+/** One action a completed step offers: its key and the fixed English label shown in every language. */
+export interface PullStepActionChoice {
+  key: PullStepAction
+  label: string
+}
+
+/**
+ * Every step action, in the order the steps first offer them, with its fixed English label. The
+ * labels are the same in every language; only the state decides which subset a step offers.
+ */
+export const PULL_STEP_ACTION_TABLE = [
+  { key: "comment", label: "Comment" },
+  { key: "review", label: "Go on with the reviewers" },
+  { key: "accept", label: "Accept" },
+  { key: "reject", label: "Reject" },
+  { key: "redo-explain", label: "Redo the explanation" },
+  { key: "publish", label: "Publish the findings" },
+  { key: "decide", label: "Decide" },
+  { key: "reply", label: "Reply" },
+  { key: "address", label: "Address" },
+  { key: "redo-review", label: "Redo the review" },
+  { key: "redo-publish", label: "Redo the publish" },
+  { key: "redo-reply", label: "Redo the reply" },
+  { key: "redo-address", label: "Redo the address" },
+  { key: "redo-decide", label: "Redo the decision" },
+] as const satisfies readonly PullStepActionChoice[]
+
+/** The keys of every step action, in table order. */
+export const PULL_STEP_ACTIONS: readonly PullStepAction[] = PULL_STEP_ACTION_TABLE.map((action) => action.key)
+
+/** The fixed English label of one step action. */
+export function pullStepActionLabel(action: PullStepAction): string {
+  const found = PULL_STEP_ACTION_TABLE.find((entry) => entry.key === action)
+  if (found === undefined) throw new Error(`Unknown pull step action: ${action}`)
+  return found.label
+}
+
+/**
+ * Resolves any step action by its key or exact fixed English label, with surrounding whitespace
+ * ignored and case folded. Anything else names no step action.
+ */
+export function resolvePullStepAction(value: string): PullStepAction | undefined {
+  const wanted = value.trim().toLowerCase()
+  if (wanted === "") return undefined
+  const found = PULL_STEP_ACTION_TABLE.find((entry) => entry.key === wanted || entry.label.toLowerCase() === wanted)
+  return found?.key
+}
+
+/** The MUST-FIX findings a review of exactly this head kept. */
+export function pullPublishableMustFix(record: PullRecord | undefined, headSha: string): Finding[] {
+  if (record === undefined || record.lastReviewedHead !== headSha || record.review?.headSha !== headSha) return []
+  return record.review.findings.filter((finding) => finding.severity === "MUST-FIX")
+}
+
+/** Whether the live head still has MUST-FIX findings to publish: reviewed here and not already posted here. */
+function hasPublishableMustFix(record: PullRecord | undefined, headSha: string): boolean {
+  if (record === undefined) return false
+  if (record.postedReviewId !== undefined && record.postedHead === headSha) return false
+  return pullPublishableMustFix(record, headSha).length > 0
+}
+
+function stepChoices(keys: readonly PullStepAction[]): PullStepActionChoice[] {
+  return keys.map((key) => ({ key, label: pullStepActionLabel(key) }))
+}
+
+/**
+ * The actions one completed step offers for the pull request's state: moving forward, the step's
+ * own execution actions, and redoing the step just run. A closed or merged pull request offers no
+ * action at all, and publishing only appears while the live head's review kept publishable MUST-FIX.
+ */
+export function pullStepActions(
+  step: PullStep,
+  pull: Pick<ForgePull, "state" | "merged" | "draft" | "headSha">,
+  record?: PullRecord,
+): PullStepActionChoice[] {
+  if (pull.merged || pull.state === "closed") return []
+  const publish = hasPublishableMustFix(record, pull.headSha) ? (["publish"] as const) : ([] as const)
+  switch (step) {
+    case "explain":
+      return stepChoices(["comment", "review", "accept", "reject", "redo-explain"])
+    case "review":
+      return stepChoices([...publish, "decide", "reply", "address", "redo-review"])
+    case "publish":
+      return stepChoices(["decide", "reply", "address", "redo-publish"])
+    case "reply":
+      return stepChoices([...publish, "decide", "address", "redo-reply"])
+    case "address":
+      return stepChoices([...publish, "decide", "reply", "redo-address"])
+    case "decide":
+      return stepChoices(["redo-decide"])
+  }
+}
+
+/** The engine-built brief of the restricted action turn after a completed step: actions and state only. */
+export interface PullStepBrief {
+  step: PullStep
+  pull: { number: number; headSha: string; state: "open" | "draft" | "closed" | "merged" }
+  actions: PullStepActionChoice[]
+}
+
+export function pullStepBrief({ step, pull, record }: {
+  step: PullStep
+  pull: Pick<ForgePull, "number" | "state" | "merged" | "draft" | "headSha">
+  record?: PullRecord
+}): PullStepBrief {
+  return {
+    step,
+    pull: { number: pull.number, headSha: pull.headSha, state: state(pull) },
+    actions: pullStepActions(step, pull, record),
+  }
+}
+
 /** How many lines of patch `/dev-rover pr` hands the explanation when `forge.options.explain_max_patch_lines` is absent. */
 export const EXPLAIN_MAX_PATCH_LINES = 4000
 
@@ -180,10 +309,12 @@ export interface PullExplainBrief {
  * (`forge.options.explain_max_patch_lines`, 4 000 when absent) is spent; a file the budget cannot hold
  * is kept for its counts. Nothing else is compacted: the explanation reads what the forge said.
  */
-export function pullExplainBrief({ pull, previous, options }: {
+export function pullExplainBrief({ pull, previous, options, redo }: {
   pull: ForgePull
   previous?: PullRecord
   options?: Record<string, unknown>
+  /** Re-doing the explanation never takes the unchanged short-circuit and omits `changedSince` on the same head. */
+  redo?: boolean
 }): PullExplainBrief {
   const previousHead = previous?.lastExplainedHead
   const identity: PullExplainPull = {
@@ -203,10 +334,10 @@ export function pullExplainBrief({ pull, previous, options }: {
   }
   const current = state(pull)
   const actions: PullActionChoice[] = current === "open" || current === "draft"
-    ? PULL_ACTION_TABLE.map(({ key, label }) => ({ key, label }))
+    ? pullStepActions("explain", pull, previous).map(({ key, label }) => ({ key: key as PullAction, label }))
     : []
   const noAction = actions.length > 0 ? undefined : noActionLine(pull)
-  if (previousHead !== undefined && previousHead === pull.headSha) {
+  if (!redo && previousHead !== undefined && previousHead === pull.headSha) {
     return {
       mode: "unchanged",
       pull: identity,
@@ -218,13 +349,15 @@ export function pullExplainBrief({ pull, previous, options }: {
       ...(noAction !== undefined ? { noAction } : {}),
     }
   }
+  const changedSince = previousHead !== undefined && previousHead !== pull.headSha ? changedSinceLine(pull, previousHead) : undefined
   return {
     mode: "explain",
     pull: identity,
     commits: pull.commits,
     files: explainFiles(pull.files, explainMaxPatchLines(options)),
     filesTruncated: pull.filesTruncated,
-    ...(previousHead !== undefined ? { previousHead, changedSince: changedSinceLine(pull, previousHead) } : {}),
+    ...(previousHead !== undefined ? { previousHead } : {}),
+    ...(changedSince !== undefined ? { changedSince } : {}),
     actions,
     ...(noAction !== undefined ? { noAction } : {}),
   }
@@ -321,7 +454,7 @@ function branches(pull: ForgePull): string {
   return `\`${inline(pull.base)}\` ← \`${head}\`${gone}`
 }
 
-function state(pull: ForgePull): string {
+function state(pull: Pick<ForgePull, "state" | "merged" | "draft">): "open" | "draft" | "closed" | "merged" {
   if (pull.merged) return "merged"
   if (pull.state === "closed") return "closed"
   return pull.draft ? "draft" : "open"

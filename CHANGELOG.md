@@ -9,6 +9,23 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **`/dev-rover pr`: every completed step ends with an action turn offering the valid next actions and a
+  redo of the step just run.** After explain, review, publish, reply, address or decide, the session
+  offers the engine-built action table with fixed English labels: after explain, **Comment**, **Go on
+  with the reviewers**, **Accept**, **Reject**, **Redo the explanation**; after review, **Publish the
+  findings** (only when publishable MUST-FIX exist), **Decide**, **Reply**, **Address**, **Redo the
+  review**; after publish, **Decide**, **Reply**, **Address**, **Redo the publish**; after reply,
+  **Publish the findings** (only with publishable MUST-FIX), **Decide**, **Address**, **Redo the
+  reply**; after address, **Publish the findings** (only with publishable MUST-FIX), **Decide**,
+  **Reply**, **Redo the address**; after decide, **Redo the decision**. Choosing one starts that step
+  in the same turn through `dev_rover_pr` (also by key or exact label, trimmed and case-insensitive),
+  with no new command or flag: **Publish the findings**, **Reply** and **Address** render their
+  numbered offer, drafts or split without posting or charging a turn; **Decide** opens the native
+  verdict questions; redo re-explains the live head in full, reruns reviewers on an already reviewed
+  head (overwriting the review only on success), re-renders publish/reply/address, or reopens the
+  verdict questions even when a verdict is recorded. Closed or merged pull requests offer no action,
+  every forge write keeps its existing confirmation and permission gate, and the action turn is
+  restricted to `dev_rover_pr` and read-only tools.
 - **`/dev-rover plan <ID> --auto`: automatic planning with two stable read-only child sessions.**
   `dev_rover_auto_plan` runs a questioner and answerer; exchanges stay in the plugin store, not the tracker.
 - **Automatic plans end with a read-only transcript in the plan session:** recorded questions,

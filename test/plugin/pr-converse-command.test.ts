@@ -5,7 +5,7 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { REPLY_MARKER } from "../../src/engine/pull-converse.ts"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, PR_ACTIONS_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { ForgeConversation, ForgePull, ForgeReplyInput, PullRecord } from "../../src/engine/types.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -162,6 +162,8 @@ function harness(options: HarnessOptions = {}) {
   const pullKey = `projects/${projectKey}/prs/acme/app/7`
   if (options.record !== null) disk.values.set(pullKey, structuredClone(options.record ?? seedRecord()))
   const replies: string[] = []
+  const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
+  const entries: Array<{ key?: string; value: string }> = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
   const gateAnswers: boolean[] = []
   const generated: string[] = []
@@ -177,6 +179,7 @@ function harness(options: HarnessOptions = {}) {
       },
       async synthetic() {},
       async prompt(input: { text: string; metadata?: Record<string, unknown> }) {
+        prompts.push({ text: input.text, ...(input.metadata ? { metadata: input.metadata } : {}) })
         const report = input.metadata?.[COMMAND_REPORT_KEY] as { report?: unknown } | undefined
         if (typeof report?.report === "string") replies.push(report.report)
         if (input.metadata?.[PR_DECISION_KEY]) decisions.push(input.metadata[PR_DECISION_KEY])
@@ -191,6 +194,13 @@ function harness(options: HarnessOptions = {}) {
       },
       async wait() {},
       async move() {},
+      instructions: {
+        entry: {
+          put: async (input: { key?: string; value: string }) => {
+            entries.push({ ...(input.key !== undefined ? { key: input.key } : {}), value: input.value })
+          },
+        },
+      },
     },
     permission: {
       async assert(input: { action: string; resources?: string[]; metadata?: { summary?: string } }) {
@@ -203,11 +213,21 @@ function harness(options: HarnessOptions = {}) {
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
+  const tool = (input: unknown) => rover.prTool(input, { sessionID: "ses_pr", messageID: "msg_pr", id: "call_pr" })
   const stored = () => disk.values.get(pullKey) as PullRecord
   const save = (record: PullRecord) => disk.values.set(pullKey, structuredClone(record))
   const replyCalls = () => existsSync(callsFile) ? JSON.parse(readFileSync(callsFile, "utf8")) as ForgeReplyInput[] : []
   const recordWrites = () => disk.writes.filter((key) => key === pullKey).length
-  return { ...fx, command, replies, gates, gateAnswers, generated, decisions, disk, stored, save, replyCalls, recordWrites }
+  const actionTurns = () => prompts.filter((prompt) => prompt.metadata?.[PR_ACTIONS_KEY] === true)
+  const actionEntry = () => entries.filter((entry) => entry.key === PR_ACTIONS_KEY).at(-1)?.value
+  const parseActionBrief = () => {
+    const value = actionEntry()
+    assert.ok(value, "an action turn entry exists")
+    const fence = /```json\n([\s\S]*?)\n```/.exec(value.slice(value.indexOf("## Brief")))
+    assert.ok(fence, value)
+    return JSON.parse(fence[1]!) as { step: string; actions: Array<{ key: string; label: string }> }
+  }
+  return { ...fx, command, tool, replies, prompts, entries, actionTurns, actionEntry, parseActionBrief, gates, gateAnswers, generated, decisions, disk, stored, save, replyCalls, recordWrites }
 }
 
 describe("/dev-rover pr reply", () => {
@@ -310,5 +330,88 @@ describe("/dev-rover pr reply", () => {
     await h.command("pr 7 reply 1")
     assert.match(h.gates[0]!.summary, /^\*\*Risposta sulla pull request #7\*\*$/m)
     assert.ok(h.replyCalls()[0]!.body.startsWith(`${REPLY_MARKER}\n**dev-rover** · on behalf of @dev-rover-bot\n\n`))
+  })
+})
+
+describe("/dev-rover pr reply and decide actions", () => {
+  it("renders the reply drafts from an offered action with no post, no gate and no record write", async () => {
+    const h = harness()
+    const before = JSON.stringify(h.stored())
+
+    const reply = await h.tool({ number: 7, action: "Reply" })
+
+    assert.match(reply, /^\*\*New replies on pull request #7\*\* \(4 entries\)$/m)
+    assert.match(reply, /draft for 11/)
+    assert.deepEqual(h.replyCalls(), [])
+    assert.deepEqual(h.gates, [])
+    assert.equal(h.recordWrites(), 0)
+    assert.equal(JSON.stringify(h.stored()), before)
+    assert.equal(h.parseActionBrief().step, "reply")
+    assert.deepEqual(h.parseActionBrief().actions, [
+      { key: "decide", label: "Decide" },
+      { key: "address", label: "Address" },
+      { key: "redo-reply", label: "Redo the reply" },
+    ])
+  })
+
+  it("redo-reply re-renders the drafts without posting or charging a turn", async () => {
+    const h = harness()
+
+    const first = await h.tool({ number: 7, action: "reply" })
+    const second = await h.tool({ number: 7, action: "Redo the reply" })
+
+    assert.match(first, /^\*\*New replies on pull request #7\*\* \(4 entries\)$/m)
+    assert.match(second, /^\*\*New replies on pull request #7\*\* \(4 entries\)$/m)
+    assert.equal(h.generated.length, 2, "each re-render drafts with the session model")
+    assert.deepEqual(h.replyCalls(), [])
+    assert.deepEqual(h.gates, [])
+    assert.equal(h.recordWrites(), 0)
+    assert.equal(h.parseActionBrief().step, "reply")
+  })
+
+  it("starts the reply action turn after drafts are rendered or a post succeeds, not after a declined post", async () => {
+    const offered = harness()
+    await offered.command("pr 7 reply")
+    assert.equal(offered.actionTurns().length, 1)
+    assert.equal(offered.parseActionBrief().step, "reply")
+    await offered.command("pr 7 reply 1")
+    assert.equal(offered.actionTurns().length, 2)
+    assert.equal(offered.replyCalls().length, 1)
+
+    const declined = harness()
+    declined.gateAnswers.push(false)
+    await declined.command("pr 7 reply 1")
+    assert.equal(declined.actionTurns().length, 0)
+    assert.deepEqual(declined.replyCalls(), [])
+  })
+
+  it("opens the native verdict questions from Decide without a forge write or a record write", async () => {
+    const h = harness()
+    const before = JSON.stringify(h.stored())
+
+    const reply = await h.tool({ number: 7, action: "Decide" })
+
+    assert.match(reply, /\*\*Verdict\*\* comment/)
+    assert.equal(h.decisions.length, 1)
+    const decision = h.decisions[0] as { number: number; headSha: string; actions: string[] }
+    assert.equal(decision.number, 7)
+    assert.equal(decision.headSha, head)
+    assert.deepEqual(decision.actions, ["comment"])
+    assert.deepEqual(h.replyCalls(), [])
+    assert.equal(h.recordWrites(), 0)
+    assert.equal(JSON.stringify(h.stored()), before)
+  })
+
+  it("redo-decide opens the native verdict questions even when a verdict is already recorded", async () => {
+    const verdict = { action: "comment" as const, headSha: head, at: "2026-01-02T00:00:00.000Z" }
+    const h = harness({ record: { ...seedRecord(), verdict } })
+    const before = JSON.stringify(h.stored())
+
+    const reply = await h.tool({ number: 7, action: "Redo the decision" })
+
+    assert.match(reply, /\*\*Verdict\*\* comment/)
+    assert.equal(h.decisions.length, 1)
+    assert.deepEqual((h.decisions[0] as { actions: string[] }).actions, ["comment"])
+    assert.equal(JSON.stringify(h.stored()), before, "opening the questions writes nothing")
   })
 })

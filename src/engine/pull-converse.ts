@@ -503,6 +503,8 @@ export interface PullConverseResult {
   text: string
   /** True when the reply record was written. */
   wrote: boolean
+  /** True when the reply step completed: drafts rendered or every selected reply/dismissal succeeded. */
+  completed?: boolean
 }
 
 /**
@@ -514,20 +516,21 @@ export async function converseReplies(deps: PullConverseDeps, input: PullConvers
   const language = deps.config.pr.language
   const signature = deps.config.pr["dev-rover-signature"]
   const texts = converseTexts(language)
-  if (input.conversation === undefined) return { text: texts.noConversation, wrote: false }
+  if (input.conversation === undefined) return { text: texts.noConversation, wrote: false, completed: false }
   const login = input.conversation.login.trim()
   // A reply on behalf of nobody is worse than no reply: stop before reading anything further.
-  if (login.length === 0) return { text: texts.noLogin, wrote: false }
+  if (login.length === 0) return { text: texts.noLogin, wrote: false, completed: false }
   const selection = selectConversation(input.conversation, input.record)
-  if (selection.entries.length === 0) return { text: texts.nothingNew(selection.resolved), wrote: false }
+  if (selection.entries.length === 0) return { text: texts.nothingNew(selection.resolved), wrote: false, completed: false }
   if (input.answer.trim().length === 0) {
     const drafts = await draftsOf(deps, selection.entries, language, texts)
-    if ("error" in drafts) return { text: drafts.error, wrote: false }
+    if ("error" in drafts) return { text: drafts.error, wrote: false, completed: false }
     return {
       text: conversationOffer({
         number: input.pull.number, login, entries: selection.entries, drafts: drafts.drafts, resolved: selection.resolved, language, signature,
       }),
       wrote: false,
+      completed: true,
     }
   }
   return answerReplies(deps, input, selection, login, language, signature, texts)
@@ -544,11 +547,11 @@ async function answerReplies(
   texts: ConverseTexts,
 ): Promise<PullConverseResult> {
   const parsed = parseAnswer(input.answer, selection.entries, language)
-  if (parsed.kind === "error") return { text: parsed.message, wrote: false }
+  if (parsed.kind === "error") return { text: parsed.message, wrote: false, completed: false }
   const stop = writeStop(deps, input, parsed.choices, texts)
-  if (stop !== undefined) return { text: stop, wrote: false }
+  if (stop !== undefined) return { text: stop, wrote: false, completed: false }
   const drafts = await draftForAnswer(deps, selection, parsed.choices, language, texts)
-  if ("error" in drafts) return { text: drafts.error, wrote: false }
+  if ("error" in drafts) return { text: drafts.error, wrote: false, completed: false }
   const items = replyItems(selection, parsed, drafts.drafts, login, language, signature, texts)
   const dismissed = parsed.dismissed.map((number) => selection.entries[number - 1]!)
   const dismissedAt = dismissedWatermarks(input, dismissed, login)
@@ -557,13 +560,14 @@ async function answerReplies(
     taskId: `#${input.pull.number}`,
     summary: confirmationText({ number: input.pull.number, login, items, dismissed, language }),
   })
-  if (!approved) return { text: texts.declined, wrote: false }
+  if (!approved) return { text: texts.declined, wrote: false, completed: false }
   const posted = await postReplies(deps.forge.reply?.bind(deps.forge), input.pull.number, items, texts)
   const record = recordWithAnswer(input.record, posted.posted, dismissed, dismissedAt)
   await deps.store.savePull(record)
   return {
     text: closingText(posted, dismissed, input.pull.number, texts),
     wrote: posted.posted.length > 0 || dismissed.length > 0,
+    completed: posted.failed.length === 0 && (posted.posted.length > 0 || dismissed.length > 0),
   }
 }
 

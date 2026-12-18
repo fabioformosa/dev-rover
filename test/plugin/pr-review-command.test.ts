@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { COMMAND_REPORT_KEY } from "../../src/plugin/prompts.ts"
+import { COMMAND_REPORT_KEY, PR_ACTIONS_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { PullRecord, PullReview } from "../../src/engine/types.ts"
 import { git } from "../support/git.ts"
@@ -161,6 +161,8 @@ export default function create() {
   const loadedInstructions: string[] = []
   /** The dev-rover context entry each child session was given, as the worker builds it. */
   const instructions = new Map<string, string>()
+  const entries: Array<{ sessionID: string; key?: string; value: string }> = []
+  const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
   const scripts = new Map(Object.entries(options.scripts ?? {}))
   const sessions = new Map<string, ChildSession>()
   let counter = 0
@@ -196,6 +198,7 @@ export default function create() {
         const session = sessions.get(input.sessionID)!
         const reply = input.metadata?.[COMMAND_REPORT_KEY] as { report?: unknown } | undefined
         if (session === main) {
+          prompts.push({ text: input.text, ...(input.metadata ? { metadata: input.metadata } : {}) })
           if (typeof reply?.report === "string") replies.push({ invocation: input.text, report: reply.report })
           return { id: `msg_${++counter}` }
         }
@@ -232,7 +235,14 @@ export default function create() {
       async list() {
         return { data: [] }
       },
-      instructions: { entry: { put: async (input: { sessionID: string; value: string }) => { instructions.set(input.sessionID, input.value) } } },
+      instructions: {
+        entry: {
+          put: async (input: { sessionID: string; key?: string; value: string }) => {
+            instructions.set(input.sessionID, input.value)
+            entries.push({ ...(input.key !== undefined ? { key: input.key } : {}), sessionID: input.sessionID, value: input.value })
+          },
+        },
+      },
     },
     storage: disk,
     location: { directory: fx.project, project: { directory: fx.project } },
@@ -254,8 +264,18 @@ export default function create() {
   }
   const worktree = path.join(fx.root, "worktrees", "pr-7", "project")
   const roverFiles = () => readdirSync(roverDir).sort((a, b) => a.localeCompare(b))
+  const actionTurns = () => prompts.filter((prompt) => prompt.metadata?.[PR_ACTIONS_KEY] === true)
+  const actionEntry = () => entries.filter((entry) => entry.sessionID === main.id && entry.key === PR_ACTIONS_KEY).at(-1)?.value
+  const parseActionBrief = () => {
+    const value = actionEntry()
+    assert.ok(value, "an action turn entry exists")
+    const fence = /```json\n([\s\S]*?)\n```/.exec(value.slice(value.indexOf("## Brief")))
+    assert.ok(fence, value)
+    return JSON.parse(fence[1]!) as { step: string; actions: Array<{ key: string; label: string }> }
+  }
   return {
-    ...fx, answersFile, callsFile, command, tool, replies, notices, children, disk, pullKeys, stored, chooseReview, worktree, roverFiles, loadedInstructions,
+    ...fx, answersFile, callsFile, command, tool, replies, notices, children, disk, pullKeys, stored, chooseReview, worktree, roverFiles, loadedInstructions, scripts,
+    prompts, entries, actionTurns, actionEntry, parseActionBrief,
     instructionOf: (sessionID: string) => instructions.get(sessionID),
     answer: (answers: Record<string, unknown>) => writeFileSync(answersFile, JSON.stringify(answers)),
   }
@@ -726,5 +746,109 @@ describe("dev_rover_pr — the review choice runs in the same turn", () => {
     assert.match(reply, /Recorded `review`/)
     assert.match(reply, /^Pull request #7 could not be read as a git change: the report is malformed: findings must be an array$/m)
     assertChoiceKept(h)
+  })
+})
+
+describe("dev_rover_pr — redo review and the post-review action turn", () => {
+  const explained = async (h: ReturnType<typeof harness>) => {
+    h.answer({ "7": pullAnswer(h.head) })
+    await h.command("pr 7")
+    await h.tool({ number: 7, head: h.head })
+    return h.head
+  }
+
+  it("starts the review action turn after a completed review, offering publish only with publishable MUST-FIX", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, scripts: { "reviewer.code": reviewReport, coordinator: reviewReport } })
+    await explained(h)
+    await h.tool({ number: 7, action: "review" })
+
+    assert.equal(h.parseActionBrief().step, "review")
+    assert.deepEqual(h.parseActionBrief().actions, [
+      { key: "publish", label: "Publish the findings" },
+      { key: "decide", label: "Decide" },
+      { key: "reply", label: "Reply" },
+      { key: "address", label: "Address" },
+      { key: "redo-review", label: "Redo the review" },
+    ])
+    const actionsTurn = h.actionTurns().at(-1)!
+    assert.equal(actionsTurn.metadata?.[PR_ACTIONS_KEY], true)
+    assert.doesNotMatch(h.actionEntry()!, /Export invoices as CSV|Users need a CSV export|src\/export\.ts/)
+  })
+
+  it("omits Publish the findings after a GO review with no MUST-FIX", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") } })
+    await explained(h)
+    await h.tool({ number: 7, action: "review" })
+
+    assert.deepEqual(h.parseActionBrief().actions, [
+      { key: "decide", label: "Decide" },
+      { key: "reply", label: "Reply" },
+      { key: "address", label: "Address" },
+      { key: "redo-review", label: "Redo the review" },
+    ])
+  })
+
+  it("starts the action turn after a skipped review too, and starts none when a review blocks", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, scripts: { "reviewer.code": reviewReport, coordinator: reviewReport } })
+    await explained(h)
+    await h.tool({ number: 7, action: "review" })
+    const afterReview = h.actionTurns().length
+    await h.tool({ number: 7, action: "review" })
+    assert.equal(h.actionTurns().length, afterReview + 1, "the skipped review completed")
+    assert.equal(h.parseActionBrief().step, "review")
+
+    const blocked = harness({
+      answers: { "7": pullAnswer("placeholder") },
+      scripts: { "reviewer.code": { status: "BLOCKED", summary: "cannot review", blocker: "the diff is missing", action: "restore the branch", findings: [] } },
+    })
+    await explained(blocked)
+    const before = blocked.actionTurns().length
+    const reply = await blocked.tool({ number: 7, action: "review" })
+    assert.match(reply, /\*\*Review blocked\*\*/)
+    assert.equal(blocked.actionTurns().length, before, "a blocked review starts no action turn")
+  })
+
+  it("redo-review bypasses the already-reviewed skip and overwrites the review on success", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, scripts: { "reviewer.code": reviewReport, coordinator: reviewReport } })
+    await explained(h)
+    await h.tool({ number: 7, action: "review" })
+    const before = h.children.length
+
+    h.scripts.set("reviewer.code", {
+      status: "DONE", summary: "second pass", verdict: "NO-GO",
+      findings: [{ severity: "MUST-FIX", title: "The footer row is missing", location: "src/export.ts:20", detail: "Add it." }],
+    })
+    h.scripts.set("coordinator", {
+      status: "DONE", summary: "second pass", verdict: "NO-GO",
+      findings: [{ severity: "MUST-FIX", title: "The footer row is missing", location: "src/export.ts:20", detail: "Add it." }],
+    })
+
+    const reply = await h.tool({ number: 7, action: "Redo the review" })
+
+    assert.match(reply, /^\*\*Review of pull request #7\*\* — head `[0-9a-f]{7}`$/m)
+    assert.equal(h.children.length, before + 4, "the reviewers and coordinator run again")
+    const record = h.stored()
+    assert.equal(record.lastReviewedHead, h.head)
+    assert.equal(record.review?.findings[0]?.title, "The footer row is missing")
+    assert.equal(existsSync(h.callsFile), false, "nothing was written to the forge")
+    assert.equal(h.parseActionBrief().step, "review")
+  })
+
+  it("redo-review writes nothing and keeps the previous review when blocked", async () => {
+    const h = harness({ answers: { "7": pullAnswer("placeholder") }, scripts: { "reviewer.code": reviewReport, coordinator: reviewReport } })
+    await explained(h)
+    await h.tool({ number: 7, action: "review" })
+    const beforeRecord = JSON.stringify(h.stored())
+    const beforeChildren = h.children.length
+    const beforeTurns = h.actionTurns().length
+    h.scripts.set("reviewer.code", { status: "BLOCKED", summary: "cannot review", blocker: "the diff is missing", action: "restore the branch", findings: [] })
+
+    const reply = await h.tool({ number: 7, action: "redo-review" })
+
+    assert.match(reply, /^\*\*Review blocked\*\* — the diff is missing$/m)
+    assert.ok(h.children.length > beforeChildren, "the redo ran the reviewers")
+    assert.equal(JSON.stringify(h.stored()), beforeRecord, "the previous review stays intact")
+    assert.equal(h.actionTurns().length, beforeTurns, "a blocked redo starts no action turn")
+    assert.equal(existsSync(h.callsFile), false)
   })
 })

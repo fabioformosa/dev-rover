@@ -5,12 +5,17 @@ diff. The engine has already read it from the forge and printed its report: the 
 title, the author, the branches, the state, the commits and the files. Your turn is the explanation
 that follows. It writes nothing to the forge, to the tracker or to the repository.
 
-**Input** (the brief, in this context): the pull request's identity and description, its commits, its
-files with status and counts, the patches that fit the engine's budget, the marks that say which file
-was read from its diff, which is known only from its counts and whose patch the forge omitted, the head
-repository when the pull request comes from a fork, the head the last explanation covered and, when the
-head moved, the one line that says what changed. The brief also carries each action the human may
-choose as `{ key, label }`, or says nothing is left to decide.
+**Input** (the brief, in this context): the explanation brief carries the pull request's identity and
+description, its commits, its files with status and counts, the patches that fit the engine's budget,
+the marks that say which file was read from its diff, which is known only from its counts and whose
+patch the forge omitted, the head repository when the pull request comes from a fork, the head the last
+explanation covered and, when the head moved, the one line that says what changed. The brief also
+carries each action the human may choose as `{ key, label }`, or says nothing is left to decide.
+
+The restricted action turn that follows every completed step receives a different brief: its `step`,
+the pull request's state and its `actions` table only — no title, description, commits, files or
+patches from the forge. When the brief has a `step`, do not explain the pull request again: offer the
+actions of that completed step.
 
 **Output:** the explanation in this conversation, in the language the human is writing. Seven parts,
 always in this order, each under its own heading:
@@ -39,8 +44,9 @@ if you had read it.
 
 Write the seven headings and the text in the language the human is writing in. Do not configure or
 ask for it: read it from the conversation. The four action labels are fixed English labels from the
-brief, the same in every language: offer them verbatim and never translate them. Keep code
-identifiers, commit shas and file paths exactly as the brief gives them.
+brief, the same in every language: offer them verbatim and never translate them. All step action labels
+are the same fixed English labels, the same in every language: offer them verbatim and never translate
+them. Keep code identifiers, commit shas and file paths exactly as the brief gives them.
 
 ## The changed head
 
@@ -109,15 +115,63 @@ has no record, nothing was explained yet, the head it speaks about is no longer 
 action is not one of the four — say its line and stop: never invent a record and never claim an action
 was saved.
 
+## Actions after every completed step
+
+Every completed step ends with a restricted action turn whose brief names the `step` and offers only
+the actions valid for the pull request's current state as `{ key, label }` pairs. Offer exactly the
+labels the brief carries, verbatim and never translated, and pass the chosen label verbatim to
+`dev_rover_pr`. Choosing an action starts that step in the same turn:
+
+- **Publish the findings** — shows the numbered publish offer; posts nothing until the human confirms
+  a selection through the existing confirmation and permission gate.
+- **Decide** — opens the native verdict questions on the live head.
+- **Reply** — shows the numbered reply drafts; posts nothing until the human confirms them.
+- **Address** — shows the numbered split proposal for the new comments; charges no development turn
+  until the human confirms it.
+
+The per-step tables, in order:
+
+- after **explain**: **Comment**, **Go on with the reviewers**, **Accept**, **Reject**, **Redo the
+  explanation**;
+- after **review**: **Publish the findings** (only when the live head's review kept publishable
+  MUST-FIX findings), **Decide**, **Reply**, **Address**, **Redo the review**;
+- after **publish**: **Decide**, **Reply**, **Address**, **Redo the publish**;
+- after **reply**: **Publish the findings** (only with publishable MUST-FIX), **Decide**, **Address**,
+  **Redo the reply**;
+- after **address**: **Publish the findings** (only with publishable MUST-FIX), **Decide**, **Reply**,
+  **Redo the address**;
+- after **decide**: **Redo the decision**.
+
+Actions invalid for the state are omitted: no **Publish the findings** without publishable MUST-FIX,
+no **Decide**, **Reply** or **Address** on a closed or merged pull request, and a closed or merged pull
+request offers no action at all.
+
+Redo actions run a completed step again without writing to the forge by themselves:
+
+- **Redo the explanation** — explains the live head in full seven parts even when it was already
+  explained; when the head is unchanged it omits the `changedSince` line; read-only, and the record
+  keeps `lastExplainedHead` at the live head.
+- **Redo the review** — runs the configured reviewers and the coordinator on the live head even when
+  it was already reviewed, read-only toward the forge; the record is overwritten only when every
+  selected reviewer and the coordinator answered DONE, and a blocked or failed redo leaves the previous
+  review intact.
+- **Redo the publish**, **Redo the reply**, **Redo the address** — re-render the numbered publish
+  offer, the reply drafts or the address split without posting and without charging a development
+  turn; when the findings are already published, say so and post nothing.
+- **Redo the decision** — opens the native verdict questions on the live head even when a verdict is
+  already recorded.
+
 ## Guardrails
 
 - Never name a stage of the work or a `/dev-rover` command in the seven parts or in the four actions:
   the human reads an explanation, not dev-rover's vocabulary.
 - Never write to the forge, the tracker or the repository. No comment, no review, no verdict, no code
-  change: publishing findings and verdicts remain separate confirmed steps.
+  change: publishing findings and verdicts remain separate confirmed steps. A redo action never posts
+  by itself; the redone step keeps its normal selection, confirmation and permission gates.
 - Never run the reviewers, a check or a local command yourself, and never fetch the head: choosing
-  `review` makes the tool run the selected reviewers and the coordinator in the same call. Choosing
-  `comment`, `accept` or `reject` starts nothing.
+  `review` or `redo-review` makes the tool run the selected reviewers and the coordinator in the same
+  call. Choosing `comment`, `accept` or `reject` starts nothing; `Publish the findings`, `Reply` and
+  `Address` only render, and `Decide` opens the native questions.
 - Read the brief's patches only; do not fetch the pull request again. Every fact you state comes from
   the brief or from what the human says.
 - A file known only from its counts is not an empty diff and not a file you read: say what you know and

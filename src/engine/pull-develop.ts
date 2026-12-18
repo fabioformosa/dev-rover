@@ -59,6 +59,8 @@ export interface PullDevelopResult {
   text: string
   /** True when a development turn ran and the record and the checkpoint were written. */
   wrote: boolean
+  /** True when the address step completed: the proposal rendered or the development turn finished. */
+  completed?: boolean
 }
 
 /** The run that opened a pull request, resolved from the tracker checkpoint: ownership, not a guess from names. */
@@ -342,24 +344,24 @@ export function pullConfirmation(input: {
  */
 export async function developPull(deps: PullDevelopDeps, input: PullDevelopInput): Promise<PullDevelopResult> {
   const ownership = await resolveOwnedPull(deps, input.pull, input.record)
-  if (ownership.kind === "refused") return { text: `**Refused** — ${ownership.reason}`, wrote: false }
+  if (ownership.kind === "refused") return { text: `**Refused** - ${ownership.reason}`, wrote: false, completed: false }
   const owned = ownership.owned
-  if (input.conversation === undefined) return { text: NO_CONVERSATION, wrote: false }
+  if (input.conversation === undefined) return { text: NO_CONVERSATION, wrote: false, completed: false }
   const login = input.conversation.login.trim()
-  if (login.length === 0) return { text: NO_LOGIN, wrote: false }
+  if (login.length === 0) return { text: NO_LOGIN, wrote: false, completed: false }
   const entries = newComments(input.conversation, input.record)
-  if (entries.length === 0) return { text: `${nothingNew(owned, input.record)}\n\nThe pull request stays where it is: no development turn started.`, wrote: false }
-  if (input.answer.trim().length === 0) return { text: pullProposal({ pull: input.pull, entries }), wrote: false }
+  if (entries.length === 0) return { text: `${nothingNew(owned, input.record)}\n\nThe pull request stays where it is: no development turn started.`, wrote: false, completed: false }
+  if (input.answer.trim().length === 0) return { text: pullProposal({ pull: input.pull, entries }), wrote: false, completed: true }
   const parsed = parseSplit(input.answer, entries)
-  if (parsed.kind === "error") return { text: parsed.message, wrote: false }
+  if (parsed.kind === "error") return { text: parsed.message, wrote: false, completed: false }
   const addressed = entries.filter((_, index) => parsed.split.get(index + 1) === "address")
   const answerOnly = entries.filter((_, index) => parsed.split.get(index + 1) === "answer")
   if (addressed.length === 0) {
-    return { text: `No comment was marked **address in code**: ${count(answerOnly.length, "comment")} stay answers only, and no development turn started.`, wrote: false }
+    return { text: `No comment was marked **address in code**: ${count(answerOnly.length, "comment")} stay answers only, and no development turn started.`, wrote: false, completed: false }
   }
   const loop = loopOf(owned.state, owned.leg)
   const max = owned.config.run.max_dev_turns
-  if (loop.devTurn >= max) return { text: `**Refused** — ${budgetText(owned.workItem, loop.devTurn, max)} No turn started.`, wrote: false }
+  if (loop.devTurn >= max) return { text: `**Refused** - ${budgetText(owned.workItem, loop.devTurn, max)} No turn started.`, wrote: false, completed: false }
   const approved = await deps.gate.approve({
     action: "run",
     taskId: owned.workItem,
@@ -368,13 +370,13 @@ export async function developPull(deps: PullDevelopDeps, input: PullDevelopInput
       branch: owned.workspace.branch, checks: owned.config.run.local_checks !== "off",
     }),
   })
-  if (!approved) return { text: "The development turn was not confirmed: no turn ran, nothing was pushed and the record is unchanged.", wrote: false }
+  if (!approved) return { text: "The development turn was not confirmed: no turn ran, nothing was pushed and the record is unchanged.", wrote: false, completed: false }
   try {
     return await runDevelopment(deps, input, owned, addressed, answerOnly)
   } catch (error) {
     owned.state.stopReason = `the development turn failed: ${messageOf(error)}`
     await saveCheckpoint(deps, owned, "Stopped", owned.state.stopReason).catch(() => undefined)
-    return { text: `**Stopped** — ${owned.state.stopReason}`, wrote: true }
+    return { text: `**Stopped** - ${owned.state.stopReason}`, wrote: true, completed: false }
   }
 }
 
@@ -463,12 +465,13 @@ async function afterPush(
 ): Promise<PullDevelopResult | undefined> {
   const fresh = pushed.fresh
   if (fresh === undefined) {
-    return { text: [...progress.blocks, "**Stopped** — the pull request could not be read again after the push."].join("\n\n"), wrote: true }
+    return { text: [...progress.blocks, "**Stopped** — the pull request could not be read again after the push."].join("\n\n"), wrote: true, completed: false }
   }
   if (fresh.headSha !== pushed.head) {
     return {
       text: [...progress.blocks, `**Stopped** — pull request #${input.pull.number} is at head \`${shortSha(fresh.headSha)}\` after the push of \`${shortSha(pushed.head)}\`: a head dev-rover did not write is never reviewed or developed.`].join("\n\n"),
       wrote: true,
+      completed: false,
     }
   }
   if (pushed.ci !== undefined) {
@@ -761,14 +764,14 @@ async function stopped(deps: PullDevelopDeps, owned: OwnedPull, blocks: readonly
   if (action !== undefined) owned.state.stopAction = action
   await saveCheckpoint(deps, owned, "Stopped", reason)
   const lines = action === undefined ? [] : ["", `**Next** ${action}`]
-  return { text: [...blocks, `**Stopped** — ${reason}`, ...lines].join("\n\n"), wrote: true }
+  return { text: [...blocks, `**Stopped** — ${reason}`, ...lines].join("\n\n"), wrote: true, completed: false }
 }
 
 /** The chat's stop of a spent budget, with the checkpoint that says where the run is. */
 async function budgetStopped(deps: PullDevelopDeps, owned: OwnedPull, blocks: readonly string[]): Promise<PullDevelopResult> {
   const reason = owned.state.stopReason ?? "the development budget is spent"
   await saveCheckpoint(deps, owned, "Stopped", reason)
-  return { text: [...blocks, `**Stopped** — ${reason}`].join("\n\n"), wrote: true }
+  return { text: [...blocks, `**Stopped** — ${reason}`].join("\n\n"), wrote: true, completed: false }
 }
 
 /** A GO: the run is back at the pull request, stopped, waiting for the manual merge. */
@@ -778,7 +781,7 @@ async function waiting(deps: PullDevelopDeps, owned: OwnedPull, blocks: readonly
   owned.state.step = "pullRequest"
   owned.state.stopReason = WAITING_REASON
   await saveCheckpoint(deps, owned, "Stopped", WAITING_REASON)
-  return { text: [...blocks, WAITING].join("\n\n"), wrote: true }
+  return { text: [...blocks, WAITING].join("\n\n"), wrote: true, completed: true }
 }
 
 /** The stop text of a spent budget: how many turns were used, the maximum, and the flag that raises it. */

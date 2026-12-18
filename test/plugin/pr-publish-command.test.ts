@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DevRover, type Context } from "../../src/plugin/runtime.ts"
-import { chatLanguageDirective, COMMAND_REPORT_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
+import { chatLanguageDirective, COMMAND_REPORT_KEY, PR_ACTIONS_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { ForgePull, ForgeReviewInput, PullRecord } from "../../src/engine/types.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -107,6 +107,8 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
 
   const disk = storage()
   const replies: string[] = []
+  const prompts: Array<{ text: string; metadata?: Record<string, unknown> }> = []
+  const entries: Array<{ key?: string; value: string }> = []
   const gates: Array<{ action: string; summary: string; taskId?: string }> = []
   const gateAnswers: boolean[] = []
   const decisions: unknown[] = []
@@ -121,6 +123,7 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
       },
       async synthetic() {},
       async prompt(input: { text: string; metadata?: Record<string, unknown> }) {
+        prompts.push({ text: input.text, ...(input.metadata ? { metadata: input.metadata } : {}) })
         const reply = input.metadata?.[COMMAND_REPORT_KEY] as { report?: unknown } | undefined
         if (typeof reply?.report === "string") replies.push(reply.report)
         if (input.metadata?.[PR_DECISION_KEY]) decisions.push(input.metadata[PR_DECISION_KEY])
@@ -130,7 +133,13 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
         throw new Error("publishing never asks a model")
       },
       // A plain read explains the pull request: the turn's brief is an instruction entry of the session.
-      instructions: { entry: { put: async () => {} } },
+      instructions: {
+        entry: {
+          put: async (input: { key?: string; value: string }) => {
+            entries.push({ ...(input.key !== undefined ? { key: input.key } : {}), value: input.value })
+          },
+        },
+      },
       async wait() {},
       async move() {},
     },
@@ -145,6 +154,7 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
   }
   const rover = new DevRover(ctx as unknown as Context)
   const command = (text: string) => rover.command("ses_pr", text)
+  const tool = (input: unknown) => rover.prTool(input, { sessionID: "ses_pr", messageID: "msg_pr", id: "call_pr" })
   const pullKey = () => [...disk.values.keys()].find((key) => key.includes("/prs/"))!
   const stored = () => disk.values.get(pullKey()) as PullRecord
   const save = (record: PullRecord) => disk.values.set(pullKey(), structuredClone(record))
@@ -162,7 +172,16 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
     })
     replies.length = 0
   }
-  return { ...fx, command, replies, gates, gateAnswers, decisions, disk, stored, save, answer, publishCalls, reviewed, pullKey }
+  const actionTurns = () => prompts.filter((prompt) => prompt.metadata?.[PR_ACTIONS_KEY] === true)
+  const actionEntry = () => entries.filter((entry) => entry.key === PR_ACTIONS_KEY).at(-1)?.value
+  const parseActionBrief = () => {
+    const value = actionEntry()
+    assert.ok(value, "an action turn entry exists")
+    const fence = /```json\n([\s\S]*?)\n```/.exec(value.slice(value.indexOf("## Brief")))
+    assert.ok(fence, value)
+    return JSON.parse(fence[1]!) as { step: string; actions: Array<{ key: string; label: string }> }
+  }
+  return { ...fx, command, tool, replies, prompts, entries, actionTurns, actionEntry, parseActionBrief, gates, gateAnswers, decisions, disk, stored, save, answer, publishCalls, reviewed, pullKey }
 }
 
 describe("/dev-rover pr publish — the approval", () => {
@@ -391,5 +410,75 @@ describe("/dev-rover pr publish — the approval", () => {
     assert.match(report, /^\*\*Publish the findings\*\*$/m)
     assert.match(report, /^2\. \*\*in the review body\*\* `src\/export\.ts:99`$/m)
     assert.deepEqual(h.publishCalls(), [])
+  })
+
+  it("re-renders the numbered offer from an offered action with no forge write and no record write", async () => {
+    const h = harness()
+    await h.reviewed()
+    const before = JSON.stringify(h.stored())
+    const gates = h.gates.length
+
+    const reply = await h.tool({ number: 7, action: "Publish the findings" })
+
+    assert.match(reply, /^\*\*Publish the findings\*\*$/m)
+    assert.match(reply, /^1\. \*\*inline\*\* `src\/export\.ts:1`$/m)
+    assert.match(reply, /^2\. \*\*in the review body\*\* `src\/export\.ts:99`$/m)
+    assert.deepEqual(h.publishCalls(), [])
+    assert.equal(h.gates.length, gates)
+    assert.equal(JSON.stringify(h.stored()), before)
+    assert.equal(h.parseActionBrief().step, "publish")
+    assert.deepEqual(h.parseActionBrief().actions, [
+      { key: "decide", label: "Decide" },
+      { key: "reply", label: "Reply" },
+      { key: "address", label: "Address" },
+      { key: "redo-publish", label: "Redo the publish" },
+    ])
+  })
+
+  it("redo-publish reports the findings already published and posts nothing", async () => {
+    const h = harness()
+    await h.reviewed()
+    await h.command("pr 7 publish 1,2")
+    const calls = h.publishCalls().length
+    const turns = h.actionTurns().length
+
+    const reply = await h.tool({ number: 7, action: "redo-publish" })
+
+    assert.match(reply, /^\*\*Already published\*\* — the findings of head `a{7}` are in review `42`: nothing was posted\.$/m)
+    assert.equal(h.publishCalls().length, calls)
+    assert.equal(h.actionTurns().length, turns + 1, "the completed redo starts the publish action turn")
+    assert.equal(h.parseActionBrief().step, "publish")
+  })
+
+  it("refuses Publish the findings when the live head kept no MUST-FIX, writing nothing and starting no turn", async () => {
+    const h = harness()
+    await h.reviewed([{ severity: "NOTE-SMALL", title: "Rename the variable", detail: "`rows` is clearer." }])
+    const before = JSON.stringify(h.stored())
+    const turns = h.actionTurns().length
+
+    const reply = await h.tool({ number: 7, action: "publish" })
+
+    assert.match(reply, /no MUST-FIX finding/)
+    assert.deepEqual(h.publishCalls(), [])
+    assert.deepEqual(h.gates, [])
+    assert.equal(JSON.stringify(h.stored()), before)
+    assert.equal(h.actionTurns().length, turns)
+  })
+
+  it("starts the publish action turn after an offer is rendered or a post succeeds, not after a declined post", async () => {
+    const offered = harness()
+    await offered.reviewed()
+    assert.equal(offered.actionTurns().length, 0)
+    await offered.command("pr 7 publish")
+    assert.equal(offered.actionTurns().length, 1)
+    assert.equal(offered.parseActionBrief().step, "publish")
+    await offered.command("pr 7 publish 1,2")
+    assert.equal(offered.actionTurns().length, 2)
+
+    const declined = harness()
+    await declined.reviewed()
+    declined.gateAnswers.push(false)
+    await declined.command("pr 7 publish 1,2")
+    assert.equal(declined.actionTurns().length, 0)
   })
 })

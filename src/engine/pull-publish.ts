@@ -344,6 +344,8 @@ export interface PullPublishResult {
   text: string
   /** True when the review was posted and the record was written. */
   wrote: boolean
+  /** True when the publish step completed: an offer rendered, an already-published line, or the post succeeded. */
+  completed?: boolean
 }
 
 /**
@@ -352,14 +354,14 @@ export interface PullPublishResult {
  */
 function publishStop(texts: PublishTexts, pull: PullPublishInput["pull"], record: PullRecord): PullPublishResult | undefined {
   if (pull.merged || pull.state === "closed") {
-    return { text: texts.closed(pull.number, pull.merged ? "merged" : "closed"), wrote: false }
+    return { text: texts.closed(pull.number, pull.merged ? "merged" : "closed"), wrote: false, completed: false }
   }
   if (record.postedReviewId !== undefined && record.postedHead === pull.headSha) {
-    return { text: texts.alreadyPublished(record.postedReviewId, shortSha(pull.headSha)), wrote: false }
+    return { text: texts.alreadyPublished(record.postedReviewId, shortSha(pull.headSha)), wrote: false, completed: true }
   }
   if (record.review !== undefined && record.headSha === pull.headSha && record.lastReviewedHead === pull.headSha && record.review.headSha === pull.headSha) return undefined
   const reviewed = record.review?.headSha ?? record.lastReviewedHead
-  return { text: reviewed === undefined ? texts.noReview : texts.staleReview(shortSha(reviewed), shortSha(pull.headSha)), wrote: false }
+  return { text: reviewed === undefined ? texts.noReview : texts.staleReview(shortSha(reviewed), shortSha(pull.headSha)), wrote: false, completed: false }
 }
 
 /** The selected findings, in report order, with their exact text and where each goes. */
@@ -390,15 +392,16 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
   const stop = publishStop(texts, pull, record)
   if (stop !== undefined) return stop
   const mustFix = record.review!.findings.filter((finding) => finding.severity === "MUST-FIX")
-  if (mustFix.length === 0) return { text: texts.noMustFix, wrote: false }
+  if (mustFix.length === 0) return { text: texts.noMustFix, wrote: false, completed: false }
   if (answer.trim().length === 0) {
     return {
       text: publishOffer({ number: pull.number, headSha: pull.headSha, files: pull.files, findings: mustFix, language: deps.config.pr.language, signature }),
       wrote: false,
+      completed: true,
     }
   }
   const selection = parseSelection(answer, mustFix.length)
-  if (selection.kind === "error") return { text: selection.message, wrote: false }
+  if (selection.kind === "error") return { text: selection.message, wrote: false, completed: false }
   const entries = agreedEntries(pull.files, mustFix, selection, signature)
   const inline = entries.flatMap((entry) => entry.target.kind === "inline"
     ? [{ path: entry.target.path, line: entry.target.line, body: entry.text }]
@@ -417,19 +420,19 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
       language: deps.config.pr.language,
     }),
   })
-  if (!approved) return { text: texts.declined, wrote: false }
+  if (!approved) return { text: texts.declined, wrote: false, completed: false }
   const body = summaryBody({ headSha: pull.headSha, unanchored: summaryEntries, language: deps.config.pr.language, signature })
   let published: ForgeReview
   try {
     // A script forge defines every method the port lists, so a module that omits this one answers
     // `undefined` from the call: the missing capability is named here, never a TypeError later.
     const result = await forge.publishReview?.({ number: pull.number, headSha: pull.headSha, body, comments: inline })
-    if (result === undefined) return { text: texts.noPublish, wrote: false }
+    if (result === undefined) return { text: texts.noPublish, wrote: false, completed: false }
     published = result
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    if (/\b422\b/.test(message) && inline.length > 0) return { text: `${texts.refusedInline(anchorsOf(inline))}\n\n${message}`, wrote: false }
-    return { text: texts.failed(message), wrote: false }
+    if (/\b422\b/.test(message) && inline.length > 0) return { text: `${texts.refusedInline(anchorsOf(inline))}\n\n${message}`, wrote: false, completed: false }
+    return { text: texts.failed(message), wrote: false, completed: false }
   }
   const agreed: PullAgreement = {
     headSha: pull.headSha,
@@ -450,7 +453,7 @@ export async function publishFindings(deps: PullPublishDeps, { pull, record, ans
     postedHead: pull.headSha,
   }
   await deps.store.savePull(saved)
-  return { text: texts.published(published.reviewId, shortSha(pull.headSha), inline.length, summaryEntries.length), wrote: true }
+  return { text: texts.published(published.reviewId, shortSha(pull.headSha), inline.length, summaryEntries.length), wrote: true, completed: true }
 }
 
 /** Count with its noun, for English (one word) and Italian (two). */
