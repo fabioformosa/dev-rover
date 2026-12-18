@@ -127,7 +127,7 @@ function reviewedCheckouts(workspaces: readonly Workspace[]): Rule[] {
 }
 
 /** The directory as OpenCode matches it: forward slashes, no trailing separator. */
-function slashPath(directory: string): string {
+export function slashPath(directory: string): string {
   let end = directory.length
   while (end > 0 && (directory[end - 1] === "/" || directory[end - 1] === "\\")) end--
   return directory.slice(0, end).replaceAll("\\", "/")

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { directionsDisplayPath, type DirectionsEntry } from "../directions/index.ts"
 import type { PlanBrief, PlanDraft, PlanValidation } from "./plan.ts"
@@ -244,9 +244,37 @@ function verifyCodeCitation(citation: CodeCitation, verification: AutoPlanVerifi
     : verification.repos
   if (roots.length === 0) return `unknown repository "${citation.repo}" for the code citation`
   for (const root of roots) {
-    const file = path.join(root.path, relative)
-    if (!existsSync(file)) continue
-    const lines = normalized(readFileSync(file, "utf8")).split("\n")
+    let realRoot: string
+    try {
+      realRoot = realpathSync.native(root.path)
+    } catch {
+      continue
+    }
+    const file = path.join(realRoot, relative)
+    let realFile: string
+    try {
+      realFile = realpathSync.native(file)
+    } catch {
+      continue
+    }
+    const withinRoot = path.relative(realRoot, realFile)
+    if (withinRoot.startsWith("..") || path.isAbsolute(withinRoot)) {
+      return `the code citation "${relative}" resolves outside its repository`
+    }
+    let isFile: boolean
+    try {
+      isFile = statSync(realFile).isFile()
+    } catch {
+      return `the code citation "${relative}" cannot be read`
+    }
+    if (!isFile) return `the code citation "${relative}" is not a regular file`
+    let content: string
+    try {
+      content = readFileSync(realFile, "utf8")
+    } catch {
+      return `the code citation "${relative}" cannot be read`
+    }
+    const lines = normalized(content).split("\n")
     if (citation.endLine > lines.length) return `line range ${citation.startLine}-${citation.endLine} exceeds ${relative} (${lines.length} lines)`
     const range = lines.slice(citation.startLine - 1, citation.endLine).join("\n")
     if (!range.includes(citation.excerpt.trim())) {
@@ -409,23 +437,43 @@ function stringSections(raw: unknown): Record<string, string> | undefined {
   )
 }
 
+function isWordChar(char: string | undefined): boolean {
+  return char !== undefined && /[A-Za-z0-9_]/.test(char)
+}
+
+/** Whether the text appears as a whole phrase, not embedded inside a longer word ("no" vs "cannot"). */
+function containsWholeText(content: string, needle: string): boolean {
+  const text = needle.trim()
+  if (!text) return false
+  let from = 0
+  for (;;) {
+    const index = content.indexOf(text, from)
+    if (index === -1) return false
+    const before = index > 0 ? content[index - 1] : undefined
+    const after = index + text.length < content.length ? content[index + text.length] : undefined
+    const leftOk = !isWordChar(before) || !isWordChar(text[0])
+    const rightOk = !isWordChar(after) || !isWordChar(text[text.length - 1])
+    if (leftOk && rightOk) return true
+    from = index + 1
+  }
+}
+
 function applyDecisions(
   sections: Record<string, string>,
   decisions: readonly AutoPlanDecision[],
   format: "markdown" | "html",
 ): void {
   if (decisions.length === 0) return
-  const key = findSectionKey(sections, "Context")
-  if (key === undefined) return
-  const current = sections[key]!
+  const key = findSectionKey(sections, "Context") ?? "Context"
+  const current = sections[key] ?? ""
   const additions = decisions
     .map((decision) => ({ decision, line: `Human decision — ${decision.question}: ${decision.answer}` }))
-    .filter(({ decision, line }) => !current.includes(decision.answer) && !current.includes(line))
+    .filter(({ decision, line }) => !containsWholeText(current, decision.answer) && !containsWholeText(current, line))
   let content = current
   for (const { line } of additions) {
-    content = format === "html"
-      ? `${content.trimEnd()}\n<p>${escapeHtml(line)}</p>`
-      : `${content.trimEnd()}\n\n- ${line}`
+    const item = format === "html" ? `<p>${escapeHtml(line)}</p>` : `- ${line}`
+    const separator = format === "html" ? "\n" : "\n\n"
+    content = content.trim() === "" ? item : `${content.trimEnd()}${separator}${item}`
   }
   sections[key] = content
 }
@@ -443,7 +491,7 @@ function applyOpenQuestions(
   const key = findSectionKey(sections, "Open questions") ?? "Open questions"
   let content = sections[key] ?? ""
   for (const question of openQuestions) {
-    if (content.includes(question)) continue
+    if (containsWholeText(content, question)) continue
     const separator = content.trim() ? "\n" : ""
     content = `${content.trimEnd()}${separator}${openQuestionItem(question, format)}`
   }

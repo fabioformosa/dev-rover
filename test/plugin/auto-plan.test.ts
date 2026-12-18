@@ -188,10 +188,13 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
       assert.equal(child.parentID, sessionID, "the child is a native child of the plan session")
       assert.equal(child.model?.providerID, "fake", "the child inherits the plan session's model")
       assert.equal(child.model?.id, "fast", "the child inherits the plan session's model")
-      const rules = new Map((child.permissions ?? []).map((rule) => [rule.action, rule.effect]))
-      for (const action of ["question", "subagent", "edit", "shell"]) {
-        assert.equal(rules.get(action), "deny", `${action} is denied in the read-only child`)
+      const rules = child.permissions ?? []
+      for (const action of ["question", "subagent", "edit", "shell", "webfetch", "websearch"]) {
+        assert.ok(rules.some((rule) => rule.action === action && rule.resource === "*" && rule.effect === "deny"), `${action} is denied in the read-only child`)
       }
+      assert.ok(rules.some((rule) => rule.action === "external_directory" && rule.resource === "*" && rule.effect === "deny"), "external directory access is denied by default")
+      const allowed = rules.filter((rule) => rule.action === "external_directory" && rule.effect === "allow")
+      assert.deepEqual(allowed.map((rule) => rule.resource), [`${f.project.replaceAll("\\", "/")}/*`], "the project directory is the only scoped external allow")
     }
     assert.deepEqual(filesContaining(f.project, "secret-auto-answer"), [], "the exchange log is not written into the repository")
 
@@ -205,15 +208,37 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
     assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY), "the automatic plan entry leaves the session after the plan is submitted")
     const logs = await state.pluginContext!.storage.get(
       `projects/${projectKeyOf(f.project)}/auto-plan-log/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`,
-    ) as Array<{ type: string; question?: string; answer?: string; citations?: unknown[]; draft?: unknown }>
+    ) as Array<{ type: string; question?: string; category?: string; reason?: string; answer?: string; reversibility?: string; citations?: unknown[]; draft?: { title?: string } }>
     assert.deepEqual(logs.map((entry) => entry.type), [
       "question", "answer",
       "question", "human-question", "human-answer",
       "draft",
     ])
-    assert.ok(logs.some((entry) => entry.type === "answer" && entry.answer === "secret-auto-answer: reuse exportCsv" && entry.citations?.length === 3))
-    assert.ok(logs.some((entry) => entry.type === "human-answer" && entry.answer === "Keep the public CSV endpoint contract."))
-    assert.ok(logs.some((entry) => entry.type === "draft"))
+    const [firstQuestion, answerEntry, secondQuestion, humanQuestion, humanAnswer, draftEntry] = logs
+    assert.ok(firstQuestion?.type === "question")
+    assert.equal(firstQuestion.question, "Which helper should export use?")
+    assert.equal(firstQuestion.category, "ordinary")
+    assert.ok(answerEntry?.type === "answer")
+    assert.equal(answerEntry.question, "Which helper should export use?")
+    assert.equal(answerEntry.answer, "secret-auto-answer: reuse exportCsv")
+    assert.equal(answerEntry.reversibility, "reversible")
+    assert.deepEqual(answerEntry.citations, [
+      { kind: "direction", path: ".dev-rover/directions.md", quote: "Export files stay deterministic." },
+      { kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" },
+      { kind: "container", path: "parent.description", quote: "Exports stay in the billing boundary." },
+    ])
+    assert.ok(secondQuestion?.type === "question")
+    assert.equal(secondQuestion.question, "Which API contract should the export expose?")
+    assert.equal(secondQuestion.category, "contract")
+    assert.ok(humanQuestion?.type === "human-question")
+    assert.equal(humanQuestion.question, "Which API contract should the export expose?")
+    assert.equal(humanQuestion.reason, "sensitive")
+    assert.equal(humanQuestion.category, "contract")
+    assert.ok(humanAnswer?.type === "human-answer")
+    assert.equal(humanAnswer.question, "Which API contract should the export expose?")
+    assert.equal(humanAnswer.answer, "Keep the public CSV endpoint contract.")
+    assert.ok(draftEntry?.type === "draft")
+    assert.equal(draftEntry.draft?.title, "Export invoices as CSV")
   })
 
   it("stops before any child session opens when a declared directions group file is missing, writing nothing", async () => {
@@ -268,40 +293,73 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
     assert.ok(requests.some((request) => toolNames(request).includes("dev_rover_plan")), "the normal plan tool is unchanged")
   })
 
-  it("refuses dev_rover_auto_plan in a worker child and in a session that is not a plan", async () => {
+  it("refuses every dev-rover write tool in a worker child and auto-plan outside a plan, writing nothing", async () => {
     const f = fixture()
     const sessionID = await mainSession(f.project)
     const results: string[] = []
-    state.script = (request) => {
-      const last = request.body.messages?.at(-1)
-      if (last?.role === "tool" && typeof last.content === "string") {
-        results.push(last.content)
-        return { text: "Understood" }
-      }
-      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
-    }
+    let nextTool: { name: string; input: unknown } = { name: AUTO_PLAN_TOOL, input: {} }
     const child = await host.session.create({
       parentID: sessionID,
       title: "Fixture auto-plan child",
       metadata: { devRover: { role: "auto-plan.questioner" } },
     })
-    // Offer the tool in both sessions so the refusal is exercised, not the withdrawal outside a plan.
+    state.script = (request) => {
+      const last = request.body.messages?.at(-1)
+      const sid = String(request.headers["x-session-id"] ?? "")
+      const isChild = sid === child.id
+      const outsidePlanPrompt = last?.role === "user" && messageText(request, true).includes("Try the write tool outside a plan")
+      const outsidePlanResult = sid === sessionID && last?.role === "tool" && typeof last.content === "string"
+      if (isChild || outsidePlanPrompt || outsidePlanResult) {
+        if (last?.role === "tool" && typeof last.content === "string") {
+          results.push(last.content)
+          return { text: "Understood" }
+        }
+        return { tool: nextTool }
+      }
+      return { text: "Noted." }
+    }
+    // Offer the auto-plan tool in the child so the refusal is exercised, not the withdrawal outside a plan.
     await host.session.instructions.entry.put({ sessionID: child.id, key: AUTO_PLAN_KEY, value: "fixture" })
-    await host.session.prompt({ sessionID: child.id, text: "Try the write tool" })
-    await host.session.wait({ sessionID: child.id })
-    assert.equal(results.length, 1)
-    assert.match(results[0]!, /worker or child session/)
+    const refused = [
+      { name: AUTO_PLAN_TOOL, input: {}, pattern: /worker or child session/ },
+      { name: "dev_rover_plan", input: { title: "Export invoices as CSV", repos: ["."], sections }, pattern: /worker or child session/ },
+      { name: "dev_rover_capture", input: { title: "Record", description: "Record this." }, pattern: /worker session/ },
+      { name: "dev_rover_explore", input: { outcome: "discard", items: [] }, pattern: /worker or child session/ },
+      { name: "dev_rover_pr", input: { number: 1, action: "comment", text: "x", delivery: "verbatim" }, pattern: /worker session/ },
+    ]
+    for (const tool of refused) {
+      nextTool = { name: tool.name, input: tool.input }
+      results.length = 0
+      await host.session.prompt({ sessionID: child.id, text: `Try ${tool.name}` })
+      await host.session.wait({ sessionID: child.id })
+      assert.equal(results.length, 1, `${tool.name}: ${JSON.stringify(results)}`)
+      assert.match(results[0]!, tool.pattern, tool.name)
+    }
+    assert.equal(existsSync(path.join(f.project, "tasks")) ? readdirSync(path.join(f.project, "tasks")).length : 0, 0, "no tracker write")
+    assert.deepEqual(
+      (await state.pluginContext!.storage.scan({ prefix: `projects/${projectKeyOf(f.project)}/` })).entries,
+      [],
+      "no plugin-store write from the refused child calls",
+    )
 
     results.length = 0
+    nextTool = { name: AUTO_PLAN_TOOL, input: {} }
     await host.session.instructions.entry.put({ sessionID, key: AUTO_PLAN_KEY, value: "fixture" })
     await host.session.prompt({ sessionID, text: "Try the write tool outside a plan" })
     await host.session.wait({ sessionID })
     assert.equal(results.length, 1)
     assert.match(results[0]!, /runs only in a \/dev-rover plan session/)
+    assert.deepEqual(
+      (await state.pluginContext!.storage.scan({ prefix: `projects/${projectKeyOf(f.project)}/` })).entries,
+      [],
+      "no plugin-store write outside a plan",
+    )
 
     // The child sessions are read-only by configuration.
-    const denied = new Map(AUTO_PLAN_PERMISSIONS.map((rule) => [rule.action, rule.effect]))
-    for (const action of ["question", "subagent", "edit", "shell"]) assert.equal(denied.get(action), "deny", action)
+    const denied = new Map(AUTO_PLAN_PERMISSIONS.filter((rule) => rule.resource === "*").map((rule) => [rule.action, rule.effect]))
+    for (const action of ["question", "subagent", "edit", "shell", "webfetch", "websearch", "external_directory"]) {
+      assert.equal(denied.get(action), "deny", action)
+    }
     assert.ok(existsSync(path.join(f.project, ".dev-rover", "config.jsonc")))
   })
 })

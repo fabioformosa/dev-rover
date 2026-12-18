@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import {
@@ -166,23 +166,29 @@ describe("automatic plan — protocol and verification", () => {
     assert.deepEqual(f.h.journal, [], "the automatic dialogue writes nothing to the tracker")
   })
 
-  it("skips the answerer for a sensitive category and returns one blocking question for the human", async () => {
-    const f = setup()
-    await f.make()
-    const children = new FakeChildren([
-      question("Which API contract should the export expose?", "contract"),
-      draftTurn(),
-    ])
+  it("skips the answerer for every sensitive category and returns one blocking question for the human", async () => {
+    const cases = [
+      { category: "contract", text: "Which API contract should the export expose?" },
+      { category: "data", text: "Which retention rule applies to exported rows?" },
+      { category: "security", text: "Which authentication boundary guards the export?" },
+      { category: "shared-environment", text: "May the export change the shared staging bucket?" },
+      { category: "irreversible", text: "May the export delete the old invoice archive?" },
+    ]
+    for (const { category, text } of cases) {
+      const f = setup()
+      await f.make()
+      const children = new FakeChildren([question(text, category), draftTurn()])
 
-    const first = await f.advance(children)
+      const first = await f.advance(children)
 
-    assert.deepEqual(first, {
-      status: "question",
-      question: "Which API contract should the export expose?",
-      reason: "sensitive",
-      category: "contract",
-    })
-    assert.equal(children.answererPrompts.length, 0, "a sensitive question never reaches the answerer")
+      assert.deepEqual(first, {
+        status: "question",
+        question: text,
+        reason: "sensitive",
+        category,
+      }, category)
+      assert.equal(children.answererPrompts.length, 0, `${category}: a sensitive question never reaches the answerer`)
+    }
   })
 
   it("rejects non-reversible, uncertain, uncited and unresolvable answers, retrying once in the same answerer", async () => {
@@ -192,6 +198,7 @@ describe("automatic plan — protocol and verification", () => {
       { name: "missing citation", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [] }), expected: /at least one citation/ },
       { name: "missing direction quote", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "direction", path: ".dev-rover/directions.md", quote: "A quote that is not there" }] }), expected: /not present/ },
       { name: "missing file", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "code", path: "src/missing.ts", startLine: 1, endLine: 1, excerpt: "x" }] }), expected: /does not exist/ },
+      { name: "directory path", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "code", path: "src", startLine: 1, endLine: 1, excerpt: "x" }] }), expected: /not a regular file/ },
       { name: "wrong line range", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "code", path: "src/export.ts", startLine: 2, endLine: 2, excerpt: "export function" }] }), expected: /excerpt is not in/ },
       { name: "unknown container path", reply: JSON.stringify({ answer: "Use it.", reversibility: "reversible", citations: [{ kind: "container", path: "parent.unknown", quote: "x" }] }), expected: /container path/ },
       { name: "malformed reply", reply: "not json", expected: /not a JSON object/ },
@@ -252,6 +259,27 @@ describe("automatic plan — protocol and verification", () => {
     assert.equal(verifyCitation({ kind: "container", path: "parent.acceptanceCriteria", quote: "One invoice at a time" }, verification), undefined)
     assert.match(verifyCitation({ kind: "container", path: "parent.description", quote: "Missing" }, verification) ?? "", /not present/)
     assert.equal(verifyAnswer(JSON.stringify({ answer: "ok", reversibility: "reversible", citations: [{ kind: "container", path: "parent.description", quote: "billing boundary" }] }), verification).ok, true)
+  })
+
+  it("fails a code citation that names a directory or escapes its repository through a symbolic link", () => {
+    const repo = tempDir("auto-plan-verify-repo-")
+    const outside = tempDir("auto-plan-verify-outside-")
+    mkdirSync(path.join(repo, "src"), { recursive: true })
+    writeFileSync(path.join(repo, "src", "a.ts"), "const one = 1\n")
+    const secret = path.join(outside, "secret.txt")
+    writeFileSync(secret, "const secret = 42\n")
+    symlinkSync(secret, path.join(repo, "src", "link.ts"), "file")
+    const verification = { projectDir: repo, repos: [{ name: ".", path: repo }], directions: [] }
+
+    assert.match(verifyCitation({ kind: "code", path: "src", startLine: 1, endLine: 1, excerpt: "x" }, verification) ?? "", /not a regular file/)
+    const linked = verifyAnswer(JSON.stringify({
+      answer: "Read the link.",
+      reversibility: "reversible",
+      citations: [{ kind: "code", path: "src/link.ts", startLine: 1, endLine: 1, excerpt: "const secret = 42" }],
+    }), verification)
+    assert.equal(linked.ok, false)
+    assert.ok(!linked.ok)
+    assert.match(linked.reason, /resolves outside its repository/)
   })
 })
 
@@ -462,10 +490,33 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
       "question", "answer-rejected", "answer",
       "draft",
     ])
+    const questionEntries = log.filter((entry) => entry.type === "question")
+    assert.deepEqual(questionEntries.map((entry) => ({ question: entry.question, category: entry.category })), [
+      { question: "Which contract?", category: "contract" },
+      { question: "Which helper?", category: "ordinary" },
+    ])
+    const humanQuestion = log.find((entry) => entry.type === "human-question")
+    assert.ok(humanQuestion && humanQuestion.type === "human-question")
+    assert.equal(humanQuestion.question, "Which contract?")
+    assert.equal(humanQuestion.reason, "sensitive")
+    assert.equal(humanQuestion.category, "contract")
+    const humanAnswer = log.find((entry) => entry.type === "human-answer")
+    assert.ok(humanAnswer && humanAnswer.type === "human-answer")
+    assert.equal(humanAnswer.question, "Which contract?")
+    assert.equal(humanAnswer.answer, "Keep the public contract.")
+    const rejected = log.find((entry) => entry.type === "answer-rejected")
+    assert.ok(rejected && rejected.type === "answer-rejected")
+    assert.equal(rejected.question, "Which helper?")
+    assert.equal(rejected.attempt, 1)
+    assert.match(rejected.reason, /at least one citation/)
     const accepted = log.find((entry) => entry.type === "answer")
     assert.ok(accepted && accepted.type === "answer")
+    assert.equal(accepted.question, "Which helper?")
     assert.equal(accepted.answer, "Reuse the existing export helper.")
-    assert.equal(accepted.citations.length, 1)
+    assert.equal(accepted.reversibility, "reversible")
+    assert.deepEqual(accepted.citations, [{
+      kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "export function exportCsv(rows: string[]) {",
+    }])
     const final = log.at(-1)
     assert.ok(final && final.type === "draft")
     assert.equal(final.draft.title, refined.title)
@@ -506,5 +557,25 @@ describe("automatic plan — prompt hygiene", () => {
     assert.match(a, /Keep APIs stable/)
     const already = applyRecordedResolutions({ sections: { Context: "Already has Keep the endpoint." } }, record.decisions, [], "markdown") as { sections: Record<string, string> }
     assert.equal(already.sections.Context, "Already has Keep the endpoint.", "a decision already in Context is not duplicated")
+  })
+
+  it("appends short decisions and open questions even when their text appears inside a longer word, and creates a missing Context section", () => {
+    const applied = applyRecordedResolutions(
+      { sections: { Summary: "S", Context: "The tool cannot overwrite existing files.", "Open questions": "- cannot decide yet" } },
+      [{ question: "Allow overwrite?", answer: "no" }],
+      ["no"],
+      "markdown",
+    ) as { sections: Record<string, string> }
+    assert.match(applied.sections.Context!, /Human decision — Allow overwrite\?: no/)
+    assert.match(applied.sections["Open questions"]!, /- no\b/)
+    assert.match(applied.sections["Open questions"]!, /- cannot decide yet/)
+
+    const missing = applyRecordedResolutions(
+      { sections: { Summary: "S" } },
+      [{ question: "Which helper?", answer: "Reuse the existing one." }],
+      [],
+      "markdown",
+    ) as { sections: Record<string, string> }
+    assert.match(missing.sections.Context ?? "", /Human decision — Which helper\?: Reuse the existing one\./)
   })
 })

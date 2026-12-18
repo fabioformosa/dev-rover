@@ -4,7 +4,7 @@ import type { AutoPlanChildPort } from "../engine/auto-plan.ts"
 import { placeChild } from "./child-session.ts"
 import { autoPlanChildContext } from "./prompts.ts"
 import { Watchdog, type Stall } from "./watchdog.ts"
-import { lastAssistantText } from "./worker.ts"
+import { lastAssistantText, slashPath } from "./worker.ts"
 
 type Context = Pick<Plugin.Context, "session">
 
@@ -17,16 +17,28 @@ interface Rule {
 }
 
 /**
- * The automatic-plan children are read-only: no edit, no shell (so no push or tracker CLI), no
- * subagent, and nothing that would wait for the human. The dev-rover write tools refuse them
- * through their `devRover` metadata.
+ * The automatic-plan children are read-only and offline: no edit, no shell (so no push or tracker
+ * CLI), no subagent, nothing that would wait for the human, no web fetch or search, and no read
+ * outside their project directory. The dev-rover write tools refuse them through their `devRover`
+ * metadata.
  */
 export const AUTO_PLAN_PERMISSIONS: Rule[] = [
   { action: "question", resource: "*", effect: "deny" },
   { action: "subagent", resource: "*", effect: "deny" },
   { action: "edit", resource: "*", effect: "deny" },
   { action: "shell", resource: "*", effect: "deny" },
+  { action: "webfetch", resource: "*", effect: "deny" },
+  { action: "websearch", resource: "*", effect: "deny" },
+  { action: "external_directory", resource: "*", effect: "deny" },
 ]
+
+/** The child permissions with the project directory as the one scoped external read allow. */
+export function autoPlanPermissions(directory: string): Rule[] {
+  return [
+    ...AUTO_PLAN_PERMISSIONS,
+    { action: "external_directory", resource: `${slashPath(directory)}/*`, effect: "allow" },
+  ]
+}
 
 const IDLE_TIMEOUT = 15 * 60_000
 const TURN_CEILING = 6 * 60 * 60_000
@@ -59,7 +71,7 @@ export async function openAutoPlanChildren(ctx: Context, input: {
       title: `dev-rover · ${input.taskId} · auto-plan ${role}`,
       ...(model ? { model } : {}),
       metadata: { devRover: { task: input.taskId, role: `auto-plan.${role}`, phase: "plan" } },
-      permissions: AUTO_PLAN_PERMISSIONS,
+      permissions: autoPlanPermissions(input.directory),
     })
     await ctx.session.instructions.entry.put({ sessionID: session.id, key: "dev-rover", value: autoPlanChildContext(role, input.taskId) })
     return session.id
