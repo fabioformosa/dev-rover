@@ -399,7 +399,7 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     assert.match(rejected.problems.join(" "), /exchange/i)
     const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
     assert.equal(record?.exchanges, 1, "the refusal did not count as an exchange")
-    const transcript = renderAutoPlanTranscript(log)
+    const transcript = renderAutoPlanTranscript(log, "ABC-1")
     assert.match(transcript, /Does the existing description cover every requirement\?/)
     assert.match(transcript, /Reuse the existing export helper\./)
     assert.doesNotMatch(transcript, /No dialogue was recorded/)
