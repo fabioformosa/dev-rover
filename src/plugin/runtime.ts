@@ -993,7 +993,8 @@ export class DevRover {
       ? { id: parentTask.id, title: parentTask.title, description: parentTask.description, acceptanceCriteria: parentTask.acceptanceCriteria }
       : undefined
     await ack.step("opening the automatic planner")
-    const children = await openAutoPlanChildren(this.ctx, { mainSessionID: sessionID, directory: project.dir, taskId: id })
+    const planSkills = await this.phaseSkills("plan", project.dir)
+    const children = await openAutoPlanChildren(this.ctx, { mainSessionID: sessionID, directory: project.dir, taskId: id, skills: planSkills })
     const store = this.store(project)
     await store.saveAutoPlan(newAutoPlanRecord({
       taskId: id,
@@ -1007,7 +1008,7 @@ export class DevRover {
     await this.ctx.session.instructions.entry.put({
       sessionID,
       key: AUTO_PLAN_KEY,
-      value: autoPlanContext({ brief, directions: directions.entries.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, await this.phaseSkills("plan", project.dir), project.config.chat.language),
+      value: autoPlanContext({ brief, directions: directions.entries.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, planSkills, project.config.chat.language),
     })
     await ack.step("starting the plan turn")
     await this.ctx.session.prompt({

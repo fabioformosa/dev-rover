@@ -403,7 +403,7 @@ function parseDraft(raw: unknown): { draft: PlanDraft } | { problems: string[] }
   const problems: string[] = []
   if (type !== undefined) problems.push("the plan does not change the type of a work item: leave \"type\" out")
   if (typeof title !== "string" || title.trim() === "") problems.push("title must be a non-empty string")
-  if (!isSections(sections)) problems.push("sections must be an object: section title -> content written in the tracker's description format")
+  problems.push(...sectionProblems(sections))
   if (!Array.isArray(repos) || repos.length === 0 || !repos.every((repo) => typeof repo === "string" && repo.trim() !== "")) {
     problems.push("repos must be a non-empty array of repository names: every repository the change modifies, even without a Route section (use \".\" for the project itself)")
   }
@@ -423,6 +423,25 @@ function parseDraft(raw: unknown): { draft: PlanDraft } | { problems: string[] }
   }
 }
 
+function sectionValueType(value: unknown): string {
+  if (value === null) return "null"
+  if (Array.isArray(value)) return "an array"
+  if (typeof value === "object") return "an object"
+  if (typeof value === "number") return "a number"
+  if (typeof value === "boolean") return "a boolean"
+  return typeof value
+}
+
+/** Each section must be an object mapping each title to a string content; every wrong value is named with its type. */
+export function sectionProblems(sections: unknown): string[] {
+  if (typeof sections !== "object" || sections === null || Array.isArray(sections)) {
+    return ["sections must be an object: section title -> content written in the tracker's description format"]
+  }
+  return Object.entries(sections as Record<string, unknown>)
+    .filter(([, content]) => typeof content !== "string")
+    .map(([title, content]) => `section ${JSON.stringify(title)} must be a string, not ${sectionValueType(content)}`)
+}
+
 /** The parsed object, or the problem as a string. */
 // eslint-disable-next-line sonarjs/function-return-type -- Callers distinguish a parsed object from an explanatory validation error.
 export function parseJson(raw: unknown): Record<string, unknown> | string {
@@ -439,5 +458,5 @@ export function parseJson(raw: unknown): Record<string, unknown> | string {
 }
 
 export function isSections(value: unknown): value is Record<string, string> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((v) => typeof v === "string")
+  return typeof value === "object" && value !== null && !Array.isArray(value) && sectionProblems(value).length === 0
 }

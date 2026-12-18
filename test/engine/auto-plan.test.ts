@@ -134,7 +134,8 @@ function setup(options: { amending?: boolean; record?: boolean } = {}) {
 }
 
 const question = (text: string, category = "ordinary") => JSON.stringify({ type: "question", question: text, category })
-const draftTurn = (draft: unknown = refined) => JSON.stringify({ type: "draft", draft })
+const draftTurn = (draft: unknown = refined, confidence: unknown = 95) => JSON.stringify({ type: "draft", confidence, draft })
+const draftWithoutConfidence = (draft: unknown = refined) => JSON.stringify({ type: "draft", draft })
 const goodAnswer = JSON.stringify({
   answer: "Reuse the existing export helper.",
   reversibility: "reversible",
@@ -348,15 +349,15 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     const f = setup()
     await f.make()
     const invalid = { title: "", repos: [], sections: { Summary: "TBD" } }
-    const children = new FakeChildren([draftTurn(invalid), draftTurn(invalid)])
+    const children = new FakeChildren([question("Which helper?"), draftTurn(invalid), draftTurn(invalid)], [goodAnswer])
 
     const result = await f.advance(children)
 
     assert.equal(result.status, "error")
     assert.ok(result.status === "error")
     assert.match(result.error, /still invalid after one retry/)
-    assert.equal(children.questionerPrompts.length, 2, "the draft is sent back exactly once")
-    assert.match(children.questionerPrompts[1]!, /The final draft was rejected/)
+    assert.equal(children.questionerPrompts.length, 3, "the draft is sent back exactly once")
+    assert.match(children.questionerPrompts[2]!, /The final draft was rejected/)
     const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
     assert.equal(log.filter((entry) => entry.type === "draft-rejected").length, 2)
     assert.equal(log.at(-1)?.type, "error")
@@ -367,19 +368,128 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     const f = setup()
     await f.make()
     const invalid = { title: "", repos: [], sections: { Summary: "TBD" } }
-    const children = new FakeChildren([draftTurn(invalid), draftTurn()])
+    const children = new FakeChildren([question("Which helper?"), draftTurn(invalid), draftTurn()], [goodAnswer])
 
     const result = await f.advance(children)
 
     assert.equal(result.status, "draft")
-    assert.equal(children.questionerPrompts.length, 2)
-    assert.match(children.questionerPrompts[1]!, /Acceptance criteria/)
+    assert.equal(children.questionerPrompts.length, 3)
+    assert.match(children.questionerPrompts[2]!, /Acceptance criteria/)
+  })
+
+  it("refuses a zero-exchange draft, asks the questioner to continue interviewing, and accepts the draft after a recorded exchange", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      draftTurn(),
+      question("Does the existing description cover every requirement?"),
+      draftTurn(),
+    ], [goodAnswer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft", JSON.stringify(result))
+    assert.equal(children.questionerPrompts.length, 3)
+    assert.match(children.questionerPrompts[1]!, /Continue interviewing/i)
+    assert.match(children.questionerPrompts[1]!, /exchange/i)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), ["draft-rejected", "question", "answer", "draft"])
+    const rejected = log[0]
+    assert.ok(rejected && rejected.type === "draft-rejected")
+    assert.match(rejected.problems.join(" "), /exchange/i)
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(record?.exchanges, 1, "the refusal did not count as an exchange")
+    const transcript = renderAutoPlanTranscript(log)
+    assert.match(transcript, /Does the existing description cover every requirement\?/)
+    assert.match(transcript, /Reuse the existing export helper\./)
+    assert.doesNotMatch(transcript, /No dialogue was recorded/)
+  })
+
+  it("refuses drafts with missing, non-integer, out-of-range or below-gate confidence with a clear reason", async () => {
+    const cases: Array<{ name: string; turn: string; expected: RegExp }> = [
+      { name: "missing", turn: draftWithoutConfidence(), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
+      { name: "non-integer", turn: draftTurn(refined, 95.5), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
+      { name: "string", turn: draftTurn(refined, "95"), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
+      { name: "out of range", turn: draftTurn(refined, 101), expected: /confidence[\s\S]*integer[\s\S]*0[\s\S]*100/i },
+      { name: "below the gate", turn: draftTurn(refined, 80), expected: /confidence[\s\S]*80[\s\S]*95/i },
+    ]
+    for (const testCase of cases) {
+      const f = setup()
+      await f.make()
+      const children = new FakeChildren([
+        question("Which helper?"),
+        testCase.turn,
+        question("Any other constraint?"),
+        draftTurn(),
+      ], [goodAnswer, goodAnswer])
+
+      const result = await f.advance(children)
+
+      assert.equal(result.status, "draft", `${testCase.name}: ${JSON.stringify(result)}`)
+      assert.equal(children.questionerPrompts.length, 4, testCase.name)
+      assert.match(children.questionerPrompts[2]!, /Continue interviewing/i, testCase.name)
+      const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+      assert.deepEqual(log.map((entry) => entry.type), ["question", "answer", "draft-rejected", "question", "answer", "draft"], testCase.name)
+      const rejected = log[2]
+      assert.ok(rejected && rejected.type === "draft-rejected", testCase.name)
+      assert.match(rejected.problems.join(" "), testCase.expected, testCase.name)
+      assert.equal((await f.recordStore.loadAutoPlan("ABC-1", "ses_plan"))?.exchanges, 2, `${testCase.name}: refusals do not add exchanges`)
+    }
+  })
+
+  it("fails the plan after two consecutive refused drafts with no question in between", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      question("Which helper?"),
+      draftTurn(refined, 50),
+      draftTurn(refined, 80),
+    ], [goodAnswer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "error")
+    assert.ok(result.status === "error")
+    assert.match(result.error, /two consecutive refused drafts/i)
+    assert.equal(children.questionerPrompts.length, 3)
+    assert.match(children.questionerPrompts[2]!, /Continue interviewing/i)
+    assert.match(children.questionerPrompts[2]!, /50[\s\S]*95|confidence 50/i)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), ["question", "answer", "draft-rejected", "draft-rejected", "error"])
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(record?.status, "failed")
+    assert.equal(record?.exchanges, 1, "refused drafts never increment exchanges")
+  })
+
+  it("applies the confidence and exchange gate to a corrected draft after a validation rejection", async () => {
+    const f = setup()
+    await f.make()
+    const invalid = { title: "", repos: [], sections: { Summary: "TBD" } }
+    const children = new FakeChildren([
+      question("Which helper?"),
+      draftTurn(invalid),
+      draftTurn(refined, 80),
+      draftTurn(),
+    ], [goodAnswer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft", JSON.stringify(result))
+    assert.equal(children.questionerPrompts.length, 4)
+    assert.match(children.questionerPrompts[3]!, /Continue interviewing/i)
+    assert.match(children.questionerPrompts[3]!, /confidence[\s\S]*80[\s\S]*95/i)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), ["question", "answer", "draft-rejected", "draft-rejected", "draft"])
+    const gateRejection = log[3]
+    assert.ok(gateRejection && gateRejection.type === "draft-rejected")
+    assert.match(gateRejection.problems.join(" "), /confidence[\s\S]*80[\s\S]*95/i)
+    assert.equal((await f.recordStore.loadAutoPlan("ABC-1", "ses_plan"))?.exchanges, 1)
   })
 
   it("requests an amendment for a stopped-run plan before returning the draft", async () => {
     const f = setup({ amending: true })
     await f.make()
-    const children = new FakeChildren([draftTurn(), draftTurn()])
+    const children = new FakeChildren([question("Which helper?"), draftTurn(), draftTurn()], [goodAnswer])
 
     const first = await f.advance(children)
 
@@ -390,7 +500,7 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     const f2 = setup({ amending: true })
     await f2.make()
     const amended = { ...refined, amendment: "Close the failed check gap." }
-    const children2 = new FakeChildren([draftTurn(amended)])
+    const children2 = new FakeChildren([question("Which helper?"), draftTurn(amended)], [goodAnswer])
     const result = await f2.advance(children2)
     assert.equal(result.status, "draft")
     assert.ok(result.status === "draft")
@@ -666,5 +776,27 @@ describe("automatic plan — prompt hygiene", () => {
       "markdown",
     ) as { sections: Record<string, string> }
     assert.match(applied.sections.Context!, /Human decision — Allow overwrite\?: no/)
+  })
+
+  it("passes non-string sections through untouched while applying decisions and open questions to string sections", () => {
+    const applied = applyRecordedResolutions(
+      { sections: { Summary: "S", Context: "Existing.", "Acceptance criteria": ["One"], Tasks: { item: "Two" } } },
+      [{ question: "Which helper?", answer: "Reuse the existing one." }],
+      ["Which legacy format?"],
+      "markdown",
+    ) as { sections: Record<string, unknown> }
+    assert.deepEqual(applied.sections["Acceptance criteria"], ["One"])
+    assert.deepEqual(applied.sections.Tasks, { item: "Two" })
+    assert.match(String(applied.sections.Context), /Human decision — Which helper\?: Reuse the existing one\./)
+    assert.match(String(applied.sections["Open questions"]), /Which legacy format\?/)
+
+    const nonStringContext = applyRecordedResolutions(
+      { sections: { Summary: "S", Context: ["Existing"] } },
+      [{ question: "Which helper?", answer: "Reuse the existing one." }],
+      ["Which legacy format?"],
+      "markdown",
+    ) as { sections: Record<string, unknown> }
+    assert.deepEqual(nonStringContext.sections.Context, ["Existing"], "a non-string Context is not overwritten")
+    assert.match(String(nonStringContext.sections["Open questions"]), /Which legacy format\?/, "other string sections still receive resolutions")
   })
 })

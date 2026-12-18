@@ -20,6 +20,8 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **`/dev-rover plan <ID> --auto` now interviews before drafting instead of finishing with an empty dialogue.** The questioner child receives the plan-phase skills and must report an integer `confidence` (0–100, accepted at 95 or higher) with at least one recorded exchange; a zero-exchange or below-gate draft is refused with the reason fed back to continue interviewing, two consecutive refused drafts fail the plan, and an already-detailed work item gets a confirmation exchange shown in the terminal transcript. Affected anyone using automatic planning.
+- **Draft validation names non-string section values with the section and its type** (for example `section "Acceptance criteria" must be a string, not an array`) instead of dropping them and reporting the section missing; string sections still validate and submit.
 - **Check replay no longer misses a same-size edit within one filesystem timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
 
 ## [0.11.0] - 2026-12-16

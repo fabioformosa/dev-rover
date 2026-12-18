@@ -367,10 +367,11 @@ export function autoPlanContext(brief: unknown, skills = "", chatLanguage?: stri
   ].join("\n\n")
 }
 
-/** What a stable automatic-plan child session receives: its read-only role playbook and the work item. */
-export function autoPlanChildContext(role: "questioner" | "answerer", taskId: string): string {
+/** What a stable automatic-plan child session receives: its read-only role playbook, the questioner's plan skills and the work item. */
+export function autoPlanChildContext(role: "questioner" | "answerer", taskId: string, skills = ""): string {
   return [
     playbook(`roles/auto-plan-${role}.md`),
+    ...(role === "questioner" && skills ? [skills] : []),
     `Work item: ${taskId}`,
   ].join("\n\n")
 }

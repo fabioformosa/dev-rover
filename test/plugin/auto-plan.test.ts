@@ -159,7 +159,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
         if (questionerAnswers === 2) {
           return { text: JSON.stringify({ type: "question", question: "Which API contract should the export expose?", category: "contract" }) }
         }
-        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+        return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
       }
       if (text.includes("Auto-plan Answerer")) {
         answererAnswers++
@@ -308,6 +308,78 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
     assert.deepEqual(filesContaining(f.project, "secret-auto-answer"), [])
   })
 
+  it("gives the auto-plan questioner the plan-phase skills while the answerer keeps its unchanged context", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const skills = [
+      ["interview-me", "INTERVIEW-ME-SKILL-MARKER"],
+      ["spec-driven-development", "SPEC-DRIVEN-SKILL-MARKER"],
+      ["planning-and-task-breakdown", "PLAN-TASKS-SKILL-MARKER"],
+    ] as const
+    for (const [id, marker] of skills) {
+      mkdirSync(path.join(f.project, ".opencode", "skills", id), { recursive: true })
+      commitFile(f.project, `.opencode/skills/${id}/SKILL.md`, `---\nname: ${id}\ndescription: Fixture skill ${id}.\n---\n\n${marker}\n`)
+    }
+    const id = await draftTask(f.tracker, "Skilled export invoices")
+    const sessionID = await mainSession(f.project)
+    let questionerCalls = 0
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) {
+          return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
+        }
+        return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: JSON.stringify({
+            answer: "Reuse exportCsv.",
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"draft"')) {
+          const result = JSON.parse(lastText) as { draft: unknown }
+          return { tool: { name: "dev_rover_plan", input: result.draft } }
+        }
+        return { text: "Plan complete." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+    await until("the skilled automatic plan to be written", async () => ((await f.tracker.markers(id)).some((marker) => marker.marker === "Planned") ? true : undefined))
+    await host.session.wait({ sessionID })
+
+    const children = await childrenOf(sessionID)
+    const questioner = children.find((child) => (child.metadata?.devRover as { role?: string } | undefined)?.role === "auto-plan.questioner")
+    const answerer = children.find((child) => (child.metadata?.devRover as { role?: string } | undefined)?.role === "auto-plan.answerer")
+    assert.ok(questioner && answerer)
+    const entryText = async (sessionID: string) => ((await host.session.instructions.entry.list({ sessionID })) as ReadonlyArray<{ key: string; value?: string }>)
+      .map((entry) => entry.value ?? "").join("\n")
+    const questionerEntry = await entryText(questioner.id)
+    const answererEntry = await entryText(answerer.id)
+    for (const [skillId, marker] of skills) {
+      assert.match(questionerEntry, new RegExp(marker), `${skillId} is in the questioner context`)
+      assert.ok(requestsOf(questioner.id).some((request) => requestText(request).includes(marker)), `${skillId} reaches the questioner model`)
+      assert.doesNotMatch(answererEntry, new RegExp(marker), `${skillId} stays out of the answerer context`)
+      assert.ok(!requestsOf(answerer.id).some((request) => requestText(request).includes(marker)), `${skillId} stays out of the answerer model`)
+    }
+    assert.match(questionerEntry, /# Skills of your role/)
+    assert.doesNotMatch(answererEntry, /# Skills of your role/)
+    assert.match(questionerEntry, /interview-me/)
+    assert.match(questionerEntry, /Auto-plan Questioner/)
+    assert.match(answererEntry, /Auto-plan Answerer/)
+  })
+
   it("stops before any child session opens when a declared directions group file is missing, writing nothing", async () => {
     const f = fixture({ group: true })
     const id = await draftTask(f.tracker)
@@ -376,7 +448,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
         if (questionerCalls === 1) {
           return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
         }
-        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+        return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
       }
       if (text.includes("Auto-plan Answerer")) {
         return {
@@ -502,9 +574,9 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
           return { text: JSON.stringify({ type: "question", question: "Which API contract should the export expose?", category: "contract" }) }
         }
         if (questionerCalls === 2) {
-          return { text: JSON.stringify({ type: "draft", draft: { title: "", repos: [], sections: { Summary: "TBD" } } }) }
+          return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "", repos: [], sections: { Summary: "TBD" } } }) }
         }
-        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+        return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
       }
       const last = request.body.messages?.at(-1)
       const lastText = messageText(request, true)
@@ -624,7 +696,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
         if (questionerCalls === 1) {
           return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
         }
-        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+        return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
       }
       if (text.includes("Auto-plan Answerer")) {
         return {
@@ -727,7 +799,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
       await until("the transcript after the interruption", async () => (await sessionTranscriptTexts(sessionID)).length > 0 ? true : undefined, 30_000)
       await host.session.wait({ sessionID })
     } finally {
-      releaseQuestioner?.({ text: JSON.stringify({ type: "draft", draft: { title: "Late export draft", repos: ["."], sections } }) })
+      releaseQuestioner?.({ text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Late export draft", repos: ["."], sections } }) })
     }
 
     assert.equal(requestsOf(sessionID).length, 1, "showing the transcript added no model turn")
@@ -773,6 +845,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
         return {
           text: JSON.stringify({
             type: "draft",
+            confidence: 95,
             draft: {
               title: "Export invoices as CSV",
               repos: ["."],
@@ -862,7 +935,7 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
         if (questionerCalls === 1) {
           return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
         }
-        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+        return { text: JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
       }
       if (text.includes("Auto-plan Answerer")) {
         return {

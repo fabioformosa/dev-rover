@@ -104,6 +104,24 @@ describe("plan — refining a work item", () => {
     assert.ok(typed.status === "rejected" && /does not change the type/.test(typed.problems[0]!))
   })
 
+  it("names each non-string section value and its type instead of reporting the section missing", async () => {
+    const h = planHarness()
+    await startPlan(h.deps, "ABC-1")
+
+    const outcome = await submitPlan(h.deps, {
+      title: "Export invoices as CSV",
+      repos: ["."],
+      sections: { ...refined.sections, "Acceptance criteria": ["The invoice list has an Export CSV button"], Tasks: { item: "Add the endpoint" } },
+    })
+
+    assert.equal(outcome.status, "rejected")
+    assert.ok(outcome.status === "rejected")
+    assert.ok(outcome.problems.includes('section "Acceptance criteria" must be a string, not an array'), JSON.stringify(outcome.problems))
+    assert.ok(outcome.problems.includes('section "Tasks" must be a string, not an object'), JSON.stringify(outcome.problems))
+    assert.ok(!outcome.problems.some((problem) => /section "(Acceptance criteria|Tasks)" is missing/.test(problem)), "no misleading missing message")
+    assert.deepEqual(h.tracker.updates, [])
+  })
+
   it("writes the plan in HTML when the tracker writes HTML descriptions", async () => {
     const tracker = new FakeTracker(
       testTask({ status: "Draft", description: "Export invoices.", acceptanceCriteria: [] }),

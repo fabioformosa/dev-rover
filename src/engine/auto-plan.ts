@@ -257,7 +257,7 @@ export function extractJsonObject(text: string): Record<string, unknown> | undef
 
 export type QuestionerTurn =
   | { kind: "question"; question: AutoPlanQuestion }
-  | { kind: "draft"; draft: Record<string, unknown> }
+  | { kind: "draft"; draft: Record<string, unknown>; confidence: unknown }
   | { kind: "invalid"; reason: string }
 
 /** Parses the questioner's structured answer: one ordinary question or one final draft. */
@@ -277,7 +277,7 @@ export function parseQuestionerTurn(raw: string): QuestionerTurn {
     if (typeof draft !== "object" || draft === null || Array.isArray(draft)) {
       return { kind: "invalid", reason: "a draft turn needs a JSON object in \"draft\"" }
     }
-    return { kind: "draft", draft: draft as Record<string, unknown> }
+    return { kind: "draft", draft: draft as Record<string, unknown>, confidence: value.confidence }
   }
   return { kind: "invalid", reason: 'the reply needs "type": "question" or "type": "draft"' }
 }
@@ -432,7 +432,8 @@ function protocolQuestioner(): string {
   return [
     "Answer with one JSON object only, no prose:",
     '{"type":"question","question":"...","category":"ordinary|contract|data|security|shared-environment|irreversible"}',
-    'or {"type":"draft","draft":{"title":"...","sections":{"Section":"..."},"repos":["."],"mentions":["..."]}}.',
+    'or {"type":"draft","confidence":95,"draft":{"title":"...","sections":{"Section":"..."},"repos":["."],"mentions":["..."]}}.',
+    'Follow the interview-me skill: interview until about 95% confidence before drafting. "confidence" is an integer from 0 to 100, and a draft is accepted only with confidence 95 or higher and at least one recorded exchange; for an already detailed work item ask a restatement or confirmation question first.',
     "A category other than ordinary (contract, data, security, shared-environment, irreversible) stops for the human immediately.",
     "When you write the draft, write every recorded human decision in Context and every open question in Open questions.",
   ].join("\n")
@@ -456,14 +457,17 @@ export function questionerPrompt(input: {
   projectDir: string
   /** For a retry: the reason the previous answer was not accepted. */
   rejection?: string
+  /** For a draft refused by the confidence/exchange gate: the reason to keep interviewing. */
+  draftRefusal?: string
   lastAnswer?: AutoPlanAnswer | { question: string; answer: string }
 }): string {
   const { record, brief, projectDir } = input
   return [
     `Auto-plan questioner · ${record.taskId}.`,
     "You are the questioner of an automatic dev-rover plan. Ask one concrete question at a time until the work item is fully specified, then write the final draft.",
-    "Ground every question in the loaded directions, the repository code and the parent container's written indications.",
+    "Follow the interview-me skill for the interview. Ground every question in the loaded directions, the repository code and the parent container's written indications.",
     protocolQuestioner(),
+    ...(input.draftRefusal ? [`Your draft was refused: ${input.draftRefusal}. Continue interviewing and reply in this same session with a question, or with a draft again only once the confidence and exchange requirements are met.`] : []),
     ...(input.rejection ? [`Your previous reply was rejected: ${input.rejection}. Reply again in this same session with a valid JSON turn.`] : []),
     ...(input.lastAnswer ? [`Latest answered question: ${JSON.stringify(input.lastAnswer)}`] : []),
     "Context, as data:",
@@ -512,20 +516,9 @@ function escapeHtml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 }
 
-function findSectionKey(sections: Record<string, string>, title: string): string | undefined {
+function findSectionKey(sections: Record<string, unknown>, title: string): string | undefined {
   const wanted = title.trim().toLowerCase()
   return Object.keys(sections).find((key) => key.trim().toLowerCase() === wanted)
-}
-
-/**
- * Guarantees the draft records the human's binding decisions in Context and left-open questions in
- * Open questions, without duplicating them when the questioner already wrote them.
- */
-function stringSections(raw: unknown): Record<string, string> | undefined {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
-  return Object.fromEntries(
-    Object.entries(raw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  )
 }
 
 function isWordChar(char: string | undefined): boolean {
@@ -550,13 +543,15 @@ function containsWholeText(content: string, needle: string): boolean {
 }
 
 function applyDecisions(
-  sections: Record<string, string>,
+  sections: Record<string, unknown>,
   decisions: readonly AutoPlanDecision[],
   format: "markdown" | "html",
 ): void {
   if (decisions.length === 0) return
-  const key = findSectionKey(sections, "Context") ?? "Context"
-  const current = sections[key] ?? ""
+  const found = findSectionKey(sections, "Context")
+  if (found !== undefined && typeof sections[found] !== "string") return
+  const key = found ?? "Context"
+  const current = typeof sections[key] === "string" ? sections[key] : ""
   const additions = decisions
     .map((decision) => ({ decision, line: `Human decision — ${decision.question}: ${decision.answer}` }))
     .filter(({ line }) => !containsWholeText(current, line) && !(format === "html" && containsWholeText(current, escapeHtml(line))))
@@ -574,13 +569,15 @@ function openQuestionItem(question: string, format: "markdown" | "html"): string
 }
 
 function applyOpenQuestions(
-  sections: Record<string, string>,
+  sections: Record<string, unknown>,
   openQuestions: readonly string[],
   format: "markdown" | "html",
 ): void {
   if (openQuestions.length === 0) return
-  const key = findSectionKey(sections, "Open questions") ?? "Open questions"
-  let content = sections[key] ?? ""
+  const found = findSectionKey(sections, "Open questions")
+  if (found !== undefined && typeof sections[found] !== "string") return
+  const key = found ?? "Open questions"
+  let content = typeof sections[key] === "string" ? sections[key] : ""
   for (const question of openQuestions) {
     if (containsWholeText(content, question)) continue
     const separator = content.trim() ? "\n" : ""
@@ -589,14 +586,20 @@ function applyOpenQuestions(
   sections[key] = content
 }
 
+/**
+ * Guarantees the draft records the human's binding decisions in Context and left-open questions in
+ * Open questions, without duplicating them when the questioner already wrote them. Non-string
+ * section values are passed through untouched so draft validation reports their wrong type.
+ */
 export function applyRecordedResolutions(
   draft: Record<string, unknown>,
   decisions: readonly AutoPlanDecision[],
   openQuestions: readonly string[],
   format: "markdown" | "html",
 ): Record<string, unknown> {
-  const sections = stringSections(draft.sections)
-  if (!sections) return draft
+  const raw = draft.sections
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return draft
+  const sections: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
   applyDecisions(sections, decisions, format)
   applyOpenQuestions(sections, openQuestions, format)
   return { ...draft, sections }
@@ -774,11 +777,13 @@ async function requestCapContinuation(ctx: AutoPlanContext): Promise<AutoPlanToo
 async function nextQuestionerTurn(
   ctx: AutoPlanContext,
   lastAnswer: DecisionRef | undefined,
+  draftRefusal?: string,
 ): Promise<Exclude<QuestionerTurn, { kind: "invalid" }>> {
   let rejection: string | undefined
   for (let attempt = 0; attempt < 2; attempt++) {
     const reply = await ctx.askQuestioner(questionerPrompt({
       record: ctx.record, brief: ctx.input.brief, projectDir: ctx.verification.projectDir,
+      ...(draftRefusal ? { draftRefusal } : {}),
       ...(rejection ? { rejection } : {}),
       ...(lastAnswer ? { lastAnswer } : {}),
     }))
@@ -790,10 +795,26 @@ async function nextQuestionerTurn(
   throw new AutoPlanError("the questioner produced no valid turn")
 }
 
+/** The protocol requirements a draft turn must satisfy before validation: confidence >= 95 and one recorded exchange. */
+function draftGateProblems(record: AutoPlanRecord, confidence: unknown): string[] {
+  const problems: string[] = []
+  if (confidence === undefined) {
+    problems.push('a draft turn needs "confidence": an integer from 0 to 100')
+  } else if (typeof confidence !== "number" || !Number.isInteger(confidence) || confidence < 0 || confidence > 100) {
+    problems.push(`"confidence" must be an integer from 0 to 100, got ${JSON.stringify(confidence)}`)
+  } else if (confidence < 95) {
+    problems.push(`"confidence" ${confidence} is below the 95 required to draft: keep interviewing`)
+  }
+  if (record.exchanges < 1) {
+    problems.push("a draft needs at least one recorded exchange before it can be accepted: ask a question and record its answer first")
+  }
+  return problems
+}
+
 async function askCorrectedDraft(
   ctx: AutoPlanContext,
   problems: string[],
-): Promise<{ kind: "draft"; draft: Record<string, unknown> }> {
+): Promise<Extract<QuestionerTurn, { kind: "draft" }>> {
   const prompt = [
     questionerPrompt({ record: ctx.record, brief: ctx.input.brief, projectDir: ctx.verification.projectDir }),
     `The final draft was rejected with these problems: ${problems.join("; ")}.`,
@@ -818,24 +839,30 @@ async function acceptDraft(ctx: AutoPlanContext, draft: PlanDraft): Promise<Auto
   return { status: "draft", draft }
 }
 
-async function completeDraft(ctx: AutoPlanContext, draft: Record<string, unknown>): Promise<AutoPlanToolResult> {
+type CompleteDraftOutcome =
+  | { kind: "result"; result: AutoPlanToolResult }
+  | { kind: "refused"; reason: string }
+
+async function completeDraft(ctx: AutoPlanContext, draft: Record<string, unknown>): Promise<CompleteDraftOutcome> {
   const candidate = applyRecordedResolutions(
     draft, ctx.record.decisions, ctx.record.openQuestions,
     ctx.input.brief.descriptionFormat,
   )
   const validation = ctx.input.validateDraft(candidate)
-  if (validation.ok) return acceptDraft(ctx, validation.plan.draft)
+  if (validation.ok) return { kind: "result", result: await acceptDraft(ctx, validation.plan.draft) }
   await ctx.log({ type: "draft-rejected", problems: validation.problems, attempt: 1 })
   const corrected = await askCorrectedDraft(ctx, validation.problems)
+  const gateProblems = draftGateProblems(ctx.record, corrected.confidence)
+  if (gateProblems.length > 0) return { kind: "refused", reason: gateProblems.join("; ") }
   const fixed = applyRecordedResolutions(
     corrected.draft, ctx.record.decisions, ctx.record.openQuestions, ctx.input.brief.descriptionFormat,
   )
   const second = ctx.input.validateDraft(fixed)
   if (!second.ok) {
     await ctx.log({ type: "draft-rejected", problems: second.problems, attempt: 2 })
-    return ctx.fail(`the draft is still invalid after one retry: ${second.problems.join("; ")}`)
+    return { kind: "result", result: await ctx.fail(`the draft is still invalid after one retry: ${second.problems.join("; ")}`) }
   }
-  return acceptDraft(ctx, second.plan.draft)
+  return { kind: "result", result: await acceptDraft(ctx, second.plan.draft) }
 }
 
 async function collectVerifiedAnswer(
@@ -892,15 +919,35 @@ async function driveAutoPlan(
   lastAnswer: DecisionRef | undefined,
 ): Promise<AutoPlanToolResult> {
   let latestAnswer = lastAnswer
+  let refusedDrafts = 0
+  let draftRefusal: string | undefined
   for (;;) {
     if (ctx.record.exchanges >= ctx.record.cap) return requestCapContinuation(ctx)
 
-    const turn = await nextQuestionerTurn(ctx, latestAnswer)
+    const turn = await nextQuestionerTurn(ctx, latestAnswer, draftRefusal)
+    draftRefusal = undefined
     if (turn.kind === "draft") {
       if (ctx.record.pending) return pendingResult(ctx.record)
-      return completeDraft(ctx, turn.draft)
+      const gateProblems = draftGateProblems(ctx.record, turn.confidence)
+      if (gateProblems.length > 0) {
+        const reason = gateProblems.join("; ")
+        refusedDrafts++
+        await ctx.log({ type: "draft-rejected", problems: [reason], attempt: refusedDrafts })
+        if (refusedDrafts >= 2) throw new AutoPlanError(`the questioner produced two consecutive refused drafts: ${reason}`)
+        draftRefusal = reason
+        continue
+      }
+      refusedDrafts = 0
+      const completed = await completeDraft(ctx, turn.draft)
+      if (completed.kind === "result") return completed.result
+      refusedDrafts++
+      await ctx.log({ type: "draft-rejected", problems: [completed.reason], attempt: refusedDrafts })
+      if (refusedDrafts >= 2) throw new AutoPlanError(`the questioner produced two consecutive refused drafts: ${completed.reason}`)
+      draftRefusal = completed.reason
+      continue
     }
 
+    refusedDrafts = 0
     const outcome = await handleQuestion(ctx, turn.question)
     if (outcome.result) return outcome.result
     latestAnswer = outcome.lastAnswer
