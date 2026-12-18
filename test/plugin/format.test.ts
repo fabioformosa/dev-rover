@@ -25,6 +25,11 @@ describe("the shared message formatter", () => {
     assert.equal(formatLine("", "t", "f"), " dev-rover▸ t - f")
   })
 
+  it("keeps every line single: newlines and control characters in title or fact collapse to spaces", () => {
+    assert.equal(formatLine("x", "ti\ntle", "fa\r\nct\u0007"), "x dev-rover▸ ti tle - fa ct")
+    assert.equal(formatBlock("x", "t", "f", "body\nline2"), "x dev-rover▸ t - f\n\nbody\nline2")
+  })
+
   it("keeps a body below the first line, with one blank line between them", () => {
     assert.equal(formatBlock(MONO.flag, "route ABC-1", "1 of 2 legs done · legs: halt", "| Leg |"), `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt\n\n| Leg |`)
     assert.equal(formatBlock(MONO.flag, "route ABC-1", "1 of 2 legs done · legs: halt"), `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt`)

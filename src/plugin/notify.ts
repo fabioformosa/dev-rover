@@ -4,7 +4,7 @@ import { formatDuration, formatModelRef } from "../config/index.ts"
 import { describeTally } from "../engine/findings.ts"
 import { STOPPED_BY_HUMAN } from "../engine/engine.ts"
 import { DEFAULT_REPO, type CheckResult, type RunEvent, type Step } from "../engine/types.ts"
-import { commandTitle, formatBlock, formatLine, liveBlock, MONO, STATE } from "./format.ts"
+import { commandTitle, formatBlock, formatLine, liveBlock, MONO, normalizeText, STATE } from "./format.ts"
 import { BACKGROUND_NOTICE_KEY, COMMAND_REPORT_KEY, DISPLAY_NOTICE_KEY } from "./prompts.ts"
 import type { RunLogPort } from "./run-log.ts"
 import type { WorkerNotice } from "./worker.ts"
@@ -714,7 +714,7 @@ export function describeEvent(taskId: string, event: RunEvent, adapters: EventAd
       return formatLine(STATE.attention, "warning", event.message)
     case "stopped": {
       const glyph = event.reason === STOPPED_BY_HUMAN ? STATE.paused : STATE.blocked
-      const next = event.action ? `Next: ${event.action}\n\n` : ""
+      const next = event.action ? `Next: ${normalizeText(event.action)}\n\n` : ""
       const body = `${next}Resume with \`/dev-rover resume ${taskId}\`.`
       return formatBlock(glyph, "stop", `${taskId} stopped${event.mainRed ? " — MAIN IS RED" : ""}: ${event.reason}`, body)
     }

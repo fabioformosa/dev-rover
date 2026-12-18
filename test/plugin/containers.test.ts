@@ -53,6 +53,10 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
       return all.some((t) => t.includes(`2 of 2 work items done`)) ? all : undefined
     })
     assert.ok(texts.some((t) => t.includes(`2 of 2 work items done`)), texts.join("\n"))
+    for (const id of ids) {
+      assert.ok(texts.some((t) => t.includes(`▶️ dev-rover▸ run ${epic.id}▸${id} - starting`)), `missing starting line for ${id}:\n${texts.join("\n")}`)
+      assert.ok(texts.some((t) => t.includes(`✅ dev-rover▸ run ${epic.id}▸${id} - done`)), `missing done line for ${id}:\n${texts.join("\n")}`)
+    }
     const done = texts.find((t) => t.includes("2 of 2 work items done"))!
     assert.doesNotMatch(done, /What do I do now\?/, "a finished container offers nothing to do")
     const preview = texts.find((t) => t.includes("up to 2 at a time"))
@@ -82,6 +86,9 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
     assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    const log = await messages(sessionID)
+    assert.ok(log.some((t) => t.includes(`▶️ dev-rover▸ run ${epic}▸${ids[0]} - starting`)), `missing starting line:\n${log.join("\n")}`)
+    assert.ok(log.some((t) => t.includes(`■ dev-rover▸ run ${epic}▸${ids[0]} - stopped: stopped with /dev-rover stop`)), `missing stopped line:\n${log.join("\n")}`)
     launched.delete(sessionID)
   })
 })

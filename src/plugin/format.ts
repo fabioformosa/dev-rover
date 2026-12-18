@@ -52,9 +52,17 @@ export const MONO = {
   question: "?",
 } as const
 
+/**
+ * Collapses line breaks, control characters and repeated spaces in untrusted text, so a title or
+ * fact stays on one line and cannot forge a line of its own in the transcript.
+ */
+export function normalizeText(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim()
+}
+
 /** One main-session line: glyph, space, the dev-rover mark, space, title, ` - `, fact. */
 export function formatLine(glyph: string, title: string, fact: string): string {
-  return `${glyph} dev-rover▸ ${title} - ${fact}`
+  return `${glyph} dev-rover▸ ${normalizeText(title)} - ${normalizeText(fact)}`
 }
 
 /** A message whose first line is the grammar and whose body stays below it. */
@@ -75,7 +83,7 @@ export function cardTitle(glyph: string, state: string, id: string, label?: stri
 
 /** The live block of a card: what runs now, with its elapsed time. */
 export function liveBlock(what: string, elapsed: string): string {
-  return `${STATE.running} ${what} · ${elapsed}`
+  return `${STATE.running} ${normalizeText(what)} · ${normalizeText(elapsed)}`
 }
 
 /** The command name an acknowledgement shows as its title: no `/dev-rover`, no arguments. */
