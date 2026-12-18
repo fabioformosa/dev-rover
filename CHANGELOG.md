@@ -9,19 +9,19 @@ release replaces the marker with its version and date.
 
 ### Added
 
-- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo the explanation; review Publish the findings (only with publishable MUST-FIX), Decide, Reply, Address, Redo the review; publish/reply/address Decide, Reply, Address, Redo the step; decide Redo the decision. `dev_rover_pr` accepts key or label (trimmed, case-insensitive) and starts the step in the same turn: publish/reply/address render their offer, drafts or split without posting or charging; decide opens verdict questions; redo re-explains the live head in full, reruns reviewers (overwriting only on success), re-renders or reopens a recorded verdict. It allows only `dev_rover_pr` and read-only tools.
-- **`/dev-rover plan <ID> --auto`: automatic planning in two stable read-only child sessions via `dev_rover_auto_plan`**, exchanges in the plugin store, ending with a read-only transcript after the gate or stop; paused plans show nothing and failures keep the outcome.
-- **`/dev-rover directions`: persistent project, group and repository guidance** edited one question at a time, no tracker writes. Bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md`, `<repo>/.dev-rover/directions.md` are written or deleted only by `dev_rover_directions` after the `dev-rover.directions` gate; declining changes nothing and group files stay while a repository declares them.
-- **`directions_group` in repository configuration**: optional safe lowercase group name (`^[a-z0-9][a-z0-9_-]*$`) joining that group's directions; other levels reject it. Membership is not inferred; precedence project → group → repository without weakening, contradictions stop for the human.
+- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Explain: Comment, Go on with the reviewers, Accept, Reject, Redo the explanation; review: Publish the findings (only with publishable MUST-FIX), Decide, Reply, Address, Redo the review; publish/reply/address: Decide, Reply, Address, Redo the step; decide: Redo the decision. `dev_rover_pr` takes a key or label (case-insensitive), runs the step in the same turn and allows only itself and read-only tools: publish/reply/address render only, never post; decide opens verdict questions; redo repeats it, overwriting a review only on success.
+- **`/dev-rover plan <ID> --auto`: automatic planning in two read-only child sessions via `dev_rover_auto_plan`**, exchanges in the plugin store; a read-only transcript follows the gate or stop, paused plans show nothing and failures keep the outcome.
+- **`/dev-rover directions`: project, group and repository guidance** in bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md` and `<repo>/.dev-rover/directions.md`, edited one question at a time, no tracker writes; only `dev_rover_directions` after the `dev-rover.directions` gate writes or deletes them; declining changes nothing and group files stay while declared.
+- **`directions_group` in repository configuration**: optional lowercase group name (`^[a-z0-9][a-z0-9_-]*$`) joining its group's directions; other levels reject it. Precedence project → group → repository without weakening; contradictions stop the human.
 
 ### Changed
 
-- **Unified live message grammar and glyphs.** Acknowledgements, stage lines, worker notices, container lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`), adapter titles and `<role> turn #<n>` worker turns; card blocks show `▶️ <what> · <elapsed>`; control characters collapse to spaces.
+- **Unified live message grammar and glyphs.** Live lines use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`), adapter titles and `<role> turn #<n>` turns; card blocks show `▶️ <what> · <elapsed>`; control characters become spaces.
 
 ### Fixed
 
-- **Check replay no longer misses a same-size edit within one filesystem timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
-- **`/dev-rover run <container-id>` no longer stops a child whose Route names a repository found under `repos.discovery.roots` with the "repositories that were not found" error.** The container run validated each child's Route without the project's discovered repositories, so valid plans stopped before starting; projects running a container whose children name a repository under `repos.discovery.roots` were affected. Standalone runs were already checked against the discovered repositories.
+- **Check replay no longer misses same-size edits within a timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
+- **`/dev-rover run <container-id>` no longer rejects a child whose Route names a repository under `repos.discovery.roots` with "repositories that were not found".** Container runs validated child Routes without the project's discovered repositories, so valid plans stopped for container users.
 
 ## [0.11.0] - 2026-12-16
 

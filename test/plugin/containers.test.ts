@@ -66,6 +66,32 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     assert.match(preview, /--max-dev-turns=3\s+default/)
   })
 
+  it("pauses a container on request, lists what is left and offers the resume at the end", async () => {
+    const { epic, ids } = await containerOf("Pausable greetings", ["Say hi", "Say bye"])
+    const sessionID = await mainSession(fx.project, "main", false)
+    state.script = (request) => commandReport(request) ?? { text: REPORT }
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
+    const merge = await until("the first work item's merge gate", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.merge"), WAIT_TIMEOUT)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
+    await host.permission.reply({ sessionID, requestID: merge.id, decision: "reject" }).catch(() => {})
+
+    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    assert.match(card, new RegExp(`- ${ids[0]}: stopped with /dev-rover stop`))
+    assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    const log = await messages(sessionID)
+    assert.ok(log.some((t) => t.includes(`▶️ dev-rover▸ run ${epic}▸${ids[0]} - starting`)), `missing starting line:\n${log.join("\n")}`)
+    assert.ok(log.some((t) => t.includes(`■ dev-rover▸ run ${epic}▸${ids[0]} - stopped: stopped with /dev-rover stop`)), `missing stopped line:\n${log.join("\n")}`)
+    launched.delete(sessionID)
+  })
+
   it("starts a container child whose Route names a repository discovery found", async () => {
     const epic = await tracker.create({ type: "epic", title: "Routed greetings", description: "## Summary\n\nGreetings." })
     const routed = WORK_ITEM.replace("## Tasks", "## Route\n\n1. app: say hello\n\n## Tasks")
@@ -99,31 +125,5 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
 
     const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic.id}`))
     assert.match(card, new RegExp(`- ${id}: the route of ${id} names repositories that were not found under repos\\.discovery\\.roots: ledger`))
-  })
-
-  it("pauses a container on request, lists what is left and offers the resume at the end", async () => {
-    const { epic, ids } = await containerOf("Pausable greetings", ["Say hi", "Say bye"])
-    const sessionID = await mainSession(fx.project, "main", false)
-    state.script = (request) => commandReport(request) ?? { text: REPORT }
-
-    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
-    const approval = await until("the container launch approval", async () => (await host.permission.list({ sessionID }))
-      .find((request: PermissionRequest) => request.action === "dev-rover.run"), WAIT_TIMEOUT)
-    await host.permission.reply({ sessionID, requestID: approval.id, decision: "once" })
-    const merge = await until("the first work item's merge gate", async () => (await host.permission.list({ sessionID }))
-      .find((request: PermissionRequest) => request.action === "dev-rover.merge"), WAIT_TIMEOUT)
-
-    await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
-    await host.permission.reply({ sessionID, requestID: merge.id, decision: "reject" }).catch(() => {})
-
-    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
-    assert.match(card, new RegExp(`- ${ids[0]}: stopped with /dev-rover stop`))
-    assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
-    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
-    const log = await messages(sessionID)
-    assert.ok(log.some((t) => t.includes(`▶️ dev-rover▸ run ${epic}▸${ids[0]} - starting`)), `missing starting line:\n${log.join("\n")}`)
-    assert.ok(log.some((t) => t.includes(`■ dev-rover▸ run ${epic}▸${ids[0]} - stopped: stopped with /dev-rover stop`)), `missing stopped line:\n${log.join("\n")}`)
-    launched.delete(sessionID)
   })
 })
