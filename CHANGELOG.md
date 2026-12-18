@@ -10,21 +10,10 @@ release replaces the marker with its version and date.
 ### Added
 
 - **`/dev-rover plan <ID> --auto`: opt-in automatic planning with two stable read-only child
-  sessions.** Without `--auto`, `plan` behaves exactly as before. With it, the plan starts one
-  questioner and one answerer as native children of the plan session, inheriting its model and
-  read-only ("no edits, shell, subagent or human question"), and the main plan agent drives them
-  through the new `dev_rover_auto_plan` tool. Questions are `ordinary` or a sensitive category
-  (`contract`, `data`, `security`, `shared-environment`, `irreversible`): sensitive questions skip
-  the answerer and reach the human as one concrete question. Every ordinary answer must be exactly
-  `reversible` and cite loaded directions, repository code with file and line range, or a parent
-  container indication; the engine verifies each citation, retries an invalid answer once in the
-  same answerer session, and otherwise fails closed to a human question. A human answer resumes
-  the same two sessions and is recorded in Context; a question left open goes in Open questions.
-  At 25 exchanges the human is asked to continue with another block or stop; an invalid draft is
-  sent back once with the problems. Missing or unknown `directions_group` files stop the plan
-  before any child session opens. The validated draft still goes through the unchanged
-  `dev_rover_plan` approval gate and write path, and every exchange is logged in order in the
-  plugin store keyed to the work item and plan session, never in the tracker or repository.
+  sessions.** Without `--auto` nothing changes. `dev_rover_auto_plan` drives a questioner and an
+  answerer; sensitive or non-reversible questions stop for the human, invalid answers or drafts
+  retry once then fail closed, and the validated draft keeps the unchanged `dev_rover_plan` gate
+  and write path. Exchanges are logged in the plugin store, never the tracker or repository.
 - **`/dev-rover directions`: persistent guidance shared at project, group and repository level.**
   The command explains directions, lists existing files grouped by level with their target, path and
   content, and guides you through creating, asking about, rewriting or deleting them one question at
