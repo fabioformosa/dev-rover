@@ -229,6 +229,14 @@ export class AutoPlanError extends Error {
   }
 }
 
+/** The plan session was interrupted while a child turn was running: the dialogue stops as a failure. */
+export class AutoPlanInterruptedError extends Error {
+  constructor(message = "the plan was stopped") {
+    super(message)
+    this.name = "AutoPlanInterruptedError"
+  }
+}
+
 /** Extracts one JSON object from a child answer: bare JSON, a fenced block, or its outermost object. */
 export function extractJsonObject(text: string): Record<string, unknown> | undefined {
   const trimmed = text.trim()
@@ -654,6 +662,7 @@ function createContext(input: AdvanceAutoPlanInput, record: AutoPlanRecord): Aut
     try {
       return await children.askQuestioner(prompt)
     } catch (error) {
+      if (error instanceof AutoPlanInterruptedError) throw error
       throw new AutoPlanError(`the questioner session failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -661,6 +670,7 @@ function createContext(input: AdvanceAutoPlanInput, record: AutoPlanRecord): Aut
     try {
       return await children.askAnswerer(prompt)
     } catch (error) {
+      if (error instanceof AutoPlanInterruptedError) throw error
       throw new AutoPlanError(`the answerer session failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -918,6 +928,10 @@ export async function advanceAutoPlan(input: AdvanceAutoPlanInput): Promise<Auto
     }
     return await driveAutoPlan(ctx, lastAnswer)
   } catch (error) {
+    if (error instanceof AutoPlanInterruptedError) {
+      await ctx.fail(error.message)
+      throw error
+    }
     if (error instanceof AutoPlanError) return ctx.fail(error.message)
     throw error
   }

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
-import type { AutoPlanChildPort } from "../engine/auto-plan.ts"
+import { AutoPlanInterruptedError, type AutoPlanChildPort } from "../engine/auto-plan.ts"
 import { placeChild } from "./child-session.ts"
 import { autoPlanChildContext } from "./prompts.ts"
 import { Watchdog, type Stall } from "./watchdog.ts"
@@ -102,13 +102,13 @@ async function askChild(ctx: Context, sessionID: string, role: AutoPlanRole, pro
   signal?.addEventListener("abort", stop, { once: true })
   watchdog.start()
   try {
-    if (signal?.aborted) throw new Error("the plan was stopped")
+    if (signal?.aborted) throw new AutoPlanInterruptedError()
     await session.prompt({ sessionID, text: prompt })
     const outcome = await Promise.race([
       session.wait({ sessionID }).then(() => "done" as const),
       stalledPromise.then(() => "stalled" as const),
     ])
-    if (signal?.aborted) throw new Error("the plan was stopped")
+    if (signal?.aborted) throw new AutoPlanInterruptedError()
     if (outcome === "stalled" && stall) {
       const why = stall.why === "idle"
         ? `the ${role} produced nothing for ${Math.round(stall.silentFor / 60_000)} minutes`
