@@ -174,14 +174,36 @@ function pathLexists(file: string): boolean {
  * symbolic link on the target or on any path component below the root is refused, even when it
  * stays inside the root; an escaping link is reported as resolving outside the root.
  */
+function throwSymbolicLinkError(next: string, realRoot: string, file: string, root: string, label: string): never {
+  let resolved: string | undefined
+  try {
+    resolved = realpathSync.native(next)
+  } catch {
+    resolved = undefined
+  }
+  if (resolved !== undefined && !isWithinRoot(realRoot, resolved)) {
+    throw new DirectionsError(
+      `${label} at ${file} resolves outside its allowed root ${root}: refusing to follow a symbolic link outside the project or repository`,
+    )
+  }
+  if (resolved === undefined) {
+    throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is a symbolic link that is dangling or cyclic`)
+  }
+  throw new DirectionsError(
+    `${label} at ${file} must not traverse a symbolic link: ${next} is a symbolic link; ` +
+    `directions must live at the expected path below ${root} without symbolic links`,
+  )
+}
+
 function resolveDirectionsPath(file: string, root: string, label: string): string {
   const lexicalRoot = path.resolve(root)
   const target = path.resolve(file)
   const relativeToRoot = path.relative(lexicalRoot, target)
-  const outside = () => new DirectionsError(
-    `${label} at ${file} resolves outside its allowed root ${root}: refusing to follow a symbolic link outside the project or repository`,
-  )
-  if (relativeToRoot === "" || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) throw outside()
+  if (relativeToRoot === "" || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
+    throw new DirectionsError(
+      `${label} at ${file} resolves outside its allowed root ${root}: refusing to follow a symbolic link outside the project or repository`,
+    )
+  }
   let realRoot = lexicalRoot
   try {
     realRoot = realpathSync.native(lexicalRoot)
@@ -199,22 +221,7 @@ function resolveDirectionsPath(file: string, root: string, label: string): strin
       // The first component that does not exist: no link can hide below it.
       return path.join(current, ...segments.slice(index))
     }
-    if (stat.isSymbolicLink()) {
-      let resolved: string | undefined
-      try {
-        resolved = realpathSync.native(next)
-      } catch {
-        resolved = undefined
-      }
-      if (resolved !== undefined && !isWithinRoot(realRoot, resolved)) throw outside()
-      if (resolved === undefined) {
-        throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is a symbolic link that is dangling or cyclic`)
-      }
-      throw new DirectionsError(
-        `${label} at ${file} must not traverse a symbolic link: ${next} is a symbolic link; ` +
-        `directions must live at the expected path below ${root} without symbolic links`,
-      )
-    }
+    if (stat.isSymbolicLink()) throwSymbolicLinkError(next, realRoot, file, root, label)
     if (!stat.isDirectory() && index < segments.length - 1) {
       throw new DirectionsError(`${label} at ${file} cannot be resolved safely: ${next} is not a directory`)
     }
