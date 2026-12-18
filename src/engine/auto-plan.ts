@@ -926,7 +926,7 @@ async function handleDraftTurn(ctx: AutoPlanContext, turn: DraftTurn, refusedDra
   if (gateProblems.length > 0) return { kind: "refused", reason: gateProblems.join("; "), attempt: refusedDrafts + 1 }
   const completed = await completeDraft(ctx, turn.draft)
   if (completed.kind === "result") return { kind: "result", result: completed.result }
-  return { kind: "refused", reason: completed.reason, attempt: 1 }
+  return { kind: "refused", reason: completed.reason, attempt: refusedDrafts + 1 }
 }
 
 function refusedDraftsError(reason: string): AutoPlanError {

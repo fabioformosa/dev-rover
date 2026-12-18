@@ -378,6 +378,17 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     assert.match(questionerEntry, /interview-me/)
     assert.match(questionerEntry, /Auto-plan Questioner/)
     assert.match(answererEntry, /Auto-plan Answerer/)
+    const promptText = (requests: readonly LlmRequest[]) => requests
+      .flatMap((request) => request.body.messages ?? [])
+      .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? ""))
+      .join("\n")
+    const questionerRequests = promptText(requestsOf(questioner.id))
+    const answererRequests = promptText(requestsOf(answerer.id))
+    assert.match(questionerRequests, /"type":"draft","confidence":95/, "the questioner model receives the draft shape with confidence")
+    assert.match(questionerRequests, /"confidence" is an integer from 0 to 100/, "the questioner model receives the confidence type and range")
+    assert.match(questionerRequests, /Follow the interview-me skill for the interview/, "the questioner model is told to follow interview-me")
+    assert.doesNotMatch(answererRequests, /"type":"draft"/, "the answerer model receives no draft turn protocol")
+    assert.doesNotMatch(answererRequests, /"confidence"/, "the answerer model receives no confidence field")
   })
 
   it("stops before any child session opens when a declared directions group file is missing, writing nothing", async () => {

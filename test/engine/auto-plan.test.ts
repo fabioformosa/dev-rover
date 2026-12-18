@@ -466,6 +466,67 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     assert.equal(record?.exchanges, 1, "refused drafts never increment exchanges")
   })
 
+  it("resets the consecutive-refusal count when an ordinary question is answered between refused drafts", async () => {
+    const f = setup()
+    await f.make()
+    const children = new FakeChildren([
+      question("Which helper?"),
+      draftTurn(refined, 80),
+      question("Any other constraint?"),
+      draftTurn(refined, 80),
+      draftTurn(),
+    ], [goodAnswer, goodAnswer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "draft", JSON.stringify(result))
+    assert.equal(children.questionerPrompts.length, 5)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), [
+      "question", "answer",
+      "draft-rejected",
+      "question", "answer",
+      "draft-rejected",
+      "draft",
+    ])
+    assert.equal(log.filter((entry) => entry.type === "draft-rejected").length, 2)
+    const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
+    assert.equal(record?.status, "draft-ready")
+    assert.equal(record?.exchanges, 2)
+  })
+
+  it("counts a gate refusal of a corrected draft toward the consecutive refused drafts", async () => {
+    const f = setup()
+    await f.make()
+    const invalid = { title: "", repos: [], sections: { Summary: "TBD" } }
+    const children = new FakeChildren([
+      question("Which helper?"),
+      draftTurn(refined, 80),
+      draftTurn(invalid, 95),
+      draftTurn(refined, 80),
+    ], [goodAnswer])
+
+    const result = await f.advance(children)
+
+    assert.equal(result.status, "error")
+    assert.ok(result.status === "error")
+    assert.match(result.error, /two consecutive refused drafts/i)
+    assert.equal(children.questionerPrompts.length, 4)
+    const log = await f.recordStore.loadAutoPlanLog("ABC-1", "ses_plan")
+    assert.deepEqual(log.map((entry) => entry.type), [
+      "question", "answer",
+      "draft-rejected",
+      "draft-rejected", "draft-rejected",
+      "error",
+    ])
+    assert.deepEqual(
+      log.filter((entry) => entry.type === "draft-rejected").map((entry) => entry.attempt),
+      [1, 1, 2],
+      "the rejected corrected draft is the second consecutive refusal",
+    )
+    assert.equal((await f.recordStore.loadAutoPlan("ABC-1", "ses_plan"))?.status, "failed")
+  })
+
   it("applies the confidence and exchange gate to a corrected draft after a validation rejection", async () => {
     const f = setup()
     await f.make()
@@ -755,6 +816,37 @@ describe("automatic plan — prompt hygiene", () => {
       "markdown",
     ) as { sections: Record<string, string> }
     assert.equal(already.sections.Context, "Already has Human decision — Contract?: Keep the endpoint.", "the recorded decision line is not duplicated")
+  })
+
+  it("hands the confidence draft protocol and interview-me instruction to the questioner only", () => {
+    const projectDir = path.resolve("fixture-project", "p")
+    const record = newAutoPlanRecord({
+      taskId: "ABC-1",
+      planSessionId: "ses_plan",
+      questionerSessionId: "ses_q",
+      answererSessionId: "ses_a",
+      brief: {
+        task: testTask({ status: "Draft" }),
+        template: { name: "builtin:work-item", sections: [] } as never,
+        conformance: [],
+        blockedBy: [],
+        targetState: "Ready",
+        language: "en",
+        descriptionFormat: "markdown",
+        repos: ["."],
+      },
+      directions: [],
+    })
+
+    const q = questionerPrompt({ record, brief: record.brief, projectDir })
+    const a = answererPrompt({ record, question: "How?", projectDir, repos: [{ name: ".", path: projectDir }] })
+
+    assert.match(q, /"type":"draft","confidence":95/, "the questioner draft shape carries confidence")
+    assert.match(q, /"confidence" is an integer from 0 to 100/, "the questioner protocol states the confidence type and range")
+    assert.match(q, /Follow the interview-me skill for the interview/, "the questioner prompt tells the model to follow interview-me")
+    assert.doesNotMatch(a, /"type":"draft"/, "the answerer has no draft turn protocol")
+    assert.doesNotMatch(a, /"confidence"/, "the answerer protocol carries no confidence field")
+    assert.doesNotMatch(a, /interview-me/, "the answerer carries no interview-me instruction")
   })
 
   it("appends short decisions and open questions even when their text appears inside a longer word, and creates a missing Context section", () => {
