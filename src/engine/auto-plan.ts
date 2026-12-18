@@ -125,6 +125,79 @@ type AutoPlanLogEntryInput = AutoPlanLogEntry extends infer Entry
   ? Entry extends { at: string } ? Omit<Entry, "at"> : never
   : never
 
+export type AutoPlanTranscriptBlock =
+  | { kind: "question"; question: string; category: QuestionCategory }
+  | { kind: "answer"; question: string; answer: string; citations: Citation[] }
+  | { kind: "human"; question: string; answer?: string; leftOpen?: boolean }
+
+const TRANSCRIPT_HEADING = "**Automatic plan dialogue transcript**"
+
+type HumanTranscriptBlock = Extract<AutoPlanTranscriptBlock, { kind: "human" }>
+
+function applyHumanResponse(
+  blocks: AutoPlanTranscriptBlock[],
+  entry: Extract<AutoPlanLogEntry, { type: "human-answer" | "human-open" }>,
+): void {
+  const pending = blocks.findLast((block): block is HumanTranscriptBlock =>
+    block.kind === "human" && block.question === entry.question && block.answer === undefined && block.leftOpen !== true)
+  if (pending) {
+    if (entry.type === "human-answer") pending.answer = entry.answer
+    else pending.leftOpen = true
+    return
+  }
+  if (entry.type === "human-answer") blocks.push({ kind: "human", question: entry.question, answer: entry.answer })
+  else blocks.push({ kind: "human", question: entry.question, leftOpen: true })
+}
+
+/**
+ * The dialogue as the transcript shows it: every recorded question, answer with its citations,
+ * and human intervention in recorded order. Retried rejections, drafts and lifecycle entries are
+ * not dialogue and stay out of the view.
+ */
+export function buildAutoPlanTranscript(entries: readonly AutoPlanLogEntry[]): AutoPlanTranscriptBlock[] {
+  const blocks: AutoPlanTranscriptBlock[] = []
+  for (const entry of entries) {
+    if (entry.type === "question") blocks.push({ kind: "question", question: entry.question, category: entry.category })
+    else if (entry.type === "answer") blocks.push({ kind: "answer", question: entry.question, answer: entry.answer, citations: entry.citations })
+    else if (entry.type === "human-question") blocks.push({ kind: "human", question: entry.question })
+    else if (entry.type === "human-answer" || entry.type === "human-open") applyHumanResponse(blocks, entry)
+  }
+  return blocks
+}
+
+function renderCitation(citation: Citation): string {
+  if (citation.kind === "direction") return `- direction \`${citation.path}\`: "${citation.quote}"`
+  if (citation.kind === "code") {
+    const repo = citation.repo ? `${citation.repo}:` : ""
+    return `- code \`${repo}${citation.path}:${citation.startLine}-${citation.endLine}\`: "${citation.excerpt}"`
+  }
+  return `- container \`${citation.path}\`: "${citation.quote}"`
+}
+
+function renderAnswerSources(citations: readonly Citation[]): string[] {
+  if (citations.length === 0) return ["- none recorded"]
+  return citations.map(renderCitation)
+}
+
+function renderHumanBlock(block: HumanTranscriptBlock): string[] {
+  const lines = ["**Human intervention**", `Blocking question: ${block.question}`]
+  if (block.answer !== undefined) return [...lines, `Human answer: ${block.answer}`]
+  return [...lines, block.leftOpen ? "Human answer: left open" : "Human answer: none recorded"]
+}
+
+function renderBlock(block: AutoPlanTranscriptBlock): string[] {
+  if (block.kind === "question") return [`**Question** (${block.category})`, block.question]
+  if (block.kind === "answer") return ["**Answer**", block.answer, "", "Sources:", ...renderAnswerSources(block.citations)]
+  return renderHumanBlock(block)
+}
+
+/** One read-only transcript of the recorded dialogue for the plan session. */
+export function renderAutoPlanTranscript(entries: readonly AutoPlanLogEntry[]): string {
+  const blocks = buildAutoPlanTranscript(entries)
+  if (blocks.length === 0) return [TRANSCRIPT_HEADING, "", "No dialogue was recorded."].join("\n")
+  return [TRANSCRIPT_HEADING, ...blocks.flatMap((block) => ["", ...renderBlock(block)])].join("\n")
+}
+
 export interface AutoPlanStorePort {
   loadAutoPlan(taskId: string, planSessionId: string): Promise<AutoPlanRecord | undefined>
   saveAutoPlan(record: AutoPlanRecord): Promise<void>

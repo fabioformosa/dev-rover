@@ -68,7 +68,9 @@ export class PluginStore implements StorePort, AutoPlanStorePort {
   /** The complete ordered exchange log of one automatic plan, for the transcript work item to read. */
   async loadAutoPlanLog(taskId: string, planSessionId: string): Promise<AutoPlanLogEntry[]> {
     const entries = await this.storage.get(this.autoPlanLogKey(taskId, planSessionId))
-    return Array.isArray(entries) ? entries as AutoPlanLogEntry[] : []
+    if (entries === undefined || entries === null) return []
+    if (!Array.isArray(entries)) throw new Error("the automatic plan recording is not a list of entries")
+    return entries as AutoPlanLogEntry[]
   }
 
   async appendAutoPlanLog(taskId: string, planSessionId: string, entry: AutoPlanLogEntry): Promise<void> {

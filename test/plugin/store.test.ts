@@ -63,3 +63,13 @@ describe("plugin store: pull request records", () => {
     assert.deepEqual(await new PluginStore(disk, "project1").loadPull("ACME/App", 7), record(7))
   })
 })
+
+describe("plugin store: automatic plan recordings", () => {
+  it("answers an empty log when none exists and refuses a malformed recording", async () => {
+    const disk = storage()
+    const store = new PluginStore(disk, "project1")
+    assert.deepEqual(await store.loadAutoPlanLog("DR-1", "ses_plan"), [])
+    await disk.set("projects/project1/auto-plan-log/DR-1/ses_plan", "not a log" as never)
+    await assert.rejects(() => store.loadAutoPlanLog("DR-1", "ses_plan"), /recording/)
+  })
+})

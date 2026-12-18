@@ -8,9 +8,11 @@ import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL } from "../../src/plugin/prompts.ts"
 import type { LlmRequest } from "../support/fake-llm.ts"
 import { commitFile, gitFixture } from "../support/git.ts"
 import {
+  type PermissionRequest,
   assistantSays,
   childrenOf,
   commandReport,
+  history,
   host,
   mainSession,
   projectKeyOf,
@@ -19,6 +21,13 @@ import {
   templates,
   until,
 } from "../support/plugin-host.ts"
+
+async function transcriptTexts(sessionID: string): Promise<string[]> {
+  return (await history(sessionID))
+    .filter((message) => message.type === "synthetic")
+    .map((message) => message.text ?? "")
+    .filter((text) => text.includes("Automatic plan dialogue transcript"))
+}
 
 function requestText(request: LlmRequest): string {
   return JSON.stringify(request.body)
@@ -239,6 +248,33 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
     assert.equal(humanAnswer.answer, "Keep the public CSV endpoint contract.")
     assert.ok(draftEntry?.type === "draft")
     assert.equal(draftEntry.draft?.title, "Export invoices as CSV")
+
+    // The plan session shows one chronological read-only transcript after the plan is written.
+    const transcripts = await transcriptTexts(sessionID)
+    assert.equal(transcripts.length, 1, "one transcript message in the plan session")
+    const transcript = transcripts[0]!
+    const order = [
+      "Which helper should export use?",
+      "secret-auto-answer: reuse exportCsv",
+      ".dev-rover/directions.md",
+      "Export files stay deterministic.",
+      "src/export.ts:1-3",
+      "return rows.join(',')",
+      "parent.description",
+      "Exports stay in the billing boundary.",
+      "Blocking question: Which API contract should the export expose?",
+      "Human answer: Keep the public CSV endpoint contract.",
+    ]
+    let from = -1
+    for (const piece of order) {
+      const at = transcript.indexOf(piece, from + 1)
+      assert.ok(at > from, `${piece} appears in recorded order`)
+      from = at
+    }
+    assert.doesNotMatch(transcript, /Export invoices as CSV/, "the draft and gate outcome are not part of the transcript")
+    assert.doesNotMatch(transcript, /Planned with the template/, "the approval gate outcome is not part of the transcript")
+    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [], "the transcript is not written into repository files")
+    assert.deepEqual(filesContaining(f.project, "secret-auto-answer"), [])
   })
 
   it("stops before any child session opens when a declared directions group file is missing, writing nothing", async () => {
@@ -291,6 +327,327 @@ describe("plugin in OpenCode — automatic plan", { timeout: 600_000 }, () => {
     const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string }>
     assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY))
     assert.ok(requests.some((request) => toolNames(request).includes("dev_rover_plan")), "the normal plan tool is unchanged")
+    assert.deepEqual(await transcriptTexts(sessionID), [], "a normal conversational plan shows no transcript")
+  })
+
+  it("shows the transcript after a declined approval gate without touching the work item, tracker or repository", async () => {
+    const f = fixture({
+      directions: "- Keep API responses stable.\n- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const id = await draftTask(f.tracker, "Declined export invoices")
+    const sessionID = await mainSession(f.project, "main", false)
+    let questionerCalls = 0
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) {
+          return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
+        }
+        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: JSON.stringify({
+            answer: "secret-declined-answer: reuse exportCsv",
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes("did not approve")) return { text: "Plan failed." }
+        if (lastText.includes('"status":"draft"')) {
+          const result = JSON.parse(lastText) as { draft: unknown }
+          return { tool: { name: "dev_rover_plan", input: result.draft } }
+        }
+        return { text: "Plan failed." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+    const approval = await until("the plan approval", async () => (await host.permission.list({ sessionID }))
+      .find((request: PermissionRequest) => request.action === "dev-rover.plan"))
+    const summary = String(approval.metadata?.summary ?? "")
+    assert.doesNotMatch(summary, /secret-declined-answer/, "the transcript stays out of the approval gate summary")
+    assert.doesNotMatch(summary, /Automatic plan dialogue transcript/, "the transcript stays out of the approval gate summary")
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" })
+    await until("the transcript after the declined gate", async () => (await transcriptTexts(sessionID)).length > 0 ? true : undefined)
+    await host.session.wait({ sessionID })
+
+    const transcripts = await transcriptTexts(sessionID)
+    assert.equal(transcripts.length, 1, "one transcript message after the declined gate")
+    const transcript = transcripts[0]!
+    assert.match(transcript, /Which helper should export use\?/)
+    assert.match(transcript, /secret-declined-answer: reuse exportCsv/)
+    assert.match(transcript, /src\/export\.ts:1-3[\s\S]+return rows\.join\(','\)/)
+    assert.doesNotMatch(transcript, /Export invoices as CSV/, "the gate outcome is not part of the transcript")
+    const task = await f.tracker.fetch(id)
+    assert.equal(task.title, "Declined export invoices", "the declined plan changed no title")
+    assert.equal(task.description, "## Summary\n\nTo do.", "the declined plan changed no description")
+    assert.deepEqual(await f.tracker.markers(id), [], "the declined plan wrote no tracker comment or transition")
+    assert.deepEqual(filesContaining(f.project, "secret-declined-answer"), [], "the transcript is not written into repository files")
+    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [])
+  })
+
+  it("shows the transcript once when the automatic plan stops with an error, without changing the outcome or recording", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const id = await draftTask(f.tracker, "Failing export invoices")
+    const sessionID = await mainSession(f.project)
+    let questionerCalls = 0
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) {
+          return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
+        }
+        return { text: "not json" }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: JSON.stringify({
+            answer: "secret-error-answer: reuse exportCsv",
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"error"')) return { text: "Plan failed." }
+        return { text: "Unexpected." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+    await until("the transcript after the error stop", async () => (await transcriptTexts(sessionID)).length > 0 ? true : undefined)
+    await host.session.wait({ sessionID })
+
+    assert.equal(requestsOf(sessionID).length, 2, "showing the transcript added no model turn")
+    const transcripts = await transcriptTexts(sessionID)
+    assert.equal(transcripts.length, 1, "one transcript message at the error stop")
+    const transcript = transcripts[0]!
+    assert.match(transcript, /Which helper should export use\?/)
+    assert.match(transcript, /secret-error-answer: reuse exportCsv/)
+    assert.match(transcript, /src\/export\.ts:1-3[\s\S]+return rows\.join\(','\)/)
+
+    const task = await f.tracker.fetch(id)
+    assert.equal(task.title, "Failing export invoices", "the errored plan changed no title")
+    assert.equal(task.description, "## Summary\n\nTo do.", "the errored plan changed no description")
+    assert.deepEqual(await f.tracker.markers(id), [], "the errored plan wrote no tracker comment or transition")
+    assert.deepEqual(filesContaining(f.project, "secret-error-answer"), [], "the transcript is not written into repository files")
+    assert.deepEqual(filesContaining(f.project, "Automatic plan dialogue transcript"), [])
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as { status: string }
+    assert.equal(record.status, "failed")
+    const logs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+    assert.deepEqual(logs.map((entry) => entry.type), ["question", "answer", "error"], "showing the transcript changed no recording")
+  })
+
+  it("shows no transcript while paused on a blocking question or after a retried draft rejection, then shows the intervention when the plan ends", async () => {
+    const f = fixture()
+    const id = await draftTask(f.tracker, "Paused export invoices")
+    const sessionID = await mainSession(f.project)
+    let questionerCalls = 0
+    let draftFromTool: unknown
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) {
+          return { text: JSON.stringify({ type: "question", question: "Which API contract should the export expose?", category: "contract" }) }
+        }
+        if (questionerCalls === 2) {
+          return { text: JSON.stringify({ type: "draft", draft: { title: "", repos: [], sections: { Summary: "TBD" } } }) }
+        }
+        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"question"')) return { text: "Waiting for the human." }
+        if (lastText.includes('"status":"draft"')) {
+          const result = JSON.parse(lastText) as { draft: unknown }
+          draftFromTool = result.draft
+          return { text: "Draft ready." }
+        }
+        if (lastText.startsWith("Written:")) return { text: "Plan complete." }
+        return { text: "Continue." }
+      }
+      if (lastText.includes("Keep the public CSV endpoint contract.")) {
+        return { tool: { name: AUTO_PLAN_TOOL, input: { answer: "Keep the public CSV endpoint contract." } } }
+      }
+      if (lastText.includes("Submit the ready plan.")) {
+        return { tool: { name: "dev_rover_plan", input: draftFromTool } }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+    await assistantSays(sessionID, /Waiting for the human\./)
+    await host.session.wait({ sessionID })
+    assert.deepEqual(await transcriptTexts(sessionID), [], "no transcript while paused on the blocking question")
+    assert.equal((await f.tracker.fetch(id)).description, "## Summary\n\nTo do.")
+
+    await host.session.prompt({ sessionID, text: "Keep the public CSV endpoint contract." })
+    await assistantSays(sessionID, /Draft ready\./)
+    await host.session.wait({ sessionID })
+    assert.deepEqual(await transcriptTexts(sessionID), [], "no transcript after a retried draft rejection before the gate")
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    const logsBeforeGate = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+    assert.deepEqual(logsBeforeGate.map((entry) => entry.type), ["question", "human-question", "human-answer", "draft-rejected", "draft"])
+
+    await host.session.prompt({ sessionID, text: "Submit the ready plan." })
+    await until("the plan to be written", async () => ((await f.tracker.markers(id)).some((marker) => marker.marker === "Planned") ? true : undefined))
+    await host.session.wait({ sessionID })
+
+    const transcripts = await transcriptTexts(sessionID)
+    assert.equal(transcripts.length, 1, "one transcript message when the dialogue ends")
+    const transcript = transcripts[0]!
+    assert.match(transcript, /Blocking question: Which API contract should the export expose\?/)
+    assert.match(transcript, /Human answer: Keep the public CSV endpoint contract\./)
+    assert.doesNotMatch(transcript, /TBD|Summary is required|Draft ready\./, "the retried rejection and the draft are not part of the transcript")
+  })
+
+  it("shows the transcript when the human stops the automatic plan at the exchange cap", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const id = await draftTask(f.tracker, "Stopped export invoices")
+    const sessionID = await mainSession(f.project)
+    const recordKey = `projects/${projectKeyOf(f.project)}/auto-plan/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`
+    let questionerCalls = 0
+    state.script = async (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        return { text: JSON.stringify({ type: "question", question: `Question ${questionerCalls}?`, category: "ordinary" }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: JSON.stringify({
+            answer: "secret-cap-answer: reuse exportCsv",
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"reason":"cap"')) return { tool: { name: AUTO_PLAN_TOOL, input: { answer: "stop" } } }
+        if (lastText.includes('"status":"stopped"')) return { text: "Stopped." }
+        return { text: "Continue." }
+      }
+      // Shrink the exchange cap of this fixture plan so the stop is reached with one exchange.
+      const record = await state.pluginContext!.storage.get(recordKey) as Record<string, unknown>
+      await state.pluginContext!.storage.set(recordKey, { ...record, cap: 1 } as never)
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+    await assistantSays(sessionID, /Stopped\./)
+    await host.session.wait({ sessionID })
+
+    const transcripts = await transcriptTexts(sessionID)
+    assert.equal(transcripts.length, 1, "one transcript message at the human stop")
+    const transcript = transcripts[0]!
+    assert.match(transcript, /Question 1\?/)
+    assert.match(transcript, /secret-cap-answer: reuse exportCsv/)
+    assert.match(transcript, /Blocking question: Reached 1 exchanges\. Continue with another block of 25 or stop\?/)
+    assert.match(transcript, /Human answer: stop/)
+    const record = await state.pluginContext!.storage.get(recordKey) as { status: string }
+    assert.equal(record.status, "stopped")
+    assert.deepEqual(await f.tracker.markers(id), [], "the stopped plan wrote no tracker comment or transition")
+  })
+
+  it("reports a short failure line without changing the written outcome when the recording cannot be read", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const id = await draftTask(f.tracker, "Unreadable transcript")
+    const sessionID = await mainSession(f.project)
+    let storage: { get(key: string): Promise<unknown> } | undefined
+    let originalGet: ((key: string) => Promise<unknown>) | undefined
+    let broke = false
+    let questionerCalls = 0
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) {
+          return { text: JSON.stringify({ type: "question", question: "Which helper should export use?", category: "ordinary" }) }
+        }
+        return { text: JSON.stringify({ type: "draft", draft: { title: "Export invoices as CSV", repos: ["."], sections } }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: JSON.stringify({
+            answer: "secret-failure-answer: reuse exportCsv",
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"draft"')) {
+          const result = JSON.parse(lastText) as { draft: unknown }
+          storage = state.pluginContext!.storage as unknown as { get(key: string): Promise<unknown> }
+          originalGet = storage.get.bind(storage)
+          const get = originalGet
+          storage.get = async (key: string) => {
+            if (key.includes("/auto-plan-log/")) throw new Error("recording unavailable")
+            return get(key)
+          }
+          broke = true
+          return { tool: { name: "dev_rover_plan", input: result.draft } }
+        }
+        return { text: "Plan complete." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+      await until("the plan to be written", async () => ((await f.tracker.markers(id)).some((marker) => marker.marker === "Planned") ? true : undefined))
+      await until("the transcript failure line", async () => {
+        const lines = (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "")
+        return lines.some((line) => /could not be shown/i.test(line)) ? true : undefined
+      })
+      await host.session.wait({ sessionID })
+    } finally {
+      if (broke && storage && originalGet) storage.get = originalGet
+    }
+    assert.ok(originalGet, "the recording read was made unreadable")
+    const readOriginal = originalGet
+
+    const task = await f.tracker.fetch(id)
+    assert.equal(task.status, "ready", "the written plan outcome is unchanged")
+    assert.equal(task.title, "Export invoices as CSV")
+    assert.deepEqual((await f.tracker.markers(id)).map((marker) => marker.marker), ["Planned"])
+    const lines = (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "")
+    const failures = lines.filter((line) => /could not be shown/i.test(line))
+    assert.equal(failures.length, 1, "one short failure line in the plan session")
+    assert.match(failures[0]!, /transcript/i)
+    assert.ok(!failures[0]!.includes("secret-failure-answer"), "the failure line carries no transcript content")
+    assert.ok(!(await history(sessionID)).some((message) => (message.text ?? "").includes("secret-failure-answer")), "the unreadable transcript content never reached the session")
+    const logs = await readOriginal(`projects/${projectKeyOf(f.project)}/auto-plan-log/${encodeURIComponent(id)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+    assert.deepEqual(logs.map((entry) => entry.type), ["question", "answer", "draft"], "the recording stays untouched")
+    assert.deepEqual(filesContaining(f.project, "secret-failure-answer"), [])
   })
 
   it("refuses every dev-rover write tool in a worker child and auto-plan outside a plan, writing nothing", async () => {

@@ -9,6 +9,7 @@ import {
   AUTO_PLAN_EXCHANGE_BLOCK,
   newAutoPlanRecord,
   questionerPrompt,
+  renderAutoPlanTranscript,
   verifyAnswer,
   verifyCitation,
   type AutoPlanChildPort,
@@ -523,6 +524,75 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     assert.deepEqual(f.h.journal, [], "nothing from the log reaches the tracker")
     assert.equal(f.h.tracker.updates.length, 0)
     assert.equal(f.h.tracker.comments.length, 0)
+  })
+})
+
+describe("automatic plan — terminal transcript", () => {
+  it("renders questions, answers with every citation and human interventions in recorded order, leaving out retries and the draft", () => {
+    const entries: AutoPlanLogEntry[] = [
+      { at: "1", type: "question", question: "Which helper?", category: "ordinary" },
+      { at: "2", type: "answer-rejected", question: "Which helper?", attempt: 1, reason: "uncited" },
+      {
+        at: "3", type: "answer", question: "Which helper?", answer: "Reuse exportCsv.", reversibility: "reversible",
+        citations: [
+          { kind: "direction", path: ".dev-rover/directions.md", quote: "Export files stay deterministic." },
+          { kind: "code", repo: "app", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" },
+          { kind: "container", path: "parent.description", quote: "Exports stay in the billing boundary." },
+        ],
+      },
+      { at: "4", type: "question", question: "Which contract?", category: "contract" },
+      { at: "5", type: "human-question", question: "Which contract?", reason: "sensitive", category: "contract" },
+      { at: "6", type: "human-answer", question: "Which contract?", answer: "Keep the public endpoint." },
+      { at: "7", type: "draft-rejected", problems: ["Summary is required"], attempt: 1 },
+      { at: "8", type: "draft", draft: { title: "Export invoices", sections: { Summary: "x" }, repos: ["."] } },
+    ]
+
+    const text = renderAutoPlanTranscript(entries)
+
+    assert.match(text, /Automatic plan dialogue transcript/)
+    assert.match(text, /Which helper\?/)
+    assert.match(text, /Reuse exportCsv\./)
+    assert.match(text, /\.dev-rover\/directions\.md/)
+    assert.match(text, /Export files stay deterministic\./)
+    assert.match(text, /app:src\/export\.ts:1-3/)
+    assert.match(text, /return rows\.join\(','\)/)
+    assert.match(text, /parent\.description/)
+    assert.match(text, /Exports stay in the billing boundary\./)
+    assert.match(text, /Human intervention/)
+    assert.match(text, /Blocking question: Which contract\?/)
+    assert.match(text, /Human answer: Keep the public endpoint\./)
+    assert.doesNotMatch(text, /Summary is required/, "a retried validation rejection is not dialogue")
+    assert.doesNotMatch(text, /Export invoices/, "the draft is not part of the dialogue transcript")
+    const order = [
+      "Which helper?",
+      "Reuse exportCsv.",
+      ".dev-rover/directions.md",
+      "src/export.ts:1-3",
+      "parent.description",
+      "Blocking question: Which contract?",
+      "Keep the public endpoint.",
+    ]
+    let from = -1
+    for (const piece of order) {
+      const at = text.indexOf(piece, from + 1)
+      assert.ok(at > from, `${piece} appears after the previous entry`)
+      from = at
+    }
+  })
+
+  it("renders an empty recording as one empty transcript view", () => {
+    const text = renderAutoPlanTranscript([])
+    assert.match(text, /Automatic plan dialogue transcript/)
+    assert.match(text, /No dialogue was recorded\./)
+  })
+
+  it("renders a question left open as one human intervention block", () => {
+    const text = renderAutoPlanTranscript([
+      { at: "1", type: "human-question", question: "Which legacy format?", reason: "sensitive", category: "data" },
+      { at: "2", type: "human-open", question: "Which legacy format?" },
+    ])
+    assert.match(text, /Blocking question: Which legacy format\?/)
+    assert.match(text, /Human answer: left open/)
   })
 })
 

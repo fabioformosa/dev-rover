@@ -20,7 +20,7 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, validatePlanDraft, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { advanceAutoPlan, newAutoPlanRecord, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
+import { advanceAutoPlan, newAutoPlanRecord, renderAutoPlanTranscript, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
 import { nextPullRecord, PULL_ACTIONS, pullActionLabel, pullExplainBrief, pullReport, resolvePullAction, shortSha, type PullAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { developPull } from "../engine/pull-develop.ts"
@@ -44,7 +44,7 @@ import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, Too
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
-import { autoPlanContext, AUTO_PLAN_KEY, botContext, capturePrompt, DIRECTIONS_KEY, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
+import { autoPlanContext, AUTO_PLAN_KEY, AUTO_PLAN_TRANSCRIPT_KEY, BACKGROUND_NOTICE_KEY, botContext, capturePrompt, DIRECTIONS_KEY, draftPrompt, extractReport, phaseContext, PR_DECISION_KEY, PR_EXPLAIN_KEY, prExplainContext, prExplainKickoff, RUN_REQUEST_KEY, type PrDecision } from "./prompts.ts"
 import { createAutoPlanChildPort, openAutoPlanChildren } from "./auto-plan.ts"
 import { describeDirectionsChange, DIRECTIONS_KICKOFF, directionsBrief, directionsRepositories, directionsToolInput } from "./directions.ts"
 import { pullRepositories, resolvePullTarget } from "./pull-target.ts"
@@ -95,6 +95,8 @@ export class DevRover {
   private readonly statuses: RunStatuses
   private readonly active = new Map<string, AbortController>()
   private readonly setups = new Map<string, ActiveSetup>()
+  /** Automatic-plan sessions whose terminal transcript was already shown, so it appears once. */
+  private readonly autoPlanTranscripts = new Set<string>()
   /** Runs asked for with /dev-rover run|resume, waiting for the model to start their dev_rover_run call. */
   private readonly requests = new Map<string, RunRequest>()
   /** Settled when a detached run ends: tests wait on it, the plugin cleanup aborts what is left. */
@@ -1008,10 +1010,14 @@ export class DevRover {
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_plan cannot run in a dev-rover worker or child session: only the main plan session writes a plan."
       }
+      const bound = await this.sessionStore().loadSession(call.sessionID)
       const project = await this.project(call.sessionID)
       const outcome = await submitPlan(this.planDeps(project, call.sessionID, call), input)
       if (outcome.status === "written") {
         await this.ctx.session.instructions.entry.remove({ sessionID: call.sessionID, key: AUTO_PLAN_KEY }).catch(() => {})
+      }
+      if ((outcome.status === "written" || outcome.status === "not-approved") && bound?.activePlan) {
+        await this.showAutoPlanTranscript(project, call.sessionID, bound.activePlan.id)
       }
       return describePlan(outcome)
     } catch (error) {
@@ -1020,7 +1026,9 @@ export class DevRover {
   }
 
   /** The dev_rover_auto_plan tool: advances the opted-in dialogue by one call. */
-  async autoPlanTool(input: unknown, call: { sessionID: string } & Partial<ToolSource>): Promise<string> {
+  async autoPlanTool(input: unknown, call: { sessionID: string; signal?: AbortSignal } & Partial<ToolSource>): Promise<string> {
+    let project: Project | undefined
+    let taskId: string | undefined
     try {
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_auto_plan cannot run in a dev-rover worker or child session: only the main plan session drives the automatic plan."
@@ -1030,40 +1038,82 @@ export class DevRover {
       if (!session || session.kind !== "plan" || !session.activePlan) {
         return "dev_rover_auto_plan runs only in a /dev-rover plan session. Start automatic planning with `/dev-rover plan <ID> --auto`."
       }
+      taskId = session.activePlan.id
       const parsed = autoPlanToolInput(input)
       if ("error" in parsed) return parsed.error
-      const project = await this.project(call.sessionID)
-      const store = this.store(project)
+      const loadedProject = await this.project(call.sessionID)
+      project = loadedProject
+      const store = this.store(loadedProject)
       const record = await store.loadAutoPlan(session.activePlan.id, call.sessionID)
       if (!record) return `No automatic plan is in progress in this session for ${session.activePlan.id}: start one with \`/dev-rover plan ${session.activePlan.id} --auto\` in a new session.`
       const children = createAutoPlanChildPort(this.ctx, {
         questionerSessionId: record.questionerSessionId,
         answererSessionId: record.answererSessionId,
-      })
+      }, call.signal ? { signal: call.signal } : {})
       const result = await advanceAutoPlan({
         store,
         taskId: record.taskId,
         planSessionId: call.sessionID,
         children,
         verification: {
-          projectDir: project.dir,
+          projectDir: loadedProject.dir,
           repos: [
-            { name: DEFAULT_REPO, path: project.dir },
-            ...project.discovered.map((hit) => ({ name: hit.name, path: hit.path })),
+            { name: DEFAULT_REPO, path: loadedProject.dir },
+            ...loadedProject.discovered.map((hit) => ({ name: hit.name, path: hit.path })),
           ],
         },
         brief: record.brief,
         validateDraft: (raw) => validatePlanDraft(
-          this.planDeps(project, call.sessionID),
+          this.planDeps(loadedProject, call.sessionID),
           session.activePlan!.task,
           session.activePlan!.amending,
           raw,
         ),
         input: parsed.input,
       })
+      if (result.status === "error" || result.status === "stopped") {
+        await this.showAutoPlanTranscript(loadedProject, call.sessionID, record.taskId)
+      }
       return JSON.stringify(result)
     } catch (error) {
+      if (project && taskId) await this.showAutoPlanTranscript(project, call.sessionID, taskId)
       return describeError(error)
+    }
+  }
+
+  /**
+   * Shows the read-only transcript of one automatic plan in its plan session, once, at the terminal
+   * end of the dialogue. It only reads the recording and posts a synthetic notice with no model
+   * turn: no tracker, repository, plan-record or recording write happens here, and a failure is
+   * reported in one short line without touching the plan outcome.
+   */
+  private async showAutoPlanTranscript(project: Project, sessionID: string, taskId: string): Promise<void> {
+    const key = `${project.key}/${sessionID}/${taskId}`
+    if (this.autoPlanTranscripts.has(key)) return
+    this.autoPlanTranscripts.add(key)
+    const post = (text: string) => this.ctx.session.synthetic({
+      sessionID, text, description: text, resume: false,
+      metadata: { [BACKGROUND_NOTICE_KEY]: true, [AUTO_PLAN_TRANSCRIPT_KEY]: true },
+    })
+    try {
+      const store = this.store(project)
+      const record = await store.loadAutoPlan(taskId, sessionID)
+      if (!record) {
+        this.autoPlanTranscripts.delete(key)
+        return
+      }
+      if (typeof record !== "object" || Array.isArray(record) || record.planSessionId !== sessionID || record.taskId !== taskId) {
+        throw new Error("the automatic plan record is unreadable")
+      }
+      const entries = await store.loadAutoPlanLog(taskId, sessionID)
+      await post(renderAutoPlanTranscript(entries))
+    } catch (error) {
+      const reason = describeError(error).replace(/\s+/g, " ").trim() || "unknown error"
+      try {
+        await post(`**dev-rover · automatic plan transcript** — the transcript could not be shown: ${reason}`)
+      } catch (postError) {
+        console.error(`[dev-rover] could not report the automatic plan transcript failure in session ${sessionID}: ${String(postError)}`)
+      }
     }
   }
 

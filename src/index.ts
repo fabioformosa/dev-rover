@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
+import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, AUTO_PLAN_TRANSCRIPT_KEY, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrExplainRequest, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -306,8 +306,10 @@ export default Plugin.define({
     })
 
     await ctx.session.hook("context", async (event) => {
-      // OpenCode replays even empty synthetic text as a user message.
-      event.messages = event.messages.filter((message) => message.metadata?.[DISPLAY_NOTICE_KEY] !== true)
+      // OpenCode replays even empty synthetic text as a user message. The automatic plan transcript
+      // is a read-only view for the human: it never re-enters a model request or resumes the plan.
+      event.messages = event.messages.filter((message) =>
+        message.metadata?.[DISPLAY_NOTICE_KEY] !== true && message.metadata?.[AUTO_PLAN_TRANSCRIPT_KEY] !== true)
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")
@@ -420,7 +422,7 @@ export default Plugin.define({
         description: "Advance the opted-in automatic planning dialogue of /dev-rover plan <ID> --auto by one step: returns one concrete blocking question for the human, or the validated finished draft. Call again with the human's answer or leaveOpen to resume the same questioner and answerer sessions.",
         input: AUTO_PLAN_INPUT,
         options: { codemode: false },
-        execute: async (input, context) => ({ content: await rover.autoPlanTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+        execute: async (input, context) => ({ content: await rover.autoPlanTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id, ...(context.signal ? { signal: context.signal } : {}) }) }),
       })
       editor.add({
         name: "dev_rover_explore",
