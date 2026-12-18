@@ -9,18 +9,11 @@ release replaces the marker with its version and date.
 
 ### Added
 
-- **`/dev-rover plan <ID> --auto`: opt-in automatic planning with two stable read-only child
-  sessions.** Without `--auto` nothing changes. `dev_rover_auto_plan` drives a questioner and an
-  answerer; sensitive or non-reversible questions stop for the human, invalid answers or drafts
-  retry once then fail closed, and the validated draft keeps the unchanged `dev_rover_plan` gate
-  and write path. Exchanges are logged in the plugin store, never the tracker or repository.
-- **Automatic plans end with one read-only dialogue transcript in the plan session.** When the
-  approval gate returns its outcome (written or declined) or the automatic plan stops early (error,
-  interruption or human stop), the plan session shows every recorded question, answer with its
-  cited sources and human intervention in order, without a model turn and without writing to the
-  work item, tracker or repository. A plan paused on a blocking question shows nothing until the
-  dialogue ends; a retried validation rejection is not an end. If the recording cannot be read, a
-  short failure line is shown and the plan outcome is unchanged.
+- **`/dev-rover plan <ID> --auto`: automatic planning with two stable read-only child sessions.**
+  `dev_rover_auto_plan` runs a questioner and answerer; exchanges stay in the plugin store, not the tracker.
+- **Automatic plans end with a read-only transcript in the plan session:** recorded questions,
+  cited answers and human interventions in order after the gate or an early stop; paused plans
+  show nothing yet and failures keep the outcome.
 - **`/dev-rover directions`: persistent guidance shared at project, group and repository level.**
   The command explains directions, lists existing files grouped by level with their target, path and
   content, and guides you through creating, asking about, rewriting or deleting them one question at
