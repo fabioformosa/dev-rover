@@ -9,51 +9,14 @@ release replaces the marker with its version and date.
 
 ### Added
 
-- **`/dev-rover pr`: every completed step ends with an action turn offering the valid next actions and a
-  redo of the step just run.** After explain, review, publish, reply, address or decide, the session
-  offers the engine-built action table with fixed English labels: after explain, **Comment**, **Go on
-  with the reviewers**, **Accept**, **Reject**, **Redo the explanation**; after review, **Publish the
-  findings** (only when publishable MUST-FIX exist), **Decide**, **Reply**, **Address**, **Redo the
-  review**; after publish, **Decide**, **Reply**, **Address**, **Redo the publish**; after reply,
-  **Publish the findings** (only with publishable MUST-FIX), **Decide**, **Address**, **Redo the
-  reply**; after address, **Publish the findings** (only with publishable MUST-FIX), **Decide**,
-  **Reply**, **Redo the address**; after decide, **Redo the decision**. Choosing one starts that step
-  in the same turn through `dev_rover_pr` (also by key or exact label, trimmed and case-insensitive),
-  with no new command or flag: **Publish the findings**, **Reply** and **Address** render their
-  numbered offer, drafts or split without posting or charging a turn; **Decide** opens the native
-  verdict questions; redo re-explains the live head in full, reruns reviewers on an already reviewed
-  head (overwriting the review only on success), re-renders publish/reply/address, or reopens the
-  verdict questions even when a verdict is recorded. Closed or merged pull requests offer no action,
-  every forge write keeps its existing confirmation and permission gate, and the action turn is
-  restricted to `dev_rover_pr` and read-only tools.
-- **`/dev-rover plan <ID> --auto`: automatic planning with two stable read-only child sessions.**
-  `dev_rover_auto_plan` runs a questioner and answerer; exchanges stay in the plugin store, not the tracker.
-- **Automatic plans end with a read-only transcript in the plan session:** recorded questions,
-  cited answers and human interventions in order after the gate or an early stop; paused plans
-  show nothing yet and failures keep the outcome.
-- **`/dev-rover directions`: persistent guidance shared at project, group and repository level.**
-  The command explains directions, lists existing files grouped by level with their target, path and
-  content, and guides you through creating, asking about, rewriting or deleting them one question at
-  a time in the current session, without tracker writes. Files live at
-  `.dev-rover/directions.md` (project), `.dev-rover/directions/groups/<group>.md` (group) and
-  `<repo>/.dev-rover/directions.md` (repository), are Markdown bullet lists with one direction per
-  bullet, and are written or deleted only by the `dev_rover_directions` tool after you approve the
-  new `dev-rover.directions` gate showing the target path and exact content or deletion target.
-  Asking questions, cancelling or declining leaves the filesystem unchanged; a group file is not
-  deleted while any discovered repository still declares that group.
-- **`directions_group` in repository configuration**: optionally declare one safe lowercase group
-  name (`^[a-z0-9][a-z0-9_-]*$`) in `.dev-rover/repo.jsonc` or the project's
-  `.dev-rover/repos/<repo>.jsonc` to join that group's directions; project, user and local
-  configuration reject the key. Membership is never inferred from repository names, folders or
-  contents, and precedence is project → group → repository, where a narrower level may specialize
-  but never weaken a broader one and a contradiction stops for the human. Add an `ask` rule for
-  `dev-rover.directions` to keep confirming direction writes.
+- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo the explanation; review Publish the findings (only with publishable MUST-FIX), Decide, Reply, Address, Redo the review; publish Decide, Reply, Address, Redo the publish; reply Publish the findings (same condition), Decide, Address, Redo the reply; address Publish the findings (same condition), Decide, Reply, Redo the address; decide Redo the decision. `dev_rover_pr` accepts key or label (trimmed, case-insensitive) and starts the step in the same turn: publish/reply/address render their offer, drafts or split without posting or charging; decide opens verdict questions; redo re-explains the live head in full, reruns reviewers (overwriting only on success), re-renders or reopens a recorded verdict. It allows only `dev_rover_pr` and read-only tools.
+- **`/dev-rover plan <ID> --auto`: automatic planning in two stable read-only child sessions via `dev_rover_auto_plan`**, exchanges in the plugin store; plans end with a read-only transcript of questions, cited answers and interventions after the gate or stop; paused plans show nothing and failures keep the outcome.
+- **`/dev-rover directions`: persistent project, group and repository guidance**, explained and edited one question at a time; no tracker writes. Markdown bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md`, `<repo>/.dev-rover/directions.md` are written or deleted only by `dev_rover_directions` after the `dev-rover.directions` gate; declining changes nothing and group files stay while a repository declares them.
+- **`directions_group` in repository configuration**: optional safe lowercase group name (`^[a-z0-9][a-z0-9_-]*$`) joining that group's directions; other config levels reject it. Membership is not inferred; precedence is project → group → repository without weakening, contradictions stop for the human; `ask` `dev-rover.directions` keeps confirming writes.
 
 ### Fixed
 
-- **Check replay no longer misses a same-size edit made within the filesystem timestamp tick.**
-  The copied index used for the content fingerprint had a fresh timestamp, so git could trust stale
-  stat data and return the previous tree; it now keeps the index timestamp and rehashes racy files.
+- **Check replay no longer misses a same-size edit within one filesystem timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
 
 ## [0.11.0] - 2026-12-16
 
