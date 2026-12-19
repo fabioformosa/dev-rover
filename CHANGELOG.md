@@ -5,6 +5,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Changed
+
+- **0.12.1 replaces the unpublished 0.12.0 release.** Version 0.12.0 was tagged but never
+  published to npm; 0.12.1 contains the same OpenCode 2.6.4 support and fixes described under
+  0.12.0. Users upgrading from 0.11.0 or older install 0.12.1 directly; no other action is needed.
+
 ## [0.12.0] - 2026-12-19
 
 ### Breaking changes
