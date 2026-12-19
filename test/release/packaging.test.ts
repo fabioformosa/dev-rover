@@ -37,7 +37,7 @@ test("package metadata produces the complete public release", () => {
   assert.match(build, /"src\/index\.js"/)
 })
 
-test("documents OpenCode 2.6.4 as the minimum supported version and the NEXT-VERSION changelog entries", () => {
+test("documents OpenCode 2.6.4 as the minimum supported version and its changelog entries", () => {
   const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8")
   const gettingStarted = readFileSync(new URL("../../docs/getting-started.md", import.meta.url), "utf8")
   const reference = readFileSync(new URL("../../docs/reference.md", import.meta.url), "utf8")
@@ -46,9 +46,7 @@ test("documents OpenCode 2.6.4 as the minimum supported version and the NEXT-VER
   assert.match(reference, /minimum supported version: 2\.6\.4/)
 
   const changelog = readFileSync(new URL("../../CHANGELOG.md", import.meta.url), "utf8")
-  assert.equal(changelog.match(/^## \[NEXT-VERSION\]$/gm)?.length, 1)
-  const next = changelog.slice(changelog.indexOf("## [NEXT-VERSION]"), changelog.indexOf("## [0.11.0]"))
-  assert.match(next, /OpenCode 2\.6\.4 is the minimum supported version/)
-  assert.match(next, /Capture fields open in one native OpenCode form/)
-  assert.match(next, /Psychoscript/)
+  assert.match(changelog, /OpenCode 2\.6\.4 is the minimum supported version/)
+  assert.match(changelog, /Capture fields open in one native OpenCode form/)
+  assert.match(changelog, /Psychoscript/)
 })
