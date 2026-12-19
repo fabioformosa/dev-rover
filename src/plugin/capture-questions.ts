@@ -116,7 +116,7 @@ async function askCaptureForm(
       pollMs: options.pollMs ?? 200,
       wait,
     })
-    if (settled.aborted) {
+    if (settled.aborted || external?.aborted) {
       cancelForm()
       throw abortError()
     }
@@ -178,8 +178,8 @@ async function waitForSettlement(input: WaitInput): Promise<{ aborted: true } | 
     const known = watcher.settled.get(formID)
     if (known) return { aborted: false, value: resultOf(known, fields) }
     const read = await readState(ctx, sessionID, formID, fields)
-    if (read.kind === "result") return { aborted: false, value: read.value }
     if (external?.aborted) return { aborted: true }
+    if (read.kind === "result") return { aborted: false, value: read.value }
     const arrived = watcher.settled.get(formID)
     if (arrived) return { aborted: false, value: resultOf(arrived, fields) }
     if (read.kind === "error" && (watcher.isDone() || watcher.error() !== undefined)) {

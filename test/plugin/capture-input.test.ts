@@ -8,11 +8,22 @@ import { captureInput } from "../../src/plugin/runtime.ts"
  * into `capture`.
  */
 describe("the dev_rover_capture input", () => {
-  it("trims the title and description and keeps only those two fields", () => {
-    assert.deepEqual(
-      captureInput({ title: " Add an owner ", description: " The invoices lack an owner. ", ignored: { assignee: "octocat" } }),
-      { title: "Add an owner", description: "The invoices lack an owner." },
-    )
+  it("trims the title and description, keeps only those two fields and drops placement", () => {
+    const parsed = captureInput({ title: " Add an owner ", description: " The invoices lack an owner. ", placement: { assignee: "octocat" } })
+    assert.deepEqual(parsed, { title: "Add an owner", description: "The invoices lack an owner." })
+    assert.equal("placement" in parsed, false)
+  })
+
+  it("ignores a placement that is not an object instead of rejecting it", () => {
+    const parsed = captureInput({ title: "T", description: "D", placement: "octocat" })
+    assert.deepEqual(parsed, { title: "T", description: "D" })
+    assert.equal("placement" in parsed, false)
+  })
+
+  it("keeps an empty placement object out of the capture input", () => {
+    const parsed = captureInput({ title: "T", description: "D", placement: {} })
+    assert.deepEqual(parsed, { title: "T", description: "D" })
+    assert.equal("placement" in parsed, false)
   })
 
   it("requires a title and a description", () => {

@@ -295,7 +295,7 @@ const RUN_VIEW = {
 describe("Psychoscript Desktop help pill", () => {
   it("shows the pill only in prompt mode with an active composer and a /dev-rover command", () => {
     const ui = createUi()
-    const server = createServer(() => ({ ok: true, status: 200, json: RUN_VIEW }))
+    const server = createServer(() => ({ ok: true, status: 200, json: { output: RUN_VIEW } }))
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91")
     assert.equal(loaded.pill.id, "dev-rover-help")
     assert.equal(loaded.pill.order, 10)
@@ -328,7 +328,7 @@ describe("Psychoscript Desktop help pill", () => {
   it("fetches view through Server.RpcAsync with directory and draft, shows loading then renders the full content", async () => {
     const deferred = Promise.withResolvers<unknown>()
     const ui = createUi()
-    const server = createServer((call) => call.method === "view" ? deferred.promise : { ok: true, status: 200, json: { ok: true, text: "" } })
+    const server = createServer((call) => call.method === "view" ? deferred.promise : { ok: true, status: 200, json: { output: { ok: true, text: "" } } })
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91 --drive-mode eco")
 
     const loading = loaded.renderMenu()
@@ -338,7 +338,7 @@ describe("Psychoscript Desktop help pill", () => {
     assert.deepEqual(server.calls[0], { rpcId: "dev-rover.help", method: "view", input: { directory: "/repo", draft: "/dev-rover run 91 --drive-mode eco" } })
     assert.equal(loaded.memoCalls.at(-1)?.key, "dev-rover-help")
 
-    deferred.resolve({ ok: true, status: 200, json: RUN_VIEW })
+    deferred.resolve({ ok: true, status: 200, json: { output: RUN_VIEW } })
     await settle()
     const rendered = loaded.renderMenu()
     const text = allText(rendered)
@@ -379,7 +379,7 @@ describe("Psychoscript Desktop help pill", () => {
       releaseNote: "Release parameter names are supplied by the release logic, not by a fixed list.",
       releaseParams: [],
     }
-    const server = createServer(() => ({ ok: true, status: 200, json: unsafeView }))
+    const server = createServer(() => ({ ok: true, status: 200, json: { output: unsafeView } }))
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91 @src/export.ts --drive-mode eco")
 
     const rendered = loaded.renderMenu()
@@ -397,8 +397,8 @@ describe("Psychoscript Desktop help pill", () => {
   it("edits a finite flag through edit RPC and Composer.SetText with the status, never sending", async () => {
     const ui = createUi()
     const server = createServer((call) => {
-      if (call.method === "view") return { ok: true, status: 200, json: RUN_VIEW }
-      return { ok: true, status: 200, json: { ok: true, text: "/dev-rover run 91 --drive-mode cruise" } }
+      if (call.method === "view") return { ok: true, status: 200, json: { output: RUN_VIEW } }
+      return { ok: true, status: 200, json: { output: { ok: true, text: "/dev-rover run 91 --drive-mode cruise" } } }
     })
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91 --drive-mode eco")
     loaded.renderMenu()
@@ -426,8 +426,8 @@ describe("Psychoscript Desktop help pill", () => {
   it("shows a refusal reason and leaves the draft unchanged when edit does not succeed", async () => {
     const ui = createUi()
     const server = createServer((call) => {
-      if (call.method === "view") return { ok: true, status: 200, json: RUN_VIEW }
-      return { ok: true, status: 200, json: { ok: false, reason: "That change would make the command invalid." } }
+      if (call.method === "view") return { ok: true, status: 200, json: { output: RUN_VIEW } }
+      return { ok: true, status: 200, json: { output: { ok: false, reason: "That change would make the command invalid." } } }
     })
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91 --drive-mode eco")
     loaded.renderMenu()
@@ -441,8 +441,8 @@ describe("Psychoscript Desktop help pill", () => {
   it("edits free text through ctx.CreateEditor + ui.field with its Set button", async () => {
     const ui = createUi()
     const server = createServer((call) => {
-      if (call.method === "view") return { ok: true, status: 200, json: RUN_VIEW }
-      return { ok: true, status: 200, json: { ok: true, text: "/dev-rover run 91 --reviewers code,test" } }
+      if (call.method === "view") return { ok: true, status: 200, json: { output: RUN_VIEW } }
+      return { ok: true, status: 200, json: { output: { ok: true, text: "/dev-rover run 91 --reviewers code,test" } } }
     })
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91")
     loaded.renderMenu()
@@ -466,8 +466,8 @@ describe("Psychoscript Desktop help pill", () => {
   it("adds a boolean flag and edits release parameters and a new release parameter", async () => {
     const ui = createUi()
     const server = createServer((call) => {
-      if (call.method === "view") return { ok: true, status: 200, json: RUN_VIEW }
-      return { ok: true, status: 200, json: { ok: true, text: `/edited:${(call.input as { draft: string }).draft}` } }
+      if (call.method === "view") return { ok: true, status: 200, json: { output: RUN_VIEW } }
+      return { ok: true, status: 200, json: { output: { ok: true, text: `/edited:${(call.input as { draft: string }).draft}` } } }
     })
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover run 91")
     loaded.renderMenu()
@@ -525,7 +525,7 @@ describe("Psychoscript Desktop help pill", () => {
       arguments: [], releaseNote: "Release parameter names are supplied by the release logic, not by a fixed list.",
       releaseParams: [],
     }
-    const server = createServer(() => ({ ok: true, status: 200, json: planView }))
+    const server = createServer(() => ({ ok: true, status: 200, json: { output: planView } }))
     const loaded = loadWindowPlugin(ui, server, "/repo", "/dev-rover plan 91")
     loaded.renderMenu()
     await settle()
@@ -545,8 +545,8 @@ describe("Psychoscript Desktop help pill", () => {
     assert.match(allText(tree), /Help never sends the command\. You stay in control\./)
 
     const server2 = createServer((call) => call.method === "view"
-      ? { ok: true, status: 200, json: RUN_VIEW }
-      : { ok: true, status: 200, json: { ok: true, text: "/changed" } })
+      ? { ok: true, status: 200, json: { output: RUN_VIEW } }
+      : { ok: true, status: 200, json: { output: { ok: true, text: "/changed" } } })
     const loaded2 = loadWindowPlugin(ui, server2, "/repo", "/dev-rover run 91")
     loaded2.renderMenu()
     await settle()
@@ -557,6 +557,30 @@ describe("Psychoscript Desktop help pill", () => {
     assert.equal(loaded2.composer.Text(), beforeDraft)
     assert.equal(server2.calls.filter((call) => call.method === "edit").length, 0, "shell mode refuses before calling edit")
     assert.match(allText(loaded2.renderMenu()), /prompt-mode drafts only/)
+  })
+
+  it("unwraps the output envelope of the RPC body for view and edit, refusing a raw result without it", async () => {
+    const ui = createUi()
+    const rawView = createServer((call) => call.method === "view"
+      ? { ok: true, status: 200, json: RUN_VIEW }
+      : { ok: true, status: 200, json: { ok: true, text: "/changed" } })
+    const loadedRaw = loadWindowPlugin(ui, rawView, "/repo", "/dev-rover run 91")
+    loadedRaw.renderMenu()
+    await settle()
+    const rawTree = loadedRaw.renderMenu()
+    assert.match(allText(rawTree), /Could not load help/)
+    assert.equal(findButtons(rawTree).length, 0, "a raw view body offers no editing controls")
+
+    const rawEdit = createServer((call) => call.method === "view"
+      ? { ok: true, status: 200, json: { output: RUN_VIEW } }
+      : { ok: true, status: 200, json: { ok: true, text: "/changed" } })
+    const loadedEdit = loadWindowPlugin(ui, rawEdit, "/repo", "/dev-rover run 91")
+    loadedEdit.renderMenu()
+    await settle()
+    const before = loadedEdit.composer.Text()
+    await (findButtons(loadedEdit.renderMenu(), "cruise")[0]!.props.onPress as () => Promise<void>)()
+    assert.equal(loadedEdit.composer.Text(), before, "a raw edit body leaves the draft unchanged")
+    assert.match(allText(loadedEdit.renderMenu()), /the help RPC returned an invalid result/)
   })
 
   it("contains no send action or external network API in any window module", () => {

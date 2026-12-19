@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { CaptureField } from "../../src/config/capture-fields.ts"
+import { capture } from "../../src/engine/capture.ts"
 import { CAPTURE_FORM_TITLE, captureQuestions } from "../../src/plugin/capture-questions.ts"
+import { exploreHarness } from "../support/fakes.ts"
 
 const FIELDS: CaptureField[] = [
   { key: "assignee", prompt: "Who owns this item?", required: true },
@@ -255,6 +257,47 @@ describe("captureQuestions — the native session form adapter", () => {
 
     await assert.rejects(pending, /aborted/)
     assert.deepEqual(h.cancelCalls, ["form_9"])
+  })
+
+  it("fails and cancels the form when the tool call is aborted while form.get is returning the answers", async () => {
+    const controller = new AbortController()
+    const gate = Promise.withResolvers<{ state: { status: string; answer?: Record<string, unknown> } }>()
+    const h = harness({ get: () => gate.promise })
+    const pending = captureQuestions(h.ctx, "ses_1", { pollMs: 10, signal: controller.signal })(FIELDS)
+    await h.createdSignal
+    for (let i = 0; i < 100 && h.getCalls.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(h.getCalls.length > 0, "form.get is in flight")
+    controller.abort()
+    gate.resolve({ state: { status: "answered", answer: { assignee: "octocat", ticket: "ABC-9" } } })
+
+    await assert.rejects(pending, /aborted/)
+    assert.deepEqual(h.cancelCalls, ["form_1"])
+  })
+
+  it("aborts before the approval gate and writes nothing when the form answers as the call is aborted", async () => {
+    const controller = new AbortController()
+    const gate = Promise.withResolvers<{ state: { status: string; answer?: Record<string, unknown> } }>()
+    const h = harness({ get: () => gate.promise })
+    const engine = exploreHarness()
+    const ask = captureQuestions(h.ctx, "ses_1", { pollMs: 10, signal: controller.signal })
+    const pending = capture({
+      config: engine.config, tracker: engine.tracker, gate: engine.gate,
+      trackerOptions: { capture: { fields: FIELDS } }, adapter: "fake",
+      ask,
+      prepare: async (input: { request: string; language: string }) => ({
+        title: input.request, draftNotice: "Draft: not yet planned.", description: input.request,
+      }),
+    }, "Export invoices as CSV")
+    await h.createdSignal
+    for (let i = 0; i < 100 && h.getCalls.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(h.getCalls.length > 0, "form.get is in flight")
+    controller.abort()
+    gate.resolve({ state: { status: "answered", answer: { assignee: "octocat", ticket: "ABC-9" } } })
+
+    await assert.rejects(pending, /aborted/)
+    assert.deepEqual(h.cancelCalls, ["form_1"])
+    assert.equal(engine.tracker.created.length, 0, "no work item was written")
+    assert.deepEqual(engine.gate.calls, [], "no approval gate was opened")
   })
 
   it("opens a new form for each ask, as the engine's invalid-field re-ask does", async () => {

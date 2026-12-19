@@ -512,6 +512,56 @@ it("cancels a bare capture form with no approval gate and nothing written", asyn
   assert.deepEqual(await host.permission.list({ sessionID }), [], "no approval gate opened")
 })
 
+it("offers dev_rover_capture to the model with only title and description in its input schema", async () => {
+  const sessionID = await mainSession(fx.project, "Capture", false)
+  state.script = () => ({ text: "OK" })
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+  const request = await until("the bare capture request", () => requestsOf(sessionID).find((call) => JSON.stringify(call.body.messages).includes("/dev-rover capture:")))
+  await host.session.wait({ sessionID })
+
+  const tool = request.body.tools?.find((candidate) => candidate.function?.name === "dev_rover_capture")
+  assert.ok(tool, "the model is offered dev_rover_capture")
+  const parameters = (tool as { function?: { parameters?: { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean } } }).function?.parameters
+  assert.deepEqual(Object.keys(parameters?.properties ?? {}).sort((a, b) => a.localeCompare(b)), ["description", "title"])
+  assert.equal("placement" in (parameters?.properties ?? {}), false)
+  assert.equal(parameters?.additionalProperties, false)
+  assert.deepEqual(parameters?.required, ["title", "description"])
+})
+
+it("aborts a bare capture tool call, cancels the pending form and writes nothing", async () => {
+  const project = captureIssuesProject([{ key: "assignee", prompt: "Who owns this item?", required: true }])
+  const description = "While planning the export we noticed the invoices lack an owner."
+  state.script = (request) => {
+    const last = request.body.messages?.at(-1)
+    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
+    const prompt = typeof user?.content === "string" ? user.content : ""
+    if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
+    if (prompt.startsWith("/dev-rover capture:")) {
+      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description } } }
+    }
+    return { text: "OK" }
+  }
+  const sessionID = await mainSession(project, "Capture", false)
+  const before = capturedIssues
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+
+  const form = await until("the pending capture form", async () => (await host.sessions.form.list({ sessionID }))[0], WAIT_TIMEOUT)
+  assert.equal(form.title, "dev-rover capture")
+  await host.session.interrupt({ sessionID })
+
+  const part = await until("the aborted capture tool call", async () => {
+    const [item] = await toolParts(sessionID, "dev_rover_capture")
+    return item?.state?.status === "error" || item?.state?.status === "completed" ? item : undefined
+  })
+  await host.session.wait({ sessionID })
+  assert.equal(part.state?.status, "error", "the aborted tool call failed")
+  assert.match(String(part.state?.error?.message), /abort/i)
+  assert.deepEqual(await host.sessions.form.list({ sessionID }), [], "the pending form was cancelled")
+  assert.equal((await host.sessions.form.get({ sessionID, formID: form.id })).state.status, "cancelled")
+  assert.deepEqual(await host.permission.list({ sessionID }), [], "no approval gate opened")
+  assert.equal(capturedIssues, before, "no work item was written")
+})
+
 it("reports a capture failure as one red line with the capture title and its resolved secret redacted", async () => {
   const directory = mkdtempSync(path.join(root, "capture-failure-"))
   mkdirSync(path.join(directory, ".dev-rover"))

@@ -403,6 +403,76 @@ it("does not read an inherited property for a declared key the form leaves out",
   assert.deepEqual(h.gate.calls, [])
 })
 
+it("passes every declared attribute to the form, in declaration order, and ignores extra answer keys", async () => {
+  const h = exploreHarness()
+  const { calls, ask } = scripted({ sprint: "Sprint 2", parent: "ABC-9", extra: "ignored" })
+  const fields = [SPRINT, PARENT]
+
+  await capture({ ...fieldDeps({ capture: { fields } }, h), ask }, "Export")
+
+  assert.deepEqual(calls[0], [
+    { key: "sprint", prompt: "Sprint", required: false, values: ["Sprint 1", "Sprint 2"] },
+    { key: "parent", prompt: "Parent issue", required: false, pattern: "^[A-Z]+-[0-9]+$" },
+  ])
+  assert.deepEqual(calls[0]!.map((field) => field.key), ["sprint", "parent"])
+  assert.equal("extra" in h.tracker.created[0]!, false)
+  assert.equal(h.tracker.created[0]!.sprint, "Sprint 2")
+})
+
+it("uses a declared default when the form omits its key, and shows it in the approval summary", async () => {
+  const h = exploreHarness()
+  const { ask } = scripted({})
+  const milestone = { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }
+
+  const result = await capture({ ...fieldDeps({ capture: { fields: [milestone] } }, h), ask }, "Export")
+
+  assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+  assert.match(h.gate.summaries[0]!, /milestone: Release 1\.0\.0/)
+})
+
+it("propagates an abort from the form before the gate and writes nothing", async () => {
+  const h = exploreHarness()
+  const assignee = { key: "assignee", prompt: "Assignee", required: true }
+
+  await assert.rejects(
+    capture({
+      ...fieldDeps({ capture: { fields: [assignee] } }, h),
+      ask: async () => { throw new Error("dev-rover capture was aborted") },
+    }, "Export"),
+    /aborted/,
+  )
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("fails before the gate and writes nothing when the re-ask form fails", async () => {
+  const h = exploreHarness()
+  const calls: CaptureField[][] = []
+  const ask = async (fields: CaptureField[]) => {
+    calls.push(fields)
+    if (calls.length === 1) return { sprint: "Sprint 9" }
+    throw new Error("form transport lost")
+  }
+
+  await assert.rejects(capture({ ...fieldDeps({ capture: { fields: [SPRINT] } }, h), ask }, "Export"), /form transport lost/)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]![0]!.key, "sprint")
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("omits an optional field whose form answer is empty and does not list it in the summary", async () => {
+  const h = exploreHarness()
+  const { ask } = scripted({ sprint: "Sprint 1", parent: "" })
+
+  const result = await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export")
+
+  assert.equal(result.status, "written")
+  assert.equal("parent" in h.tracker.created[0]!, false)
+  assert.doesNotMatch(h.gate.summaries[0]!, /parent:/)
+})
+
 it("returns the warnings of a creation that already happened, without retrying", async () => {
   const h = exploreHarness()
   h.tracker.createWarnings.push(["sprint not assigned"])

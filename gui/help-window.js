@@ -32,6 +32,15 @@ function responseReason(response) {
   return "the help RPC failed"
 }
 
+function outputOf(response) {
+  if (!response || !response.ok) return undefined
+  const body = response.json
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined
+  const output = body.output
+  if (!output || typeof output !== "object" || Array.isArray(output)) return undefined
+  return output
+}
+
 function scheduleTask(callback) {
   if (typeof task !== "undefined" && task && typeof task.spawn === "function") return task.spawn(callback)
   queueMicrotask(callback)
@@ -72,8 +81,9 @@ function createHelpWindow({ ctx, ui, Composer, Server, signal }) {
       try {
         const response = await Server.RpcAsync(RPC_ID, "view", { directory, draft })
         if (id !== requestID) return
-        if (response && response.ok && response.json && typeof response.json === "object") {
-          current = { key, status: "ready", view: response.json }
+        const view = outputOf(response)
+        if (view) {
+          current = { key, status: "ready", view }
         } else {
           current = { key, status: "error", reason: responseReason(response) }
         }
@@ -107,8 +117,8 @@ function createHelpWindow({ ctx, ui, Composer, Server, signal }) {
       setStatus(`The draft was not changed: ${responseReason(response)}`)
       return
     }
-    const result = response.json
-    if (!result || typeof result !== "object" || typeof result.ok !== "boolean") {
+    const result = outputOf(response)
+    if (!result || typeof result.ok !== "boolean") {
       setStatus("The draft was not changed: the help RPC returned an invalid result.")
       return
     }
