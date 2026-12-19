@@ -3,7 +3,7 @@ import { describe, it } from "node:test"
 import { OpenCodeTools } from "../../src/plugin/tools.ts"
 
 /** OpenCode with one MCP tool, `jenkins/get_item`, answered by `execute`. */
-function host(execute: (args: unknown, context: { signal?: AbortSignal }) => Promise<unknown>, options: { signal?: AbortSignal; timeout?: number } = {}): OpenCodeTools {
+function host(execute: (args: unknown, context: { signal?: AbortSignal; tool?: { call?: unknown } }) => Promise<unknown>, options: { signal?: AbortSignal; timeout?: number } = {}): OpenCodeTools {
   const ctx = {
     tool: {
       list: async () => [{ id: "jenkins_get_item", name: "get_item", options: { namespace: "jenkins" }, execute }],
@@ -35,5 +35,16 @@ describe("MCP calls of the adapters", () => {
     const tools = host(async () => ({ content: [{ type: "text", text: "answered" }] }))
 
     assert.equal(await tools.call("jenkins", "get_item", {}), "answered")
+  })
+
+  it("gives a direct MCP tool call the nested tool-call handle its 2.6 context requires", async () => {
+    let seen: { tool?: { call?: unknown } } | undefined
+    const tools = host(async (_args, context) => {
+      seen = context
+      return { content: "answered" }
+    })
+
+    await tools.call("jenkins", "get_item", {})
+    assert.equal(typeof seen?.tool?.call, "function")
   })
 })

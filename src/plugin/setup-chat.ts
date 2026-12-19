@@ -1,3 +1,4 @@
+import { formatBlock, MONO } from "./format.ts"
 import { actionsBlock, optionIcon, type Action } from "./presentation.ts"
 import type { SetupQuestion } from "./setup.ts"
 
@@ -86,10 +87,10 @@ export function setupActions({ options, example }: Pick<SetupQuestion, "options"
 export function formatQuestion(question: SetupQuestion): string {
   const { header, options } = question
   const text = question.question.replaceAll("Use “Type your own answer”", "Enter your own value")
-  return [
-    `**dev-rover setup · ${header === "dev-rover setup" ? "Choose a section" : header}**`,
+  const body = [
     text,
     ...(options.length ? [setupOptionRows(options)] : []),
     actionsBlock(setupActions(question)),
   ].join("\n\n")
+  return formatBlock(MONO.question, "setup", header === "dev-rover setup" ? "Choose a section" : header, body)
 }

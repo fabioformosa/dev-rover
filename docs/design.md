@@ -1,6 +1,6 @@
 # dev-rover — design draft
 
-> Status: draft 0.7 — targeting **OpenCode V2**. The plugin runs in OpenCode with real Git,
+> Status: draft 0.7 — targeting **OpenCode V2**, minimum supported version **2.6.4**. The plugin runs in OpenCode with real Git,
 > shell checks, and the [integration presets](integration-presets.md). See §2.6 for branch CI,
 > manual pull-request merges, and local-only task branches. Other sections retain earlier design
 > notes; see the [reference](reference.md) for current configuration.
@@ -92,26 +92,24 @@ summarises the wish the conversation raised, writes the title, description and d
 `tracker.language`, and submits them through `dev_rover_capture`; the same gate approves the exact
 text. A bare capture binds no phase.
 
-The placement fields of a tracker contract (`capture.fields`) are asked by the bare capture's agent,
-with its own native `question` call before `dev_rover_capture`; the answers travel in the tool input
-under `placement` and the engine validates them before the approval. The tool never opens a form
-itself, because a form executed from inside it has no tool part of its own and is never drawn. The
-typed form runs in the command, which has no call to ask on: it writes the item with every declared
-`default` applied, without the other optional placement fields, and says which ones in the reply; it
-stops before writing when a field is `required` and declares no default. A declared `default` is
-applied to every creation, not only to capture: `explore` and its containers get it too, and an
-explicit value wins. A dismissed or unanswered optional field is named in the reply; a missing or
-invalid required one writes nothing and returns a message the agent can act on by asking again.
+The capture fields of a tracker contract (`capture.fields`) are asked through OpenCode's native
+session form (`ctx.session.form`, available to server plugins since 2.4.5 and rendered in TUI and
+Desktop on 2.6.4). `src/plugin/capture-questions.ts` is the single adapter: it subscribes to
+`form.replied` / `form.cancelled` before creating the form, waits for the matching event and
+reconciles with `session.form.get` so a missed event cannot hang. Both bare `/dev-rover capture`
+(via `dev_rover_capture`) and typed `/dev-rover capture <description>` supply that adapter to the
+engine. Each declaration maps in order to one string form field (`key`, `prompt` as `title`,
+`required`, `default`, `pattern`, and `values` as options `{ value, label: value }`) under the form
+title `dev-rover capture`; answers return keyed by field key with empty optional answers omitted,
+and the engine applies defaults and validates `required`, `values` and `pattern`, re-asking an
+invalid field in a new one-field form. Cancelling the form returns not approved with no approval
+gate and nothing written; aborting the tool call cancels the form best-effort and fails without
+writing; a form creation or transport error fails before the gate and write. A declared `default`
+is applied to every creation, not only to capture: `explore` and its containers get it too, and an
+explicit value wins.
 
-The native-form module `src/plugin/capture-questions.ts` stays in the code, with its tests, for the
-OpenCode fix (#51142 `ctx.session.form`, #59759 location): when an installed OpenCode can create and
-render a form opened by a programmatic call, `captureTool` is rewired to it.
-
-The same rule shapes `/dev-rover setup`: its native forms need a tool call to be drawn on, but a
-form created by a plugin tool reaches Desktop without the `location` its client stores forms under,
-so Desktop drops it and the tool call waits forever. The wizard therefore asks its questions in
-chat, one at a time; each question is a normal command reply, and the answer comes back through
-`/dev-rover setup answer`. This holds until OpenCode emits a plugin-created form with its location.
+`/dev-rover setup` stays a chat wizard by choice, one question at a time; each question is a normal
+command reply, and the answer comes back through `/dev-rover setup answer`.
 
 Capture does not interview, refine, split, or implement the request. The item has no Planned marker
 and cannot be run until `plan <ID>` replaces its draft description with the spec. Use `explore <ID>`
@@ -389,10 +387,11 @@ leg (before merge or push); `legs` determines *which legs* have a gate:
   from the default, the confirmation explicitly asks the user to choose. Plan does not write
   `legs` into the work item: where to pause is a run decision, not a requirement.
 
-**The leg board.** The same Markdown table appears in the main session and on the tracker:
+**The leg board.** The same Markdown table appears in the main session and on the tracker; the main
+session opens it with the shared route header, while tracker comments keep `**Route of ABC-12**:`:
 
 ```
-**Route of ABC-12**: 1 of 2 legs done · legs: halt
+⚑︎ dev-rover▸ route ABC-12 - 1 of 2 legs done · legs: halt
 
 | Leg | Repositories | Delivers | Status |
 |---|---|---|---|
@@ -604,7 +603,8 @@ record keeps. A merge is pinned to the confirmed head and is not retried.
 ## 4. Targeting OpenCode V2: plugin API usage
 
 Verified in the 2026-11-18 spike on OpenCode 2.3.2, then with the actual plugin (`src/index.ts`)
-hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
+hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19); the current plugin targets the
+2.6.4 minimum supported release:
 
 | dev-rover feature | V2 API | Result |
 |---|---|---|
@@ -614,14 +614,14 @@ hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
 | Context injected into the worker | `ctx.session.instructions.entry.put` | ✅ Role playbook, role skills (§10), and brief, in `skills/dev-rover/roles/` |
 | Tools restricted by role | `deny` rules in session `permissions` | ✅ Reviewers and the coordinator have no `edit`; no worker has `question`, `subagent`, `git push`, or `git reset --hard`. Shell rules are best-effort, not a guarantee (`git -C . push` gets through). Real enforcement comes from branch protection on the remote |
 | Workers that do not hang | `permission.evaluate` hook + turn timeout | ✅ In a worker session (identified by `metadata.devRover`), requests that would prompt a human are denied immediately, with the reason: nobody is watching. A turn lasting over 60 minutes is interrupted and counts as BLOCKED |
-| `dev-rover-*` agents | `ctx.agent.transform` | ❌ The agent editor can only modify or remove agents, not add them. Workers use the default agent with the session's playbook and permissions |
+| `dev-rover-*` agents | `ctx.agent.transform` | 🟥 The agent editor can only modify or remove agents, not add them. Workers use the default agent with the session's playbook and permissions |
 | Worktree | `git worktree` via the Git adapter, under `vcs.worktrees` (default `../worktrees`) | Chosen over `ctx.worktree.create`, which creates a detached HEAD and chooses the directory itself. The Git adapter controls the branch and path and is tested with real repositories |
-| Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata, save: ["*"] })` | ✅ The gates are ordinary OpenCode permissions: the agent's baseline policy allows every action, so **no rule or an `allow` proceeds without asking**, `ask` prompts, and `deny` refuses with no prompt. The plugin no longer rewrites the effect: OpenCode's evaluation event carries no rule provenance, so an `allow`→`ask` rewrite could not tell a configured `allow` from the baseline, and it made "allow always" useless. `save: ["*"]` records an "always" for the whole action; the `approval needed` line and the `waiting` beacon are posted by a `permission.asked` subscription, so they appear only when a prompt really appears. `doctor` warns when no `opencode.json(c)` declares a gate |
+| Human gates | `ctx.permission.assert({ action: "dev-rover.merge", resources, metadata, save: ["*"] })` | ✅ The gates are ordinary OpenCode permissions: the agent's baseline policy allows every action, so **no rule or an `allow` proceeds without asking**, `ask` prompts, and `deny` refuses with no prompt. The plugin no longer rewrites the effect: OpenCode's evaluation event carries no rule provenance, so an `allow`→`ask` rewrite could not tell a configured `allow` from the baseline, and it made "allow always" useless. `save: ["*"]` records an "always" for the whole action; the approval line (`🟥 dev-rover▸ approval - <action>[ <ID>]`) and the `waiting` beacon are posted by a `permission.asked` subscription, so they appear only when a prompt really appears. `doctor` warns when no `opencode.json(c)` declares a gate |
 | Startup, explore, and plan gates (`dev-rover.run`, `.explore`, `.plan`) with text | `ctx.permission.assert` with the text in metadata; for run, also a message containing the text | ✅ (plan and run in plugin tests) |
 | Explore and plan submission tools, in the main session | `ctx.tool.transform`: `dev_rover_plan`, `dev_rover_explore` (`codemode: false`) | ✅ The model calls the tool; the engine validates, asks for approval at the gate, and writes |
 | Session → phase binding (explore, plan, run, or bot) | Session ID in the command executor and tools, plus `ctx.storage` | ✅ The bot conversation binds its session too: `explore`, `plan`, `run` and `resume` are refused in it, and `bot` is refused in a phase session |
 | Command responses | `ctx.session.prompt` and the `context` hook for reports | The command and response stay in the history. `explore`, `plan`, `bot` and a bare `capture` open a dialogue; for other commands the model gets only the plugin report and has no tools. |
-| Status board | the `progress` of the `dev_rover_run` tool call | No model call. The tool card carries the progress while the call is open, but a custom plugin tool has no renderer of its own in Desktop, so the card is not a reliable surface there. A run therefore also posts each stage line as a `ctx.session.synthetic` notice: a notice is promoted at a step boundary, and the open run call is one step, so the lines reach the transcript when it closes, before the closing card. The card and its log keep the same lines. The session title is the immediate surface during a run: the beacon names each step (development turn, checks, review, merge, push, CI, release, closing) as it starts. Live messages in the main session share one grammar, `<glyph> dev-rover▸ <title> - <fact>`, with a closed palette: state emoji (`▶️` running/start, `✅` done/success, `⚠️` attention/warning, `🟥` waiting/error/blocked, `⏸️` paused) and single-width monochrome glyphs for everything else (CI wait `⧗`, never `⏳`). Acknowledgements use the command name as title; tracker and CI lines use the configured adapter name as title (with `ci.adapter` `none` suppressing CI lines and live entries); worker turn titles are `<role> turn #<n>` (`ci-fixer fix turn #<n>`) and container lines use title `run <container>▸<child>`. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch, with the values its own flags set again), the live block `▶️ <what> · <elapsed>` (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev turn #2 of 3`), their duration and why they start, the checks run and the ones not run again with their durations and the pass total, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes `… dev-rover▸ run <ID> - <what> still going (<elapsed>)`. The card's progress is an **ephemeral** event (`session.tool.progress`): it is never stored, so a tab opened later, a client that was not subscribed, or a resumed run would show an empty card. Every line is therefore also appended to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log`, whose path the header names, and a resume starts its card with the last lines of the turn it goes on with. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
+| Status board | the `progress` of the `dev_rover_run` tool call | No model call. The tool card carries the progress while the call is open, but a custom plugin tool has no renderer of its own in Desktop, so the card is not a reliable surface there. A run therefore also posts each stage line as a `ctx.session.synthetic` notice: a notice is promoted at a step boundary, and the open run call is one step, so the lines reach the transcript when it closes, before the closing card. The card and its log keep the same lines. The session title is the immediate surface during a run: the beacon names each step (development turn, checks, review, merge, push, CI, release, closing) as it starts. Live messages in the main session share one grammar, `<glyph> dev-rover▸ <title> - <fact>`, with a closed palette: state emoji (`▶️` running/start, `✅` done/success, `⚠️` attention/warning, `🟥` waiting/error/blocked, `⏸️` paused) and single-width monochrome glyphs for everything else (`≡`, `▸`, `▤`, `◎`, `✚`, `▦`, `+`, CI wait `⧗`, never `⏳`). Closing, error and container cards use uppercase kinds (`✅` DONE, `⏸️` PAUSED and NOT STARTED, `🟥` for ACTION, DECISION, BUDGET, RED MAIN, ANALYSIS GAP, STOPPED, PARTLY DONE, DID NOT START and BROKEN OFF); capture failures (`🟥 dev-rover▸ capture - failed · <error>`), approval prompts (`🟥 dev-rover▸ approval - <action>[ <ID>]`), parameters notes (`≡ dev-rover▸ parameters <ID> - <N> flags`), route blocks (`⚑︎ dev-rover▸ route <ID> - <done> of <total> legs done · legs: <policy>` above the table), automatic-plan transcripts (`▤ dev-rover▸ transcript - <ID> automatic plan`, `🟥` on failure) and setup questions (`? dev-rover▸ setup - <section>`) keep their markdown bodies unchanged below the first line; action rows and setup options use only monochrome glyphs or the state emoji `⚠️`/`🟥`, with `▸` as fallback. Acknowledgements use the command name as title; tracker and CI lines use the configured adapter name as title (with `ci.adapter` `none` suppressing CI lines and live entries); worker turn titles are `<role> turn #<n>` (`ci-fixer fix turn #<n>`) and container lines use title `run <container>▸<child>`. The card has three blocks: a fixed header (the work item, its Summary, the run parameters as `--flag=value (source)`, defaults included; on resume, the ones frozen at the launch, with the values its own flags set again), the live block `▶️ <what> · <elapsed>` (the turn, the checks, the CI being waited for with its link), and the latest log lines. The log traces every step: worktree and branch, the router's model per turn, the turns with their bound (`dev turn #2 of 3`), their duration and why they start, the checks run and the ones not run again with their durations and the pass total, the check-fixer attempts, each reviewer's verdict and the review's (`NO-GO · 2 MUST-FIX · 1 note`), every push with its branch and reason, the CI with the link of each pipeline run as soon as it is found, the state changes and the reason of every tracker comment, the cleanup. Inside a turn the card also says when a check is answered with its green result, when a worker is asked again for its report, and when a silence is about to end the turn; after ten minutes without a line it writes `… dev-rover▸ run <ID> - <what> still going (<elapsed>)`. The card's progress is an **ephemeral** event (`session.tool.progress`): it is never stored, so a tab opened later, a client that was not subscribed, or a resumed run would show an empty card. Every line is therefore also appended to one file per work item, `%TEMP%\dev-rover\runs\<ID>.log`, whose path the header names, and a resume starts its card with the last lines of the turn it goes on with. Its gates are permission requests attached to the tool call. When the run stops or is done, the call answers with a card in the shape of a developer-attention turn card (first line: 🟥/⏸️/✅ and the kind of wait; then where, what happened, what to do; when done, the repositories, the commits that reached the target branch and the time), rendered verbatim by one tool-free model turn; worker reports queued during the call are left out of that turn. Run status also appears in the session **title** as a beacon (⚙️ works · 🟥 waits for the human · ⏸️ stopped by the human · ✅ done) via `ctx.session.update`, for the session list. |
 | Run state | `ctx.storage` (per project) + marker comments on the tracker | ✅ |
 | `mcp` adapter | `ctx.tool.list()` → MCP tool with `execute` → direct call | ✅ In the spike; the adapter has not been written yet |
 | Models and skills | `ctx.model.list()`, `ctx.skill.list()` in `/dev-rover doctor`; `ctx.skill.list({ location })` also returns each skill's **content** | ✅ |
@@ -1841,8 +1841,9 @@ the gate proceeds and nothing asks; `ask` prompts and `deny` refuses with no pro
 "Always allow" saves the action for every resource. An installation that declares no `dev-rover.*`
 rule therefore runs without confirmations: `docs/getting-started.md` carries the ten `ask` rules that
 restore them, `docs/reference.md` lists each action and its resource, and `doctor` warns when no
-`opencode.json(c)` declares one. What a human gate shows while it waits — the `approval needed` line
-and the `waiting` beacon — hangs off the `permission.asked` event, never off the gate call.
+`opencode.json(c)` declares one. What a human gate shows while it waits — the approval line
+(`🟥 dev-rover▸ approval - <action>[ <ID>]`) and the `waiting` beacon — hangs off the `permission.asked`
+event, never off the gate call.
 
 Finding classification: **MUST-FIX** = bug, unmet acceptance criterion, security issue, missing
 test for required behavior, or integrity guard violation. **NOTE-SMALL** = local issue requiring

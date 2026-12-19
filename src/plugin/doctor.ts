@@ -570,7 +570,7 @@ function describeReleaseSkill(repo: string, id: string, skills: string[]): Docto
     `**Release skill \`${id}\`${where} isn't installed.** Install it in OpenCode or choose an available skill or a different release adapter.`)
 }
 
-/** The placement fields `capture` will ask, and for an operation adapter the ones no argument writes. */
+/** The capture fields `capture` will ask, and for an operation adapter the ones no argument writes. */
 function describeCaptureFields(tracker: ResolvedAdapter): DoctorCheck {
   let fields: CaptureField[]
   try {

@@ -38,11 +38,12 @@ describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 6
 
     await launch(sessionID, `run ${epic} --parallel-work-items=1`)
 
-    const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic}`))
+    const card = await reportSays(sessionID, new RegExp(`🟥 dev-rover▸ STOPPED - ${epic}`))
+    assert.match(card, new RegExp(`^🟥 dev-rover▸ STOPPED - ${epic} · Blocked greetings$`, "m"))
     assert.match(card, new RegExp(`- ${ids[0]}: dev is blocked: the greeting needs an owner`))
     assert.match(card, new RegExp(`- ${ids[1]}: not started after a stop`))
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — once the stops are sorted out, \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    assert.match(card, new RegExp(`^1\\. ↻︎ \\*\\*Resume the container\\*\\* — once the stops are sorted out, \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
     launched.delete(sessionID)
   })
   it("offers the run again when a container launch is refused at the approval", async () => {
@@ -56,10 +57,11 @@ describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 6
     assert.deepEqual(approval.resources, [epic])
     await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" })
 
-    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*NOT STARTED\\*\\* · ${epic}`))
+    const card = await reportSays(sessionID, new RegExp(`⏸️ dev-rover▸ NOT STARTED - ${epic}`))
+    assert.match(card, new RegExp(`^⏸️ dev-rover▸ NOT STARTED - ${epic}$`, "m"))
     assert.match(card, /launch was not confirmed/)
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it again\\*\\* — \`/dev-rover run ${epic}\` again, after you confirm the launch$`, "m"))
+    assert.match(card, new RegExp(`^1\\. ▸ \\*\\*Run it again\\*\\* — \`/dev-rover run ${epic}\` again, after you confirm the launch$`, "m"))
   })
   it("offers the run when a container is stopped at the approval", async () => {
     const { epic } = await containerOf("Stopped launch greetings", ["Say hi"])
@@ -72,10 +74,11 @@ describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 6
     await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
     await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" }).catch(() => {})
 
-    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    const card = await reportSays(sessionID, new RegExp(`⏸️ dev-rover▸ PAUSED - ${epic}`))
+    assert.match(card, new RegExp(`^⏸️ dev-rover▸ PAUSED - ${epic}$`, "m"))
     assert.match(card, /You stopped the launch: nothing changed\./)
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${epic}\`$`, "m"))
+    assert.match(card, new RegExp(`^1\\. ▸ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${epic}\`$`, "m"))
     launched.delete(sessionID)
   })
   it("offers the run when a single work item is stopped at the launch approval", async () => {
@@ -89,9 +92,10 @@ describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 6
     await host.session.command({ sessionID, name: "dev-rover", text: `stop ${id}` })
     await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" }).catch(() => {})
 
-    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${id}`))
+    const card = await reportSays(sessionID, new RegExp(`⏸️ dev-rover▸ PAUSED - ${id}`))
+    assert.match(card, new RegExp(`^⏸️ dev-rover▸ PAUSED - ${id}$`, "m"))
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. ▶️ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${id}\`$`, "m"))
+    assert.match(card, new RegExp(`^1\\. ▸ \\*\\*Run it when you are ready\\*\\* — \`/dev-rover run ${id}\`$`, "m"))
     launched.delete(sessionID)
   })
   it("plans a work item: the model delivers with the plan tool, the engine writes after the gate", async () => {

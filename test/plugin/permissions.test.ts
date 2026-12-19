@@ -32,7 +32,7 @@ describe("plugin in OpenCode — an allow and a deny rule", { timeout: 600_000 }
     assert.equal((await tracker.fetch(id)).title, draft.title, "the allow rule let the write through")
     assert.deepEqual(await host.permission.list({ sessionID }), [], "an `allow` raises no request")
     const all = await messages(sessionID)
-    assert.equal(all.some((text) => text.includes("approval needed")), false, "an `allow` posts no approval line")
+    assert.equal(all.some((text) => text.includes("dev-rover▸ approval -")), false, "an `allow` posts no approval line")
     assert.doesNotMatch((await host.session.get({ sessionID })).title, /^🟥/, "an `allow` sets no waiting beacon")
   })
 

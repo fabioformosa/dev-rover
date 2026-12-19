@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { GateAction, GatePort } from "../engine/types.ts"
 import type { ApprovalPrompts } from "./approvals.ts"
+import { formatBlock, STATE } from "./format.ts"
 
 type Context = Pick<Plugin.Context, "permission">
 
@@ -63,7 +64,7 @@ export class PermissionGate implements GatePort {
       ? this.prompts.watch(this.sessionID, {
         action: input.action,
         resource,
-        text: `**dev-rover · approval needed: ${input.action}${task}**\n\n${input.summary}`,
+        text: formatBlock(STATE.blocked, "approval", `${input.action}${task}`, input.summary),
         announce: this.announce ?? (() => Promise.resolve()),
         ...(this.asking ? { asking: this.asking } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),

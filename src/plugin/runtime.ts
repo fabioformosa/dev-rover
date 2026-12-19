@@ -9,7 +9,6 @@ import { sharedWorktreeHooks, type WorktreeHooks } from "../adapters/worktree-ho
 import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
-import { captureFields } from "../config/capture-fields.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadChatLanguage, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
@@ -35,13 +34,14 @@ import {
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { ApprovalPrompts } from "./approvals.ts"
+import { captureQuestions } from "./capture-questions.ts"
 import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type GateOptions, type ToolSource } from "./gate.ts"
 import { initDriveModes, initProject, initRepo, proposeDriveModes } from "./init.ts"
 import { sharedReplay, type CheckReplay } from "./check-replay.ts"
 import { elapsed, gateDetail, type Acknowledgement, firstActivity, Notifier, ToolNotifier, workerNotices } from "./notify.ts"
-import { containerFinished, containerStarted } from "./format.ts"
+import { containerFinished, containerStarted, formatBlock, formatLine, MONO, routeBlock, STATE } from "./format.ts"
 import { runCard, runHeader } from "./card.ts"
 import { actionsBlock } from "./presentation.ts"
 import { findProjectDir, openProject, type OpenOptions, type Project } from "./project.ts"
@@ -60,7 +60,7 @@ import { OpenCodeTools } from "./tools.ts"
 import { ModelRouter, routerModel } from "./router.ts"
 import { isWorkerSession, SessionWorker } from "./worker.ts"
 
-export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
+export type Context = Pick<Plugin.Context, "session" | "event" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
 /**
  * How long an aborted run may take to unwind before its lock is released anyway. A run whose turn is
@@ -163,7 +163,7 @@ export class DevRover {
       await this.dispatch(sessionID, command, notifier, ack, reply, substitutions, delivery)
     } catch (error) {
       if (kind === "capture" || text.trim() === "capture") {
-        return notifier.display(`**dev-rover capture failed**\n\n${redactSubstitutions(describeError(error), substitutions)}`)
+        return notifier.display(formatLine(STATE.blocked, "capture", `failed · ${redactSubstitutions(describeError(error), substitutions)}`))
       }
       const chatLanguage = kind === "init" ? await this.chatLanguageForSession(sessionID).catch(() => "auto") : undefined
       await reply(kind === "init" ? `**dev-rover init failed**\n\n${describeError(error)}` : describeError(error), true, undefined, false, chatLanguage)
@@ -646,13 +646,12 @@ export class DevRover {
     const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
     const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
     const { session } = this.ctx
-    // The command executor has no tool call of its own, so there is nowhere to draw the placement
-    // form: capture leaves those optional fields out and names them, instead of waiting unseen.
     await ack.step("validating and writing")
     const result = await capture({
       config: project.config, tracker: project.tracker,
       gate: this.gate({ sessionID, announce: (text) => notifier.display(text) }),
       trackerOptions: resolved.options, adapter: resolved.name,
+      ask: captureQuestions(this.ctx, sessionID),
       async prepare(input) {
         // Transient generation uses this session's model without adding a turn.
         // https://opencode.ai/docs/build/plugins/server#sessions
@@ -903,12 +902,10 @@ export class DevRover {
     // Fail with the usual command reply when the project cannot be used, before an agent turn starts.
     await ack.step("resolving the project")
     const project = await this.project(sessionID)
-    const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-    const fields = captureFields(resolved.options, resolved.name)
     await ack.step("starting the capture turn")
     await this.ctx.session.prompt({
       sessionID,
-      text: capturePrompt(project.config.tracker.language, fields, project.config.chat.language),
+      text: capturePrompt(project.config.tracker.language, project.config.chat.language),
       ...(delivery ? { delivery } : {}),
     })
   }
@@ -993,7 +990,8 @@ export class DevRover {
       ? { id: parentTask.id, title: parentTask.title, description: parentTask.description, acceptanceCriteria: parentTask.acceptanceCriteria }
       : undefined
     await ack.step("opening the automatic planner")
-    const children = await openAutoPlanChildren(this.ctx, { mainSessionID: sessionID, directory: project.dir, taskId: id })
+    const planSkills = await this.phaseSkills("plan", project.dir)
+    const children = await openAutoPlanChildren(this.ctx, { mainSessionID: sessionID, directory: project.dir, taskId: id, skills: planSkills })
     const store = this.store(project)
     await store.saveAutoPlan(newAutoPlanRecord({
       taskId: id,
@@ -1007,7 +1005,7 @@ export class DevRover {
     await this.ctx.session.instructions.entry.put({
       sessionID,
       key: AUTO_PLAN_KEY,
-      value: autoPlanContext({ brief, directions: directions.entries.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, await this.phaseSkills("plan", project.dir), project.config.chat.language),
+      value: autoPlanContext({ brief, directions: directions.entries.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, planSkills, project.config.chat.language),
     })
     await ack.step("starting the plan turn")
     await this.ctx.session.prompt({
@@ -1052,26 +1050,21 @@ export class DevRover {
     return skillsSection(PHASE_SKILLS[phase], available)
   }
 
-  /** The dev_rover_capture tool of a bare capture: validation, the human gate, the write. */
-  async captureTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+  /** The dev_rover_capture tool of a bare capture: validation, the native form, the human gate, the write. */
+  async captureTool(input: unknown, call: { sessionID: string; signal?: AbortSignal } & ToolSource): Promise<string> {
     try {
-      const { title, description, placement } = captureInput(input)
+      const { title, description } = captureInput(input)
       // A worker session runs unattended: its gate could never be answered, and repository content can ask for one.
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_capture cannot run in a dev-rover worker session: nobody is there to approve a work item. Report BLOCKED with what should be recorded; the human runs `/dev-rover capture` in their own session."
       }
       const project = await this.project(call.sessionID)
       const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-      // The capture never opens a form here: a nested question call has no tool part of its own, so
-      // its form would never be drawn and the call would wait forever. The agent asks the declared
-      // fields with its own question call and submits them in `placement` (see capture-questions.ts).
-      // A missing placement is validated as an empty one: the agent skipped the question, so a
-      // required field gets the ask-again message (not the typed command's refusal), and a project
-      // with no declared fields yields the same empty placement as before.
       const result = await capture(
         {
           config: project.config, tracker: project.tracker, gate: this.gate({ sessionID: call.sessionID, source: call }),
-          trackerOptions: resolved.options, adapter: resolved.name, placement: placement ?? {},
+          trackerOptions: resolved.options, adapter: resolved.name,
+          ask: captureQuestions(this.ctx, call.sessionID, call.signal ? { signal: call.signal } : {}),
         },
         description,
         { title },
@@ -1079,6 +1072,7 @@ export class DevRover {
       if (result.status === "not-approved") return "The human did not approve what would be written. Ask what to change, revise the summary, and submit it again."
       return captureToolResult(result)
     } catch (error) {
+      if (call.signal?.aborted) throw error
       return describeError(error)
     }
   }
@@ -1185,11 +1179,11 @@ export class DevRover {
         throw new Error("the automatic plan record is unreadable")
       }
       const entries = await store.loadAutoPlanLog(taskId, sessionID)
-      await post(renderAutoPlanTranscript(entries))
+      await post(renderAutoPlanTranscript(entries, taskId))
     } catch (error) {
       const reason = describeError(error).replace(/\s+/g, " ").trim() || "unknown error"
       try {
-        await post(`**dev-rover · automatic plan transcript** — the transcript could not be shown: ${reason}`)
+        await post(formatBlock(STATE.blocked, "transcript", `${taskId} automatic plan`, `the transcript could not be shown: ${reason}`))
       } catch (postError) {
         console.error(`[dev-rover] could not report the automatic plan transcript failure in session ${sessionID}: ${String(postError)}`)
       }
@@ -1645,8 +1639,8 @@ export class DevRover {
         const crashed = deps ? (await deps.store.load(taskId))?.status === "active" : false
         if (crashed) {
           await notifier.beacon(taskId, "waiting", "broken off")
-          return [`🟥 **BROKEN OFF** · ${taskId}`, "", `**What happened** — ${describeError(error)}`, "",
-            actionsBlock([{ kind: "resume", label: "Resume the run", detail: `\`/dev-rover resume ${taskId}\` goes on from the last checkpoint.` }])].join("\n")
+          const resume = actionsBlock([{ kind: "resume", label: "Resume the run", detail: `\`/dev-rover resume ${taskId}\` goes on from the last checkpoint.` }])
+          return formatBlock(STATE.blocked, "BROKEN OFF", taskId, `**What happened** — ${describeError(error)}\n\n${resume}`)
         }
         if (error instanceof Stopped || error instanceof NotConfirmed) {
           const stopped = error instanceof Stopped
@@ -1654,13 +1648,13 @@ export class DevRover {
           const runWhenReady = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
           const runAgain = actionsBlock([{ kind: "run", label: "Run it again", detail: `\`${invocation}\` again, after you confirm the launch` }])
           return stopped
-            ? `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`
-            : `⏸️ **NOT STARTED** · ${taskId}\n\nThe launch was not confirmed: nothing changed.\n\n${runAgain}`
+            ? formatBlock(STATE.paused, "PAUSED", taskId, `${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`)
+            : formatBlock(STATE.paused, "NOT STARTED", taskId, `The launch was not confirmed: nothing changed.\n\n${runAgain}`)
         }
         if (controller.signal.aborted) {
           await notifier.beacon(taskId, "paused")
           const runWhenReady = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
-          return `⏸️ **PAUSED** · ${taskId}\n\n${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`
+          return formatBlock(STATE.paused, "PAUSED", taskId, `${stoppedWhy(controller.signal)}: nothing changed.\n\n${runWhenReady}`)
         }
         await notifier.beacon(taskId, "waiting", "did not start")
         return didNotStart(taskId, describeError(error), invocation)
@@ -1930,7 +1924,7 @@ export class DevRover {
     }
     const state = await store.load(taskId)
     if (!state) return `This machine knows no run of ${taskId}. A run started elsewhere resumes here with \`/dev-rover resume ${taskId}\`.`
-    const board = state.route.length > 1 ? `\n\n${routeBoard(state, project.config.run.legs)}` : ""
+    const board = state.route.length > 1 ? `\n\n${routeBlock(taskId, routeBoard(state, project.config.run.legs))}` : ""
     const prs = state.legs.flatMap((leg) => Object.values(leg.repos).flatMap(({ pullRequest }) => pullRequest ? [pullRequest.url] : []))
     const stopped = state.stopReason ? `\n\nStopped: ${state.stopReason}` : ""
     const pullRequests = prs.length > 0 ? `\n\nPull requests: ${prs.join(", ")}` : ""
@@ -2030,7 +2024,8 @@ export interface RunCall extends ToolSource {
 
 function didNotStart(id: string, reason: string, invocation: string): string {
   const again = { kind: "run" as const, label: "Run it again", detail: `\`${invocation}\` once the reason above is sorted out` }
-  return [`🟥 **DID NOT START** · ${id}`, "", `■ ${id} did not start: ${reason}`, "", "Nothing changed: sort out the reason above, then run the command again.", "", actionsBlock([again])].join("\n")
+  const body = `${MONO.square} ${id} did not start: ${reason}\n\nNothing changed: sort out the reason above, then run the command again.\n\n${actionsBlock([again])}`
+  return formatBlock(STATE.blocked, "DID NOT START", id, body)
 }
 
 /** The card's running line: how much is done, and which work items are in flight. */
@@ -2057,17 +2052,18 @@ async function containerReport(id: string, plan: ContainerPlan, outcome: Contain
   if (byHuman) {
     await notifier.beacon(id, "paused")
     const resume = actionsBlock([{ kind: "resume", label: "Resume the container", detail: `\`/dev-rover resume ${id}\` goes on with what is left.` }])
-    return [`⏸️ **PAUSED** · ${id} · ${label}`, "", `${id} stopped on your request: nothing waits.`, "", ...lines, "", resume].join("\n")
+    const body = [`${id} stopped on your request: nothing waits.`, "", ...lines, "", resume].join("\n")
+    return formatBlock(STATE.paused, "PAUSED", `${id} · ${label}`, body)
   }
   if (outcome.stopped.length > 0 || outcome.left.length > 0) {
     const waiting = outcome.stopped.length > 0 ? `${outcome.stopped.length} stopped` : "partly done"
     const headline = outcome.stopped.length > 0 ? "STOPPED" : "PARTLY DONE"
     await notifier.beacon(id, "waiting", waiting)
     const resume = actionsBlock([{ kind: "resume", label: "Resume the container", detail: `once the stops are sorted out, \`/dev-rover resume ${id}\` goes on with what is left.` }])
-    return [`🟥 **${headline}** · ${id} · ${label}`, "", ...lines, "", resume].join("\n")
+    return formatBlock(STATE.blocked, headline, `${id} · ${label}`, [...lines, "", resume].join("\n"))
   }
   await notifier.beacon(id, "done")
-  return [`✅ **DONE** · ${id} · ${label}`, "", ...lines].join("\n")
+  return formatBlock(STATE.done, "DONE", `${id} · ${label}`, lines.join("\n"))
 }
 
 /** Why a container launch did not run: a stop, a missing confirmation, or an error. */
@@ -2086,12 +2082,12 @@ async function containerFailure(error: unknown, id: string, invocation: string, 
 
 function stoppedLaunch(id: string, invocation: string): string {
   const block = actionsBlock([{ kind: "run", label: "Run it when you are ready", detail: `\`${invocation}\`` }])
-  return `⏸️ **PAUSED** · ${id}\n\nYou stopped the launch: nothing changed.\n\n${block}`
+  return formatBlock(STATE.paused, "PAUSED", id, `You stopped the launch: nothing changed.\n\n${block}`)
 }
 
 function unconfirmedLaunch(id: string, invocation: string): string {
   const block = actionsBlock([{ kind: "run", label: "Run it again", detail: `\`${invocation}\` again, after you confirm the launch` }])
-  return `⏸️ **NOT STARTED** · ${id}\n\nThe launch was not confirmed: nothing changed.\n\n${block}`
+  return formatBlock(STATE.paused, "NOT STARTED", id, `The launch was not confirmed: nothing changed.\n\n${block}`)
 }
 
 /** The skipped work items as a block added to a refusal; empty when none were left out. */
@@ -2165,28 +2161,13 @@ export function autoPlanToolInput(raw: unknown): { input: AutoPlanToolInput } | 
   }
 }
 
-/** The title and description the agent submits for a bare capture, and the placement it asked as strings. */
-export function captureInput(input: unknown): { title: string; description: string; placement?: Record<string, string> } {
-  const value = input as { title?: unknown; description?: unknown; placement?: unknown } | null
+/** The title and description the agent submits for a bare capture. */
+export function captureInput(input: unknown): { title: string; description: string } {
+  const value = input as { title?: unknown; description?: unknown } | null
   const title = typeof value?.title === "string" ? value.title.trim() : ""
   const description = typeof value?.description === "string" ? value.description.trim() : ""
   if (!title || !description) throw new Error("dev_rover_capture needs a title and a description: summarise the conversation and submit both.")
-  const placement = placementInput(value?.placement)
-  return { title, description, ...(placement ? { placement } : {}) }
-}
-
-/** The placement of a bare capture: an object of declared keys to string answers, or absent. */
-function placementInput(value: unknown): Record<string, string> | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("dev_rover_capture needs placement to be an object mapping declared keys to string answers.")
-  }
-  const placement: Record<string, string> = {}
-  for (const [key, answer] of Object.entries(value)) {
-    if (typeof answer !== "string") throw new Error(`dev_rover_capture needs placement.${key} to be a string; ask the field again and submit its answer as text.`)
-    placement[key] = answer
-  }
-  return placement
+  return { title, description }
 }
 
 /**
@@ -2422,7 +2403,7 @@ function headerParameters(config: Pick<DevRoverConfig, "run" | "drive_mode"> & {
 export function parametersNote(taskId: string, config: Pick<DevRoverConfig, "run" | "drive_mode">, sourceOf: (at: string) => string): string {
   const { flags } = parameterRows(config, sourceOf)
   const lines = packLines(flags.map(([value, source]) => `\`${value}\` ${source}`))
-  return `**Run parameters** · ${taskId}\n${lines}`
+  return formatBlock(MONO.parameters, `parameters ${taskId}`, `${flags.length} flags`, lines)
 }
 
 /** A few items to a line, about 100 columns wide. */

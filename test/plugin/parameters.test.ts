@@ -8,12 +8,16 @@ describe("the run parameters in the inbox", () => {
     const config = testConfig()
     const note = parametersNote("ABC-1", config, (at) => (at === "run.max_dev_turns" ? "flag --max-dev-turns" : "default"))
 
-    assert.match(note, /^\*\*Run parameters\*\* · ABC-1\n/)
+    const lines = note.split("\n")
+    assert.equal(lines[0], "≡ dev-rover▸ parameters ABC-1 - 16 flags")
+    assert.equal(lines[1], "")
     assert.match(note, /`--drive-mode=manual` default/)
     assert.match(note, /`--max-dev-turns=3` flag --max-dev-turns/)
     assert.match(note, /`--reviewers=code,security,test` default/)
     assert.match(note, /`--local-checks=on` default/)
-    for (const line of note.split("\n").slice(1)) assert.ok(line.length <= 100, `too wide: ${line}`)
+    const active = (lines.slice(2).join(" ").match(/`--/g) ?? []).length
+    assert.equal(active, 16, "the header counts the active flag rows")
+    for (const line of lines.slice(2)) assert.ok(line.length <= 100, `too wide: ${line}`)
   })
 
   it("lists --check-timeout with its source", () => {

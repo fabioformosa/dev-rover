@@ -2,10 +2,10 @@
  * Cuts the release commit from the accumulated changelog.
  *
  * Unreleased work lives under `## [NEXT-VERSION]` in CHANGELOG.md. This command replaces that
- * heading with `## [<version>] - <date>`, bumps package.json and the lockfile, commits the three
- * files as `Release <version>`, and creates the local annotated tag `v<version>`. It pushes
- * nothing: main and the tag are pushed by hand, and publishing is triggered by the GitHub Release
- * (docs/release.md).
+ * heading with `## [<version>] - <date>`, bumps package.json, the lockfile and the Psychoscript
+ * plugin manifest `gui/plugin.toml`, commits the files as `Release <version>`, and creates the
+ * local annotated tag `v<version>`. It pushes nothing: main and the tag are pushed by hand, and
+ * publishing is triggered by the GitHub Release (docs/release.md).
  */
 import { spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const CHANGELOG = resolve(ROOT, "CHANGELOG.md")
+const PLUGIN_MANIFEST = resolve(ROOT, "gui", "plugin.toml")
 
 /** The fixed label of the unreleased section; the release command is the only thing that replaces it. */
 export const MARKER = "NEXT-VERSION"
@@ -24,6 +25,14 @@ export function parseVersion(input: string): string {
     throw new Error(`release version must be a stable x.y.z without a leading "v", got ${JSON.stringify(input)}`)
   }
   return version
+}
+
+/** The Psychoscript manifest with its version line set to the release version; line endings kept. */
+export function bumpPluginVersion(text: string, version: string): string {
+  const parsed = parseVersion(version)
+  const pattern = /^(version[ \t]*=[ \t]*")[^"\r\n]*(")/m
+  if (!pattern.test(text)) throw new Error("gui/plugin.toml has no version line to update")
+  return text.replace(pattern, `$1${parsed}$2`)
 }
 
 function markerHeading(): RegExp {
@@ -87,7 +96,8 @@ function releaseCommit(version: string, changelog: string): void {
   if (tagExists(version)) throw new Error(`tag v${version} already exists`)
   command("npm", ["version", version, "--no-git-tag-version"])
   writeFileSync(CHANGELOG, changelog)
-  command("git", ["add", "CHANGELOG.md", "package.json", "package-lock.json"])
+  writeFileSync(PLUGIN_MANIFEST, bumpPluginVersion(readFileSync(PLUGIN_MANIFEST, "utf8"), version))
+  command("git", ["add", "CHANGELOG.md", "package.json", "package-lock.json", "gui/plugin.toml"])
   command("git", ["commit", "-m", `Release ${version}`])
   try {
     command("git", ["tag", "-a", `v${version}`, "-m", `Release ${version}`])
@@ -121,7 +131,7 @@ function main(argv: string[]): void {
   const changelog = cutSection(readFileSync(CHANGELOG, "utf8"), version, date)
   if (dryRun) {
     console.log(`release-version: would replace "## [${MARKER}]" with "## [${version}] - ${date}"`)
-    console.log(`release-version: would bump package.json and package-lock.json to ${version}, commit "Release ${version}" and tag v${version}`)
+    console.log(`release-version: would bump package.json, package-lock.json and gui/plugin.toml to ${version}, commit "Release ${version}" and tag v${version}`)
     return
   }
   releaseCommit(version, changelog)

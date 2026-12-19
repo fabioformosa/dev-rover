@@ -16,14 +16,14 @@ Current: "none" (default).
 ```
 
 1. ▸ **Keep current: "none"** — Do not publish through dev-rover.
-2. ▶️ **command** — Use your existing shell command to publish.
-3. 📝 **skill** — Use an installed OpenCode skill to publish.
+2. ▸ **command** — Use your existing shell command to publish.
+3. ▤ **skill** — Use an installed OpenCode skill to publish.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: Jira, CI GitHub Actions, release da comando
 
@@ -37,14 +37,14 @@ Current: "command" (.dev-rover/config.jsonc).
 ```
 
 1. ▸ **Keep current: "command"** — Use your existing shell command to publish.
-2. ✖️ **none** — Do not publish through dev-rover.
-3. 📝 **skill** — Use an installed OpenCode skill to publish.
+2. ✗ **none** — Do not publish through dev-rover.
+3. ▤ **skill** — Use an installed OpenCode skill to publish.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Publish command
 
@@ -57,9 +57,9 @@ Current: "npm run release:publish" (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:publish)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:publish)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Release check command
 
@@ -72,9 +72,9 @@ Current: not set (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:check)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:check)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Release preview command
 
@@ -87,9 +87,9 @@ Current: not set (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:preview)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example npm run release:preview)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: GitHub Issues, CI Jenkins, release da skill
 
@@ -103,14 +103,14 @@ Current: "skill" (.dev-rover/config.jsonc).
 ```
 
 1. ▸ **Keep current: "skill"** — Use an installed OpenCode skill to publish.
-2. ✖️ **none** — Do not publish through dev-rover.
-3. ▶️ **command** — Use your existing shell command to publish.
+2. ✗ **none** — Do not publish through dev-rover.
+3. ▸ **command** — Use your existing shell command to publish.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Release skill
 
@@ -123,6 +123,6 @@ Current: "publish-library" (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example publish-library)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example publish-library)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving

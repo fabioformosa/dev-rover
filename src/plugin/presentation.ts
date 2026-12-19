@@ -5,6 +5,8 @@
  * stays closed so a new surface picks an icon instead of inventing one.
  */
 
+import { MONO, STATE } from "./format.ts"
+
 export type ActionKind =
   | "answer"
   | "value"
@@ -22,41 +24,41 @@ export type ActionKind =
 
 /** The icons an action may carry; `▸` is the fallback when no kind applies. */
 export const ACTION_ICONS: Record<ActionKind, string> = {
-  answer: "↩️",
-  value: "✍️",
-  cancel: "✖️",
-  run: "▶️",
-  plan: "📝",
-  explore: "🧭",
-  doctor: "🩺",
-  resume: "🔁",
-  merge: "🔀",
-  status: "📊",
-  capture: "➕",
-  warning: "⚠️",
-  error: "❌",
+  answer: MONO.reply,
+  value: MONO.edit,
+  cancel: MONO.cross,
+  run: MONO.run,
+  plan: MONO.plan,
+  explore: MONO.explore,
+  doctor: MONO.doctor,
+  resume: MONO.rework,
+  merge: MONO.merge,
+  status: MONO.status,
+  capture: MONO.plus,
+  warning: STATE.attention,
+  error: STATE.blocked,
 }
 
-const FALLBACK_ICON = "▸"
+const FALLBACK_ICON = MONO.run
 
 /** Icons for the setup wizard's sections and known adapters; everything else gets `▸`. */
 const OPTION_ICONS: Record<string, string> = {
-  "task tracker": "➕",
-  repository: "🔀",
-  ci: "📊",
-  release: "▶️",
-  run: "▶️",
-  "ai models": "🧭",
-  "task templates": "📝",
-  "local-md": "📝",
-  jira: "➕",
-  "github-issues": "➕",
-  none: "✖️",
-  "github-actions": "▶️",
-  jenkins: "▶️",
-  github: "🔀",
-  command: "▶️",
-  skill: "📝",
+  "task tracker": MONO.plus,
+  repository: MONO.merge,
+  ci: MONO.status,
+  release: MONO.run,
+  run: MONO.run,
+  "ai models": MONO.explore,
+  "task templates": MONO.plan,
+  "local-md": MONO.plan,
+  jira: MONO.plus,
+  "github-issues": MONO.plus,
+  none: MONO.cross,
+  "github-actions": MONO.run,
+  jenkins: MONO.run,
+  github: MONO.merge,
+  command: MONO.run,
+  skill: MONO.plan,
 }
 
 /** One action: a short label, the exact command and condition, and the icon family it belongs to. */

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
-import { capture, type CaptureQuestion } from "../../src/engine/capture.ts"
+import { capture } from "../../src/engine/capture.ts"
+import type { CaptureField } from "../../src/config/capture-fields.ts"
 import { exploreHarness, testConfig } from "../support/fakes.ts"
 
 const request = "Export invoices as CSV.\nSolo fatture pagate."
@@ -162,13 +163,13 @@ it("identifies the created item and warns against repeating capture if the trans
 const SPRINT = { key: "sprint", prompt: "Sprint", values: ["Sprint 1", "Sprint 2"] }
 const PARENT = { key: "parent", prompt: "Parent issue", pattern: "^[A-Z]+-[0-9]+$" }
 
-/** A scripted native form: one entry per `ask` call, undefined meaning the human dismissed it. */
-function scripted(...answers: Array<string[][] | undefined>) {
-  const calls: CaptureQuestion[][] = []
+/** A scripted native form: one entry per `ask` call, undefined meaning the human cancelled it. */
+function scripted(...answers: Array<Record<string, string> | undefined>) {
+  const calls: CaptureField[][] = []
   return {
     calls,
-    ask: async (questions: CaptureQuestion[]) => {
-      calls.push(questions)
+    ask: async (fields: CaptureField[]) => {
+      calls.push(fields)
       return answers.shift()
     },
   }
@@ -190,7 +191,7 @@ it("approves and creates one unplanned work item in a plan-accepted state", asyn
     ...fieldDeps({}, h),
     ask: async () => {
       asked++
-      return [["ignored"]]
+      return { ignored: "value" }
     },
   }, "Export invoices as CSV")
   assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
@@ -209,15 +210,15 @@ it("writes nothing when approval is denied", async () => {
 
 it("shows one native form, in declaration order, before the gate and lists the answers in the summary", async () => {
   const h = exploreHarness()
-  const { calls, ask } = scripted([["Sprint 2"], ["ABC-9"]])
+  const { calls, ask } = scripted({ sprint: "Sprint 2", parent: "ABC-9" })
 
   const result = await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export invoices as CSV")
 
   assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
   assert.equal(calls.length, 1, "one form holds every field")
-  assert.deepEqual(calls[0]!.map((question) => question.header), ["sprint", "parent"])
-  assert.deepEqual(calls[0]![0]!.options.map((option) => option.label), ["Sprint 1", "Sprint 2"])
-  assert.deepEqual(calls[0]![1]!.options, [], "a field without values is free text")
+  assert.deepEqual(calls[0]!.map((field) => field.key), ["sprint", "parent"])
+  assert.deepEqual(calls[0]![0]!.values, ["Sprint 1", "Sprint 2"])
+  assert.equal(calls[0]![1]!.values, undefined, "a field without values is free text")
   const summary = h.gate.summaries[0]!
   assert.match(summary, /Title:\n\n```\nExport invoices as CSV\n```/)
   assert.match(summary, /Description:\n```\n> Draft: not yet planned.\n\nExport invoices as CSV\n```/)
@@ -231,12 +232,12 @@ it("shows one native form, in declaration order, before the gate and lists the a
 it("creates nothing when the approval is refused", async () => {
   const h = exploreHarness()
   h.gate.answers = [false]
-  const { ask } = scripted([["Sprint 1"], ["ABC-9"]])
+  const { ask } = scripted({ sprint: "Sprint 1", parent: "ABC-9" })
   assert.deepEqual(await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export"), { status: "not-approved" })
   assert.equal(h.tracker.created.length, 0)
 })
 
-it("treats a dismissed form as not approved, not as an error", async () => {
+it("treats a cancelled form as not approved, not as an error", async () => {
   const h = exploreHarness()
   const { ask } = scripted(undefined)
   assert.deepEqual(await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export"), { status: "not-approved" })
@@ -244,47 +245,47 @@ it("treats a dismissed form as not approved, not as an error", async () => {
   assert.deepEqual(h.gate.calls, [])
 })
 
-it("re-asks only the invalid field, with the reason in the question", async () => {
+it("re-asks only the invalid field, with the reason in the prompt", async () => {
   const h = exploreHarness()
-  const { calls, ask } = scripted([["Sprint 9"], ["ABC-9"]], [["Sprint 1"]])
+  const { calls, ask } = scripted({ sprint: "Sprint 9", parent: "ABC-9" }, { sprint: "Sprint 1" })
 
   const result = await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export")
 
   assert.equal(result.status, "written")
   assert.equal(calls.length, 2)
   assert.equal(calls[1]!.length, 1, "only the invalid field is asked again")
-  assert.equal(calls[1]![0]!.header, "sprint")
-  assert.match(calls[1]![0]!.question, /Sprint 9.*not one of: Sprint 1, Sprint 2/)
+  assert.equal(calls[1]![0]!.key, "sprint")
+  assert.match(calls[1]![0]!.prompt, /Sprint 9.*not one of: Sprint 1, Sprint 2/)
   assert.equal(h.tracker.created[0]!.sprint, "Sprint 1")
 })
 
 it("re-asks an answer that fails its pattern", async () => {
   const h = exploreHarness()
-  const { calls, ask } = scripted([["Sprint 1"], ["nope"]], [["ABC-9"]])
+  const { calls, ask } = scripted({ sprint: "Sprint 1", parent: "nope" }, { parent: "ABC-9" })
 
   await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export")
 
   assert.equal(calls[1]!.length, 1)
-  assert.equal(calls[1]![0]!.header, "parent")
-  assert.match(calls[1]![0]!.question, /does not match/)
+  assert.equal(calls[1]![0]!.key, "parent")
+  assert.match(calls[1]![0]!.prompt, /does not match/)
   assert.equal(h.tracker.created[0]!.parent, "ABC-9")
 })
 
 it("re-asks an empty answer for a required field", async () => {
   const h = exploreHarness()
-  const { calls, ask } = scripted([[""]], [["octocat"]])
+  const { calls, ask } = scripted({}, { assignee: "octocat" })
   const assignee = { key: "assignee", prompt: "Assignee", required: true }
 
   await capture({ ...fieldDeps({ capture: { fields: [assignee] } }, h), ask }, "Export")
 
   assert.equal(calls.length, 2)
-  assert.match(calls[1]![0]!.question, /required/)
+  assert.match(calls[1]![0]!.prompt, /required/)
   assert.equal(h.tracker.created[0]!.assignee, "octocat")
 })
 
 it("leaves an unanswered optional field out of the create call", async () => {
   const h = exploreHarness()
-  const { ask } = scripted([["Sprint 1"], [""]])
+  const { ask } = scripted({ sprint: "Sprint 1" })
 
   await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export")
 
@@ -295,19 +296,22 @@ it("leaves an unanswered optional field out of the create call", async () => {
 
 const MILESTONE = { key: "milestone", prompt: "Milestone", values: ["Go Live", "Release 1.0.0"], default: "Release 1.0.0" }
 
-it("offers a field's default first in the form", async () => {
+it("passes every declared field, including its values and default, to the form", async () => {
   const h = exploreHarness()
-  const { calls, ask } = scripted([["Release 1.0.0"]])
+  const { calls, ask } = scripted({ milestone: "Release 1.0.0" })
 
   await capture({ ...fieldDeps({ capture: { fields: [MILESTONE] } }, h), ask }, "Export")
 
-  assert.deepEqual(calls[0]![0]!.options.map((option) => option.label), ["Release 1.0.0", "Go Live"])
+  assert.deepEqual(calls[0]![0], {
+    key: "milestone", prompt: "Milestone", required: false,
+    default: "Release 1.0.0", values: ["Go Live", "Release 1.0.0"],
+  })
   assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
 })
 
 it("uses a field's default when its answer is left empty, and shows it in the approval summary", async () => {
   const h = exploreHarness()
-  const { ask } = scripted([[""]])
+  const { ask } = scripted({ milestone: "" })
   const milestone = { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }
 
   const result = await capture({ ...fieldDeps({ capture: { fields: [milestone] } }, h), ask }, "Export")
@@ -324,7 +328,7 @@ it("applies the declared defaults, and names only the fields without one, when t
 
   assert.deepEqual(result, {
     status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1",
-    warnings: ["placement not asked (sprint): this context shows no form; set it in the tracker if it matters"],
+    warnings: ["capture fields not asked (sprint): this context shows no form; set them in the tracker if it matters"],
   })
   assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
   assert.equal("sprint" in h.tracker.created[0]!, false)
@@ -338,14 +342,14 @@ it("does not stop for a required field its default answers without a form", asyn
   assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
 })
 
-it("creates without the optional placement, and names it, when this context shows no form", async () => {
+it("creates without the optional fields, and names them, when this context shows no form", async () => {
   const h = exploreHarness()
 
   const result = await capture(fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), "Export")
 
   assert.deepEqual(result, {
     status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1",
-    warnings: ["placement not asked (sprint, parent): this context shows no form; set it in the tracker if it matters"],
+    warnings: ["capture fields not asked (sprint, parent): this context shows no form; set them in the tracker if it matters"],
   })
   const created = h.tracker.created[0]!
   assert.equal("sprint" in created, false)
@@ -359,114 +363,120 @@ it("stops, naming the required field, when this context shows no form to ask it"
 
   await assert.rejects(
     capture(fieldDeps({ capture: { fields: [assignee] } }, h), "Export"),
-    /assignee.*required.*no form.*without a description/i,
+    /assignee.*required.*no form.*declare the field optional/i,
   )
   assert.equal(h.tracker.created.length, 0)
   assert.deepEqual(h.gate.calls, [])
 })
 
-it("creates nothing when the human dismisses a required field's second question", async () => {
+it("creates nothing when the human cancels a required field's second form", async () => {
   const h = exploreHarness()
-  const { ask } = scripted([["Sprint 9"], ["ABC-9"]], undefined)
+  const { ask } = scripted({ sprint: "Sprint 9", parent: "ABC-9" }, undefined)
 
   assert.deepEqual(await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export"), { status: "not-approved" })
   assert.equal(h.tracker.created.length, 0)
 })
 
-it("writes the placement the agent asked, under each declared key, and lists it in the summary", async () => {
-  const h = exploreHarness()
-
-  const result = await capture({
-    ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h),
-    placement: { sprint: "Sprint 2", parent: "ABC-9" },
-  }, "Export invoices as CSV")
-
-  assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
-  assert.deepEqual(h.tracker.created[0], {
-    id: "NEW-1", title: "Export invoices as CSV", description: "> Draft: not yet planned.\n\nExport invoices as CSV", sprint: "Sprint 2", parent: "ABC-9",
-  })
-  assert.match(h.gate.summaries[0]!, /sprint: Sprint 2/)
-  assert.match(h.gate.summaries[0]!, /parent: ABC-9/)
-})
-
-it("applies a declared default to an empty or missing placement answer", async () => {
-  const h = exploreHarness()
-
-  const result = await capture({
-    ...fieldDeps({ capture: { fields: [MILESTONE, SPRINT] } }, h),
-    placement: { milestone: "  " },
-  }, "Export")
-
-  assert.deepEqual(result, {
-    status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1",
-    warnings: ["placement not asked (sprint): this context shows no form; set it in the tracker if it matters"],
-  })
-  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
-  assert.equal("sprint" in h.tracker.created[0]!, false)
-  assert.match(h.gate.summaries[0]!, /milestone: Release 1\.0\.0/)
-})
-
-it("refuses a placement key the tracker does not declare, before the gate", async () => {
-  const h = exploreHarness()
-
-  await assert.rejects(
-    capture({ ...fieldDeps({ capture: { fields: [SPRINT] } }, h), placement: { assignee: "octocat" } }, "Export"),
-    /assignee.*does not declare/,
-  )
-  assert.equal(h.tracker.created.length, 0)
-  assert.deepEqual(h.gate.calls, [])
-})
-
-it("refuses a missing required placement field and asks the agent to ask it again", async () => {
+it("fails before the gate and writes nothing when the form fails", async () => {
   const h = exploreHarness()
   const assignee = { key: "assignee", prompt: "Assignee", required: true }
 
   await assert.rejects(
-    capture({ ...fieldDeps({ capture: { fields: [assignee] } }, h), placement: {} }, "Export"),
-    /assignee.*required.*question tool.*same turn/i,
+    capture({
+      ...fieldDeps({ capture: { fields: [assignee] } }, h),
+      ask: async () => { throw new Error("form service unavailable") },
+    }, "Export"),
+    /form service unavailable/,
   )
   assert.equal(h.tracker.created.length, 0)
   assert.deepEqual(h.gate.calls, [])
 })
 
-it("refuses a placement value outside its declared values, naming the field", async () => {
-  const h = exploreHarness()
-
-  await assert.rejects(
-    capture({ ...fieldDeps({ capture: { fields: [SPRINT] } }, h), placement: { sprint: "Sprint 9" } }, "Export"),
-    /sprint.*not one of: Sprint 1, Sprint 2.*question tool/i,
-  )
-  assert.equal(h.tracker.created.length, 0)
-  assert.deepEqual(h.gate.calls, [])
-})
-
-it("refuses a placement value that fails its declared pattern, naming the field", async () => {
-  const h = exploreHarness()
-
-  await assert.rejects(
-    capture({ ...fieldDeps({ capture: { fields: [PARENT] } }, h), placement: { parent: "nope" } }, "Export"),
-    /parent.*does not match.*question tool/i,
-  )
-  assert.equal(h.tracker.created.length, 0)
-  assert.deepEqual(h.gate.calls, [])
-})
-
-it("does not read an inherited property for a declared key the placement leaves out", async () => {
+it("does not read an inherited property for a declared key the form leaves out", async () => {
   const h = exploreHarness()
   const ctor = { key: "constructor", prompt: "Constructor", required: true }
+  const { calls, ask } = scripted({}, undefined)
+
+  assert.deepEqual(await capture({ ...fieldDeps({ capture: { fields: [ctor] } }, h), ask }, "Export"), { status: "not-approved" })
+  assert.equal(calls.length, 2, "the missing required field was asked again, not read from the prototype")
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("passes every declared attribute to the form, in declaration order, and ignores extra answer keys", async () => {
+  const h = exploreHarness()
+  const { calls, ask } = scripted({ sprint: "Sprint 2", parent: "ABC-9", extra: "ignored" })
+  const fields = [SPRINT, PARENT]
+
+  await capture({ ...fieldDeps({ capture: { fields } }, h), ask }, "Export")
+
+  assert.deepEqual(calls[0], [
+    { key: "sprint", prompt: "Sprint", required: false, values: ["Sprint 1", "Sprint 2"] },
+    { key: "parent", prompt: "Parent issue", required: false, pattern: "^[A-Z]+-[0-9]+$" },
+  ])
+  assert.deepEqual(calls[0]!.map((field) => field.key), ["sprint", "parent"])
+  assert.equal("extra" in h.tracker.created[0]!, false)
+  assert.equal(h.tracker.created[0]!.sprint, "Sprint 2")
+})
+
+it("uses a declared default when the form omits its key, and shows it in the approval summary", async () => {
+  const h = exploreHarness()
+  const { ask } = scripted({})
+  const milestone = { key: "milestone", prompt: "Milestone", default: "Release 1.0.0" }
+
+  const result = await capture({ ...fieldDeps({ capture: { fields: [milestone] } }, h), ask }, "Export")
+
+  assert.deepEqual(result, { status: "written", id: "NEW-1", url: "https://tracker.test/NEW-1" })
+  assert.equal(h.tracker.created[0]!.milestone, "Release 1.0.0")
+  assert.match(h.gate.summaries[0]!, /milestone: Release 1\.0\.0/)
+})
+
+it("propagates an abort from the form before the gate and writes nothing", async () => {
+  const h = exploreHarness()
+  const assignee = { key: "assignee", prompt: "Assignee", required: true }
 
   await assert.rejects(
-    capture({ ...fieldDeps({ capture: { fields: [ctor] } }, h), placement: {} }, "Export"),
-    /constructor.*required.*question tool/i,
+    capture({
+      ...fieldDeps({ capture: { fields: [assignee] } }, h),
+      ask: async () => { throw new Error("dev-rover capture was aborted") },
+    }, "Export"),
+    /aborted/,
   )
   assert.equal(h.tracker.created.length, 0)
   assert.deepEqual(h.gate.calls, [])
+})
+
+it("fails before the gate and writes nothing when the re-ask form fails", async () => {
+  const h = exploreHarness()
+  const calls: CaptureField[][] = []
+  const ask = async (fields: CaptureField[]) => {
+    calls.push(fields)
+    if (calls.length === 1) return { sprint: "Sprint 9" }
+    throw new Error("form transport lost")
+  }
+
+  await assert.rejects(capture({ ...fieldDeps({ capture: { fields: [SPRINT] } }, h), ask }, "Export"), /form transport lost/)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]![0]!.key, "sprint")
+  assert.equal(h.tracker.created.length, 0)
+  assert.deepEqual(h.gate.calls, [])
+})
+
+it("omits an optional field whose form answer is empty and does not list it in the summary", async () => {
+  const h = exploreHarness()
+  const { ask } = scripted({ sprint: "Sprint 1", parent: "" })
+
+  const result = await capture({ ...fieldDeps({ capture: { fields: [SPRINT, PARENT] } }, h), ask }, "Export")
+
+  assert.equal(result.status, "written")
+  assert.equal("parent" in h.tracker.created[0]!, false)
+  assert.doesNotMatch(h.gate.summaries[0]!, /parent:/)
 })
 
 it("returns the warnings of a creation that already happened, without retrying", async () => {
   const h = exploreHarness()
   h.tracker.createWarnings.push(["sprint not assigned"])
-  const { ask } = scripted([["active"]])
+  const { ask } = scripted({ sprint: "active" })
 
   const result = await capture({
     ...fieldDeps({ capture: { fields: [{ key: "sprint", prompt: "Sprint", required: false }] } }, h),

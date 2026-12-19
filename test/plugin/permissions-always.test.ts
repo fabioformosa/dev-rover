@@ -61,7 +61,7 @@ describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 9
     const id = /DR-\d+/.exec(reply)?.[0]
     assert.ok(id, reply)
     assert.deepEqual(await host.permission.list({ sessionID }), [], "no rule raises no request")
-    assert.equal((await messages(sessionID)).some((text) => text.includes("approval needed")), false, "no rule posts no approval line")
+    assert.equal((await messages(sessionID)).some((text) => text.includes("dev-rover▸ approval -")), false, "no rule posts no approval line")
     assert.doesNotMatch((await host.session.get({ sessionID })).title, /^🟥/, "no rule sets no waiting beacon")
   })
 

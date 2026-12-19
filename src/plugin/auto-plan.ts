@@ -3,10 +3,11 @@ import type { Plugin } from "@opencode/plugin"
 import { AutoPlanInterruptedError, type AutoPlanChildPort } from "../engine/auto-plan.ts"
 import { placeChild } from "./child-session.ts"
 import { autoPlanChildContext } from "./prompts.ts"
+import { PHASE_SKILLS, skillsSection } from "./skills.ts"
 import { Watchdog, type Stall } from "./watchdog.ts"
 import { lastAssistantText, slashPath } from "./worker.ts"
 
-type Context = Pick<Plugin.Context, "session">
+type Context = Pick<Plugin.Context, "session"> & Partial<Pick<Plugin.Context, "skill">>
 
 export type AutoPlanRole = "questioner" | "answerer"
 
@@ -62,9 +63,14 @@ export async function openAutoPlanChildren(ctx: Context, input: {
   mainSessionID: string
   directory: string
   taskId: string
+  /** The plan-phase skills context; computed from the project's installed skills when absent. */
+  skills?: string
 }): Promise<AutoPlanChildren> {
   const main = await ctx.session.get({ sessionID: input.mainSessionID })
   const model = main.model ? { providerID: main.model.providerID, id: main.model.id, ...(main.model.variant ? { variant: main.model.variant } : {}) } : undefined
+  const skills = input.skills ?? (ctx.skill
+    ? skillsSection(PHASE_SKILLS.plan, (await ctx.skill.list({ location: { directory: input.directory } })).data.map((s) => ({ id: String(s.id), path: String(s.path), content: s.content })))
+    : "")
   const open = async (role: AutoPlanRole) => {
     const session = await placeChild(ctx.session, input.mainSessionID, input.directory, `auto-plan ${role}`, {
       id: autoPlanSessionID(),
@@ -73,7 +79,7 @@ export async function openAutoPlanChildren(ctx: Context, input: {
       metadata: { devRover: { task: input.taskId, role: `auto-plan.${role}`, phase: "plan" } },
       permissions: autoPlanPermissions(input.directory),
     })
-    await ctx.session.instructions.entry.put({ sessionID: session.id, key: "dev-rover", value: autoPlanChildContext(role, input.taskId) })
+    await ctx.session.instructions.entry.put({ sessionID: session.id, key: "dev-rover", value: autoPlanChildContext(role, input.taskId, skills) })
     return session.id
   }
   const questionerSessionId = await open("questioner")

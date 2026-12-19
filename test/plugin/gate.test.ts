@@ -75,7 +75,7 @@ describe("the permission gate", () => {
 
     const approving = gate.approve({ action: "merge", taskId: "DR-1", summary: "Merge the branch" })
     await announced.promise
-    assert.deepEqual(said, ["**dev-rover · approval needed: merge DR-1**\n\nMerge the branch"])
+    assert.deepEqual(said, ["🟥 dev-rover▸ approval - merge DR-1\n\nMerge the branch"])
     assert.deepEqual(waited, ["merge"], "the beacon waits only while the prompt waits")
 
     answer.resolve()
@@ -84,6 +84,21 @@ describe("the permission gate", () => {
     await prompts.asked({ sessionID: "ses_gate", action: "dev-rover.merge", resources: ["DR-1"] })
     await settled()
     assert.equal(said.length, 1)
+  })
+
+  it("announces a gate without an id with the same grammar and keeps the summary below", async () => {
+    const prompts = new ApprovalPrompts()
+    const said: string[] = []
+    const gate = new PermissionGate(permissionService(async (input) => {
+      await prompts.asked({ sessionID: input.sessionID, action: input.action, resources: input.resources })
+    }), {
+      sessionID: "ses_gate" as AssertInput["sessionID"],
+      prompts,
+      announce: async (text) => { said.push(text) },
+    })
+
+    await gate.approve({ action: "capture", summary: "Create one work item" })
+    assert.deepEqual(said, ["🟥 dev-rover▸ approval - capture\n\nCreate one work item"])
   })
 
   it("treats a rejection or a `deny` as a no, never as an error", async () => {

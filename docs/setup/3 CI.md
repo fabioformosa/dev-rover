@@ -16,14 +16,14 @@ Current: "none" (.dev-rover/config.jsonc).
 ```
 
 1. ▸ **Keep current: "none"** — Do not wait for an external CI build; local checks still run.
-2. ▶️ **github-actions** — Wait for a GitHub Actions workflow matching the pushed commit.
-3. ▶️ **jenkins** — Wait for the Jenkins multibranch job matching the pushed commit.
+2. ▸ **github-actions** — Wait for a GitHub Actions workflow matching the pushed commit.
+3. ▸ **jenkins** — Wait for the Jenkins multibranch job matching the pushed commit.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: Jira, CI GitHub Actions, release da comando
 
@@ -37,14 +37,14 @@ Current: "github-actions" (.dev-rover/config.jsonc).
 ```
 
 1. ▸ **Keep current: "github-actions"** — Wait for a GitHub Actions workflow matching the pushed commit.
-2. ✖️ **none** — Do not wait for an external CI build; local checks still run.
-3. ▶️ **jenkins** — Wait for the Jenkins multibranch job matching the pushed commit.
+2. ✗ **none** — Do not wait for an external CI build; local checks still run.
+3. ▸ **jenkins** — Wait for the Jenkins multibranch job matching the pushed commit.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Workflows to wait for
 
@@ -57,9 +57,9 @@ Current: ["ci.yml"] (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example triggered, or ci.yml, codeql.yml)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example triggered, or ci.yml, codeql.yml)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### GitHub MCP server
 
@@ -72,9 +72,9 @@ Current: "github" (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example github)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example github)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI targets
 
@@ -90,9 +90,9 @@ Current: ["branch","main"] (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI queue timeout
 
@@ -105,9 +105,9 @@ Current: "10m" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 10m (ten minutes))
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 10m (ten minutes))
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI run timeout
 
@@ -120,9 +120,9 @@ Current: "60m" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 60m (one hour))
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 60m (one hour))
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### If CI fails on main
 
@@ -137,9 +137,9 @@ Current: "fix-forward" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ## Progetto esistente: GitHub Issues, CI Jenkins, release da skill
 
@@ -153,14 +153,14 @@ Current: "jenkins" (.dev-rover/config.jsonc).
 ```
 
 1. ▸ **Keep current: "jenkins"** — Wait for the Jenkins multibranch job matching the pushed commit.
-2. ✖️ **none** — Do not wait for an external CI build; local checks still run.
-3. ▶️ **github-actions** — Wait for a GitHub Actions workflow matching the pushed commit.
+2. ✗ **none** — Do not wait for an external CI build; local checks still run.
+3. ▸ **github-actions** — Wait for a GitHub Actions workflow matching the pushed commit.
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jenkins jobs
 
@@ -173,9 +173,9 @@ Current: ["Platform/{repo}"] (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Platform/{repo}, Sonar/{repo})
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example Platform/{repo}, Sonar/{repo})
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Search jobs off the rule
 
@@ -190,9 +190,9 @@ Current: not set (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### Jenkins MCP server
 
@@ -205,9 +205,9 @@ Current: "jenkins" (.dev-rover/config.jsonc).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example jenkins)
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example jenkins)
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI targets
 
@@ -223,9 +223,9 @@ Current: ["branch","main"] (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI queue timeout
 
@@ -238,9 +238,9 @@ Current: "10m" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 10m (ten minutes))
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 10m (ten minutes))
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### CI run timeout
 
@@ -253,9 +253,9 @@ Current: "60m" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 60m (one hour))
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question (for example 60m (one hour))
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving
 
 ### If CI fails on main
 
@@ -270,6 +270,6 @@ Current: "fix-forward" (default).
 
 **What do I do now?**
 
-1. ↩️ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
-2. ✍️ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
-3. ✖️ **Cancel** — `/dev-rover setup cancel` exits without saving
+1. ↩︎ **Answer with a number** — `/dev-rover setup answer #1` (`#1`, `#2`, … picks a listed option)
+2. ✎ **Type a value** — `/dev-rover setup answer <value>` for a free-text question
+3. ✗ **Cancel** — `/dev-rover setup cancel` exits without saving

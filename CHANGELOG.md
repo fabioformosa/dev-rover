@@ -7,20 +7,44 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Breaking changes
+
+- **OpenCode 2.6.4 is the minimum supported version.** dev-rover now uses plugin-created native
+  session forms and OpenCode Desktop's Psychoscript plugin API, so older OpenCode releases are no
+  longer supported, including the `placement` capture workaround. Upgrade OpenCode to 2.6.4 or newer
+  before updating dev-rover.
+
 ### Added
 
-- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted action turn.** Explain: Comment, Go on with the reviewers, Accept, Reject, Redo the explanation; review: Publish the findings (only with publishable MUST-FIX), Decide, Reply, Address, Redo the review; publish/reply/address: Decide, Reply, Address, Redo the step; decide: Redo the decision. `dev_rover_pr` takes a key or label (case-insensitive), runs the step in the same turn and allows only itself and read-only tools: publish/reply/address render only, never post; decide opens verdict questions; redo repeats it, overwriting a review only on success.
-- **`/dev-rover plan <ID> --auto`: automatic planning in two read-only child sessions via `dev_rover_auto_plan`**, exchanges in the plugin store; a read-only transcript follows the gate or stop, paused plans show nothing and failures keep the outcome.
-- **`/dev-rover directions`: project, group and repository guidance** in bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md` and `<repo>/.dev-rover/directions.md`, edited one question at a time, no tracker writes; only `dev_rover_directions` after the `dev-rover.directions` gate writes or deletes them; declining changes nothing and group files stay while declared.
-- **`directions_group` in repository configuration**: optional lowercase group name (`^[a-z0-9][a-z0-9_-]*$`) joining its group's directions; other levels reject it. Precedence project → group → repository without weakening; contradictions stop the human.
+- **`/dev-rover pr`: completed steps offer next actions and redo in a restricted turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo; review Publish, Decide, Reply, Address, Redo; publish/reply/address Decide, Reply, Address, Redo; decide Redo. `dev_rover_pr` takes key or trimmed, case-insensitive label, runs it same turn, renders offers/drafts/split without writes or charges, and redo re-explains, reruns reviewers, re-renders or reopens verdicts; only `dev_rover_pr` and read-only tools.
+- **`/dev-rover plan <ID> --auto`: automatic planning in two stable read-only child sessions (`dev_rover_auto_plan`)**, plugin-store exchanges, read-only transcript after gate or stop.
+- **`/dev-rover directions`: persistent project/group/repo guidance, one question at a time. Bullet files `.dev-rover/directions.md`, `.dev-rover/directions/groups/<group>.md` and `<repo>/.dev-rover/directions.md` change only via `dev_rover_directions` after the `dev-rover.directions` gate; declining changes nothing.
+- **`directions_group` in repository config**: optional group name (`^[a-z0-9][a-z0-9_-]*$`) joining its directions; other levels reject it. Precedence project → group → repository, no weakening; contradictions stop the human.
 
 ### Changed
 
-- **Unified live message grammar and glyphs.** Live lines use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`), adapter titles and `<role> turn #<n>` turns; card blocks show `▶️ <what> · <elapsed>`; control characters become spaces.
+- **Capture fields open in one native OpenCode form.** When a tracker declares `capture.fields`,
+  both bare `/dev-rover capture` (`dev_rover_capture`) and typed `/dev-rover capture <description>`
+  ask one field per declaration in declaration order, with its prompt as title, required flag,
+  default, values as options and pattern, rendered in TUI and Desktop. Answers reach the approval
+  summary and tracker `create` under their keys and empty optional answers fall back to the default;
+  an invalid answer is asked again in a new one-field form. Cancelling opens no approval gate and
+  writes nothing; aborting the tool call cancels the form and writes nothing; a form failure writes
+  nothing and reports the reason. The `placement` tool input and agent-driven question workaround are
+  gone.
+- **Unified live message grammar.** Live lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`) and adapter titles; card blocks show `▶️ <what> · <elapsed>`; control characters become spaces.
+- **Message grammar for cards, blocks, action icons.** Cards (`✅` DONE, `⏸️` PAUSED/NOT STARTED, `🟥` other uppercase kinds), capture failures, approvals, parameter notes, route blocks, auto-plan transcripts and setup questions use `<glyph> dev-rover▸ <title> - <fact>`, bodies unchanged below line one; action rows/setup options use monochrome glyphs/`⚠️`/`🟥`, `▸` fallback.
 
 ### Fixed
 
-- **Check replay no longer misses same-size edits within a timestamp tick.** The fingerprint index keeps its timestamp, rehashing racy files, so git cannot trust stale stat data.
+- **The OpenCode Desktop `/dev-rover` help pill works again on OpenCode Desktop 2.6.4.** The Desktop
+  contribution is now a zero-build Psychoscript plugin loaded from `./gui-experimental`, with the
+  same help content, effective configured values with source or unavailable reason, draft editing
+  through the composer without sending, read-only unsafe drafts and `run`-only release parameters;
+  it talks only to the local `dev-rover.help` server RPC (`view` and `edit`) and needs no GUI build
+  step.
+- **`/dev-rover plan <ID> --auto` now interviews before drafting.** The questioner gets plan-phase skills, must report integer `confidence` (0–100, 95+ accepted) with an exchange; refused drafts return the reason, two fail the plan, non-string sections report name and type.
+- **Check replay rehashes racy files in one timestamp tick**, keeping the index timestamp so git trusts no stale stats.
 - **`/dev-rover run <container-id>` no longer rejects a child whose Route names a repository under `repos.discovery.roots` with "repositories that were not found".** Container runs validated child Routes without the project's discovered repositories, so valid plans stopped for container users.
 
 ## [0.11.0] - 2026-12-16

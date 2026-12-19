@@ -1,5 +1,8 @@
 # dev-rover reference
 
+dev-rover requires OpenCode 2.6.4 or newer (minimum supported version: 2.6.4). Older OpenCode
+releases are not supported.
+
 ## Commands
 
 All commands start with `/dev-rover`. See the [workflow overview](../README.md#workflow) for how
@@ -17,10 +20,27 @@ when it stops or is done with a card that says why and what to do next. Every pl
 message in the main session follows one grammar: `<glyph> dev-rover▸ <title> - <fact>`. State glyphs
 are emoji with an explicit emoji presentation where the codepoint needs one (`▶️` running/start, `✅`
 done/success, `⚠️` attention/warning, `🟥` waiting/error/blocked, `⏸️` paused); every other glyph is
-monochrome and single-width with VS15 where the codepoint may render as emoji (`…`, `⇄`, `⚑`, `✓`,
-`✗`, `✎`, `◆`, `↻`, `⎇`, `⌫`, `↑`, `⊕`, `↧`, `⧗`, `✦`, `→`, `✉︎`, `↩`, `↺`, `■`, `?`). CI waits use
-`⧗` (U+29D7), never `⏳`. Tracker lines use the tracker adapter name as their title and CI lines use
-the CI adapter name; with `ci.adapter` set to `none` CI events produce no line and no live-card entry.
+monochrome and single-width with VS15 where the codepoint may render as emoji (`…`, `⇄`, `⚑︎`, `✓`,
+`✗`, `✎`, `◆`, `↻︎`, `⎇`, `⌫`, `↑`, `⊕`, `↧︎`, `⧗`, `✦`, `→`, `✉︎`, `↩︎`, `↺︎`, `■`, `?`, `≡`, `▸`,
+`▤`, `◎`, `✚`, `▦`, `+`). CI waits use `⧗` (U+29D7), never `⏳`. Tracker lines use the tracker adapter
+name as their title and CI lines use the CI adapter name; with `ci.adapter` set to `none` CI events
+produce no line and no live-card entry.
+
+The same grammar covers cards and multi-line blocks, whose bodies stay unchanged below the first
+line. Closing, error and container cards start with `<glyph> dev-rover▸ <KIND> - <ID>[ · <label>]`:
+`✅` for `DONE`; `⏸️` for `PAUSED` and `NOT STARTED`; `🟥` for `ACTION`, `DECISION`, `BUDGET`,
+`RED MAIN`, `ANALYSIS GAP`, `STOPPED`, `PARTLY DONE`, `DID NOT START` and `BROKEN OFF`. A capture
+failure is one line, `🟥 dev-rover▸ capture - failed · <error>`. A gate prompt is
+`🟥 dev-rover▸ approval - <action>[ <ID>]` above the unchanged summary. The parameters note is
+`≡ dev-rover▸ parameters <ID> - <N> flags` above its packed value/source rows. A route block is
+`⚑︎ dev-rover▸ route <ID> - <done> of <total> legs done · legs: <policy>` above its markdown table in
+run cards, `/dev-rover status` and the board stage notice; tracker comments keep their own header.
+The automatic-plan transcript is `▤ dev-rover▸ transcript - <ID> automatic plan` above the recorded
+dialogue, and an unreadable transcript is `🟥 dev-rover▸ transcript - <ID> automatic plan` above the
+reason. Every setup question is `? dev-rover▸ setup - <section>` above its text, option rows and
+action block. Action rows use the closed monochrome palette (`↩︎`, `✎`, `✗`, `▸`, `▤`, `◎`, `✚`,
+`↻︎`, `⊕`, `▦`, `+`) or the state emoji `⚠️` and `🟥`, with `▸` as fallback; setup options use the
+same palette.
 
 The stage lines — the development turn, checks, review, merge, push, CI wait and result, release,
 tracker transition, a gate, a stop and done — are also posted to the session: while the call is open
@@ -110,12 +130,16 @@ prompt composer only. A bare `/dev-rover` draft lists every command with its sum
   fixed list. `--release.<name>` is accepted only by `/dev-rover run`; for that command the help
   shows and edits any parameters already in the draft or in `release.params`, and never guesses the
   rest. Other commands show no release-parameter section at all.
-- **Nothing leaves your machine.** The help reads the composer's draft and your local configuration
-  files only. It does not send either to a service.
+- **Nothing leaves your machine.** The window sends the draft and directory only to the local
+  dev-rover server RPC `dev-rover.help`; the server reads the configuration and returns the
+  redacted help view and draft edits. Nothing is sent to an external service, and no command is
+  sent.
 
-The GUI contribution is built by `npm run build:gui` into `gui/gui-experimental.cjs`, which the
-package maps as `./gui-experimental`. The bundle is committed because OpenCode Desktop loads it from
-the checkout, and it sits outside `dist/`, which is generated and never committed.
+The Desktop plugin is the zero-build Psychoscript folder `gui/`: `gui/plugin.toml` (contract 1.22,
+`server-rpc` capability, version synced with `package.json`) and its CommonJS window entry
+`gui/init.js`, mapped by the package as `./gui-experimental`. OpenCode Desktop 2.6.4 loads it from
+the installed package without a GUI build step. The server half registers RPC `dev-rover.help` with
+`view` (`{ directory, draft }`) and `edit` (`{ draft, target, value }`).
 
 ### Work item IDs
 
@@ -155,40 +179,30 @@ summarises the wish that emerged in the conversation and submits a title and a d
 approval gate shows the exact text. A bare capture records one item and binds no phase, so a plan
 already in progress keeps its playbook.
 
-A tracker preset can declare **placement fields** under `tracker.options.capture.fields`: the
-fields that decide where the item belongs, such as its parent, sprint, or assignee. When fields are
-declared, a bare `/dev-rover capture` tells the agent to ask them before the tool call: it makes one
-native `question` call with one question per field, in declaration order, and sends the answers in
-the tool input under `placement`, an object mapping each declared key to a string. OpenCode records
-that question as an ordinary question part, so the human answers it in the usual form. The approval
+A tracker preset can declare **capture fields** under `tracker.options.capture.fields`: the fields
+that decide where the item belongs, such as its parent, sprint, or assignee. When fields are
+declared, both bare `/dev-rover capture` (through `dev_rover_capture`) and typed
+`/dev-rover capture <description>` open one native OpenCode session form before the approval gate,
+rendered in TUI and Desktop on OpenCode 2.6.4. The form title is `dev-rover capture`; each
+declaration maps, in declaration order, to one string field with its `key`, `prompt` as `title`,
+`required`, `default`, `pattern`, and `values` as `options` (`{ value, label: value }`). The human
+answers in the form and the answers return keyed by field key; empty optional answers are omitted
+and the engine applies a declared `default`. The engine keeps validating `required`, `values` and
+`pattern`, and re-asks an invalid field in a new one-field form with the reason in its prompt.
+
+Cancelling or dismissing the form returns not approved: no approval gate opens and nothing is
+written. Aborting the tool call cancels the form best-effort and writes nothing. A form creation or
+transport error fails before the approval gate and write, and reports the reason. The approval
 summary lists title, description, and every answered field, and refusing it creates nothing. The
 answers reach the tracker's `create` under their own keys; the preset decides where each answer
-lands.
+lands. A `default` is not only for capture: every creation that names no value for the key -
+`explore` and the containers it writes included - receives it, and a value given explicitly always
+wins. When no form is available to a direct engine caller, optional fields without a default are
+left out and named as `capture fields not asked (…)`, and a required one stops the capture.
 
-`dev_rover_capture` never opens a form and never waits on one. It validates `placement` against the
-declarations before the approval: only declared keys, with string answers. A declared `default`
-fills an empty answer, and an optional field left out is not sent and is named in the reply as
-`placement not asked (…)`. A dismissed form counts as missing. A required field that is missing, a
-value outside the field's `values`, or a value that fails its `pattern` writes nothing and opens no
-approval gate: the tool returns a message naming the field and the problem, and the agent asks that
-field again with the question tool and calls the tool again in the same turn. A `default` is not only
-for capture: every creation that names no value for the key — `explore` and the containers it writes
-included — receives it, and a value given explicitly always wins.
-
-A typed `/dev-rover capture <description>` runs in the command itself, which has no tool call to ask
-the fields on: it creates the item with every declared `default` applied, without the other optional
-placement fields, and names those in the reply (`placement not asked (…)`). It refuses before
-creating anything when a declared field is `required` and declares no default, pointing to the bare
-form. It never asks a question.
-
-The native-form code is still kept warm in `src/plugin/capture-questions.ts`: it executes the
-`question` tool from inside `dev_rover_capture`, which OpenCode cannot draw because a nested call has
-no tool part of its own (issues
-[#57450](https://github.com/anomalyco/opencode/issues/57450) /
-[#51108](https://github.com/anomalyco/opencode/issues/51108),
-[#59759](https://github.com/anomalyco/opencode/issues/59759); the `ctx.session.form` API comes with
-[#51142](https://github.com/anomalyco/opencode/pull/51142)). Production does not call it; the module
-is rewired when the installed OpenCode can create and render a form opened by a programmatic call.
+The adapter is `src/plugin/capture-questions.ts`: it subscribes to `form.replied` and
+`form.cancelled` before creating the form, waits for the matching event, and reconciles with
+`session.form.get` so a missed event cannot hang.
 
 A field declaration has only these properties:
 
@@ -197,7 +211,7 @@ A field declaration has only these properties:
 | `key` | A lowercase identifier (`^[a-z][a-z0-9_]*$`), unique in the list: the name the answer reaches `create` under. `title`, `description`, `type`, and `options` are reserved. |
 | `prompt` | The question shown in the form; required and non-empty. |
 | `required` | A boolean; when `true`, an empty answer is asked again. Optional fields may be left empty. |
-| `default` | A string applied when the field's answer is left empty, or when no question was asked (the typed command). It must be one of `values` and match `pattern`. |
+| `default` | A string applied when the field's answer is left empty. It must be one of `values` and match `pattern`. |
 | `values` | A non-empty list of strings: the only accepted answers. Without it the field is free text. |
 | `pattern` | A regular expression the answer must match, such as an issue-key format. |
 
@@ -207,7 +221,7 @@ keys (`capture fields (jira): parent, assignee, sprint`, or `capture fields: non
 operation adapter, warns when no `create` argument cites a declared key.
 
 A tracker whose preset declares no fields asks no questions: capture goes straight from the approved draft to creation.
-When `create` reports that part of the placement did not happen although the item exists (for
+When `create` reports that part of the fields did not happen although the item exists (for
 example, Jira created the issue but could not assign the sprint), `capture` prints each warning
 under the created ID and does not retry, since a retry would duplicate the item.
 
@@ -391,9 +405,8 @@ stopped during setup can continue after the default branch is found, including o
 ### `setup`
 
 Run `/dev-rover setup`. The wizard asks its questions in chat, one at a time: pick a numbered
-option or type a value with `/dev-rover setup answer`. It uses chat because a native form created
-by a plugin tool reaches Desktop without the `location` Desktop stores forms under, so Desktop
-never draws it; a chat question is a normal command reply and always appears. You don't need to run
+option or type a value with `/dev-rover setup answer`. The setup flow stays a chat wizard on
+OpenCode 2.6.4: each question is a normal command reply and always appears. You don't need to run
 `init` first: if `.dev-rover/config.jsonc` is missing, setup prepares the same starter configuration.
 It never writes repository settings into it: each run reads the checks and the target branch from
 the repository.
@@ -479,7 +492,7 @@ configured separately.
 
 Use `doctor` after setup or a configuration change to check settings, integrations, and
 prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
-numbered row per problem, with the severity icon (⚠️ warning, ❌ error) and the action to take.
+numbered row per problem, with the severity icon (⚠️ warning, 🟥 error) and the action to take.
 `setup` includes the same report and rows after saving. It also warns when the project's and the
 global `opencode.json(c)` declare no `dev-rover.*` permission: the gates would then proceed without
 asking — see [Permissions](#permissions).
@@ -1253,9 +1266,9 @@ outside the scan.
 
 **"Always" is per action, not per resource.** Answering *always* at a gate saves the rule for every
 resource of that action, for the project: an `always` given on work item 73 also covers 74 and the
-next pull request. *Once* answers that prompt only. The `approval needed` line and the `waiting`
-beacon of `/dev-rover status` appear only while a prompt is open, so a project that allows a gate sees
-neither.
+next pull request. *Once* answers that prompt only. The approval line (`🟥 dev-rover▸ approval -
+<action>[ <ID>]`) and the `waiting` beacon of `/dev-rover status` appear only while a prompt is open,
+so a project that allows a gate sees neither.
 
 A worker session runs unattended: a request that would ask is denied at once with the reason the
 model reads, and a review session's shell accepts only read-only git. Those two are policy for

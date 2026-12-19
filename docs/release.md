@@ -15,7 +15,7 @@ from a clean, reviewed checkout when no OpenCode run is active:
 ```sh
 # Add the 0.1.0 section to CHANGELOG.md first (see Changelog below).
 npm version 0.1.0 --no-git-tag-version
-git add CHANGELOG.md package.json package-lock.json
+git add CHANGELOG.md package.json package-lock.json gui/plugin.toml
 git commit -m "Release 0.1.0"
 git push origin main
 npm ci
@@ -26,7 +26,8 @@ npm publish --access public --provenance=false
 
 The manual first publication disables provenance because it is not running
 in the supported CI environment. Publishing invokes `prepack` and builds the
-plugin and GUI. Verify the version on npm, then tag the release commit and
+plugin and TUI artifacts only; the Desktop plugin is the zero-build `gui/`
+folder. Verify the version on npm, then tag the release commit and
 create its GitHub Release:
 
 ```sh
@@ -71,11 +72,12 @@ migration. Only what an installed user can observe belongs in the file: internal
 CI, release tooling and contributor docs get no entry, however large they are for the team.
 
 On release day, `npm run release:version <x.y.z>` does the mechanical part: it replaces
-`## [NEXT-VERSION]` with `## [<x.y.z>] - <date>`, bumps `package.json` and `package-lock.json`,
-commits the three files as `Release <x.y.z>` and creates the local annotated tag `v<x.y.z>`. It
-refuses a dirty tree, a version that is not a stable `x.y.z`, a missing or duplicated marker, an
-empty section, an existing section for that version and an existing tag;
-`npm run release:version -- <x.y.z> --dry-run` prints what it would do without changing anything.
+`## [NEXT-VERSION]` with `## [<x.y.z>] - <date>`, bumps `package.json`, `package-lock.json` and
+the version in `gui/plugin.toml`, commits the files as `Release <x.y.z>` and creates the local
+annotated tag `v<x.y.z>`. It refuses a dirty tree, a version that is not a stable `x.y.z`, a
+missing or duplicated marker, an empty section, an existing section for that version and an
+existing tag; `npm run release:version -- <x.y.z> --dry-run` prints what it would do without
+changing anything.
 
 Never edit a released section, never guess a version, and never rename the marker. The file ships
 with the package (it is listed in `files`), so `/dev-rover bot` reads it from the installed copy: a
@@ -86,8 +88,8 @@ as unavailable. `README.md` ships automatically, so the bot can read it too.
 ## Subsequent release flow
 
 1. On main, cut the release commit and its local tag. The section is already written; the command
-   replaces the marker, bumps the version in both package files, commits them and creates the
-   annotated tag `v0.10.0`:
+   replaces the marker, bumps the version in the package files and `gui/plugin.toml`, commits them
+   and creates the annotated tag `v0.10.0`:
 
    ```sh
    npm run release:version 0.10.0
@@ -119,16 +121,17 @@ the tag with full history, verifies a stable matching version, fetches main
 and checks ancestry, and verifies the version is not on npm. A failed lookup
 stops the release; only npm's E404 means the version is absent. The check job
 then runs `npm ci`, `npm run check`, and `npm pack`. Packing runs `prepack`,
-which builds the plugin first and the GUI bundle second. Only after that job
-succeeds does a separate job receive OIDC permission and publish the packaged
-artifact with `npm publish --ignore-scripts --provenance`. Dependency and
-package lifecycle scripts do not run in the publishing job.
+which builds the plugin and TUI artifacts; the Desktop plugin is the committed
+zero-build `gui/` folder. Only after that job succeeds does a separate job
+receive OIDC permission and publish the packaged artifact with
+`npm publish --ignore-scripts --provenance`. Dependency and package lifecycle
+scripts do not run in the publishing job.
 
 Do not run a build while an OpenCode run is active: it rewrites files OpenCode
 watches and aborts the run. At release time, inspect the local package with
 `npm pack --dry-run` only when no run is active. After the first publish,
-`npm pack dev-rover@0.1.0 --dry-run` should list `dist/src/index.js` and
-`gui/gui-experimental.cjs`.
+`npm pack dev-rover@0.1.0 --dry-run` should list `dist/src/index.js`,
+`dist/tui.js`, `gui/plugin.toml` and `gui/init.js`.
 
 ## Trust boundary and recovery
 

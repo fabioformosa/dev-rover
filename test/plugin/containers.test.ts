@@ -67,6 +67,7 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
       assert.ok(texts.some((t) => t.includes(`✅ dev-rover▸ run ${epic.id}▸${id} - done`)), `missing done line for ${id}:\n${texts.join("\n")}`)
     }
     const done = texts.find((t) => t.includes("2 of 2 work items done"))!
+    assert.match(done, new RegExp(`^✅ dev-rover▸ DONE - ${epic.id} · Greetings$`, "m"))
     assert.doesNotMatch(done, /What do I do now\?/, "a finished container offers nothing to do")
     const preview = texts.find((t) => t.includes("up to 2 at a time"))
     assert.ok(preview, texts.join("\n"))
@@ -90,11 +91,12 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     await host.session.command({ sessionID, name: "dev-rover", text: `stop ${epic}` })
     await host.permission.reply({ sessionID, requestID: merge.id, decision: "reject" }).catch(() => {})
 
-    const card = await reportSays(sessionID, new RegExp(`⏸️ \\*\\*PAUSED\\*\\* · ${epic}`))
+    const card = await reportSays(sessionID, new RegExp(`⏸️ dev-rover▸ PAUSED - ${epic}`))
+    assert.match(card, new RegExp(`^⏸️ dev-rover▸ PAUSED - ${epic} · Pausable greetings$`, "m"))
     assert.match(card, new RegExp(`- ${ids[0]}: stopped with /dev-rover stop`))
     assert.match(card, new RegExp(`- ${ids[1]}: the container's run was stopped`))
     assert.match(card, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(card, new RegExp(`^1\\. 🔁 \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    assert.match(card, new RegExp(`^1\\. ↻︎ \\*\\*Resume the container\\*\\* — \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
     const log = await messages(sessionID)
     assert.ok(log.some((t) => t.includes(`▶️ dev-rover▸ run ${epic}▸${ids[0]} - starting`)), `missing starting line:\n${log.join("\n")}`)
     assert.ok(log.some((t) => t.includes(`■ dev-rover▸ run ${epic}▸${ids[0]} - stopped: stopped with /dev-rover stop`)), `missing stopped line:\n${log.join("\n")}`)
@@ -112,8 +114,8 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
 
     await launch(sessionID, `run ${epic.id}`)
 
-    const card = await reportSays(sessionID, new RegExp(`(?:✅ \\*\\*DONE\\*\\*|🟥 \\*\\*STOPPED\\*\\*) · ${epic.id}`))
-    assert.match(card, new RegExp(`^✅ \\*\\*DONE\\*\\* · ${epic.id}`))
+    const card = await reportSays(sessionID, new RegExp(`(?:✅ dev-rover▸ DONE|🟥 dev-rover▸ STOPPED) - ${epic.id}`))
+    assert.match(card, new RegExp(`^✅ dev-rover▸ DONE - ${epic.id} · Routed greetings$`, "m"))
     assert.equal((await tracker.fetch(id)).status, "done")
     const texts = await messages(sessionID)
     assert.ok(texts.some((text) => text.includes(`▶️ dev-rover▸ run ${epic.id}▸${id} - starting`)), texts.join("\n"))
@@ -132,7 +134,8 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
 
     await launch(sessionID, `run ${epic.id}`)
 
-    const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic.id}`))
+    const card = await reportSays(sessionID, new RegExp(`🟥 dev-rover▸ STOPPED - ${epic.id}`))
+    assert.match(card, new RegExp(`^🟥 dev-rover▸ STOPPED - ${epic.id} · Unknown route greetings$`, "m"))
     assert.match(card, new RegExp(`- ${id}: the route of ${id} names repositories that were not found under repos\\.discovery\\.roots: ledger`))
   })
 
@@ -203,8 +206,8 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     const sessionID = await mainSession(directory)
     mains.add(sessionID)
     await launch(sessionID, `resume ${epic.id}`)
-    const card = await reportSays(sessionID, new RegExp(`(?:✅ \\*\\*DONE\\*\\*|🟥 \\*\\*STOPPED\\*\\*) · ${epic.id}`))
-    assert.match(card, new RegExp(`^✅ \\*\\*DONE\\*\\* · ${epic.id}`))
+    const card = await reportSays(sessionID, new RegExp(`(?:✅ dev-rover▸ DONE|🟥 dev-rover▸ STOPPED) - ${epic.id}`))
+    assert.match(card, new RegExp(`^✅ dev-rover▸ DONE - ${epic.id} · Routed resume$`, "m"))
     assert.equal((await localTracker.fetch(id)).status, "done")
     const texts = await messages(sessionID)
     assert.ok(!texts.some((text) => text.includes("repositories that were not found")), texts.join("\n"))
@@ -212,5 +215,25 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     const appLeg = devBriefs.find((brief) => brief.leg?.number === 2)
     assert.ok(appLeg, "the amended second leg ran")
     assert.deepEqual(appLeg.repos.map((repo) => repo.repo), ["app"], "the amended second leg ran on app, not legacy")
+  })
+
+  it("shows PARTLY DONE when a container ends with work items left and none stopped", async () => {
+    const { epic, ids } = await containerOf("Cyclic greetings", ["Say hi", "Say bye"])
+    await tracker.link(ids[0]!, ids[1]!, "blocks")
+    await tracker.link(ids[1]!, ids[0]!, "blocks")
+    const sessionID = await mainSession()
+
+    await launch(sessionID, `run ${epic} --parallel-work-items=1`)
+
+    const card = await reportSays(sessionID, new RegExp(`🟥 dev-rover▸ PARTLY DONE - ${epic}`))
+    assert.match(card, new RegExp(`^🟥 dev-rover▸ PARTLY DONE - ${epic} · Cyclic greetings$`, "m"))
+    assert.match(card, new RegExp(`^\\*\\*${epic}\\*\\*: 0 of 2 work items done\\.$`, "m"))
+    assert.match(card, /^Not started:$/m)
+    assert.match(card, new RegExp(`^- ${ids[0]}: blocked by ${ids[1]}$`, "m"))
+    assert.match(card, new RegExp(`^- ${ids[1]}: blocked by ${ids[0]}$`, "m"))
+    assert.match(card, /^\*\*Time\*\* — .+ in this session\.$/m)
+    assert.match(card, /^\*\*What do I do now\?\*\*$/m)
+    assert.match(card, new RegExp(`^1\\. ↻︎ \\*\\*Resume the container\\*\\* — once the stops are sorted out, \`/dev-rover resume ${epic}\` goes on with what is left\\.$`, "m"))
+    launched.delete(sessionID)
   })
 })

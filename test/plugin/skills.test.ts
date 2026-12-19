@@ -8,6 +8,10 @@ describe("skills of a role", () => {
     assert.ok(PHASE_SKILLS.plan.includes("planning-and-task-breakdown"))
   })
 
+  it("preloads the interview, spec and task breakdown skills for plan", () => {
+    assert.deepEqual(PHASE_SKILLS.plan, ["interview-me", "spec-driven-development", "planning-and-task-breakdown"])
+  })
+
   it("preloads the interview skills for the directions conversation", () => {
     assert.deepEqual(PHASE_SKILLS.directions, ["idea-refine", "interview-me"])
   })
