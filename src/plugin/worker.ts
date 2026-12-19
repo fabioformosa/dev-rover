@@ -83,8 +83,9 @@ export const REVIEW_SHELL_DENIAL = [
   "dev-rover: a review session is read-only: it does not run builds or tests.",
   "The declared checks already run on exactly this content are the brief's `verified` block: one entry per check, with its command, fingerprint, head, timestamp, tail and `logPath`. Use those as the evidence. An empty `verified` block means no declared check has run on this content.",
   "The brief's `proofs` is one entry per acceptance criterion: the developer's test and mutation, or `missing`. Open the declared test and check by reading that its mutation would make it fail; a missing or false proof is a MUST-FIX under its criterion.",
+  "The brief's `evidence` block is what the latest development turn reported it ran for its change request: one entry per finding with `finding`, `command` and `result`. Read it before judging those findings.",
   "A MUST-FIX about a test names the mutation it must catch and requires the real mechanism (the real shell, hook or host, never a copy of it); text dev-rover sends to a model needs a positive and a negative assertion, present then gone. A required behaviour is an acceptance criterion or a security property.",
-  "When a finding needs a check the declared ones do not give, report it as a MUST-FIX with `needsCheck` (the id or command line as `.dev-rover/repo.jsonc` writes it): the run stops at this review when no declared check of its repository matches, and a declared check runs with the next development turn.",
+  "When a finding needs a check the declared ones do not give, report it as a MUST-FIX with `needsCheck` (the id or command line as `.dev-rover/repo.jsonc` writes it, declared or not): the reviewer may name any check it needs and never runs it itself. A declared check runs with the next development turn; for an undeclared command the coordinator decides whether to ask the development (`dev`) agent to collect that evidence or to drop the finding through `dropped` with a reason. The review does not stop for an undeclared check.",
   "Only read-only git is allowed here: git diff, log, show, status, rev-parse, merge-base, blame, ls-files.",
 ].join("\n")
 
@@ -159,8 +160,12 @@ function reportFieldRules(role: WorkerRole): string {
     'one JSON object with "status" ("DONE" or "BLOCKED") and "summary"',
     'optional "proofs": an array of { "criterion": positive integer, "test": string, "mutation": string } or { "criterion": positive integer, "none": reason }',
     'optional "answers": an array of { "source": "comment:<id>", "addressed": true or false, "what": string }, only when the change request names a pull-request comment source "comment:<id>"; omit "answers" otherwise',
+    'optional "evidence": an array of { "finding": string, "command": string, "result": string }',
     'a BLOCKED report also carries "blocker" (why) and "action" (the one step the human must take)',
   ]
+  if (role === "dev") {
+    rules.push('for a finding asking to collect evidence from a command not declared in `.dev-rover/repo.jsonc`, run it once in the worktree, do not add it to the repository config, fix code if it shows a defect, and report it in "evidence"')
+  }
   if (role === "recon") rules.push('"repos": an array of repository names')
   if (isReviewRole(role)) {
     rules.push(

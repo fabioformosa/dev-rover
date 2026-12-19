@@ -69,6 +69,20 @@ for text dev-rover sends to a model assert both that it is present and that it i
 A report without `proofs` is accepted and changes nothing, but its criteria then read as unproven
 to the reviewer.
 
+## Evidence
+
+For a finding asking you to collect evidence from a command not declared in `.dev-rover/repo.jsonc`,
+run it once in the worktree, do not add it to the repository config, fix code if it shows a defect,
+and report it in `evidence` of the DONE report, one entry per finding:
+
+```json
+"evidence": [
+  { "finding": "<change-request finding title>", "command": "<command run>", "result": "<what it showed, with the output lines that answer the finding>" }
+]
+```
+
+A report without `evidence` is accepted and clears the evidence of the previous turn.
+
 ## Say what you do
 
 A human may open this session to follow you. Before each phase of your work, write one short line

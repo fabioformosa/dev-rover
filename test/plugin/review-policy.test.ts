@@ -64,6 +64,14 @@ describe("review shell policy", () => {
     assert.match(REVIEW_SHELL_DENIAL, /MUST-FIX/)
   })
 
+  it("tells a review that an undeclared needsCheck reaches the coordinator instead of stopping the run", () => {
+    assert.match(REVIEW_SHELL_DENIAL, /declared or not/)
+    assert.match(REVIEW_SHELL_DENIAL, /coordinator decides/)
+    assert.match(REVIEW_SHELL_DENIAL, /does not stop for an undeclared check/)
+    assert.match(REVIEW_SHELL_DENIAL, /`evidence`/)
+    assert.doesNotMatch(REVIEW_SHELL_DENIAL, /run stops at this review/)
+  })
+
   it("treats every reviewer and the coordinator as a review, nobody else", () => {
     const reviews: WorkerRole[] = ["reviewer.code", "reviewer.security", "reviewer.test", "coordinator"]
     const others: WorkerRole[] = ["recon", "dev", "check-fixer", "ci-fixer"]

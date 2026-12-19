@@ -13,7 +13,7 @@ export function hasCommentSource(changeRequest: ReadonlyArray<{ source?: string 
 }
 
 export interface ReportParseOptions {
-  /** For retry validation: reject an unusable answers entry or non-array answers instead of warning. */
+  /** For retry validation: reject an unusable answers or evidence entry, or a non-array, instead of warning. */
   strict?: boolean
 }
 
@@ -23,7 +23,7 @@ function isStrict(options: ReportParseOptions | boolean): boolean {
 
 /**
  * Workers answer with JSON; anything else is treated as a failed assignment, never interpreted.
- * Lenient by default on `answers`: unusable entries are dropped with a warning, every other field stays strict.
+ * Lenient by default on `answers` and `evidence`: unusable entries are dropped with a warning, every other field stays strict.
  */
 export function parseWorkReport(raw: unknown, options: ReportParseOptions | boolean = {}): WorkReport {
   const value = asObject(raw)
@@ -31,6 +31,7 @@ export function parseWorkReport(raw: unknown, options: ReportParseOptions | bool
   const warnings: string[] = []
   const proofs = value.proofs !== undefined ? parseProofs(value.proofs) : undefined
   const answers = value.answers !== undefined ? parseAnswers(value.answers, isStrict(options), warnings) : undefined
+  const evidence = value.evidence !== undefined ? parseEvidence(value.evidence, isStrict(options), warnings) : undefined
   const repos = Array.isArray(value.repos) ? (value.repos as string[]).map((repo) => repo.trim()).filter(Boolean) : undefined
   return {
     status: value.status as WorkReport["status"],
@@ -41,11 +42,12 @@ export function parseWorkReport(raw: unknown, options: ReportParseOptions | bool
     // A report without proofs is accepted: the brief then reads every criterion as unproven.
     ...(proofs !== undefined ? { proofs } : {}),
     ...(answers !== undefined ? { answers } : {}),
+    ...(evidence !== undefined ? { evidence } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
 
-/** Validates the work-report fields other than answers; every one of them stays strict. */
+/** Validates the work-report fields other than answers and evidence; every one of them stays strict. */
 function assertWorkFields(value: Record<string, unknown>): void {
   if (value.status !== "DONE" && value.status !== "BLOCKED") throw new MalformedReportError("status must be DONE or BLOCKED")
   if (typeof value.summary !== "string") throw new MalformedReportError("summary must be a string")
@@ -106,6 +108,56 @@ function parseAnswerEntry(
     return undefined
   }
   return { source: answer.source.trim(), addressed: answer.addressed, what: answer.what.trim() }
+}
+
+/**
+ * One entry per finding the development turn collected evidence for. Strict mode rejects any
+ * unusable value; lenient mode drops unusable entries and ignores a non-array, recording one warning
+ * per dropped entry or ignored value.
+ */
+function parseEvidence(raw: unknown, strict: boolean, warnings: string[]): NonNullable<WorkReport["evidence"]> | undefined {
+  if (!Array.isArray(raw)) {
+    if (strict) throw new MalformedReportError("evidence must be an array")
+    warnings.push("evidence: ignored because evidence must be an array")
+    return undefined
+  }
+  const evidence: NonNullable<WorkReport["evidence"]> = []
+  for (const [index, item] of raw.entries()) {
+    const entry = parseEvidenceEntry(item, index, strict, warnings)
+    if (entry !== undefined) evidence.push(entry)
+  }
+  return evidence
+}
+
+function parseEvidenceEntry(
+  item: unknown,
+  index: number,
+  strict: boolean,
+  warnings: string[],
+): NonNullable<WorkReport["evidence"]>[number] | undefined {
+  if (!isRecord(item)) {
+    if (strict) throw new MalformedReportError(`evidence[${index}] must be an object`)
+    warnings.push(`evidence[${index}]: dropped because the entry is not an object`)
+    return undefined
+  }
+  const entry = item
+  const named = typeof entry.finding === "string" && entry.finding.trim() ? ` (finding ${JSON.stringify(entry.finding.trim())})` : ""
+  if (typeof entry.finding !== "string" || !entry.finding.trim()) {
+    if (strict) throw new MalformedReportError(`evidence[${index}].finding must name the finding`)
+    warnings.push(`evidence[${index}]${named}: dropped because finding must name the finding`)
+    return undefined
+  }
+  if (typeof entry.command !== "string" || !entry.command.trim()) {
+    if (strict) throw new MalformedReportError(`evidence[${index}].command must name the command run`)
+    warnings.push(`evidence[${index}]${named}: dropped because command must name the command run`)
+    return undefined
+  }
+  if (typeof entry.result !== "string" || !entry.result.trim()) {
+    if (strict) throw new MalformedReportError(`evidence[${index}].result must say what the command showed`)
+    warnings.push(`evidence[${index}]${named}: dropped because result must say what the command showed`)
+    return undefined
+  }
+  return { finding: entry.finding.trim(), command: entry.command.trim(), result: entry.result.trim() }
 }
 
 function isRecord(raw: unknown): raw is Record<string, unknown> {

@@ -14,7 +14,7 @@ import { hasCommentSource, MalformedReportError, OMIT_ANSWERS_NOTE, parseReviewR
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
 import {
   DEFAULT_REPO,
-  type Brief, type CheckResult, type ChecksPort, type CiPort, type DroppedFinding, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
+  type Brief, type CheckResult, type ChecksPort, type CiPort, type DroppedFinding, type Evidence, type Finding, type ForgePort, type GatePort, type GitPort, type Leg,
   HookRejected, type LaunchInput, type LegProgress, type LegRun, type Marker, type MarkerComment, type MissingProof, type Proof,
   type ReleasePort, type RepoProgress, type RepoRef, type RepoWorkflow, type ReviewReport, type ReviewRound, type RouterPort,
   type RunEvent, type RunState, type StorePort, type Task, type TaskWorktreeHook, type TrackerPort, type VerifiedCheck, type WorkReport, type WorkerPort,
@@ -773,6 +773,7 @@ class Run {
     delete run.reviews
     delete run.lastReview
     delete run.proofs
+    delete run.devEvidence
     for (const repo of Object.values(this.state.legs[index]!.repos)) delete repo.mergedSha
     this.emit({ type: "rework", name: `dev turn #${run.turnNo}`, turn: run.turnNo, why: "the plan changed while the run was stopped" })
   }
@@ -1009,6 +1010,7 @@ class Run {
     if (!report) return
     if (report.status === "BLOCKED") return this.stop(`${role} is blocked: ${report.blocker ?? report.summary}`, false, report.action)
     this.recordProofs(report)
+    if (role === "dev") this.recordEvidence(report.evidence)
     this.s.changeRequest = []
     this.mergeApproved = false
     this.s.step = "checks"
@@ -1027,18 +1029,23 @@ class Run {
     const turn = this.s.changeRequest.length === 0 ? repos : repos.filter((repo) => findings.get(repo)!.length > 0)
     const queue = [...turn]
     const blocked: { reason: string; action?: string }[] = []
+    const evidence = new Map<string, Evidence[]>()
     const one = async (repo: string) => {
       const brief: Brief = { ...this.brief("dev"), changeRequest: findings.get(repo)!, parallel: { repos: repos.filter((r) => r !== repo) } }
       brief.repos = brief.repos.filter((r) => r.repo === repo)
       const report = await this.work("dev", brief, "work", [repo], `dev turn #${brief.turn}${this.where(repo)}`)
       if (report?.status === "BLOCKED") blocked.push({ reason: `dev in ${repo} is blocked: ${report.blocker ?? report.summary}`, ...(report.action ? { action: report.action } : {}) })
-      else if (report) this.recordProofs(report)
+      else if (report) {
+        this.recordProofs(report)
+        if (report.evidence && report.evidence.length > 0) evidence.set(repo, report.evidence)
+      }
     }
     await Promise.all(Array.from({ length: Math.min(width, queue.length) }, async () => {
       for (let repo = queue.shift(); repo !== undefined && this.state.status === "active"; repo = queue.shift()) await one(repo)
     }))
     if (this.state.status !== "active") return
     if (blocked.length > 0) return this.stop(blocked.map((item) => item.reason).join("; "), false, blocked.find((item) => item.action)?.action)
+    this.recordEvidence(turn.flatMap((repo) => evidence.get(repo) ?? []))
     this.s.changeRequest = []
     this.mergeApproved = false
     this.s.step = "checks"
@@ -1070,11 +1077,8 @@ class Run {
     // The reviewers' own verdicts go on the work item before the coordinator merges them, so a
     // resume finds them there, whatever stopped the run next.
     if (round.reports.length > known) await this.comment("Reviews", reviewersReport(reviews), "the reviewers reported")
-    // One read of each open alignment's delta: it narrows the needsCheck stop and the findings below.
+    // One read of each open alignment's delta: it narrows the findings below.
     const scope = await this.alignmentScope()
-    // A check the repository does not declare cannot come from any development turn: stop before
-    // the coordinator asks for one, and charge nothing.
-    if (await this.undeclaredCheckStop(reviews, scope)) return
     const verdict = (await this.work("coordinator", { ...this.brief("coordinator"), reviews }, "review")) as ReviewReport | undefined
     if (!verdict) return
     const blocked = [...reviews.map((r) => r.report), verdict].find((report) => report.status === "BLOCKED")
@@ -1243,6 +1247,7 @@ class Run {
   private async reviewRound(): Promise<ReviewRound> {
     const repos = this.developmentRepos()
     const ledger = this.proofLedger()
+    const devEvidence = JSON.stringify(this.s.devEvidence ?? [])
     // Without a fingerprint there is no way to tell one content from another: nothing is reused.
     const evidence: Record<string, { fingerprint: string; head?: string }> = {}
     const parts: string[] = []
@@ -1250,15 +1255,19 @@ class Run {
       const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
       if (!fingerprint) {
         delete this.s.reviews
-        return { content: "unknown", ledger, reports: [] }
+        return { content: "unknown", ledger, evidence: devEvidence, reports: [] }
       }
       parts.push(`${repo}:${fingerprint}`)
       const head = await this.headOf(repo)
       evidence[repo] = { fingerprint, ...(head ? { head } : {}) }
     }
     const content = parts.length === 0 ? "none" : parts.join("|")
-    if (this.s.reviews?.content !== content || this.s.reviews?.ledger !== ledger) this.s.reviews = { content, ledger, reports: [], repos: evidence }
-    // A round written before the brief carried the evidence recomputes it: same entries on resume.
+    // A checkpoint written before the round carried the evidence reads as no evidence: same reports on resume.
+    const previousEvidence = this.s.reviews?.evidence ?? "[]"
+    if (this.s.reviews?.content !== content || this.s.reviews?.ledger !== ledger || previousEvidence !== devEvidence) {
+      this.s.reviews = { content, ledger, evidence: devEvidence, reports: [], repos: evidence }
+    }
+    // A round written before the brief carried the green checks recomputes them: same entries on resume.
     else this.s.reviews.repos = evidence
     return this.s.reviews
   }
@@ -1701,6 +1710,7 @@ class Run {
     this.s.changeRequest = []
     this.s.integrity = []
     delete this.s.proofs
+    delete this.s.devEvidence
     delete this.s.reviews
     delete this.s.lastReview
     this.s.step = "setup"
@@ -2060,54 +2070,12 @@ class Run {
     }
   }
 
-  /**
-   * A reviewer finding may name the check it needs (`needsCheck`). No development turn can produce
-   * evidence from a check the repository does not declare: when neither an id nor a command line of
-   * the finding's repository matches, the run stops at this review, before the coordinator turn and
-   * without charging a development turn. A run of several repositories where the finding names none
-   * is ambiguous, and stays an ordinary MUST-FIX.
-   */
-  private async undeclaredCheckStop(reviews: Array<{ role: WorkerRole; report: ReviewReport }>, scope: AlignmentScope): Promise<boolean> {
-    for (const { role, report } of reviews) {
-      for (const finding of report.findings) {
-        const missing = this.undeclaredCheck(finding, scope)
-        if (!missing) continue
-        await this.stop(
-          `${role} needs a check no declared check of ${missing.where} matches: "${missing.check}". No development turn can produce that evidence`,
-          false,
-          `Declare the check "${missing.check}" in ${missing.where}'s .dev-rover/repo.jsonc`,
-        )
-        return true
-      }
-    }
-    return false
-  }
-
-  /**
-   * The undeclared check a finding needs, or undefined when it needs none, names no repository, is
-   * declared there, or is a follow-up for content identical to main: that last one is for a human.
-   */
-  private undeclaredCheck(finding: Finding, scope: AlignmentScope): { check: string; where: string } | undefined {
-    if (this.pointsAtContentFromMain(finding, scope)) return undefined
-    const check = finding.needsCheck?.trim()
-    if (!check) return undefined
-    const repo = this.findingRepo(finding, this.developmentRepos())
-    if (repo === undefined || this.declaresCheck(repo, check)) return undefined
-    return { check, where: repo === DEFAULT_REPO ? "the project" : repo }
-  }
-
   /** The repository a finding names, or the only one of the turn; undefined when it names none. */
   private findingRepo(finding: Finding, repos: string[]): string | undefined {
     const named = repos.filter((repo) => repo !== DEFAULT_REPO && namesRepo(finding, repo))
     if (named.length === 1) return named[0]
     if (named.length > 1) return undefined
     return repos.length === 1 ? repos[0] : undefined
-  }
-
-  /** Whether the repository declares this check, by its id or its command line. */
-  private declaresCheck(repo: string, wanted: string): boolean {
-    const text = squashSpaces(wanted)
-    return this.repoConfig(repo).checks.some((check) => squashSpaces(check.id) === text || squashSpaces(check.run) === text)
   }
 
   /**
@@ -2124,6 +2092,15 @@ class Run {
       else proofs.push(proof)
     }
     this.s.proofs = proofs.toSorted((left, right) => left.criterion - right.criterion)
+  }
+
+  /**
+   * Keeps the evidence the latest development turn reported for its change request: it replaces the
+   * previous turn's entries, and a report without evidence (or with an empty list) clears them.
+   */
+  private recordEvidence(entries: Evidence[] | undefined): void {
+    if (entries && entries.length > 0) this.s.devEvidence = entries
+    else delete this.s.devEvidence
   }
 
   /**
@@ -2188,6 +2165,8 @@ class Run {
     if (reviewing) brief.verified = this.verifiedChecks()
     // A review judges the proofs too: a MUST-FIX on a missing proof is read from the ledger, not a diff.
     if (reviewing) brief.proofs = this.proofsForReview()
+    // A review reads what the latest development turn collected for its change request: always a list.
+    if (reviewing) brief.evidence = [...(this.s.devEvidence ?? [])]
     // A dev turn answers only findings that carry a pull-request comment source: say when none exists.
     if (role === "dev" && !hasCommentSource(brief.changeRequest)) brief.reportNotes = [OMIT_ANSWERS_NOTE]
     if (this.multiLeg) {
@@ -2414,11 +2393,6 @@ function namesRepo(finding: Finding, repo: string): boolean {
   const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
   return [finding.location ?? "", finding.title].some((text) => text.startsWith(`${repo}:`) || text.startsWith(`${repo}/`))
     || new RegExp(String.raw`\bin ${escaped}\b`).test(finding.title)
-}
-
-/** A check id or a command line compared as `.dev-rover/repo.jsonc` writes it: only spacing is free. */
-function squashSpaces(text: string): string {
-  return text.trim().replace(/\s+/g, " ")
 }
 
 /** Two conflict file sets name the same files, in any order. */

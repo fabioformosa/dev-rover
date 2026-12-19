@@ -708,10 +708,23 @@ export interface Finding {
   fromMain?: true
   /**
    * The id or the command line of the check this finding needs, as `.dev-rover/repo.jsonc`
-   * writes it. A check the repository does not declare stops the run at the review, before the
-   * coordinator turn: no development turn can produce evidence no declared check runs.
+   * writes it, or a command the repository does not declare. The reviewer may name any check and
+   * never runs it itself: a declared check runs with the next development turn, while for an
+   * undeclared command the coordinator decides whether to ask the developer to collect that
+   * evidence or to drop the finding with a reason.
    */
   needsCheck?: string
+}
+
+/**
+ * One-off evidence the developer collected for a change-request finding, typically by running a
+ * command not declared in `.dev-rover/repo.jsonc`: the finding it answers, the command run and what
+ * it showed, with the output lines that answer the finding.
+ */
+export interface Evidence {
+  finding: string
+  command: string
+  result: string
 }
 
 /**
@@ -775,6 +788,11 @@ export interface Brief {
    * briefs only: the coordinator judges a proof finding on the same ledger the reviewers saw.
    */
   proofs?: Array<Proof | MissingProof>
+  /**
+   * What the latest development turn reported it ran for its change request. Reviewer.* and
+   * coordinator briefs only, always a list (empty when the development turn reported none).
+   */
+  evidence?: Evidence[]
   /** Reviewer reports, for the coordinator only. Reviewers never see each other's reports. */
   reviews?: Array<{ role: WorkerRole; report: ReviewReport }>
   /** The review that opened this turn, for the next review: what to verify and what changed since. */
@@ -924,6 +942,11 @@ export interface WorkReport {
    * keyed by its `comment:<id>` source, saying whether the comment was addressed and what changed.
    */
   answers?: Array<{ source: string; addressed: boolean; what: string }>
+  /**
+   * One-off evidence for change-request findings, typically from a command not declared in
+   * `.dev-rover/repo.jsonc`. Parsed leniently like `answers`; absent changes nothing.
+   */
+  evidence?: Evidence[]
   /** Dropped or ignored parts of the report the engine accepted; present only when non-empty. */
   warnings?: string[]
 }
@@ -997,6 +1020,8 @@ export interface LegRun {
   integrity: Finding[]
   /** What the developer declared per acceptance criterion: the newest entry per criterion. */
   proofs?: Proof[]
+  /** The latest development turn's evidence for its change request; absent when it reported none. */
+  devEvidence?: Evidence[]
   /** The review of the content under the reviewers: a resume asks only who has not answered yet. */
   reviews?: ReviewRound
   /** The review that opened this turn: the next one verifies it and reads only the delta since. */
@@ -1020,6 +1045,12 @@ export interface ReviewRound {
    * Absent on a checkpoint written before it was carried: that round is rebuilt once.
    */
   ledger?: string
+  /**
+   * The development turn's evidence the reviewers judged, as a stable serialization: a development
+   * turn that reports new evidence reopens the round even with the content unchanged. Absent on a
+   * checkpoint written before it was carried reads as no evidence.
+   */
+  evidence?: string
   reports: Array<{ role: WorkerRole; report: ReviewReport }>
   /**
    * The evidence under review, per repository: the fingerprint the ledger keys on and the head the
@@ -1080,6 +1111,8 @@ export interface RunState {
   integrity: Finding[]
   /** What the developer declared per acceptance criterion: the newest entry per criterion. */
   proofs?: Proof[]
+  /** The latest development turn's evidence for its change request; absent when it reported none. */
+  devEvidence?: Evidence[]
   /** The review of the content under the reviewers of the current turn: kept so a resume reuses it. */
   reviews?: ReviewRound
   /** The review that opened the current development turn: verified by the next one, with its delta base. */

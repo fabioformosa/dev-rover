@@ -5,6 +5,19 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Changed
+
+- **A reviewer finding with an undeclared `needsCheck` no longer stops a run at review.** The finding
+  reaches the coordinator intact; a declared check still runs with the next development turn, while
+  for an undeclared command the coordinator either keeps it as a MUST-FIX asking the development
+  agent to collect the evidence or drops a reviewer MUST-FIX through `dropped` with a reason. A
+  development DONE report may carry optional `evidence` entries (`{ finding, command, result }`) from
+  one-off commands not declared in `.dev-rover/repo.jsonc`, exposed to the next round's reviewers and
+  coordinator and cleared or replaced by the next development report; unusable entries are dropped
+  with a warning.
+
 ## [0.12.1] - 2026-12-19
 
 ### Changed

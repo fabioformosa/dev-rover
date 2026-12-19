@@ -59,24 +59,30 @@ positive and a negative assertion: first that the text is present, then that it 
 **A required behaviour is an acceptance criterion or a security property.** Nothing else earns a
 missing-test MUST-FIX.
 
+The brief's `evidence` block is what the latest development turn reported it ran for its change
+request: one entry per finding with `finding`, `command` and `result`. Read it: the evidence can
+answer a finding, so judge that finding on what it showed.
+
 ## What you may run
 
-This session is read-only: `edit` is denied, and `shell` accepts only read-only git — `git diff`,
+This session is read-only: `edit` is denied, and `shell` accepts only read-only git - `git diff`,
 `git log`, `git show`, `git status`, `git rev-parse`, `git merge-base`, `git blame`, `git ls-files`
 (no `--output`, `-o` or `--ext-diff`). You do not run builds or tests; a shell call that is not
 read-only git is denied.
 
-The only check evidence is the brief's `verified` block: one entry per declared check already green
-on exactly the content you are reading, with `repo`, `check` (its id), `command`, `fingerprint` (the
-content the ledger keys on), `head` (the commit, when git can tell), `at`, `tail` and `logPath`. An
-empty or missing block means no declared check has run on this content.
+The declared checks green on this content are the brief's `verified` block: one entry per declared
+check already green on exactly the content you are reading, with `repo`, `check` (its id),
+`command`, `fingerprint` (the content the ledger keys on), `head` (the commit, when git can tell),
+`at`, `tail` and `logPath`. An empty or missing block means no declared check has run on this
+content.
 
 When a finding needs runtime proof the declared checks do not give, raise it as a MUST-FIX with
-`needsCheck`: the id or the command line of the check, as `.dev-rover/repo.jsonc` writes it. When no
-declared check of the finding's repository matches it, the run stops right after this review — before
-the coordinator, without charging a development turn — so the repository owner declares the check.
-A declared check runs with the next turn, and a missing green stays a MUST-FIX. Never run it
-yourself.
+`needsCheck`: the id or the command line of the check, as `.dev-rover/repo.jsonc` writes it, or the
+command the repository does not declare. The reviewer may name any check it needs, declared or not,
+and never runs it itself: the run does not stop for an undeclared check. A declared check runs with
+the next development turn, and a missing green stays a MUST-FIX. The coordinator decides what
+happens to the finding; for an undeclared command it can keep the finding as a MUST-FIX asking the
+developer to collect that evidence. Never run it yourself.
 
 ## Findings
 

@@ -52,16 +52,52 @@ describe("playbooks — the reviewer verifies every proof", () => {
     assert.match(reviewer, /\*\*A required behaviour is an acceptance criterion or a security property\.\*\*/)
   })
 
-  it("tells a finding about an undeclared check to name it with needsCheck", () => {
+  it("tells a finding about an undeclared check to name it with needsCheck, without stopping the run", () => {
     assert.match(reviewer, /raise it as a MUST-FIX with\s+`needsCheck`/)
-    assert.match(reviewer, /the run stops right after this review/)
+    assert.match(reviewer, /may name any check it needs,\s+declared or not/)
+    assert.match(reviewer, /never runs it itself/)
+    assert.doesNotMatch(reviewer, /the run stops right after this review/)
+    assert.doesNotMatch(reviewer, /repository owner declares/)
   })
 
   it("shows needsCheck as a plain id or command line, never a composite no check can match", () => {
     // The engine compares the value with a check's id or its command line alone: a sample like
-    // "e2e: npm run e2e" matches neither, so a reviewer copying it stops a run whose check is declared.
+    // "e2e: npm run e2e" matches neither, so a reviewer copying it does not name a declared check.
     assert.match(reviewer, /"needsCheck": "npm run e2e"/)
     assert.doesNotMatch(reviewer, /"needsCheck": "[^"]*:\s[^"]*"/)
+  })
+})
+
+describe("playbooks — an undeclared check reaches the coordinator and the developer", () => {
+  const reviewer = playbook("reviewer")
+  const coordinator = playbook("coordinator")
+  const dev = playbook("dev")
+
+  it("tells reviewers and the coordinator to read the brief's evidence", () => {
+    for (const [role, text] of [["reviewer", reviewer], ["coordinator", coordinator]] as const) {
+      assert.match(text, /brief's `evidence` block/, role)
+      assert.match(text, /`finding`, `command` and `result`/, role)
+    }
+  })
+
+  it("lets the coordinator ask the developer for the evidence or drop the finding with a reason", () => {
+    assert.match(coordinator, /declared check runs with the next development turn/)
+    assert.match(coordinator, /development \(`dev`\) agent\s+to collect that evidence/)
+    assert.match(coordinator, /drop a reviewer MUST-FIX through the `dropped` ledger with a reason/)
+    assert.match(coordinator, /Do not run the command yourself/)
+    assert.match(coordinator, /do not ask anyone to add it to `\.dev-rover\/repo\.jsonc`/)
+    assert.doesNotMatch(coordinator, /repository owner adds it/)
+    assert.doesNotMatch(coordinator, /repository owner adds/)
+  })
+
+  it("tells the developer to run one-off evidence once and report it in evidence", () => {
+    assert.match(dev, /run it once in the worktree/)
+    assert.match(dev, /do not add it to the repository config/)
+    assert.match(dev, /fix code if it shows a defect/)
+    assert.match(dev, /report it in `evidence`/)
+    assert.match(dev, /"finding": "<change-request finding title>"/)
+    assert.match(dev, /"command": "<command run>"/)
+    assert.match(dev, /"result": "<what it showed/)
   })
 })
 

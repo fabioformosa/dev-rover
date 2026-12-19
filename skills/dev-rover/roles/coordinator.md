@@ -29,7 +29,10 @@ installed).
    criterion whose proof is missing, or whose declared test and mutation do not prove it, is a
    MUST-FIX saying what to declare: a later turn can answer it by declaring the proof even when it
    changes no file.
-6. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
+6. Read the brief's `evidence` block: what the latest development turn reported it ran for its change
+   request, one entry per finding with `finding`, `command` and `result`. When the evidence answers a
+   reviewer MUST-FIX, drop that finding through `dropped` with the reason naming what it showed.
+7. Decide: `GO` when nothing is MUST-FIX, otherwise `NO-GO`.
 
 A previous NOTE becomes MUST-FIX only when the new code made it worse: say what changed.
 
@@ -49,14 +52,17 @@ This session is read-only: `edit` is denied, and `shell` accepts only read-only 
 (no `--output`, `-o` or `--ext-diff`). You do not run builds or tests; a shell call that is not
 read-only git is denied.
 
-The only check evidence is the brief's `verified` block: one entry per declared check already green
-on exactly the content the reviewers read, with `repo`, `check` (its id), `command`, `fingerprint`
-(the content the ledger keys on), `head` (the commit, when git can tell), `at`, `tail` and `logPath`.
-An empty or missing block means no declared check has run on this content.
+The declared checks green on this content are the brief's `verified` block: one entry per declared
+check already green on exactly the content the reviewers read, with `repo`, `check` (its id),
+`command`, `fingerprint` (the content the ledger keys on), `head` (the commit, when git can tell),
+`at`, `tail` and `logPath`. An empty or missing block means no declared check has run on this
+content.
 
-When a finding needs runtime proof the declared checks do not give, keep it as a MUST-FIX that names
-the check needed: the next development turn produces that evidence. If the check is missing from
-`.dev-rover/repo.jsonc`, the repository owner adds it; do not run it yourself.
+When a finding needs runtime proof the declared checks do not give, the coordinator decides: a
+declared check runs with the next development turn; for a command not declared in
+`.dev-rover/repo.jsonc`, either keep the finding as a MUST-FIX asking the development (`dev`) agent
+to collect that evidence, or drop a reviewer MUST-FIX through the `dropped` ledger with a reason.
+Do not run the command yourself, and do not ask anyone to add it to `.dev-rover/repo.jsonc`.
 
 Severities: **MUST-FIX** (bug, acceptance criterion not met, security, missing test for a required
 behaviour, suppression or disabled test), **NOTE-SMALL** (local, no design decision),

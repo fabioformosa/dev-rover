@@ -118,6 +118,78 @@ describe("work report", () => {
     assert.equal(clean.warnings, undefined)
   })
 
+  it("reads one evidence entry per finding: the finding, the command run and what it showed", () => {
+    const report = parseWorkReport({
+      status: "DONE",
+      summary: "ok",
+      evidence: [{ finding: " Collect the dependency report ", command: " gradle dependencies ", result: " no conflicts " }],
+    })
+
+    assert.deepEqual(report.evidence, [{ finding: "Collect the dependency report", command: "gradle dependencies", result: "no conflicts" }])
+  })
+
+  it("accepts a report without evidence, changing nothing", () => {
+    assert.deepEqual(parseWorkReport({ status: "DONE", summary: "ok" }), { status: "DONE", summary: "ok" })
+    assert.equal(parseWorkReport({ status: "DONE", summary: "ok" }).evidence, undefined)
+  })
+
+  it("strict mode rejects every unusable evidence entry and a non-array evidence", () => {
+    const base = { status: "DONE", summary: "ok" }
+    for (const evidence of [
+      ["not an object"],
+      [{ finding: "", command: "gradle dependencies", result: "ok" }],
+      [{ finding: "Collect deps", command: "  ", result: "ok" }],
+      [{ finding: "Collect deps", command: "gradle dependencies", result: "" }],
+      "all of it",
+    ]) {
+      assert.throws(() => parseWorkReport({ ...base, evidence }, { strict: true }), MalformedReportError)
+    }
+    assert.throws(
+      () => parseWorkReport({ ...base, evidence: [{ finding: "Collect deps", command: "", result: "ok" }] }, { strict: true }),
+      /evidence\[0\]\.command must name the command run/,
+    )
+    assert.deepEqual(parseWorkReport({ ...base, evidence: [{ finding: "Collect deps", command: "gradle dependencies", result: "no conflicts" }] }, { strict: true }), {
+      ...base,
+      evidence: [{ finding: "Collect deps", command: "gradle dependencies", result: "no conflicts" }],
+    })
+  })
+
+  it("drops unusable evidence entries with a warning while keeping summary, proofs and valid evidence", () => {
+    const proofs = [{ criterion: 1, test: "test/a.test.ts:1", mutation: "remove the call and this test fails" }]
+    const report = parseWorkReport({
+      status: "DONE",
+      summary: "ok",
+      proofs,
+      evidence: [
+        { finding: "Collect deps", command: "gradle dependencies", result: " no conflicts " },
+        "not an object",
+        { finding: "  ", command: "gradle dependencies", result: "ok" },
+        { finding: "Collect deps", command: 42, result: "ok" },
+        { finding: "Collect deps", command: "gradle dependencies", result: "  " },
+      ],
+    })
+
+    assert.equal(report.summary, "ok")
+    assert.deepEqual(report.proofs, proofs)
+    assert.deepEqual(report.evidence, [{ finding: "Collect deps", command: "gradle dependencies", result: "no conflicts" }])
+    assert.equal(report.warnings?.length, 4)
+    assert.match(report.warnings![0]!, /evidence\[1\].*not an object/)
+    assert.match(report.warnings![1]!, /evidence\[2\].*finding must name the finding/)
+    assert.match(report.warnings![2]!, /evidence\[3\].*command must name the command run/)
+    assert.match(report.warnings![3]!, /evidence\[4\].*result must say what the command showed/)
+  })
+
+  it("ignores a non-array evidence with a warning and leaves a valid report without warnings", () => {
+    const ignored = parseWorkReport({ status: "DONE", summary: "ok", evidence: "a dependency report" })
+    assert.equal(ignored.summary, "ok")
+    assert.equal(ignored.evidence, undefined)
+    assert.equal(ignored.warnings?.length, 1)
+    assert.match(ignored.warnings![0]!, /evidence.*ignored.*array/)
+
+    const clean = parseWorkReport({ status: "DONE", summary: "ok", evidence: [{ finding: "Collect deps", command: "gradle dependencies", result: "ok" }] })
+    assert.equal(clean.warnings, undefined)
+  })
+
   it("still rejects other malformed fields in lenient mode", () => {
     assert.throws(() => parseWorkReport({ summary: "ok" }), MalformedReportError)
     assert.throws(() => parseWorkReport({ status: "DONE" }), MalformedReportError)
@@ -181,6 +253,20 @@ describe("review report", () => {
         MalformedReportError,
       )
     }
+  })
+
+  it("forwards strict validation of evidence to review reports too, staying lenient by default", () => {
+    const review = {
+      status: "DONE",
+      summary: "go",
+      verdict: "GO",
+      findings: [],
+      evidence: [{ finding: "Collect deps", command: "", result: "ok" }],
+    }
+    assert.throws(() => parseReviewReport(review, { strict: true }), MalformedReportError)
+    const lenient = parseReviewReport(review)
+    assert.deepEqual(lenient.evidence, [])
+    assert.match(lenient.warnings![0]!, /evidence\[0\].*command must name the command run/)
   })
 
   it("forwards strict validation of answers to review reports and stays lenient by default", () => {

@@ -1650,8 +1650,11 @@ runs** removes the repetition:
   read-only git subcommands (`diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `blame`,
   `ls-files`; no `--output`, `-o` or `--ext-diff`): a build or a test is denied with the reason,
   and `CheckReplay` is not registered for a review role. When the declared checks do not prove what
-  the review needs, that is a MUST-FIX naming the check needed, produced by the next development
-  turn (the repository owner adds it to `.dev-rover/repo.jsonc` when it is missing).
+  the review needs, the finding names the check in `needsCheck`: a declared check runs with the next
+  development turn, while for an undeclared command the coordinator either keeps it as a MUST-FIX
+  asking the development agent to collect the evidence or drops the reviewer MUST-FIX through
+  `dropped` with a reason. The developer may report one-off `evidence` that reaches the next review's
+  reviewers and coordinator.
 
 **Pre-push hooks are never bypassed.** A hook (`core.hooksPath`, `.husky/pre-push`,
 `.git/hooks/pre-push`) is the developer's rule: dev-rover pushes without `--no-verify`. A push the

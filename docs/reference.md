@@ -1414,12 +1414,29 @@ the same `proofs` list as the reviewers': a MUST-FIX on a missing proof is judge
 on a diff that a declaration could not change. A checkpoint written before the ledger was carried is
 rebuilt once on its first round, with no state migration.
 
+A development turn may also report one-off `evidence` for change-request findings, typically from a
+command not declared in `.dev-rover/repo.jsonc`: `[{ "finding": "<finding title>", "command": "<command
+run>", "result": "<what it showed, with the output lines that answer the finding>" }]`. For a finding
+asking for evidence from an undeclared command, the developer runs the command once in the worktree,
+does not add it to the repository configuration, fixes code if it shows a defect, and reports it in
+`evidence`. The engine parses `evidence` leniently, like `answers`: unusable entries or a non-array
+are dropped or ignored with a warning without failing the report, and an absent field changes
+nothing. The latest development turn's evidence is stored in the run state (parallel repository
+turns combine their entries), overwritten by each later development turn's report — an absent or
+empty one clears it — and exposed to every `reviewer.*` and coordinator brief as `evidence`, always a
+list. It survives a stop and resume of the review round. Reviewers and the coordinator read it; the
+coordinator can drop a reviewer MUST-FIX the evidence clears, with a reason in `dropped`.
+
 A finding may name the check it needs in `needsCheck`, as `.dev-rover/repo.jsonc` writes its id or
-command line. The engine compares it, whitespace-normalized, with the declared checks of the
-finding's repository — named by its `location` (`repo: path:line`) or its title. When none matches,
-the run stops at that review, before the coordinator turn and without charging a development turn,
-and the action names the check and the repository to declare it in. A declared check behaves as
-before: it runs with the next turn, and a missing green stays a MUST-FIX. In a run of several
+command line, or a command the repository does not declare. The reviewer may name any check it
+needs, declared or not, and never runs it itself. A `needsCheck` matching a declared check's id or
+command line (whitespace-normalized) behaves as before: it is an ordinary MUST-FIX, the check runs
+with the next development turn, and a missing green stays a MUST-FIX. An unmatched `needsCheck` does
+not stop the run: the reviewer finding reaches the coordinator intact with its `needsCheck`
+unchanged, and no development turn is charged before the coordinator. The coordinator decides
+whether to keep the finding as a MUST-FIX asking the development (`dev`) agent to collect that
+evidence, or to drop a reviewer MUST-FIX through its `dropped` ledger with a reason; it does not
+run the command and does not ask anyone to add it to `.dev-rover/repo.jsonc`. In a run of several
 repositories a finding that names none is ambiguous, and stays an ordinary MUST-FIX.
 
 After a merge conflict with main, the run records the main commit the failed merge was prepared on
@@ -1429,9 +1446,9 @@ the conflict files' resolutions and the files the developer changed beyond the a
 content identical to main is context, and automated checks still run on the realigned content. A
 MUST-FIX from a reviewer, the coordinator or the integrity guard whose file does not appear in that
 diff is kept as a `NOTE-LARGE` follow-up with a `fromMain` marker: never actionable, whatever
-`run.review_gate` says, listed under a section of the Review report that says it comes from main, and
-a `needsCheck` on such a finding does not stop the run. A MUST-FIX in a file that differs from main
-keeps blocking, a resolution included. When `alignment.main` is unknown or the diff cannot be read,
+`run.review_gate` says, listed under a section of the Review report that says it comes from main,
+even when it carries a `needsCheck`. A MUST-FIX in a file that differs from main keeps blocking, a
+resolution included. When `alignment.main` is unknown or the diff cannot be read,
 nothing is demoted and the run warns, naming the repository. The alignment, and so the narrowed
 review, lasts until a merge or push succeeds; a checkpoint taken mid-alignment restores it.
 

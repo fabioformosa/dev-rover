@@ -73,7 +73,7 @@ describe("worker report settle — strict validation in the retry loop", () => {
     assert.equal(script.prompts.length, 2, "the kickoff and one nudge in the same session")
     const nudge = script.prompts[1]!
     assert.match(nudge, /answers\[0\]\.source must be comment:<id>/, "the parser's exact rejection")
-    for (const field of ["status", "summary", "proofs", "criterion", "test", "mutation", "none", "answers", "comment:<id>", "addressed", "what", "blocker", "action", "DONE", "BLOCKED"]) {
+    for (const field of ["status", "summary", "proofs", "criterion", "test", "mutation", "none", "answers", "comment:<id>", "addressed", "what", "evidence", "finding", "command", "result", "blocker", "action", "DONE", "BLOCKED"]) {
       assert.ok(nudge.includes(field), `the nudge names ${field}`)
     }
     assert.match(nudge, /only when the change request names a pull-request comment source "comment:<id>"/, "answers is conditional on a pull-request comment source")
@@ -86,6 +86,27 @@ describe("worker report settle — strict validation in the retry loop", () => {
     })
     const nudged = script.notices.filter((notice) => notice.type === "nudged")
     assert.deepEqual(nudged, [{ type: "nudged", name: "dev turn #1", attempt: 1, max: 2 }])
+  })
+
+  it("nudges a work report with an unusable evidence entry, echoes the rejection and tells the developer how to collect it", async () => {
+    const script = scripted("dev", [
+      workDone({ evidence: [{ finding: "Collect the dependency report", command: "", result: "no conflicts" }] }),
+      workDone({ evidence: [{ finding: "Collect the dependency report", command: "gradle dependencies", result: "no conflicts" }] }),
+    ])
+
+    const report = await script.run()
+
+    assert.equal(script.prompts.length, 2, "the kickoff and one nudge in the same session")
+    const nudge = script.prompts[1]!
+    assert.match(nudge, /evidence\[0\]\.command must name the command run/, "the parser's exact rejection")
+    for (const field of ["evidence", "finding", "command", "result", "not declared", "run it once in the worktree", "do not add it to the repository config", "fix code if it shows a defect"]) {
+      assert.ok(nudge.toLowerCase().includes(field.toLowerCase()), `the nudge names ${field}`)
+    }
+    assert.deepEqual(report, {
+      status: "DONE",
+      summary: "ok",
+      evidence: [{ finding: "Collect the dependency report", command: "gradle dependencies", result: "no conflicts" }],
+    })
   })
 
   it("describes the complete shape for recon and BLOCKED reports", async () => {

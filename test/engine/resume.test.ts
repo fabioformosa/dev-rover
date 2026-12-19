@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { toCheckpoint } from "../../src/engine/checkpoint.ts"
 import { RunLockedError, resumeRun, startRun } from "../../src/engine/engine.ts"
+import type { Finding, ReviewReport, RunState } from "../../src/engine/types.ts"
 import { done, FakeTracker, findings, go, harness, MemoryStore, mustFix, testConfig, testTask } from "../support/fakes.ts"
 
 /** Stops a run at the merge gate on machine A; returns its tracker, to be shared with machine B. */
@@ -135,6 +137,82 @@ describe("resume — the review", () => {
     assert.deepEqual(b.worker.roles(), ["coordinator"], "only the coordinator answers again")
     assert.deepEqual(b.worker.callsOf("coordinator")[0]!.brief.reviews!.map((r) => r.role), ["reviewer.code", "reviewer.security", "reviewer.test"])
     assert.equal(b.tracker.comments.filter((comment) => comment.marker === "Reviews").length, 1, "the reviews are recorded once")
+  })
+
+  it("resumes a run stopped at the review for an unmatched needsCheck with the saved reviewer reports", async () => {
+    const finding: Finding = {
+      severity: "MUST-FIX",
+      title: "Collect the dependency report",
+      detail: "Run the dependency report and include the output lines that answer the finding.",
+      location: "src/export.ts:12",
+      needsCheck: "  gradle dependencies --configuration runtimeClasspath  ",
+    }
+    const report = (entries: Finding[]): ReviewReport => ({
+      status: "DONE",
+      summary: "reviewed",
+      verdict: entries.some((entry) => entry.severity === "MUST-FIX") ? "NO-GO" : "GO",
+      findings: entries,
+    })
+    const config = testConfig()
+    const journal: string[] = []
+    const tracker = new FakeTracker(testTask(), journal)
+    const seeded: RunState = {
+      taskId: "ABC-1",
+      task: testTask(),
+      status: "stopped",
+      step: "review",
+      phase: "pre-merge",
+      devTurn: 1,
+      turnNo: 1,
+      fixTurns: 0,
+      mergeAttempts: 0,
+      seq: 4,
+      route: [{ repos: ["."], release: false, summary: "the change" }],
+      leg: 0,
+      legs: [{ status: "active", repos: { ".": { workspace: { repo: ".", path: "/worktrees/ABC-1", branch: "dev-rover/ABC-1-export-invoices-as-csv", baseSha: "base0" } } } }],
+      releaseParams: {},
+      workflows: { ".": { pushBranch: true, mergeMode: "local-merge", mainBranch: "main", ciAdapter: "fake", ciTargets: [] } },
+      changeRequest: [],
+      integrity: [],
+      reviews: {
+        content: ".:tree0",
+        ledger: "[]",
+        reports: [
+          { role: "reviewer.code", report: report([finding]) },
+          { role: "reviewer.security", report: report([]) },
+          { role: "reviewer.test", report: report([]) },
+        ],
+      },
+    }
+    tracker.log.set("ABC-1", [
+      { marker: "Planned", body: "**[dev-rover] Planned**" },
+      {
+        marker: "Stopped",
+        body: `**[dev-rover] Stopped**\n\nreviewer.code needs a check no declared check of the project matches: "${finding.needsCheck!.trim()}". No development turn can produce that evidence\n\nResume with \`/dev-rover resume ABC-1\`.`,
+        data: toCheckpoint(seeded, config) as unknown as Record<string, unknown>,
+      },
+    ])
+    const h = harness({ tracker, config, sessionId: "ses_resume" })
+    h.worker.script("coordinator", {
+      status: "DONE",
+      summary: "looks good",
+      verdict: "GO",
+      findings: [],
+      dropped: [{ role: "reviewer.code", title: finding.title, reason: "the finding is not a defect of this change" }],
+    })
+
+    const state = await resumeRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done")
+    assert.equal(state.stopReason, undefined)
+    assert.equal(h.worker.callsOf("reviewer.code").length, 0, "the saved reviewer report is reused")
+    assert.equal(h.worker.callsOf("reviewer.security").length, 0)
+    assert.equal(h.worker.callsOf("reviewer.test").length, 0)
+    assert.equal(h.worker.callsOf("coordinator").length, 1)
+    const reviews = h.worker.callsOf("coordinator")[0]!.brief.reviews!
+    const forwarded = reviews.flatMap((review) => review.report.findings).find((entry) => entry.title === finding.title)
+    assert.deepEqual(forwarded, finding)
+    assert.equal(forwarded!.needsCheck, finding.needsCheck, "the original needsCheck string reaches the coordinator intact")
   })
 
   it("carries the review to verify across a stop and a resume on another machine", async () => {
