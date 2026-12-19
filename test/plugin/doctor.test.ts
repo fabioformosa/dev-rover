@@ -139,7 +139,7 @@ function commandOperations(extra: Record<string, unknown>): Record<string, unkno
 describe("doctor: capture fields", () => {
   const captureLine = (lines: string[]) => lines.find((line) => line.includes("capture fields"))!
 
-  it("says a tracker declares no placement field", async () => {
+  it("says a tracker declares no capture field", async () => {
     const { lines } = await doctor({ project: project({}), models: [], skills: [] })
     assert.equal(captureLine(lines), "✓ capture fields: none")
   })

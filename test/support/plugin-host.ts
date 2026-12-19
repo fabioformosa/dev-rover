@@ -37,17 +37,30 @@ export const WAIT_TIMEOUT = 600_000
 
 export type SessionInfo = Awaited<ReturnType<Plugin.Context["session"]["get"]>>
 export type PermissionRequest = Awaited<ReturnType<Plugin.Context["permission"]["list"]>>[number]
+type Host = Awaited<ReturnType<typeof OpenCode.create>>
+export type HostFormDetail = Awaited<ReturnType<Host["sessions"]["form"]["get"]>>
+
+/**
+ * One scripted native form answer: the poller answers a pending form of a tracked session with
+ * `answers`, or cancels it when `cancel` is true. `inspect` sees the real form before answering.
+ */
+export interface FormScript {
+  inspect?: (form: HostFormDetail) => void
+  /** Answers keyed by field key; omitted answers leave optional fields empty. */
+  answers?: Record<string, string>
+  cancel?: boolean
+}
 
 /** The module state a test scripts and inspects; a module binding can be read from a test, not assigned. */
 export const state: {
   script: Parameters<typeof startFakeLlm>[0]
   placementFault: ((session: SessionInfo) => SessionInfo) | undefined
-  captureForms: string[][][] | undefined
+  formScripts: FormScript[]
   pluginContext: Plugin.Context | undefined
 } = {
   script: commandReport,
   placementFault: undefined,
-  captureForms: undefined,
+  formScripts: [],
   pluginContext: undefined,
 }
 
@@ -95,7 +108,7 @@ const fakeProvider = Plugin.define({
 })
 
 /** An issue tracker behind tools of a "fake-tracker" namespace, as an MCP server's tools appear in OpenCode. */
-export const issues = new Map<string, { title: string; status: string; description: string; comments: string[]; assignee?: string }>()
+export const issues = new Map<string, { title: string; status: string; description: string; comments: string[]; assignee?: string; [key: string]: unknown }>()
 /** How many issues the fake tracker created, as the tests read it. */
 export let capturedIssues = 0
 const ANY = { type: "object", additionalProperties: true } as const
@@ -112,32 +125,14 @@ const fakeTrackerServer = Plugin.define({
       tool("set_status", ({ key, status }) => { issues.get(key!)!.status = status! })
       tool("add_comment", ({ key, body }) => { issues.get(key!)!.comments.push(body!) })
       tool("list_comments", ({ key }) => ({ comments: issues.get(key!)!.comments }))
-      tool("create_issue", ({ title, body, assignee }) => {
+      tool("create_issue", ({ title, body, assignee, ...fields }) => {
         const key = `FT-${++capturedIssues}`
-        issues.set(key, { title: title!, status: "Draft", description: body ?? "", comments: [], ...(assignee ? { assignee } : {}) })
+        issues.set(key, {
+          title: title!, status: "Draft", description: body ?? "", comments: [],
+          ...(assignee ? { assignee } : {}),
+          ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== "")),
+        })
         return { key, status: "Draft", warnings: ["sprint not assigned"] }
-      })
-    })
-  },
-})
-
-/** Stands in for the native question form: a test scripts its answers, everything else gets the real one. */
-export const questionCalls: Array<{ messageID: string; id: string }> = []
-const fakeQuestion = Plugin.define({
-  id: "fake-question",
-  async setup(ctx) {
-    await ctx.tool.transform((editor) => {
-      const real = editor.get("question") ?? editor.list().find((tool) => tool.name === "question")
-      if (!real) return
-      editor.remove(real.id)
-      editor.add({
-        name: "question", description: "The native question form, scripted by a test.", input: ANY, output: ANY, options: { codemode: false },
-        async execute(input, call) {
-          questionCalls.push({ messageID: String(call.messageID), id: String(call.id) })
-          if (!state.captureForms) return real.execute(input as never, call as never)
-          const answers = state.captureForms.shift() ?? []
-          return { content: JSON.stringify({ answers }), output: { answers } } as never
-        },
       })
     })
   },
@@ -171,6 +166,8 @@ export const launched = new Map<string, string>()
 export const answered: string[] = []
 /** The sessions whose dev-rover gates are answered automatically: what `mainSession` registers. */
 const autoApproved = new Set<string>()
+/** The sessions whose native forms this process scripts: what `mainSession` and `trackForms` register. */
+const formSessions = new Set<string>()
 let answering = true
 let poller: Promise<void> | undefined
 
@@ -202,6 +199,42 @@ async function pollPermissions(): Promise<void> {
   }
 }
 
+/**
+ * Answers the pending native forms of tracked sessions from `state.formScripts`, through the real
+ * host form API: list the pending forms, read each one with get, then reply or cancel.
+ */
+async function pollForms(): Promise<void> {
+  while (answering) {
+    if (state.formScripts.length > 0) {
+      for (const sessionID of [...formSessions]) {
+        if (state.formScripts.length === 0) break
+        await answerFormsOf(sessionID)
+      }
+    }
+    await sleep(50)
+  }
+}
+
+async function answerFormsOf(sessionID: string): Promise<void> {
+  const pending = await host.sessions.form.list({ sessionID }).catch(() => [])
+  for (const form of pending) {
+    if (state.formScripts.length === 0) return
+    await answerForm(sessionID, form.id)
+  }
+}
+
+async function answerForm(sessionID: string, formID: string): Promise<void> {
+  const detail = await host.sessions.form.get({ sessionID, formID }).catch(() => undefined)
+  if (!detail || detail.state.status !== "pending") return
+  const script = state.formScripts.shift()!
+  script.inspect?.(detail)
+  if (script.cancel) {
+    await host.sessions.form.cancel({ sessionID, formID }).catch(() => {})
+    return
+  }
+  await host.sessions.form.reply({ sessionID, formID, answer: script.answers ?? {} }).catch(() => {})
+}
+
 before(async () => {
   mkdirSync(path.join(root, "config"), { recursive: true })
   host = await OpenCode.create({
@@ -217,14 +250,15 @@ before(async () => {
         policies: [{ action: "provider.use", resource: "*", effect: "deny" }, { action: "provider.use", resource: "fake", effect: "allow" }],
       }),
     },
-    plugins: [fakeProvider, fakeTrackerServer, fakeQuestion, roverWithPlacementProbe],
+    plugins: [fakeProvider, fakeTrackerServer, roverWithPlacementProbe],
   })
   answering = true
-  poller = pollPermissions()
+  poller = Promise.all([pollPermissions(), pollForms()]).then(() => undefined)
 })
 
 afterEach(async () => {
   state.script = commandReport
+  state.formScripts.length = 0
   for (const [sessionID, id] of launched) {
     await host.session.command({ sessionID, name: "dev-rover", text: `stop ${id}` })
     const stopped = await assistantSays(sessionID, new RegExp(`(?:Stopping ${id} at|No run of ${id} is active)`))
@@ -260,7 +294,13 @@ export async function mainSession(directory = fx.project, title: string | null =
   const session = await host.session.create({ ...(title !== null ? { title } : {}), location: { directory }, model: { providerID: "fake", id: "fast" } })
   // The human: says yes to every dev-rover gate of this session. The poller in `before` does the asking.
   if (autoApprove) autoApproved.add(session.id)
+  formSessions.add(session.id)
   return session.id
+}
+
+/** Starts scripting the native forms of a session created directly, outside `mainSession`. */
+export function trackForms(sessionID: string): void {
+  formSessions.add(sessionID)
 }
 
 export async function childrenOf(parentID: string): Promise<readonly SessionInfo[]> {

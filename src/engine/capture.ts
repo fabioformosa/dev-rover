@@ -2,13 +2,6 @@ import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import type { DevRoverConfig } from "../config/index.ts"
 import type { CreatedItem, GatePort, TrackerPort } from "./types.ts"
 
-/** One question of the native form: a field of the preset. */
-export interface CaptureQuestion {
-  header: string
-  question: string
-  options: Array<{ label: string; description: string }>
-}
-
 export interface CaptureDeps {
   config: DevRoverConfig
   tracker: TrackerPort
@@ -17,26 +10,19 @@ export interface CaptureDeps {
   trackerOptions: Record<string, unknown>
   /** The name of the tracker adapter, for the errors of a wrong declaration. */
   adapter: string
-  /** The native question form; absent when the caller has no tool call to draw it on. */
-  ask?: (questions: CaptureQuestion[]) => Promise<string[][] | undefined>
-  /**
-   * The answers the agent already asked in a native question before the call, by declared key.
-   * When present the capture never asks: it validates them and names a required one it lacks.
-   */
-  placement?: Record<string, string>
+  /** The native capture form; absent only for direct engine callers and tests. */
+  ask?: (fields: CaptureField[]) => Promise<Record<string, string> | undefined>
   /** Generate localized draft fields; required for a typed capture, never used by a bare one. */
   prepare?(input: { request: string; language: string }): Promise<unknown>
 }
 
 /**
  * Capture prepares a concise title and a faithful description in the configured tracker language,
- * with a visible unplanned-draft notice. When the tracker declares placement fields, it places them
- * before the approval: the bare capture's agent asks them in a native question and hands the answers
- * in `placement`, while a caller that still shows a form of its own asks through `ask`. Either way
- * each answer reaches `create` under its own key: the preset decides where it lands. Without a form
- * and without `placement` (a command has no tool call to draw one on) the optional fields are left
- * out and reported, and a required one stops the capture. The human approves the exact text that is
- * written.
+ * with a visible unplanned-draft notice. When the tracker declares capture fields, it asks them in
+ * one native form through `ask` before the approval: each answer reaches `create` under its own
+ * key, and the preset decides where it lands. An invalid answer is asked again in a one-field form.
+ * Without a form (a direct caller) the optional fields are left out and reported, and a required
+ * one stops the capture. The human approves the exact text that is written.
  */
 export async function capture(
   deps: CaptureDeps,
@@ -51,17 +37,14 @@ export async function capture(
   const target = mapping ?? logical
   const { title, description } = await draftOf(deps, request, options.title)
   const fields = captureFields(deps.trackerOptions, deps.adapter)
-  let asked: { values: Record<string, string>; skipped: string[] } | undefined
-  if (deps.placement !== undefined) asked = placementOf(deps, fields, deps.placement)
-  else if (fields.length > 0) asked = await askFields(deps, fields)
-  else asked = { values: {}, skipped: [] }
+  const asked = fields.length > 0 ? await askFields(deps, fields) : { values: {}, skipped: [] as string[] }
   if (!asked) return { status: "not-approved" }
   const summary = captureSummary(title, description, asked.values)
   const approved = await deps.gate.approve({ action: "capture", summary })
   if (!approved) return { status: "not-approved" }
   const created = await deps.tracker.create({ title, description, ...asked.values })
   await settleState(deps, created, target)
-  const warnings = [...(created.warnings ?? []), ...(asked.skipped.length > 0 ? [placementNotAsked(asked.skipped)] : [])]
+  const warnings = [...(created.warnings ?? []), ...(asked.skipped.length > 0 ? [fieldsNotAsked(asked.skipped)] : [])]
   return {
     status: "written",
     id: created.id,
@@ -70,9 +53,9 @@ export async function capture(
   }
 }
 
-/** What a capture says when it could not ask the declaration: the item exists, the placement does not. */
-function placementNotAsked(keys: string[]): string {
-  return `placement not asked (${keys.join(", ")}): this context shows no form; set it in the tracker if it matters`
+/** What a capture says when it could not ask the declaration: the item exists, the fields were not set. */
+function fieldsNotAsked(keys: string[]): string {
+  return `capture fields not asked (${keys.join(", ")}): this context shows no form; set them in the tracker if it matters`
 }
 
 /**
@@ -139,65 +122,40 @@ async function prepareDraft(deps: CaptureDeps, request: string) {
 
 /**
  * Asks every declared field in one form, then re-asks only the fields whose answer is not valid.
- * `ask` is absent when this context cannot show a form (a command has no tool call to draw it on):
- * a field that declares a `default` is then answered by it, an optional one without a default is left
- * out and named in the capture's warnings, and a required one stops the capture before anything is
- * written, saying which field and why. An empty answer also falls back to the field's default.
+ * `ask` is absent when a direct caller has no form: a field that declares a `default` is then
+ * answered by it, an optional one without a default is left out and named in the capture's
+ * warnings, and a required one stops the capture before anything is written, saying which field and
+ * why. An empty answer also falls back to the field's default.
  */
 async function askFields(deps: CaptureDeps, fields: CaptureField[]): Promise<{ values: Record<string, string>; skipped: string[] } | undefined> {
   if (!deps.ask) {
     const required = fields.filter((field) => field.required && !field.default).map((field) => field.key)
     if (required.length > 0) {
-      throw new Error(`capture needs ${required.join(", ")}, declared required by tracker adapter "${deps.adapter}", but this context shows no form to ask it: run \`/dev-rover capture\` without a description, which asks it in a native question before the tool, or declare the field optional`)
+      throw new Error(`capture needs ${required.join(", ")}, declared required by tracker adapter "${deps.adapter}", but this context shows no form to ask it: declare the field optional`)
     }
     return { values: defaultsOf(fields), skipped: fields.filter((field) => !field.default).map((field) => field.key) }
   }
   const ask = deps.ask
-  const answers = await ask(fields.map((field) => inputFor(field)))
-  if (!answers) return undefined
+  const first = await ask(fields)
+  if (first === undefined) return undefined
   const values: Record<string, string> = {}
-  for (const [index, field] of fields.entries()) {
-    let answer = normalize(answers[index]?.[0]) || field.default || ""
+  for (const field of fields) {
+    let answer = normalize(answerOf(first, field.key)) || field.default || ""
     for (;;) {
       const problem = problemOf(field, answer)
       if (!problem) break
-      const again = await ask([inputFor(field, problem)])
-      if (!again) return undefined
-      answer = normalize(again[0]?.[0]) || field.default || ""
+      const again = await ask([{ ...field, prompt: `${field.prompt}\n\n${problem}` }])
+      if (again === undefined) return undefined
+      answer = normalize(answerOf(again, field.key)) || field.default || ""
     }
     if (answer) values[field.key] = answer
   }
   return { values, skipped: [] }
 }
 
-/**
- * The answers the agent asked with the native question tool before the call: only declared keys,
- * a `default` for an empty answer, and `required`, `values` and `pattern` enforced. An optional
- * field left out is `skipped` (the item is still written and named in the reply); an unknown,
- * missing required or invalid answer is an error that names the field and tells the agent to ask
- * again, so the capture never opens a form and never waits on one.
- */
-function placementOf(deps: CaptureDeps, fields: CaptureField[], placement: Record<string, string>): { values: Record<string, string>; skipped: string[] } {
-  const declared = fields.map((field) => field.key)
-  const known = new Set(declared)
-  for (const key of Object.keys(placement)) {
-    if (!known.has(key)) {
-      throw new Error(`placement names "${key}", which tracker adapter "${deps.adapter}" does not declare (declared: ${declared.join(", ") || "none"}). Remove it and call dev_rover_capture again.`)
-    }
-  }
-  const values: Record<string, string> = {}
-  const skipped: string[] = []
-  for (const field of fields) {
-    // Only an own answer counts: a declared key such as "constructor" must not read an inherited one.
-    const answer = normalize(Object.hasOwn(placement, field.key) ? placement[field.key] : undefined) || field.default || ""
-    const problem = problemOf(field, answer)
-    if (problem) {
-      throw new Error(`placement for "${field.key}" is not usable: ${problem} Ask it with the question tool, then call dev_rover_capture again in the same turn with the answers under "placement".`)
-    }
-    if (answer) values[field.key] = answer
-    else skipped.push(field.key)
-  }
-  return { values, skipped }
+/** One answer by declared key: only an own property counts, never an inherited one. */
+function answerOf(answers: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(answers, key) ? answers[key] : undefined
 }
 
 /** The answers the declarations supply themselves, for a context that cannot show the form. */
@@ -205,22 +163,6 @@ function defaultsOf(fields: CaptureField[]): Record<string, string> {
   const values: Record<string, string> = {}
   for (const field of fields) if (field.default) values[field.key] = field.default
   return values
-}
-
-function inputFor(field: CaptureField, problem?: string): CaptureQuestion {
-  return {
-    header: field.key,
-    question: problem ? `${field.prompt}\n\n${problem}` : field.prompt,
-    options: optionsOf(field).map((value) => ({ label: value, description: "" })),
-  }
-}
-
-/** The closed answers offered, the default first so it is the one confirmed without typing. */
-function optionsOf(field: CaptureField): string[] {
-  const values = field.values ?? []
-  return field.default && values.includes(field.default)
-    ? [field.default, ...values.filter((value) => value !== field.default)]
-    : values
 }
 
 /** Empty when the answer is acceptable; otherwise the reason shown in the question asked again. */

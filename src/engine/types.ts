@@ -60,7 +60,7 @@ export interface CreateInput {
   [key: string]: string | undefined
 }
 
-/** A created work item. Warnings report a placement that did not happen although the item exists. */
+/** A created work item. Warnings report a capture field that did not happen although the item exists. */
 export interface CreatedItem {
   id: string
   status: string

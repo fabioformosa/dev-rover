@@ -7,6 +7,13 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Breaking changes
+
+- **OpenCode 2.6.4 is the minimum supported version.** dev-rover now uses plugin-created native
+  session forms and OpenCode Desktop's Psychoscript plugin API, so older OpenCode releases are no
+  longer supported, including the `placement` capture workaround. Upgrade OpenCode to 2.6.4 or newer
+  before updating dev-rover.
+
 ### Added
 
 - **`/dev-rover pr`: completed steps offer next actions and redo in a restricted turn.** Labels: explain Comment, Go on with the reviewers, Accept, Reject, Redo; review Publish, Decide, Reply, Address, Redo; publish/reply/address Decide, Reply, Address, Redo; decide Redo. `dev_rover_pr` takes key or trimmed, case-insensitive label, runs it same turn, renders offers/drafts/split without writes or charges, and redo re-explains, reruns reviewers, re-renders or reopens verdicts; only `dev_rover_pr` and read-only tools.
@@ -16,11 +23,26 @@ release replaces the marker with its version and date.
 
 ### Changed
 
+- **Capture fields open in one native OpenCode form.** When a tracker declares `capture.fields`,
+  both bare `/dev-rover capture` (`dev_rover_capture`) and typed `/dev-rover capture <description>`
+  ask one field per declaration in declaration order, with its prompt as title, required flag,
+  default, values as options and pattern, rendered in TUI and Desktop. Answers reach the approval
+  summary and tracker `create` under their keys and empty optional answers fall back to the default;
+  an invalid answer is asked again in a new one-field form. Cancelling opens no approval gate and
+  writes nothing; aborting the tool call cancels the form and writes nothing; a form failure writes
+  nothing and reports the reason. The `placement` tool input and agent-driven question workaround are
+  gone.
 - **Unified live message grammar.** Live lines and card logs use `<glyph> dev-rover▸ <title> - <fact>`, closed glyphs (`⧗`, no `⏳`) and adapter titles; card blocks show `▶️ <what> · <elapsed>`; control characters become spaces.
 - **Message grammar for cards, blocks, action icons.** Cards (`✅` DONE, `⏸️` PAUSED/NOT STARTED, `🟥` other uppercase kinds), capture failures, approvals, parameter notes, route blocks, auto-plan transcripts and setup questions use `<glyph> dev-rover▸ <title> - <fact>`, bodies unchanged below line one; action rows/setup options use monochrome glyphs/`⚠️`/`🟥`, `▸` fallback.
 
 ### Fixed
 
+- **The OpenCode Desktop `/dev-rover` help pill works again on OpenCode Desktop 2.6.4.** The Desktop
+  contribution is now a zero-build Psychoscript plugin loaded from `./gui-experimental`, with the
+  same help content, effective configured values with source or unavailable reason, draft editing
+  through the composer without sending, read-only unsafe drafts and `run`-only release parameters;
+  it talks only to the local `dev-rover.help` server RPC (`view` and `edit`) and needs no GUI build
+  step.
 - **`/dev-rover plan <ID> --auto` now interviews before drafting.** The questioner gets plan-phase skills, must report integer `confidence` (0–100, 95+ accepted) with an exchange; refused drafts return the reason, two fail the plan, non-string sections report name and type.
 - **Check replay rehashes racy files in one timestamp tick**, keeping the index timestamp so git trusts no stale stats.
 

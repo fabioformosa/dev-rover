@@ -8,6 +8,7 @@ import { DevRover } from "./plugin/runtime.ts"
 import { RunStatuses } from "./plugin/run-status.ts"
 import { isReviewRole, readOnlyGit, REVIEW_SHELL_DENIAL, workerRole } from "./plugin/worker.ts"
 import type { WorkerRole } from "./engine/types.ts"
+import { HelpRpc, helpRpcHandlers } from "./help-rpc.ts"
 import { RunStatusRpc } from "./run-status-rpc.ts"
 
 const SECTIONS = {
@@ -43,11 +44,6 @@ const CAPTURE_INPUT = {
   properties: {
     title: { type: "string", minLength: 1, description: "Title of the work item, at most 120 characters." },
     description: { type: "string", minLength: 1, description: "What to record, summarised from the conversation: the wishes expressed and not yet recorded." },
-    placement: {
-      type: "object",
-      additionalProperties: { type: "string" },
-      description: "Placement answers the agent asked in one native question before this call: an object mapping each declared capture key to its string answer.",
-    },
   },
   required: ["title", "description"],
   additionalProperties: false,
@@ -342,6 +338,7 @@ export default Plugin.define({
       void registration.events.emit("changed", snapshot).catch((error) => console.error("[dev-rover] could not publish run status:", error))
     })
     const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: ({ sessionID }) => Promise.resolve(statuses.snapshot(sessionID)) })
+    await ctx.rpc.register(HelpRpc, helpRpcHandlers)
     const rover = new DevRover(ctx, undefined, statuses)
 
     await ctx.session.hook("generate", (event) => {
@@ -455,7 +452,7 @@ export default Plugin.define({
         description: "Record the one work item summarised during a bare /dev-rover capture in this session. The engine asks the human to approve the exact title and description, then writes the item. Use only during /dev-rover capture without a description.",
         input: CAPTURE_INPUT,
         options: { codemode: false },
-        execute: async (input, context) => ({ content: await rover.captureTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id }) }),
+        execute: async (input, context) => ({ content: await rover.captureTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id, signal: context.signal }) }),
       })
       editor.add({
         name: "dev_rover_plan",

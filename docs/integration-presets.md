@@ -19,7 +19,7 @@ below are specific to each integration.
 - Choose the prefix for generated IDs (`DR` by default, as in `DR-1`) and the status new files
   start with (`new` by default), before `explore` moves them to its configured target state.
 - Use dev-rover’s state names in the files or map them to your own names.
-- `capture` asks no placement fields: Markdown work items have no sprint or assignee to place them.
+- `capture` asks no fields: Markdown work items have no sprint or assignee to place them.
   A non-empty `capture.fields` is rejected at load.
 
 [Configure Local Markdown in the reference](reference.md#local-markdown-local-md).

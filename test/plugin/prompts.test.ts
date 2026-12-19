@@ -9,7 +9,6 @@ import { prDecisionInstructions, type PrDecision } from "../../src/plugin/prompt
 
 describe("chat language directive", () => {
   const brief = { task: { id: "1", title: "Say hello" }, language: "en" }
-  const fields = [{ key: "assignee", prompt: "Assignee", required: false }]
   const decision: PrDecision = {
     number: 7, headSha: "a".repeat(40), actions: ["approve", "comment"],
     mergeMethod: "merge", warnNoReview: false, report: "**Pull request #7**",
@@ -49,12 +48,11 @@ describe("chat language directive", () => {
     assert.equal(prDecisionInstructions({ ...decision, chatLanguage: auto }), prDecisionInstructions(decision))
     assert.equal(commandReplyInstructions("report", true, auto), commandReplyInstructions("report", true))
     assert.equal(commandReplyInstructions("report", false, auto), commandReplyInstructions("report", false))
-    assert.equal(capturePrompt("en", [], auto), capturePrompt("en"))
-    assert.equal(capturePrompt("en", fields, auto), capturePrompt("en", fields))
+    assert.equal(capturePrompt("en", auto), capturePrompt("en"))
     for (const text of [
       phaseContext("plan", brief, "", auto), phaseContext("explore", brief, "", auto), botContext("greeting", auto),
       prDecisionInstructions({ ...decision, chatLanguage: auto }), commandReplyInstructions("report", true, auto),
-      commandReplyInstructions("report", false, auto), capturePrompt("en", [], auto),
+      commandReplyInstructions("report", false, auto), capturePrompt("en", auto),
     ]) assert.doesNotMatch(text, /configured chat language/i)
   })
 
@@ -72,10 +70,10 @@ describe("chat language directive", () => {
     assert.ok(prDecisionInstructions({ ...decision, chatLanguage: "it" }).includes(directive))
     // The tracker content language stays the one the brief and capture prompt carry.
     assert.match(phaseContext("plan", brief, "", "it"), /"language": "en"/)
-    const capture = capturePrompt("en", fields, "it")
+    const capture = capturePrompt("en", "it")
     assert.ok(capture.includes(directive))
     assert.match(capture, /tracker language: "en"/)
-    assert.match(capture, /Declared placement fields/)
+    assert.doesNotMatch(capture, /placement/i)
   })
 
   it("replaces the init summary language line with the directive only for a concrete language", () => {
@@ -161,21 +159,13 @@ describe("verdict decision prompt", () => {
 })
 
 describe("capture prompt", () => {
-  it("lists the declared placement fields, in declaration order, only when there are any", () => {
-    const plain = capturePrompt("it")
-    assert.doesNotMatch(plain, /Declared placement fields/)
-    assert.doesNotMatch(plain, /one native `question` call/)
-
-    const fields = [
-      { key: "assignee", prompt: "Assignee (GitHub login)", required: false },
-      { key: "milestone", prompt: "Milestone", required: false, values: ["Release 1.0.0"], default: "Release 1.0.0" },
-    ]
-    const withPlacement = capturePrompt("it", fields)
-    assert.match(withPlacement, /one native `question` call/)
-    const declared = /Declared placement fields: (\[.*\])/.exec(withPlacement)
-    assert.ok(declared, withPlacement)
-    assert.deepEqual(JSON.parse(declared[1]!), fields)
-    assert.match(withPlacement, /"placement":\{"assignee":"<answer>","milestone":"<answer>"\}/)
+  it("leaves the declared fields to the capture tool and never asks the agent to question them itself", () => {
+    const prompt = capturePrompt("it")
+    assert.match(prompt, /dev_rover_capture/)
+    assert.match(prompt, /native form/)
+    assert.doesNotMatch(prompt, /placement/i)
+    assert.doesNotMatch(prompt, /`question` call|question tool/i)
+    assert.doesNotMatch(prompt, /Declared .*fields/)
   })
 })
 

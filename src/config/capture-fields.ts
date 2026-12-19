@@ -1,9 +1,9 @@
 import { isPlainObject } from "./jsonc.ts"
 
 /**
- * A placement field a tracker preset declares: the question `/dev-rover capture` asks before the
- * approval, the key under which the answer joins the scope of `create`, and the `default` every
- * other creation (explore, containers) uses when it names no value.
+ * A capture field a tracker preset declares: the field `/dev-rover capture` asks in a native form
+ * before the approval, the key under which the answer joins the scope of `create`, and the
+ * `default` every other creation (explore, containers) uses when it names no value.
  */
 export interface CaptureField {
   key: string

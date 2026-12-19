@@ -88,13 +88,13 @@ Different developers have different constraints. The dev-rover workflow adapts t
 - **Any engineering stack:** use the same workflow for web, backend or platform engineering, with checks tailored to your stack.
 - **Best practices built in:** spec-driven development, loop engineering and independent code review come standard. Enforce your team's requirements with quality gates and approval policies without having to build your own workflow.
 
-**Current compatibility:** [OpenCode v2](https://opencode.ai/docs/) and [Addy Osmani's agent skills](https://github.com/addyosmani/agent-skills) for the full workflow. Other agents and skill collections are on the [roadmap](#roadmap).
+**Current compatibility:** [OpenCode 2.6.4 or newer](https://opencode.ai/docs/) (minimum supported version: 2.6.4) and [Addy Osmani's agent skills](https://github.com/addyosmani/agent-skills) for the full workflow. Other agents and skill collections are on the [roadmap](#roadmap).
 
 **[Try dev-rover → Quick start](#quick-start)**
 
 ## Quick start
 
-You need OpenCode v2 with a working model, Git and a repository with an accessible `origin` and target branch. For your first experiment, use a remote you control. No external issue tracker or CI integration is required.
+You need OpenCode 2.6.4 or newer with a working model, Git and a repository with an accessible `origin` and target branch. Older OpenCode releases are not supported. For your first experiment, use a remote you control. No external issue tracker or CI integration is required.
 
 **1. Install the plugin**
 
@@ -107,7 +107,7 @@ Add dev-rover to your project's `opencode.jsonc` (or `opencode.json`):
 }
 ```
 
-OpenCode loads the plugin from npm. To enable it across projects, use `~/.config/opencode/opencode.jsonc`. OpenCode Desktop loads the GUI part from the global plugin configuration.
+OpenCode loads the plugin from npm. To enable it across projects, use `~/.config/opencode/opencode.jsonc`. OpenCode Desktop 2.6.4 loads the Psychoscript help plugin from the package's `./gui-experimental` manifest through the global plugin configuration; there is no GUI build step.
 
 Install the required agent skills from your project directory:
 
@@ -201,7 +201,7 @@ Use the tools you already have, or keep work tracking local.
 | Issue tracking | Local Markdown (`local-md`), GitHub Issues, Jira Cloud |
 | Continuous integration | GitHub Actions, Jenkins, or disabled |
 | Pull requests | GitHub, Bitbucket Cloud, GitLab.com |
-| Coding agent | OpenCode v2 |
+| Coding agent | OpenCode 2.6.4+ |
 | Engineering skills | Addy Osmani's agent skills |
 
 The local issue tracker stores work items as Markdown files in your project's `tasks/` directory. No external issue tracker or CI integration is necessary for this mode. Model access still depends on your OpenCode configuration.

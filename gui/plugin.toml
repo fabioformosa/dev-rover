@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "dev-rover"
+name = "dev-rover"
+version = "0.11.0"
+contract = "1.22"
+description = "Shows contextual help for /dev-rover commands beside the OpenCode Desktop composer."
+entry = "init.js"
+capabilities = ["server-rpc"]

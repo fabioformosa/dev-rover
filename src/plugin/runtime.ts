@@ -9,7 +9,6 @@ import { sharedWorktreeHooks, type WorktreeHooks } from "../adapters/worktree-ho
 import { resolveAdapter } from "../adapters/registry.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
-import { captureFields } from "../config/capture-fields.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadChatLanguage, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
 import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts"
 import { routeBoard } from "../engine/board.ts"
@@ -35,6 +34,7 @@ import {
 import { isContainer } from "../engine/work-items.ts"
 import { routeOf, templateFor } from "../template/index.ts"
 import { ApprovalPrompts } from "./approvals.ts"
+import { captureQuestions } from "./capture-questions.ts"
 import { LAST_SEEN_KEY, lastSeenOf, packageRoot, readChangelog, readDocument, readPackageVersion, renderGreeting, whatsNew } from "./bot.ts"
 import { doctor, projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
 import { PermissionGate, type GateOptions, type ToolSource } from "./gate.ts"
@@ -60,7 +60,7 @@ import { OpenCodeTools } from "./tools.ts"
 import { ModelRouter, routerModel } from "./router.ts"
 import { isWorkerSession, SessionWorker } from "./worker.ts"
 
-export type Context = Pick<Plugin.Context, "session" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
+export type Context = Pick<Plugin.Context, "session" | "event" | "permission" | "storage" | "location" | "model" | "skill" | "tool">
 
 /**
  * How long an aborted run may take to unwind before its lock is released anyway. A run whose turn is
@@ -646,13 +646,12 @@ export class DevRover {
     const project = await this.project(sessionID, { onSubstitution: trackSubstitution })
     const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
     const { session } = this.ctx
-    // The command executor has no tool call of its own, so there is nowhere to draw the placement
-    // form: capture leaves those optional fields out and names them, instead of waiting unseen.
     await ack.step("validating and writing")
     const result = await capture({
       config: project.config, tracker: project.tracker,
       gate: this.gate({ sessionID, announce: (text) => notifier.display(text) }),
       trackerOptions: resolved.options, adapter: resolved.name,
+      ask: captureQuestions(this.ctx, sessionID),
       async prepare(input) {
         // Transient generation uses this session's model without adding a turn.
         // https://opencode.ai/docs/build/plugins/server#sessions
@@ -903,12 +902,10 @@ export class DevRover {
     // Fail with the usual command reply when the project cannot be used, before an agent turn starts.
     await ack.step("resolving the project")
     const project = await this.project(sessionID)
-    const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-    const fields = captureFields(resolved.options, resolved.name)
     await ack.step("starting the capture turn")
     await this.ctx.session.prompt({
       sessionID,
-      text: capturePrompt(project.config.tracker.language, fields, project.config.chat.language),
+      text: capturePrompt(project.config.tracker.language, project.config.chat.language),
       ...(delivery ? { delivery } : {}),
     })
   }
@@ -1053,26 +1050,21 @@ export class DevRover {
     return skillsSection(PHASE_SKILLS[phase], available)
   }
 
-  /** The dev_rover_capture tool of a bare capture: validation, the human gate, the write. */
-  async captureTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+  /** The dev_rover_capture tool of a bare capture: validation, the native form, the human gate, the write. */
+  async captureTool(input: unknown, call: { sessionID: string; signal?: AbortSignal } & ToolSource): Promise<string> {
     try {
-      const { title, description, placement } = captureInput(input)
+      const { title, description } = captureInput(input)
       // A worker session runs unattended: its gate could never be answered, and repository content can ask for one.
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_capture cannot run in a dev-rover worker session: nobody is there to approve a work item. Report BLOCKED with what should be recorded; the human runs `/dev-rover capture` in their own session."
       }
       const project = await this.project(call.sessionID)
       const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: project.dir, packages: project.config.adapters })
-      // The capture never opens a form here: a nested question call has no tool part of its own, so
-      // its form would never be drawn and the call would wait forever. The agent asks the declared
-      // fields with its own question call and submits them in `placement` (see capture-questions.ts).
-      // A missing placement is validated as an empty one: the agent skipped the question, so a
-      // required field gets the ask-again message (not the typed command's refusal), and a project
-      // with no declared fields yields the same empty placement as before.
       const result = await capture(
         {
           config: project.config, tracker: project.tracker, gate: this.gate({ sessionID: call.sessionID, source: call }),
-          trackerOptions: resolved.options, adapter: resolved.name, placement: placement ?? {},
+          trackerOptions: resolved.options, adapter: resolved.name,
+          ask: captureQuestions(this.ctx, call.sessionID, call.signal ? { signal: call.signal } : {}),
         },
         description,
         { title },
@@ -1080,6 +1072,7 @@ export class DevRover {
       if (result.status === "not-approved") return "The human did not approve what would be written. Ask what to change, revise the summary, and submit it again."
       return captureToolResult(result)
     } catch (error) {
+      if (call.signal?.aborted) throw error
       return describeError(error)
     }
   }
@@ -2168,28 +2161,13 @@ export function autoPlanToolInput(raw: unknown): { input: AutoPlanToolInput } | 
   }
 }
 
-/** The title and description the agent submits for a bare capture, and the placement it asked as strings. */
-export function captureInput(input: unknown): { title: string; description: string; placement?: Record<string, string> } {
-  const value = input as { title?: unknown; description?: unknown; placement?: unknown } | null
+/** The title and description the agent submits for a bare capture. */
+export function captureInput(input: unknown): { title: string; description: string } {
+  const value = input as { title?: unknown; description?: unknown } | null
   const title = typeof value?.title === "string" ? value.title.trim() : ""
   const description = typeof value?.description === "string" ? value.description.trim() : ""
   if (!title || !description) throw new Error("dev_rover_capture needs a title and a description: summarise the conversation and submit both.")
-  const placement = placementInput(value?.placement)
-  return { title, description, ...(placement ? { placement } : {}) }
-}
-
-/** The placement of a bare capture: an object of declared keys to string answers, or absent. */
-function placementInput(value: unknown): Record<string, string> | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("dev_rover_capture needs placement to be an object mapping declared keys to string answers.")
-  }
-  const placement: Record<string, string> = {}
-  for (const [key, answer] of Object.entries(value)) {
-    if (typeof answer !== "string") throw new Error(`dev_rover_capture needs placement.${key} to be a string; ask the field again and submit its answer as text.`)
-    placement[key] = answer
-  }
-  return placement
+  return { title, description }
 }
 
 /**

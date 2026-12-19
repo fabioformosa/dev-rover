@@ -1,6 +1,6 @@
 # dev-rover — design draft
 
-> Status: draft 0.7 — targeting **OpenCode V2**. The plugin runs in OpenCode with real Git,
+> Status: draft 0.7 — targeting **OpenCode V2**, minimum supported version **2.6.4**. The plugin runs in OpenCode with real Git,
 > shell checks, and the [integration presets](integration-presets.md). See §2.6 for branch CI,
 > manual pull-request merges, and local-only task branches. Other sections retain earlier design
 > notes; see the [reference](reference.md) for current configuration.
@@ -92,26 +92,24 @@ summarises the wish the conversation raised, writes the title, description and d
 `tracker.language`, and submits them through `dev_rover_capture`; the same gate approves the exact
 text. A bare capture binds no phase.
 
-The placement fields of a tracker contract (`capture.fields`) are asked by the bare capture's agent,
-with its own native `question` call before `dev_rover_capture`; the answers travel in the tool input
-under `placement` and the engine validates them before the approval. The tool never opens a form
-itself, because a form executed from inside it has no tool part of its own and is never drawn. The
-typed form runs in the command, which has no call to ask on: it writes the item with every declared
-`default` applied, without the other optional placement fields, and says which ones in the reply; it
-stops before writing when a field is `required` and declares no default. A declared `default` is
-applied to every creation, not only to capture: `explore` and its containers get it too, and an
-explicit value wins. A dismissed or unanswered optional field is named in the reply; a missing or
-invalid required one writes nothing and returns a message the agent can act on by asking again.
+The capture fields of a tracker contract (`capture.fields`) are asked through OpenCode's native
+session form (`ctx.session.form`, available to server plugins since 2.4.5 and rendered in TUI and
+Desktop on 2.6.4). `src/plugin/capture-questions.ts` is the single adapter: it subscribes to
+`form.replied` / `form.cancelled` before creating the form, waits for the matching event and
+reconciles with `session.form.get` so a missed event cannot hang. Both bare `/dev-rover capture`
+(via `dev_rover_capture`) and typed `/dev-rover capture <description>` supply that adapter to the
+engine. Each declaration maps in order to one string form field (`key`, `prompt` as `title`,
+`required`, `default`, `pattern`, and `values` as options `{ value, label: value }`) under the form
+title `dev-rover capture`; answers return keyed by field key with empty optional answers omitted,
+and the engine applies defaults and validates `required`, `values` and `pattern`, re-asking an
+invalid field in a new one-field form. Cancelling the form returns not approved with no approval
+gate and nothing written; aborting the tool call cancels the form best-effort and fails without
+writing; a form creation or transport error fails before the gate and write. A declared `default`
+is applied to every creation, not only to capture: `explore` and its containers get it too, and an
+explicit value wins.
 
-The native-form module `src/plugin/capture-questions.ts` stays in the code, with its tests, for the
-OpenCode fix (#51142 `ctx.session.form`, #59759 location): when an installed OpenCode can create and
-render a form opened by a programmatic call, `captureTool` is rewired to it.
-
-The same rule shapes `/dev-rover setup`: its native forms need a tool call to be drawn on, but a
-form created by a plugin tool reaches Desktop without the `location` its client stores forms under,
-so Desktop drops it and the tool call waits forever. The wizard therefore asks its questions in
-chat, one at a time; each question is a normal command reply, and the answer comes back through
-`/dev-rover setup answer`. This holds until OpenCode emits a plugin-created form with its location.
+`/dev-rover setup` stays a chat wizard by choice, one question at a time; each question is a normal
+command reply, and the answer comes back through `/dev-rover setup answer`.
 
 Capture does not interview, refine, split, or implement the request. The item has no Planned marker
 and cannot be run until `plan <ID>` replaces its draft description with the spec. Use `explore <ID>`
@@ -605,7 +603,8 @@ record keeps. A merge is pinned to the confirmed head and is not retried.
 ## 4. Targeting OpenCode V2: plugin API usage
 
 Verified in the 2026-11-18 spike on OpenCode 2.3.2, then with the actual plugin (`src/index.ts`)
-hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19):
+hosted in OpenCode 2.3.2 in the `test/plugin/` tests (2026-11-19); the current plugin targets the
+2.6.4 minimum supported release:
 
 | dev-rover feature | V2 API | Result |
 |---|---|---|

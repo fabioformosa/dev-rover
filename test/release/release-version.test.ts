@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { cutSection, parseVersion } from "../../scripts/release-version.ts"
+import { readFileSync } from "node:fs"
+import { bumpPluginVersion, cutSection, parseVersion } from "../../scripts/release-version.ts"
 
 const changelog = [
   "# Changelog",
@@ -60,4 +61,26 @@ test("accepts only a stable x.y.z version", () => {
 
 test("rejects a malformed release date", () => {
   assert.throws(() => cutSection(changelog, "0.10.0", "15/12/2026"), /yyyy-mm-dd/)
+})
+
+test("bumps the Psychoscript manifest version and keeps the rest of the file", () => {
+  const manifest = [
+    "#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json",
+    'id = "dev-rover"',
+    'version = "0.9.0"',
+    'entry = "init.js"',
+  ].join("\n")
+  assert.equal(bumpPluginVersion(manifest, "0.10.0"), manifest.replace('version = "0.9.0"', 'version = "0.10.0"'))
+
+  const crlf = manifest.replace(/\n/g, "\r\n")
+  assert.equal(bumpPluginVersion(crlf, "0.10.0"), crlf.replace('version = "0.9.0"', 'version = "0.10.0"'))
+  assert.throws(() => bumpPluginVersion('id = "dev-rover"\n', "0.10.0"), /no version line/)
+  assert.throws(() => bumpPluginVersion(manifest, "v0.10.0"), /stable x\.y\.z/)
+})
+
+test("keeps package.json and gui/plugin.toml versions in sync", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }
+  const manifest = readFileSync(new URL("../../gui/plugin.toml", import.meta.url), "utf8")
+  const version = /^version\s*=\s*"([^"]+)"\s*$/m.exec(manifest)?.[1]
+  assert.equal(version, pkg.version)
 })

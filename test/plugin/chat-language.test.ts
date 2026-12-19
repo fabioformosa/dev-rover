@@ -163,7 +163,7 @@ describe("chat language runtime wiring", () => {
     const italian = harness(project({ chat: { language: "it" }, tracker: { adapter: "local-md", language: "en" } }))
     await italian.command("capture")
     const prompt = italian.prompts.at(-1)!.text
-    assert.equal(prompt, capturePrompt("en", [], "it"))
+    assert.equal(prompt, capturePrompt("en", "it"))
     assert.ok(prompt.includes(chatLanguageDirective("it")))
     assert.match(prompt, /tracker language: "en"/)
   })

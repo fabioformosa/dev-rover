@@ -19,13 +19,13 @@ import {
   mainSession,
   messages,
   pendingNotices,
-  questionCalls,
   requestsOf,
   root,
   state,
   toolParts,
   tracker,
   until,
+  type HostFormDetail,
 } from "../support/plugin-host.ts"
 
 describe("plugin in OpenCode — capture", { timeout: 600_000 }, () => {
@@ -43,7 +43,7 @@ function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "A
       operations: {
         fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
         create: {
-          tool: "create_issue", args: { title: "{title}", body: "{description}", assignee: "{assignee}" },
+          tool: "create_issue", args: { title: "{title}", body: "{description}", assignee: "{assignee}", milestone: "{milestone}", ticket: "{ticket}" },
           map: { id: "key", status: "status", warnings: "warnings" },
         },
         transition: { tool: "set_status", args: { key: "{id}", status: "{state}" } },
@@ -258,9 +258,9 @@ function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "A
     assert.match(prompt, /^\/dev-rover capture:/)
     assert.match(prompt, /# dev-rover — Capture/)
     assert.match(prompt, /dev_rover_capture/)
-    // AC 7: a project with no declared fields asks nothing: the prompt carries no placement section.
-    assert.doesNotMatch(prompt, /Declared placement fields/)
-    assert.doesNotMatch(prompt, /This tracker declares placement fields/)
+    // The prompt leaves declared fields to the tool's native form and never mentions the old workaround.
+    assert.doesNotMatch(prompt, /placement/i)
+    assert.doesNotMatch(prompt, /Declared .*fields|`question` call|question tool/i)
     assert.deepEqual(await host.session.instructions.entry.list({ sessionID }), [], "a bare capture binds no phase")
 
     // The session is still free: a plan started afterwards runs normally.
@@ -355,261 +355,161 @@ function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "A
     assert.deepEqual(await host.permission.list({ sessionID: child.id }), [], "no gate was opened: nobody could answer it")
   })
 
-it("creates a typed capture without placement, and says so, because a command has no tool call to draw the form on", async () => {
-  const project = captureIssuesProject()
+it("opens one native form with the declared fields for a typed capture, applies the default, and writes the answers", async () => {
+  const project = captureIssuesProject([
+    { key: "assignee", prompt: "Who owns this item?", required: true },
+    { key: "milestone", prompt: "Which milestone?", required: false, values: ["Go Live", "Later"], default: "Later" },
+    { key: "ticket", prompt: "Related ticket?", required: false, pattern: "^[A-Z]+-[0-9]+$" },
+  ])
   const sessionID = await mainSession(project)
   state.script = (call) => commandReport(call) ?? { text: JSON.stringify({ title: "Export invoices as CSV", draftNotice: "Draft: not yet planned.", description: "Export invoices as CSV" }) }
-  questionCalls.length = 0
-  state.captureForms = [[["octocat"]]]
-  try {
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
-    const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
-    await assertNotices(sessionID, [
-      "▶️ dev-rover▸ capture - recording the work item",
-      "▶️ dev-rover▸ capture - resolving the project",
-      "▶️ dev-rover▸ capture - validating and writing",
-    ])
-    const id = /FT-\d+/.exec(reply)?.[0]
-    assert.ok(id, reply)
-    assert.match(reply, /Created \*\*FT-\d+\*\*/)
-    assert.match(reply, /placement not asked \(assignee\)/)
-    assert.match(reply, /It is not planned\./)
-    assert.match(reply, /^\*\*What do I do now\?\*\*$/m)
-    assert.match(reply, new RegExp(`^1\\. ▤ \\*\\*Plan the work item\\*\\* — \`/dev-rover plan ${id}\``, "m"))
-    assert.match(reply, new RegExp(`^2\\. ◎ \\*\\*Explore the idea\\*\\* — \`/dev-rover explore ${id}\` if it needs shaping\\.$`, "m"))
-    assert.deepEqual(questionCalls, [], "a form asked from the command executor has no call to be drawn on")
-    assert.equal(issues.get(id!)!.assignee, undefined)
-    assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
-    assert.ok(answered.includes("dev-rover.capture"))
-  } finally {
-    state.captureForms = undefined
-  }
+  const before = capturedIssues
+  const seen: HostFormDetail[] = []
+  state.formScripts.push({
+    inspect: (form) => seen.push(form),
+    answers: { assignee: "octocat", ticket: "ABC-9" },
+  })
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
+  const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+  await assertNotices(sessionID, [
+    "▶️ dev-rover▸ capture - recording the work item",
+    "▶️ dev-rover▸ capture - resolving the project",
+    "▶️ dev-rover▸ capture - validating and writing",
+  ])
+  assert.equal(seen.length, 1, "one native form was opened")
+  const form = seen[0]!
+  assert.equal(form.title, "dev-rover capture")
+  const formFields = form.fields as Array<{ key: string; title?: string; required?: boolean; default?: string; options?: Array<{ value: string; label: string }>; pattern?: string }>
+  assert.deepEqual(formFields.map((field) => field.key), ["assignee", "milestone", "ticket"])
+  assert.deepEqual(formFields.map((field) => field.title), ["Who owns this item?", "Which milestone?", "Related ticket?"])
+  assert.deepEqual(formFields.map((field) => field.required ?? false), [true, false, false])
+  const milestone = formFields[1]!
+  assert.equal(milestone.default, "Later")
+  assert.deepEqual(milestone.options, [{ value: "Go Live", label: "Go Live" }, { value: "Later", label: "Later" }])
+  assert.equal(formFields[2]!.pattern, "^[A-Z]+-[0-9]+$")
+
+  const id = /FT-\d+/.exec(reply)?.[0]
+  assert.ok(id, reply)
+  assert.equal(capturedIssues, before + 1)
+  assert.equal(issues.get(id!)!.assignee, "octocat")
+  assert.equal(issues.get(id!)!.milestone, "Later", "the engine applied the declared default for the empty answer")
+  assert.equal(issues.get(id!)!.ticket, "ABC-9")
+  assert.equal(issues.get(id!)!.title, "Export invoices as CSV")
+  assert.ok(answered.includes("dev-rover.capture"))
 })
 
-it("asks the declared capture fields in one native question before the tool, and writes the answers", async () => {
+it("asks the declared capture fields in one native form from the capture tool, submits them to the gate and writes them", async () => {
   const project = captureIssuesProject([
-    { key: "assignee", prompt: "Assignee (login)" },
-    { key: "milestone", prompt: "Milestone", values: ["Go Live", "Release 1.0.0"], default: "Release 1.0.0" },
+    { key: "assignee", prompt: "Who owns this item?", required: true },
+    { key: "milestone", prompt: "Which milestone?", required: false, values: ["Go Live", "Later"], default: "Later" },
+    { key: "ticket", prompt: "Related ticket?", required: false, pattern: "^[A-Z]+-[0-9]+$" },
   ])
   const description = "While planning the export we noticed the invoices lack an owner."
   state.script = (request) => {
     const last = request.body.messages?.at(-1)
     const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
     const prompt = typeof user?.content === "string" ? user.content : ""
-    if (last?.role === "tool" && typeof last.content === "string") {
-      if (last.content.includes("\"answers\"")) {
-        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: { assignee: "octocat", milestone: "Go Live" } } } }
-      }
-      return { text: last.content }
-    }
+    if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
     if (prompt.startsWith("/dev-rover capture:")) {
-      return { tool: { name: "question", input: { questions: [
-        { header: "assignee", question: "Assignee (login)", options: [] },
-        { header: "milestone", question: "Milestone", options: [{ label: "Go Live", description: "" }, { label: "Release 1.0.0", description: "" }] },
-      ] } } }
+      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description } } }
     }
     return { text: "OK" }
   }
   const sessionID = await mainSession(project, "Capture", false)
-  questionCalls.length = 0
-  state.captureForms = [[["octocat"], ["Go Live"]]]
-  try {
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
-    const gate = await until("the capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
-    const summary = String(gate.metadata?.summary)
-    assert.match(summary, /Title:\n\n```\nAssign an owner to the invoices\n```/)
-    assert.match(summary, /assignee: octocat/, "the gate lists the answered field")
-    assert.match(summary, /milestone: Go Live/, "the gate lists every answered field")
-    await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
+  const before = capturedIssues
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
 
-    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
-    await host.session.wait({ sessionID })
-    // AC 1 and 7: the bare capture prompt carries the declarations, in declaration order, and the
-    // shape of the `placement` input the agent must submit.
-    const prompt = (await history(sessionID)).find((message) => message.type === "user" && message.text?.startsWith("/dev-rover capture:"))?.text ?? ""
-    const declared = /Declared placement fields: (\[.*\])/.exec(prompt)
-    assert.ok(declared, prompt)
-    assert.deepEqual((JSON.parse(declared[1]!) as Array<{ key: string }>).map((field) => field.key), ["assignee", "milestone"])
-    assert.ok(prompt.includes('{"placement":{"assignee":"<answer>","milestone":"<answer>"}}'), prompt)
-    const id = /FT-\d+/.exec(reply)![0]!
-    assert.equal(issues.get(id)!.assignee, "octocat")
-    assert.equal(issues.get(id)!.title, "Assign an owner to the invoices")
-    assert.equal(issues.get(id)!.description, description)
-    assert.equal(questionCalls.length, 1, "the agent asked the fields once")
-    assert.equal((await toolParts(sessionID, "question")).length, 1, "the question is the agent's own tool part")
-    const capture = await toolParts(sessionID, "dev_rover_capture")
-    assert.equal(capture.length, 1)
-    assert.equal(capture[0]!.state?.status, "completed", "the capture tool call finished")
-    assert.notEqual((await host.session.active())[sessionID]?.type, "running", "the session is not busy on the tool")
-    assert.match(reply, /⚠ sprint not assigned/)
-  } finally {
-    state.captureForms = undefined
-  }
+  // The form opens from the tool call before any approval gate exists; this test answers it
+  // through the real host form API directly.
+  const pending = await until("the capture form", async () => (await host.sessions.form.list({ sessionID }))[0], WAIT_TIMEOUT)
+  const formSeen = await host.sessions.form.get({ sessionID, formID: pending.id })
+  assert.equal(formSeen.title, "dev-rover capture")
+  const seenFields = formSeen.fields as Array<{ key: string; title?: string; required?: boolean; default?: string; options?: Array<{ value: string; label: string }>; pattern?: string }>
+  assert.deepEqual(seenFields.map((field) => field.key), ["assignee", "milestone", "ticket"])
+  assert.deepEqual(seenFields.map((field) => field.title), ["Who owns this item?", "Which milestone?", "Related ticket?"])
+  assert.deepEqual(seenFields.map((field) => field.required ?? false), [true, false, false])
+  assert.equal(seenFields[1]!.default, "Later")
+  assert.deepEqual(seenFields[1]!.options, [
+    { value: "Go Live", label: "Go Live" },
+    { value: "Later", label: "Later" },
+  ])
+  assert.equal(seenFields[2]!.pattern, "^[A-Z]+-[0-9]+$")
+  assert.deepEqual(await host.permission.list({ sessionID }), [], "no approval gate opens before the form is answered")
+  await host.sessions.form.reply({
+    sessionID, formID: formSeen.id,
+    answer: { assignee: "octocat", milestone: "Go Live", ticket: "ABC-9" },
+  })
+
+  const gate = await until("the capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"), WAIT_TIMEOUT)
+  const summary = String(gate.metadata?.summary)
+  assert.match(summary, /Title:\n\n```\nAssign an owner to the invoices\n```/)
+  assert.match(summary, /assignee: octocat/, "the gate lists the answered field")
+  assert.match(summary, /milestone: Go Live/, "the gate lists every answered field")
+  assert.match(summary, /ticket: ABC-9/, "the gate lists every answered field")
+  await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
+
+  const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
+  await host.session.wait({ sessionID })
+  const prompt = (await history(sessionID)).find((message) => message.type === "user" && message.text?.startsWith("/dev-rover capture:"))?.text ?? ""
+  assert.doesNotMatch(prompt, /placement/i)
+  assert.doesNotMatch(prompt, /Declared .*fields|`question` call/i)
+  const id = /FT-\d+/.exec(reply)![0]!
+  assert.equal(capturedIssues, before + 1)
+  assert.equal(issues.get(id)!.assignee, "octocat")
+  assert.equal(issues.get(id)!.milestone, "Go Live")
+  assert.equal(issues.get(id)!.ticket, "ABC-9")
+  assert.equal(issues.get(id)!.title, "Assign an owner to the invoices")
+  assert.equal(issues.get(id)!.description, description)
+  const capture = await toolParts(sessionID, "dev_rover_capture")
+  assert.equal(capture.length, 1)
+  assert.equal(capture[0]!.state?.status, "completed", "the capture tool call finished")
+  assert.notEqual((await host.session.active())[sessionID]?.type, "running", "the session is not busy on the tool")
+  assert.match(reply, /⚠ sprint not assigned/)
 })
 
-it("refuses a placement that is not an object of string answers, before the gate", async () => {
+it("cancels a typed capture form with no approval gate and nothing written", async () => {
   const project = captureIssuesProject()
+  const sessionID = await mainSession(project)
   const before = capturedIssues
+  state.script = (call) => commandReport(call) ?? { text: JSON.stringify({ title: "Export invoices as CSV", draftNotice: "Draft: not yet planned.", description: "Export invoices as CSV" }) }
+  const seen: HostFormDetail[] = []
+  state.formScripts.push({ inspect: (form) => seen.push(form), cancel: true })
+
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture Export invoices as CSV" })
+  const reply = await chatReply(sessionID, "/dev-rover capture Export invoices as CSV")
+
+  assert.equal(seen.length, 1, "the native form was opened")
+  assert.match(reply, /Capture not approved; nothing was created/)
+  assert.equal(capturedIssues, before, "cancelling wrote nothing")
+  assert.deepEqual(await host.permission.list({ sessionID }), [], "no approval gate opened")
+})
+
+it("cancels a bare capture form with no approval gate and nothing written", async () => {
+  const project = captureIssuesProject()
+  const description = "While planning the export we noticed the invoices lack an owner."
   state.script = (request) => {
     const last = request.body.messages?.at(-1)
     const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
     const prompt = typeof user?.content === "string" ? user.content : ""
     if (last?.role === "tool" && typeof last.content === "string") return { text: last.content }
     if (prompt.startsWith("/dev-rover capture:")) {
-      return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner", description: "The invoices lack an owner.", placement: "octocat" } } }
-    }
-    return { text: "OK" }
-  }
-  const sessionID = await mainSession(project, "Capture", false)
-  try {
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
-    const part = await until("the refused placement", async () => {
-      const [part] = await toolParts(sessionID, "dev_rover_capture")
-      return part?.state?.status === "error" ? part : undefined
-    })
-    assert.match(String(part.state?.error?.message), /placement/)
-    assert.deepEqual(await host.permission.list({ sessionID }), [])
-    assert.equal(capturedIssues, before)
-  } finally {
-    state.captureForms = undefined
-  }
-})
-
-it("writes the item and names an optional placement the human left unanswered", async () => {
-  const project = captureIssuesProject()
-  const description = "While planning the export we noticed the invoices lack an owner."
-  state.script = (request) => {
-    const last = request.body.messages?.at(-1)
-    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
-    const prompt = typeof user?.content === "string" ? user.content : ""
-    if (last?.role === "tool" && typeof last.content === "string") {
-      if (last.content.includes("\"answers\"")) {
-        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: {} } } }
-      }
-      return { text: last.content }
-    }
-    if (prompt.startsWith("/dev-rover capture:")) {
-      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
-    }
-    return { text: "OK" }
-  }
-  const sessionID = await mainSession(project)
-  questionCalls.length = 0
-  state.captureForms = [[]]
-  try {
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
-    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
-    const id = /FT-\d+/.exec(reply)![0]!
-    assert.equal(issues.get(id)!.assignee, undefined)
-    assert.match(reply, /placement not asked \(assignee\)/)
-  } finally {
-    state.captureForms = undefined
-  }
-})
-
-it("writes nothing and opens no gate for a missing required placement, then writes it on a retry", async () => {
-  const project = captureIssuesProject([{ key: "assignee", prompt: "Assignee (login)", required: true }])
-  const description = "While planning the export we noticed the invoices lack an owner."
-  let attempts = 0
-  state.script = (request) => {
-    const last = request.body.messages?.at(-1)
-    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
-    const prompt = typeof user?.content === "string" ? user.content : ""
-    if (last?.role === "tool" && typeof last.content === "string") {
-      if (last.content.includes("\"answers\"")) {
-        attempts++
-        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: attempts === 1 ? {} : { assignee: "octocat" } } } }
-      }
-      if (last.content.includes("Created")) return { text: last.content }
-      // The refused placement asks the agent to ask again, in the same turn.
-      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
-    }
-    if (prompt.startsWith("/dev-rover capture:")) {
-      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
-    }
-    return { text: "OK" }
-  }
-  const sessionID = await mainSession(project, "Capture", false)
-  questionCalls.length = 0
-  state.captureForms = [[], [["octocat"]]]
-  try {
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
-    // The refused attempt reaches the tool result with no approval answered: an approval gate
-    // opened before validation would have blocked it here.
-    const refused = await until("the refused placement", async () => (await toolParts(sessionID, "dev_rover_capture"))
-      .find((part) => /placement for "assignee"/.test(part.state?.content?.map((content) => content.text ?? "").join("") ?? "")))
-    const message = refused.state!.content!.map((content) => content.text ?? "").join("")
-    assert.match(message, /required/i)
-    assert.match(message, /question tool/)
-    // A refused part that is completed already proves no gate opened: a gate before validation
-    // would hold the call in `running` until the human answered, which nothing did here.
-
-    const gate = await until("the valid capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
-    assert.match(String(gate.metadata?.summary), /assignee: octocat/)
-    await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
-
-    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
-    const id = /FT-\d+/.exec(reply)![0]!
-    assert.equal(issues.get(id)!.assignee, "octocat")
-    assert.equal(attempts, 2)
-    assert.equal(questionCalls.length, 2, "the agent asked again only after the refusal")
-  } finally {
-    state.captureForms = undefined
-  }
-})
-
-it("asks a bare capture to ask a missing required placement again instead of sending it to the typed command", async () => {
-  const project = captureIssuesProject([{ key: "assignee", prompt: "Assignee (login)", required: true }])
-  const description = "While planning the export we noticed the invoices lack an owner."
-  const before = capturedIssues
-  let placed = 0
-  state.script = (request) => {
-    const last = request.body.messages?.at(-1)
-    const user = request.body.messages?.filter((message) => message.role === "user").at(-1)
-    const prompt = typeof user?.content === "string" ? user.content : ""
-    if (last?.role === "tool" && typeof last.content === "string") {
-      if (last.content.includes("\"answers\"")) {
-        placed++
-        return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description, placement: { assignee: "octocat" } } } }
-      }
-      if (last.content.includes("Created")) return { text: last.content }
-      // The refusal names the field and the question tool: ask it, then call again.
-      return { tool: { name: "question", input: { questions: [{ header: "assignee", question: "Assignee (login)", options: [] }] } } }
-    }
-    if (prompt.startsWith("/dev-rover capture:")) {
-      // The agent submits both fields it already has, without asking: no `placement` at all.
       return { tool: { name: "dev_rover_capture", input: { title: "Assign an owner to the invoices", description } } }
     }
     return { text: "OK" }
   }
   const sessionID = await mainSession(project, "Capture", false)
-  questionCalls.length = 0
-  state.captureForms = [[["octocat"]]]
-  try {
-    await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
-    const refused = await until("the refused bare capture", async () => (await toolParts(sessionID, "dev_rover_capture"))
-      .find((part) => /placement for "assignee"/.test(part.state?.content?.map((content) => content.text ?? "").join("") ?? "")))
-    const message = refused.state!.content!.map((content) => content.text ?? "").join("")
-    assert.match(message, /assignee/)
-    assert.match(message, /required/i)
-    assert.match(message, /question tool/)
-    assert.doesNotMatch(message, /without a description/, "a bare capture is never sent back to the typed command")
-    assert.equal(capturedIssues, before, "the refused attempt wrote nothing")
-    assert.equal(refused.state?.status, "completed", "the refusal returned at once: no gate, no wait")
+  const before = capturedIssues
+  const seen: HostFormDetail[] = []
+  state.formScripts.push({ inspect: (form) => seen.push(form), cancel: true })
 
-    const gate = await until("the valid capture gate", async () => (await host.permission.list({ sessionID })).find((request: { action: string }) => request.action === "dev-rover.capture"))
-    assert.match(String(gate.metadata?.summary), /assignee: octocat/, "the only gate is the valid retry")
-    await host.permission.reply({ sessionID, requestID: gate.id, decision: "once" })
+  await host.session.command({ sessionID, name: "dev-rover", text: "capture" })
+  const reply = await assistantSays(sessionID, /did not approve what would be written/)
+  await host.session.wait({ sessionID })
 
-    const reply = await assistantSays(sessionID, /Created \*\*FT-\d+\*\*/)
-    const id = /FT-\d+/.exec(reply)![0]!
-    assert.equal(issues.get(id)!.assignee, "octocat")
-    assert.equal(capturedIssues, before + 1)
-    assert.equal(placed, 1)
-    assert.equal(questionCalls.length, 1, "the agent asked the field once, after the refusal")
-  } finally {
-    state.captureForms = undefined
-  }
+  assert.equal(seen.length, 1, "the native form was opened")
+  assert.match(reply, /did not approve/)
+  assert.equal(capturedIssues, before, "cancelling wrote nothing")
+  assert.deepEqual(await host.permission.list({ sessionID }), [], "no approval gate opened")
 })
 
 it("reports a capture failure as one red line with the capture title and its resolved secret redacted", async () => {

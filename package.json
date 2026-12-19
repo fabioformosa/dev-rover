@@ -28,7 +28,7 @@
     ".": "./dist/src/index.js",
     "./config": "./dist/src/config/index.js",
     "./tui": "./dist/tui.js",
-    "./gui-experimental": "./gui/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "dist",
@@ -41,9 +41,7 @@
   "scripts": {
     "release:version": "node scripts/release-version.ts",
     "build": "node scripts/build.ts",
-    "build:gui": "vite build --config vite.config.ts",
-    "build:release": "npm run build && npm run build:gui",
-    "prepack": "npm run build:release",
+    "prepack": "npm run build",
     "reinstall": "node scripts/reinstall.ts",
     "test": "node scripts/test-suite.ts \"test/**/*.test.ts\"",
     "test:unit": "node scripts/test-suite.ts \"test/command/*.test.ts\" \"test/config/*.test.ts\" \"test/engine/*.test.ts\" \"test/template/*.test.ts\" \"test/release/*.test.ts\"",
@@ -61,14 +59,14 @@
     "check:budget": "npm run typecheck && npm run test:budget"
   },
   "dependencies": {
-    "@opencode/plugin": "2.3.2",
+    "@opencode/plugin": "2.6.4",
     "ajv": "8.20.0",
     "jsonata": "2.2.2",
     "jsonc-parser": "3.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@opencode/sdk": "2.3.2",
+    "@opencode/sdk": "2.6.4",
     "@opentui/core": "^0.8.4",
     "@opentui/solid": "^0.8.4",
     "@types/node": "26.6.6",

@@ -9,7 +9,7 @@ puoi usare **capture** (facoltativo); le tre fasi successive sono separate:
   e lo lascia pronto per lo sviluppo;
 - **run**: sviluppo in un worktree, check, review indipendente, rework, merge, CI e chiusura.
 
-Gira come plugin di **OpenCode V2**.
+Gira come plugin di **OpenCode 2.6.4 o superiore** (versione minima supportata: 2.6.4).
 
 `/dev-rover setup` crea o aggiorna la configurazione, ti fa provare la lettura di un task vero
 e lancia `doctor`, prima ancora del primo run. Vedi anche il [documento di design](design.md).
@@ -18,7 +18,7 @@ e lancia `doctor`, prima ancora del primo run. Vedi anche il [documento di desig
 
 ## Prerequisiti
 
-- OpenCode V2.
+- OpenCode 2.6.4 o superiore (versione minima supportata). Le versioni precedenti non sono supportate.
 - `git` con accesso in push ai repo su cui lavori, e un remote `origin`: dev-rover fa il merge
   pushando su main.
 - Un modo per raggiungere il tuo tracker e la tua CI da OpenCode: un server MCP oppure una CLI
@@ -122,11 +122,10 @@ Apri OpenCode nella root del progetto e scrivi:
 Non serve eseguire `init` prima. Se manca `.dev-rover/config.jsonc`, il wizard parte da work item
 Markdown in `tasks/`, CI disattivata, branch di destinazione e check rilevati nel repo.
 Il wizard fa le domande in chat, una alla volta: scegli un'opzione numerata o scrivi il valore con
-`/dev-rover setup answer #1` (o con il numero o il valore richiesto). Usa la chat perché un modulo
-nativo creato da una tool call di un plugin arriva a Desktop senza la `location` con cui Desktop
-memorizza i moduli, quindi non viene disegnato; una domanda in chat è una normale risposta del
-comando e compare sempre. Per ripetere la domanda corrente usa `/dev-rover setup chat`; per
-annullare `/dev-rover setup cancel`.
+`/dev-rover setup answer #1` (o con il numero o il valore richiesto). Il wizard di setup resta in
+chat, così ogni domanda è una normale risposta del comando e compare sempre; `capture` invece usa il
+modulo nativo di OpenCode 2.6.4 quando il tracker dichiara `capture.fields`. Per ripetere la domanda
+corrente usa `/dev-rover setup chat`; per annullare `/dev-rover setup cancel`.
 La prima opzione, **Full setup: all options (Recommended)** (`#1` in chat), ti guida attraverso
 tutte le sezioni. Puoi anche sceglierne una sola o passare direttamente al riepilogo.
 In **Repository → Task branch name** puoi cambiare il formato del branch di sviluppo
@@ -213,6 +212,10 @@ registrare?»); se contiene due richieste indipendenti chiede quale registrare. 
 item, solo dopo che approvi il testo esatto mostrato dal gate: un rifiuto non crea nulla e il rover
 corregge il riassunto prima di riproporlo. Questa forma non vincola la sessione a una fase e lascia
 intatto il playbook di un piano già in corso.
+
+Se il tracker dichiara `capture.fields`, sia `/dev-rover capture` sia la forma con descrizione aprono
+un modulo nativo di OpenCode 2.6.4 con un campo per ogni dichiarazione, prima del gate di
+approvazione. Annullare il modulo non crea nulla e non apre alcun gate.
 
 Puoi poi usare `plan <ID>` per sostituire la bozza con la specifica, oppure `explore <ID>` se serve
 chiarirla o suddividerla. `capture` non vincola la sessione a una fase; le fasi explore, plan e run

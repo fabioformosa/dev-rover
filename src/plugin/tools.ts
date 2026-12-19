@@ -63,6 +63,12 @@ export class OpenCodeTools implements ToolCaller {
       id: `call_dev-rover_${++this.calls}` as never,
       signal: controller.signal,
       progress: async () => {},
+      // ToolContext requires the nested call handle; an MCP tool call never calls another tool.
+      tool: {
+        call: () => {
+          throw new Error("dev-rover never calls another tool from inside an MCP tool call")
+        },
+      },
     })
     call.catch(() => {})
     try {

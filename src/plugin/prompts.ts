@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { SkillRun } from "../adapters/release.ts"
-import type { CaptureField } from "../config/capture-fields.ts"
 import type { PullExplainBrief, PullStepBrief } from "../engine/pull.ts"
 import { requiresText, takesText } from "../engine/verdict.ts"
 import type { Brief, MergeMethod, VerdictAction, WorkerRole, Workspace } from "../engine/types.ts"
@@ -421,29 +420,14 @@ export function isWorkerReport(text: string): boolean {
 }
 
 /** What a bare capture receives: the playbook in the prompt text, never in the instructions entry. */
-export function capturePrompt(language: string, fields: CaptureField[] = [], chatLanguage?: string): string {
+export function capturePrompt(language: string, chatLanguage?: string): string {
   const directive = chatLanguageDirective(chatLanguage)
   return [
     "/dev-rover capture: summarise the wish that emerged in this conversation and record it as one work item. Follow the dev-rover capture playbook below; deliver with the dev_rover_capture tool.",
     `Write the title, the description and the draft notice in the tracker language: ${JSON.stringify(language)}. Use it even when the conversation is in another language.`,
     ...(directive ? [directive] : []),
-    ...(fields.length > 0 ? [placementPrompt(fields)] : []),
     playbook("phases/capture.md"),
   ].join("\n\n")
-}
-
-/**
- * The placement instruction of a bare capture. The tool never opens a form: a nested question call
- * has no tool part of its own, so its form is never drawn and the capture waits forever. The agent
- * asks the fields with its own `question` call and submits the answers in `placement`.
- */
-function placementPrompt(fields: CaptureField[]): string {
-  const shape = Object.fromEntries(fields.map((field) => [field.key, "<answer>"]))
-  return [
-    "This tracker declares placement fields. Before calling dev_rover_capture, ask them in one native `question` call: one question per field, in this declaration order, using each field's `prompt` as the question text. When a field declares `values`, offer exactly those options.",
-    `Declared placement fields: ${JSON.stringify(fields)}`,
-    `Then send the answers in the tool input under \`placement\`, an object mapping each declared key to a string: ${JSON.stringify({ placement: shape })}. A dismissed form or an optional field left unanswered is not an error: send the answers you have, and the tool applies a declared \`default\` and names the omitted optional keys. A required field that is missing, outside its \`values\`, or failing its \`pattern\` writes nothing: ask that field again with the question tool and call dev_rover_capture again in the same turn.`,
-  ].join("\n")
 }
 
 /** The JSON report a worker ended with: the whole message, a fenced block, or the outermost object. */
