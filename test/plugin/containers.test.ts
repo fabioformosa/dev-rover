@@ -1,14 +1,22 @@
 import assert from "node:assert/strict"
+import { mkdirSync, writeFileSync } from "node:fs"
+import path from "node:path"
 import { describe, it } from "node:test"
+import { LocalMdTracker } from "../../src/adapters/local-md.ts"
+import type { Brief } from "../../src/engine/types.ts"
+import { commitFile, git, gitFixture } from "../support/git.ts"
+import { tempDir } from "../support/temp.ts"
 import {
   type PermissionRequest,
   REPORT,
   WAIT_TIMEOUT,
   WORK_ITEM,
+  briefOfRequest,
   childrenOf,
   commandReport,
   containerOf,
   effectiveDirectory,
+  fixtureRoots,
   fx,
   host,
   launch,
@@ -18,6 +26,7 @@ import {
   reportSays,
   requestsOf,
   state,
+  templates,
   tracker,
   until,
 } from "../support/plugin-host.ts"
@@ -125,5 +134,77 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
 
     const card = await reportSays(sessionID, new RegExp(`🟥 \\*\\*STOPPED\\*\\* · ${epic.id}`))
     assert.match(card, new RegExp(`- ${id}: the route of ${id} names repositories that were not found under repos\\.discovery\\.roots: ledger`))
+  })
+
+  it("resumes a container child whose unstarted Route leg was amended to a repository discovery found", async () => {
+    const repo = (name: string) => {
+      const fixture = gitFixture(name)
+      fixtureRoots.push(fixture.root)
+      mkdirSync(path.join(fixture.project, ".dev-rover"), { recursive: true })
+      commitFile(fixture.project, ".dev-rover/repo.jsonc", JSON.stringify({
+        checks: [{ id: "node", run: "node --version" }],
+        vcs: { main_branch: "main" },
+      }))
+      git(fixture.project, "push", "--quiet", "origin", "HEAD:main")
+      return fixture
+    }
+    const helper = repo("helper")
+    const legacy = repo("legacy")
+    const app = repo("app")
+    const directory = tempDir("dev-rover-routed-container-")
+    fixtureRoots.push(directory)
+    mkdirSync(path.join(directory, "repos"), { recursive: true })
+    for (const [name, fixture] of [["helper", helper], ["legacy", legacy], ["app", app]] as const) {
+      git(directory, "clone", "--quiet", fixture.origin, path.join(directory, "repos", name))
+    }
+    mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+      run: { reviewers: [] },
+      repos: { discovery: { roots: ["repos"] } },
+    }))
+    const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
+    const epic = await localTracker.create({ type: "epic", title: "Routed resume", description: "## Summary\n\nGreetings." })
+    const initial = WORK_ITEM.replace("## Tasks", "## Route\n\n1. helper: say hello\n2. legacy: say bye\n\n## Tasks")
+    const { id } = await localTracker.create({ title: "Say hi", description: initial, parent: epic.id })
+    await localTracker.transition(id, "ready")
+    await localTracker.comment(id, "Planned", "**[dev-rover] Planned**")
+
+    // The child is stopped on its own so the container path is exercised only when resuming the amended Route.
+    const devBriefs: Brief[] = []
+    state.script = async (request) => {
+      const reply = commandReport(request)
+      if (reply) return reply
+      const session = await host.session.get({ sessionID: String(request.headers["x-session-id"]) })
+      if (session.title?.includes(" · dev turn ")) {
+        if (request.body.messages?.some((message) => message.role === "tool")) return { text: REPORT }
+        devBriefs.push(briefOfRequest(request))
+        if (devBriefs.length === 1) {
+          return { text: JSON.stringify({ status: "BLOCKED", summary: "The greeting needs an owner.", blocker: "the greeting needs an owner" }) }
+        }
+      }
+      return { text: REPORT }
+    }
+
+    const stoppedSession = await mainSession(directory)
+    await launch(stoppedSession, `run ${id}`)
+    const stopped = await reportSays(stoppedSession, /the greeting needs an owner/)
+    assert.match(stopped, /dev is blocked: the greeting needs an owner/)
+
+    const amended = WORK_ITEM.replace("## Tasks", "## Route\n\n1. helper: say hello\n2. app: finish the greeting\n\n## Tasks")
+    await localTracker.update(id, { title: "Say hi", description: amended })
+    await localTracker.comment(id, "Plan amendment", "**[dev-rover] Plan amendment**\n\nThe second leg belongs to app.")
+
+    const sessionID = await mainSession(directory)
+    await launch(sessionID, `resume ${epic.id}`)
+    const card = await reportSays(sessionID, new RegExp(`(?:✅ \\*\\*DONE\\*\\*|🟥 \\*\\*STOPPED\\*\\*) · ${epic.id}`))
+    assert.match(card, new RegExp(`^✅ \\*\\*DONE\\*\\* · ${epic.id}`))
+    assert.equal((await localTracker.fetch(id)).status, "done")
+    const texts = await messages(sessionID)
+    assert.ok(!texts.some((text) => text.includes("repositories that were not found")), texts.join("\n"))
+    assert.ok(devBriefs.some((brief) => brief.changeRequest.some((finding) => finding.source === "plan-amendment")), "the resumed child addressed the Plan amendment")
+    const appLeg = devBriefs.find((brief) => brief.leg?.number === 2)
+    assert.ok(appLeg, "the amended second leg ran")
+    assert.deepEqual(appLeg.repos.map((repo) => repo.repo), ["app"], "the amended second leg ran on app, not legacy")
   })
 })
