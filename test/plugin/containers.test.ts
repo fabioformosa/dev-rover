@@ -162,6 +162,7 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
       tracker: { adapter: "local-md", options: { dir: "tasks" } },
       run: { reviewers: [] },
       repos: { discovery: { roots: ["repos"] } },
+      vcs: { worktrees: "worktrees" },
     }))
     const localTracker = new LocalMdTracker({ dir: path.join(directory, "tasks"), prefix: "DR", templates })
     const epic = await localTracker.create({ type: "epic", title: "Routed resume", description: "## Summary\n\nGreetings." })
@@ -171,14 +172,17 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     await localTracker.comment(id, "Planned", "**[dev-rover] Planned**")
 
     // The child is stopped on its own so the container path is exercised only when resuming the amended Route.
+    const mains = new Set<string>()
     const devBriefs: Brief[] = []
-    state.script = async (request) => {
+    state.script = (request) => {
       const reply = commandReport(request)
       if (reply) return reply
-      const session = await host.session.get({ sessionID: String(request.headers["x-session-id"]) })
-      if (session.title?.includes(" · dev turn ")) {
-        if (request.body.messages?.some((message) => message.role === "tool")) return { text: REPORT }
-        devBriefs.push(briefOfRequest(request))
+      if (mains.has(String(request.headers["x-session-id"]))) return { text: REPORT }
+      const text = (request.body.messages ?? []).map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join("\n")
+      if (!text.includes("## Brief\n\n```json")) return { text: REPORT }
+      const brief = briefOfRequest(request)
+      if (brief.role === "dev") {
+        devBriefs.push(brief)
         if (devBriefs.length === 1) {
           return { text: JSON.stringify({ status: "BLOCKED", summary: "The greeting needs an owner.", blocker: "the greeting needs an owner" }) }
         }
@@ -187,6 +191,7 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     }
 
     const stoppedSession = await mainSession(directory)
+    mains.add(stoppedSession)
     await launch(stoppedSession, `run ${id}`)
     const stopped = await reportSays(stoppedSession, /the greeting needs an owner/)
     assert.match(stopped, /dev is blocked: the greeting needs an owner/)
@@ -196,6 +201,7 @@ describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
     await localTracker.comment(id, "Plan amendment", "**[dev-rover] Plan amendment**\n\nThe second leg belongs to app.")
 
     const sessionID = await mainSession(directory)
+    mains.add(sessionID)
     await launch(sessionID, `resume ${epic.id}`)
     const card = await reportSays(sessionID, new RegExp(`(?:✅ \\*\\*DONE\\*\\*|🟥 \\*\\*STOPPED\\*\\*) · ${epic.id}`))
     assert.match(card, new RegExp(`^✅ \\*\\*DONE\\*\\* · ${epic.id}`))
