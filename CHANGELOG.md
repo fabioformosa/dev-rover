@@ -36,6 +36,15 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **Jira board and sprint lookups now follow paginated `data.values` responses through every page.**
+  The operation runner and preset schema accept an optional `pagination` step declaration, and the
+  Jira preset opts its `boards` and `sprints` lookups into it, keeping `state: all` for sprints and
+  deriving the active sprint from the complete list. Multi-page boards and boards with many sprints
+  (for example 84 sprints at 50 per page) now resolve boards and sprints on later pages and detect
+  duplicates across pages before creating an issue; a non-array `values` or a repeated or
+  non-advancing `startAt` fails before `createJiraIssue` is called. All legacy response shapes
+  remain accepted, and operations without pagination keep their single-call behavior.
+
 - **Jira capture no longer stops with "Jira board lookup must answer a list"** when sprint
   resolution runs against a configured board. The Jira preset's `boards` lookup now extracts the
   board list whether the Atlassian tool answers with a bare array, `data.boards`,

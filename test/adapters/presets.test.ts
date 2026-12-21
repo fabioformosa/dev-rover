@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
+import { Ajv } from "ajv"
+import { parse } from "jsonc-parser"
 import type { Clock, OperationCi } from "../../src/adapters/ci-ops.ts"
 import type { ToolCaller } from "../../src/adapters/invokers.ts"
 import { createCi, createTracker, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
@@ -123,6 +125,31 @@ function jiraRead(options: { boards?: unknown[]; sprints?: Record<string, unknow
     if (args.name === "listJiraBoardSprints") {
       const boardId = String((args.inputs as Record<string, unknown>).boardId)
       return { data: { sprints: options.sprints?.[boardId] ?? [] } }
+    }
+    return options.transitions
+  }
+}
+
+/** Paginated Jira board and sprint reads, returning pages for the requested startAt. */
+function paginatedJiraRead(options: {
+  boards?: unknown[]
+  sprints?: Record<string, unknown[]>
+  pageSize?: number
+  sprintPageSize?: number
+  transitions?: unknown
+}) {
+  const page = (items: unknown[], startAt: number, size: number) => {
+    const values = items.slice(startAt, startAt + size)
+    return { data: { startAt, maxResults: size, total: items.length, isLast: startAt + values.length >= items.length, values } }
+  }
+  return (args: Record<string, unknown>): unknown => {
+    if (args.name === "listJiraStatuses") return statusOf(args)
+    const inputs = (args.inputs ?? {}) as Record<string, unknown>
+    const startAt = typeof inputs.startAt === "number" ? inputs.startAt : 0
+    if (args.name === "listJiraBoards") return page(options.boards ?? [], startAt, options.pageSize ?? 50)
+    if (args.name === "listJiraBoardSprints") {
+      const boardId = String(inputs.boardId)
+      return page(options.sprints?.[boardId] ?? [], startAt, options.sprintPageSize ?? 50)
     }
     return options.transitions
   }
@@ -483,12 +510,197 @@ describe("preset jira", () => {
     assert.deepEqual(calls.filter((call) => call.tool === "createJiraIssue").map((call) => call.args.assignToSprint), ["101", "201"])
   })
 
+  it("resolves a captured board and active sprint from live paginated data.values envelopes and creates once", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: paginatedJiraRead({
+        boards: [{ id: 831, name: "Scrum Board - P&B", type: "scrum" }],
+        sprints: {
+          "831": [
+            { id: 1011, name: "Sprint 1", state: "closed" },
+            { id: 1012, name: "Sprint 2", state: "active" },
+          ],
+        },
+      }),
+    })
+    const ctx = context((c) => {
+      c.tracker.adapter = "jira"
+      c.tracker.options = { cloudId: CLOUD, project: "MOSS", board: "Scrum Board - P&B" }
+      c.tracker.options.capture = {
+        fields: [{ key: "sprint", prompt: "Sprint" }, { key: "board", prompt: "Board" }],
+      }
+    }, caller)
+    const tracker = createTracker(ctx)
+    const deps = {
+      config: ctx.config, tracker, trackerOptions: ctx.config.tracker.options, adapter: "jira",
+      gate: { approve: async () => true },
+    }
+
+    const result = await capture({ ...deps, ask: async () => ({ sprint: "active", board: "" }) }, "Export", { title: "Export" })
+
+    assert.equal(result.status, "written")
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.equal(creates.length, 1)
+    assert.equal(creates[0]!.args.assignToSprint, "1012")
+  })
+
+  it("collects every board page with an advancing startAt and finds a board by name or numeric ID on a later page", async () => {
+    const boards = [
+      { id: 10, name: "Board 1", type: "scrum" },
+      { id: 20, name: "Board 2", type: "scrum" },
+      { id: 30, name: "Board 3", type: "scrum" },
+      { id: 40, name: "Late Board", type: "scrum" },
+      { id: 50, name: "Last Board", type: "scrum" },
+    ]
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: paginatedJiraRead({
+        boards, pageSize: 2,
+        sprints: {
+          "40": [{ id: 401, name: "Late Active", state: "active" }],
+          "50": [{ id: 501, name: "Last Active", state: "active" }],
+        },
+      }),
+    })
+    const tracker = jira(caller)
+
+    await tracker.create({ title: "By name", description: "X", board: "Late Board", sprint: "active" })
+    await tracker.create({ title: "By ID", description: "X", board: "50", sprint: "active" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.deepEqual(creates.map((call) => call.args.assignToSprint), ["401", "501"])
+    const boardCalls = calls.filter((call) => call.tool === "executeRead" && call.args.name === "listJiraBoards")
+    assert.deepEqual(
+      boardCalls.map((call) => ((call.args.inputs ?? {}) as Record<string, unknown>).startAt),
+      [undefined, 2, 4, undefined, 2, 4],
+    )
+  })
+
+  it("detects duplicate board names across pages before create", async () => {
+    const boards = [
+      { id: 10, name: "Shared Board", type: "scrum" },
+      { id: 20, name: "Other", type: "scrum" },
+      { id: 30, name: "Shared Board", type: "scrum" },
+    ]
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: paginatedJiraRead({ boards, pageSize: 2, sprints: ACTIVE_BOTH }),
+    })
+
+    await assert.rejects(
+      jira(caller).create({ title: "Export", description: "X", board: "Shared Board", sprint: "active" }),
+      (error: Error) => {
+        assert.match(error.message, /Shared Board \(ID 10\)/)
+        assert.match(error.message, /Shared Board \(ID 30\)/)
+        return true
+      },
+    )
+    assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("collects all 84 sprints across pages with state all, matching active and exact name or ID on later pages", async () => {
+    const sprints = Array.from({ length: 84 }, (_, index) => ({
+      id: 1000 + index,
+      name: `Sprint ${index + 1}`,
+      state: index === 60 ? "active" : "future",
+    }))
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: paginatedJiraRead({
+        boards: [{ id: 831, name: "Scrum Board - P&B", type: "scrum" }],
+        sprints: { "831": sprints },
+      }),
+    })
+    const tracker = jira(caller)
+
+    await tracker.create({ title: "Active", description: "X", board: "831", sprint: "active" })
+    await tracker.create({ title: "Name", description: "X", board: "831", sprint: "Sprint 75" })
+    await tracker.create({ title: "Id", description: "X", board: "831", sprint: "1083" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.deepEqual(creates.map((call) => call.args.assignToSprint), ["1060", "1074", "1083"])
+    const sprintCalls = calls.filter((call) => call.tool === "executeRead" && call.args.name === "listJiraBoardSprints")
+    assert.equal(sprintCalls.length, 6, "three creations, two pages each")
+    assert.ok(sprintCalls.every((call) => (call.args.inputs as Record<string, unknown>).state === "all"))
+    assert.deepEqual(
+      sprintCalls.slice(0, 2).map((call) => (call.args.inputs as Record<string, unknown>).startAt),
+      [undefined, 50],
+    )
+  })
+
+  it("detects duplicate sprint names across pages before create", async () => {
+    const sprints = Array.from({ length: 84 }, (_, index) => ({
+      id: 1000 + index,
+      name: index === 0 || index === 60 ? "Shared Sprint" : `Sprint ${index + 1}`,
+      state: index === 0 ? "active" : "future",
+    }))
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: paginatedJiraRead({
+        boards: [{ id: 831, name: "Scrum Board - P&B", type: "scrum" }],
+        sprints: { "831": sprints },
+      }),
+    })
+
+    await assert.rejects(
+      jira(caller).create({ title: "Export", description: "X", board: "831", sprint: "Shared Sprint" }),
+      (error: Error) => {
+        assert.match(error.message, /Shared Sprint \(ID 1000\)/)
+        assert.match(error.message, /Shared Sprint \(ID 1060\)/)
+        return true
+      },
+    )
+    assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("rejects malformed or stalled paginated board and sprint lookups before create", async () => {
+    const scenarios: Array<[string, (args: Record<string, unknown>) => unknown, string]> = [
+      ["board values not a list", (args) => args.name === "listJiraBoards"
+        ? { data: { startAt: 0, total: 1, isLast: true, values: "not-a-list" } }
+        : paginatedJiraRead({ sprints: ACTIVE_BOTH })(args), "listJiraBoards"],
+      ["sprint values not a list", (args) => args.name === "listJiraBoardSprints"
+        ? { data: { startAt: 0, total: 1, isLast: true, values: { id: 1 } } }
+        : paginatedJiraRead({ boards: BOARDS })(args), "listJiraBoardSprints"],
+      ["board startAt stalled", (args) => args.name === "listJiraBoards"
+        ? { data: { startAt: 0, total: 2, isLast: false, values: [{ id: 10, name: "Alpha Board", type: "scrum" }] } }
+        : paginatedJiraRead({ sprints: ACTIVE_BOTH })(args), "listJiraBoards"],
+      ["sprint startAt stalled", (args) => args.name === "listJiraBoardSprints"
+        ? { data: { startAt: 0, total: 2, isLast: false, values: [{ id: 101, name: "Sprint 1", state: "active" }] } }
+        : paginatedJiraRead({ boards: BOARDS })(args), "listJiraBoardSprints"],
+    ]
+    for (const [label, executeRead, name] of scenarios) {
+      const { caller, calls } = recorder({ createJiraIssue: CREATED_ISSUE, executeRead })
+      await assert.rejects(
+        jira(caller).create({ title: "Export", description: "X", board: "Alpha Board", sprint: "active" }),
+        (error: Error) => {
+          assert.match(error.message, new RegExp(`operation "${label.startsWith("board") ? "boards" : "sprints"}"`), label)
+          assert.match(error.message, label.endsWith("stalled")
+            ? /pagination startAt did not advance/
+            : /pagination items at "data\.values" must be a list/, label)
+          return true
+        },
+        label,
+      )
+      assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false, `${label}: no issue created`)
+      assert.ok(calls.some((call) => call.tool === "executeRead" && call.args.name === name), `${label}: ${name} was called`)
+    }
+  })
+
+  it("accepts its pagination declarations in the preset schema", () => {
+    const schema = JSON.parse(readFileSync(new URL("../../schema/preset.schema.json", import.meta.url), "utf8")) as object
+    const preset = parse(readFileSync(new URL("../../presets/jira/preset.jsonc", import.meta.url), "utf8")) as unknown
+    const validate = new Ajv({ allErrors: true, strict: false }).compile(schema)
+
+    assert.equal(validate(preset), true, JSON.stringify(validate.errors))
+  })
+
   it("resolves the sprint through every known board response shape and rejects malformed ones", async () => {
     const accepted: Array<[string, unknown]> = [
       ["a bare array", BOARDS],
       ["data.boards array", { data: { boards: BOARDS } }],
       ["data.boards.values array", { data: { boards: { values: BOARDS } } }],
       ["top-level values array", { values: BOARDS }],
+      ["live data.values envelope", { data: { startAt: 0, maxResults: 50, total: BOARDS.length, isLast: true, values: BOARDS } }],
     ]
     const malformed: Array<[string, unknown]> = [
       ["data.boards string", { data: { boards: "not-a-list" } }],

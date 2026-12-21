@@ -39,6 +39,19 @@
         "timeout": { "type": "number" },
         "as": { "type": "string" },
         "onError": { "description": "When this step fails: what the failure means, carried by the error.", "type": "string" },
+        "pagination": {
+          "description": "Optional pagination: while the answer has the paginated shape, the runner requests every page with an advancing offset, flattens the page items, then applies select/map. Answers in any other shape pass through unchanged.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["items", "offset", "total", "last", "arg"],
+          "properties": {
+            "items": { "description": "Dot path of the page's item array in the answer (e.g. data.values).", "type": "string", "minLength": 1 },
+            "offset": { "description": "Dot path of the page's start offset in the answer (e.g. data.startAt).", "type": "string", "minLength": 1 },
+            "total": { "description": "Dot path of the total item count in the answer (e.g. data.total).", "type": "string", "minLength": 1 },
+            "last": { "description": "Dot path of the last-page flag in the answer (e.g. data.isLast).", "type": "string", "minLength": 1 },
+            "arg": { "description": "Dot path in the request arguments where the next page's start offset goes (e.g. inputs.startAt).", "type": "string", "minLength": 1 }
+          }
+        },
         "select": { "description": "JSONata on the result.", "type": "string" },
         "map": { "description": "Field -> JSONata on the selected value (or each item).", "type": "object", "additionalProperties": { "type": "string" } }
       }

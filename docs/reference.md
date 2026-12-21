@@ -1809,6 +1809,35 @@ placement before running the `create` operation, as described in
 [Jira Cloud](#jira-cloud-jira): `sprint` and `board` are consumed by that resolution and a failed
 lookup stops before the write.
 
+### Paginate a collection
+
+A step can declare an optional `pagination` object, for a tool or command whose collection answer
+is split across pages. The declaration names dot paths: `items` is the page's item array in the
+answer, `offset` its current start offset, `total` the total item count, `last` the last-page flag,
+and `arg` the request argument where the next page's start offset is written. For example, the
+Atlassian MCP `executeRead` tools return `{ data: { values, startAt, total, isLast } }` and take the
+next offset in `inputs.startAt`:
+
+```jsonc
+{
+  "pagination": {
+    "items": "data.values",
+    "offset": "data.startAt",
+    "total": "data.total",
+    "last": "data.isLast",
+    "arg": "inputs.startAt"
+  }
+}
+```
+
+When the first answer carries the `items` path, the runner requests successive pages with an
+advancing offset, stops on `last: true`, on `startAt + values.length >= total`, or on an empty page,
+and flattens every page's items before the step's `select` and `map` run. A non-array `items` value,
+a missing or non-numeric offset, or a repeated or non-advancing `startAt` is a hard operation
+error, never an empty or partial list. An answer that does not carry the `items` path passes
+through unchanged to `select` and `map`, so legacy single-page shapes keep working. A step without
+`pagination` still makes exactly one call.
+
 **CI** ([contract](../src/adapters/ci-ops.ts))
 
 | Operation | Receives | Answers |

@@ -48,6 +48,98 @@ describe("operations", () => {
     assert.deepEqual(calls.calls[1]!.args, { parent: "EPIC-1", user: true })
   })
 
+  it("paginates an operation, requesting each next page with an advancing startAt and flattening before select and map", async () => {
+    const pages: Record<number, unknown> = {
+      0: { data: { startAt: 0, maxResults: 2, total: 5, isLast: false, values: [{ id: 1 }, { id: 2 }] } },
+      2: { data: { startAt: 2, maxResults: 2, total: 5, isLast: false, values: [{ id: 3 }, { id: 4 }] } },
+      4: { data: { startAt: 4, maxResults: 2, total: 5, isLast: true, values: [{ id: 5 }] } },
+    }
+    const calls = invoker((_tool, args) => pages[Number(((args.inputs ?? {}) as Record<string, unknown>).startAt ?? 0)])
+
+    const result = await runOperation("list", {
+      tool: "list_items",
+      args: { inputs: { filter: "open" } },
+      pagination: { items: "data.values", offset: "data.startAt", total: "data.total", last: "data.isLast", arg: "inputs.startAt" },
+      select: "$",
+      map: { id: "id" },
+    }, {}, calls)
+
+    assert.deepEqual(result, [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }])
+    assert.deepEqual(calls.calls.map((call) => call.args), [
+      { inputs: { filter: "open" } },
+      { inputs: { filter: "open", startAt: 2 } },
+      { inputs: { filter: "open", startAt: 4 } },
+    ])
+  })
+
+  it("stops paginating on isLast true, on startAt + values.length >= total, and on an empty page", async () => {
+    const pagination = { items: "data.values", offset: "data.startAt", total: "data.total", last: "data.isLast", arg: "inputs.startAt" }
+
+    const lastFlag = invoker(() => ({ data: { startAt: 0, total: 10, isLast: true, values: [{ id: 1 }] } }))
+    assert.deepEqual(await runOperation("list", { tool: "list", pagination }, {}, lastFlag), [{ id: 1 }])
+    assert.equal(lastFlag.calls.length, 1, "isLast true stops after the first page")
+
+    const total = invoker((_tool, args) => {
+      const startAt = Number(((args.inputs ?? {}) as Record<string, unknown>).startAt ?? 0)
+      return { data: { startAt, total: 2, isLast: false, values: startAt === 0 ? [{ id: 1 }, { id: 2 }] : [{ id: 3 }] } }
+    })
+    assert.deepEqual(await runOperation("list", { tool: "list", pagination }, {}, total), [{ id: 1 }, { id: 2 }])
+    assert.equal(total.calls.length, 1, "startAt + values.length >= total stops without another call")
+
+    const empty = invoker((_tool, args) => {
+      const startAt = Number(((args.inputs ?? {}) as Record<string, unknown>).startAt ?? 0)
+      return { data: { startAt, total: 10, isLast: false, values: startAt === 0 ? [{ id: 1 }] : [] } }
+    })
+    assert.deepEqual(await runOperation("list", { tool: "list", pagination }, {}, empty), [{ id: 1 }])
+    assert.equal(empty.calls.length, 2, "an empty page stops the walk")
+  })
+
+  it("rejects a non-array paginated values list instead of returning an empty or partial list", async () => {
+    const calls = invoker(() => ({ data: { startAt: 0, total: 1, isLast: true, values: "not-a-list" } }))
+
+    await assert.rejects(
+      runOperation("list", {
+        tool: "list",
+        pagination: { items: "data.values", offset: "data.startAt", total: "data.total", last: "data.isLast", arg: "inputs.startAt" },
+      }, {}, calls),
+      /operation "list": .*pagination items at "data\.values" must be a list/,
+    )
+    assert.equal(calls.calls.length, 1)
+  })
+
+  it("rejects repeated or non-advancing startAt values while paginating", async () => {
+    const pagination = { items: "data.values", offset: "data.startAt", total: "data.total", last: "data.isLast", arg: "inputs.startAt" }
+
+    for (const [label, secondOffset] of [["repeated", 0], ["non-advancing", -1]] as const) {
+      const calls = invoker((_tool, args) => {
+        const requested = Number(((args.inputs ?? {}) as Record<string, unknown>).startAt ?? 0)
+        return { data: { startAt: requested === 0 ? 0 : secondOffset, total: 10, isLast: false, values: [{ id: 1 }] } }
+      })
+      await assert.rejects(
+        runOperation("list", { tool: "list", pagination }, {}, calls),
+        /operation "list": .*pagination startAt did not advance/,
+        label,
+      )
+      assert.equal(calls.calls.length, 2, label)
+    }
+  })
+
+  it("leaves operations without pagination single-call and passes legacy answers through paginated operations", async () => {
+    const envelope = { data: { startAt: 0, maxResults: 50, total: 1, isLast: true, values: [{ id: 1 }] } }
+    const plain = invoker(() => envelope)
+    assert.deepEqual(await runOperation("plain", { tool: "list", select: "$" }, {}, plain), envelope)
+    assert.equal(plain.calls.length, 1, "no pagination declaration keeps the single call")
+
+    const legacy = invoker(() => ({ data: { boards: [{ id: 10 }] } }))
+    const result = await runOperation("legacy", {
+      tool: "list",
+      pagination: { items: "data.values", offset: "data.startAt", total: "data.total", last: "data.isLast", arg: "inputs.startAt" },
+      select: "($exists(data) ? data : $).boards",
+    }, {}, legacy)
+    assert.deepEqual(result, [{ id: 10 }])
+    assert.deepEqual(legacy.calls.map((call) => call.args), [{}], "a legacy answer is not followed by another page")
+  })
+
   it("names the operation and the step when a call fails", async () => {
     const failing = invoker(() => {
       throw new Error("401 unauthorized")

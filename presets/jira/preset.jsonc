@@ -119,7 +119,9 @@
       "boards": {
         "tool": "executeRead",
         "args": { "name": "listJiraBoards", "cloudId": "{options.cloudId}", "inputs": { "projectKeyOrId": "{options.project}" } },
-        // The boards list may arrive bare or wrapped under data.boards, data.boards.values or
+        // Live paginated answers carry data.values; the runner collects every page by advancing inputs.startAt.
+        "pagination": { "items": "data.values", "offset": "data.startAt", "total": "data.total", "last": "data.isLast", "arg": "inputs.startAt" },
+        // The flattened list may arrive bare or wrapped under data.boards, data.boards.values or
         // top-level values; any other shape is returned unchanged so the adapter rejects it.
         "select": "$type($) = 'array' ? $ : ($b := $exists(data) ? data.boards : ($exists(boards) ? boards : values); $type($b) = 'array' ? $b : ($type($b.values) = 'array' ? $b.values : $))",
         "map": { "id": "id", "name": "name", "type": "type" }
@@ -128,7 +130,9 @@
       "sprints": {
         "tool": "executeRead",
         "args": { "name": "listJiraBoardSprints", "cloudId": "{options.cloudId}", "inputs": { "boardId": "{boardId}", "state": "all" } },
-        "select": "($exists(data) ? data : $).sprints",
+        // Live paginated answers carry data.values; legacy answers carry data.sprints.
+        "pagination": { "items": "data.values", "offset": "data.startAt", "total": "data.total", "last": "data.isLast", "arg": "inputs.startAt" },
+        "select": "$type($) = 'array' ? $ : ($exists(data) ? data : $).sprints",
         "map": { "id": "id", "name": "name", "state": "state" }
       },
       // The id of a configured status name. Jira resolves it by its canonical, untranslated name,

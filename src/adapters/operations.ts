@@ -10,6 +10,8 @@ import jsonata from "jsonata"
 export interface Step {
   /** mcp: the tool of the server. */
   tool?: string
+  /** Optional pagination of a step whose answer has a paginated shape. */
+  pagination?: Pagination
   /** command: the command line. Values interpolated into it must be plain words: anything else goes through stdin. */
   run?: string
   args?: Record<string, unknown>
@@ -25,6 +27,19 @@ export interface Step {
   select?: string
   /** JSONata per field, on the selected value (or on each item). */
   map?: Record<string, string>
+}
+
+/**
+ * Repeats a call until the paginated answer is exhausted, flattening every page before `select`
+ * and `map`. Each field is a dot path: `items`, `offset`, `total` and `last` read the answer,
+ * `arg` names where the next page's start offset is written in the request arguments.
+ */
+export interface Pagination {
+  items: string
+  offset: string
+  total: string
+  last: string
+  arg: string
 }
 
 export type Operation = Step | { steps: Step[]; select?: string; map?: Record<string, string> }
@@ -60,12 +75,109 @@ export async function runOperation(name: string, operation: Operation, scope: Re
 }
 
 async function invokeStep(step: Step, scope: Record<string, unknown>, invoker: Invoker, cwd?: string): Promise<unknown> {
-  const args = await expand(step.args ?? {}, scope)
+  const args = await expand(step.args ?? {}, scope) as Record<string, unknown>
   const stdin = step.stdin !== undefined ? String(await expand(step.stdin, scope)) : undefined
-  const raw = parseJson(await invoker.invoke(step, { args, ...(stdin !== undefined ? { stdin } : {}), ...(cwd ? { cwd } : {}), scope }))
+  const call = async (callArgs: unknown) =>
+    parseJson(await invoker.invoke(step, { args: callArgs, ...(stdin !== undefined ? { stdin } : {}), ...(cwd ? { cwd } : {}), scope }))
+  const raw = step.pagination ? await paginate(step.pagination, args, call) : await call(args)
   const result = await shape(raw, step, scope)
   if (step.as) scope[step.as] = raw
   return result
+}
+
+interface Page {
+  values: unknown[]
+  offset: number
+  last: boolean
+  total?: number
+}
+
+/** Walks every page of a paginated answer; a non-paginated answer passes through unchanged. */
+async function paginate(pagination: Pagination, args: Record<string, unknown>, call: (args: unknown) => Promise<unknown>): Promise<unknown> {
+  validatePagination(pagination)
+  const collected: unknown[] = []
+  let currentArgs = args
+  let previousOffset: number | undefined
+  let page = 0
+  for (;;) {
+    const answer = await call(currentArgs)
+    if (!hasPath(answer, pagination.items)) {
+      if (page === 0) return answer
+      throw new OperationError(`pagination items at "${pagination.items}" missing on page ${page + 1}`)
+    }
+    const current = readPage(answer, pagination)
+    if (previousOffset !== undefined && current.offset <= previousOffset) {
+      throw new OperationError(`pagination startAt did not advance: got ${current.offset} after ${previousOffset}`)
+    }
+    previousOffset = current.offset
+    collected.push(...current.values)
+    page++
+    if (lastPage(current)) return collected
+    currentArgs = withPath(currentArgs, pagination.arg, current.offset + current.values.length)
+  }
+}
+
+function validatePagination(pagination: Pagination): void {
+  for (const key of ["items", "offset", "total", "last", "arg"] as const) {
+    const value = pagination[key]
+    if (typeof value !== "string" || value.trim() === "") throw new OperationError(`pagination.${key} must be a non-empty path`)
+  }
+}
+
+function readPage(answer: unknown, pagination: Pagination): Page {
+  const values = getPath(answer, pagination.items)
+  if (!Array.isArray(values)) throw new OperationError(`pagination items at "${pagination.items}" must be a list`)
+  const offset = getPath(answer, pagination.offset)
+  if (typeof offset !== "number" || !Number.isFinite(offset)) {
+    throw new OperationError(`pagination startAt at "${pagination.offset}" must be a number`)
+  }
+  const total = getPath(answer, pagination.total)
+  return {
+    values,
+    offset,
+    last: getPath(answer, pagination.last) === true,
+    ...(typeof total === "number" && Number.isFinite(total) ? { total } : {}),
+  }
+}
+
+function lastPage(page: Page): boolean {
+  if (page.values.length === 0 || page.last) return true
+  return page.total !== undefined && page.offset + page.values.length >= page.total
+}
+
+function getPath(value: unknown, path: string): unknown {
+  let current = value
+  for (const part of path.split(".")) {
+    if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined
+    current = (current as Record<string, unknown>)[part]
+  }
+  return current
+}
+
+function hasPath(value: unknown, path: string): boolean {
+  let current = value
+  for (const part of path.split(".")) {
+    if (current === null || typeof current !== "object" || Array.isArray(current)) return false
+    if (!Object.prototype.hasOwnProperty.call(current, part)) return false
+    current = (current as Record<string, unknown>)[part]
+  }
+  return true
+}
+
+function withPath(root: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
+  const parts = path.split(".")
+  const copy: Record<string, unknown> = { ...root }
+  let target = copy
+  for (const part of parts.slice(0, -1)) {
+    const existing = target[part]
+    const next = existing !== null && typeof existing === "object" && !Array.isArray(existing)
+      ? { ...(existing as Record<string, unknown>) }
+      : {}
+    target[part] = next
+    target = next
+  }
+  target[parts.at(-1)!] = value
+  return copy
 }
 
 async function shape(value: unknown, spec: { select?: string; map?: Record<string, string> }, scope: Record<string, unknown>): Promise<unknown> {

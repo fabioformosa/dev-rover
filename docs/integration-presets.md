@@ -52,6 +52,13 @@ below are specific to each integration.
   and name the unresolved value or candidates (with board IDs), so a board can be provided.
 - A board without a sprint performs no lookup. A sprint that Jira could not assign after a
   successful creation is reported as a `sprint not assigned` warning, without retrying the creation.
+- The board and sprint lookups follow paginated `data.values` responses (`startAt`, `total`,
+  `isLast`) through every page before resolving the board and sprint, keeping `state: "all"` for
+  sprints, so a board with many sprints still finds its active sprint or a later-page name or ID and
+  duplicates across pages remain visible. Legacy response shapes (bare arrays, `data.boards`,
+  `data.boards.values`, top-level `values`, `data.sprints`) remain accepted, and malformed or
+  stalled pagination fails before `createJiraIssue` is called. The reusable `pagination` step
+  declaration is documented in the [reference](reference.md#paginate-a-collection).
 
 [Configure Jira Cloud in the reference](reference.md#jira-cloud-jira).
 
