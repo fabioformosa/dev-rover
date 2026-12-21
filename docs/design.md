@@ -1106,8 +1106,8 @@ the Atlassian MCP server) and **`jenkins`** (multibranch CI, via the Jenkins MCP
   resolves every configured state name through `listJiraStatuses`; the committed `tracker.states`
   map works for every account. A status id missing from the issue payload comes from a JQL search
   by key, and the transition destination id from `responseFields`.
-- **jenkins**: each entry of `pipelines` is a multibranch job; the branch build is `<job>/<branch>`. The SHA comes from the log (`Obtained Jenkinsfile
-  from <sha>`) because the build does not report it. Only a build of that SHA counts. If a newer
+- **jenkins**: each entry of `pipelines` is a multibranch job; the branch build is `<job>/<branch>`. The SHA comes from the log (`Obtained [<path>/]Jenkinsfile
+  from <sha>`, both root and subfolder Jenkinsfiles) because the build does not report it. Only a build of that SHA counts. If a newer
   build starts for a different commit, the wait times out (`queue_timeout`) rather than taking the
   wrong build. Failed build logs are filtered to the relevant lines.
 - Verified against recorded responses from real servers (`test/adapters/presets.test.ts`), but not

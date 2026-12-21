@@ -5,7 +5,7 @@
 // A repository whose jobs do not follow the rule names them in its repo.jsonc:
 //   "ci": { "options": { "pipelines": ["Platform And Billing/admin-ui", "Sonar/admin-ui"] } }
 // The build of the branch is <job>/<branch>, so one job serves the task branch and main; its
-// commit is read from the build log ("Obtained Jenkinsfile from <sha>"), because the build itself
+// commit is read from the build log ("Obtained [<path>/]Jenkinsfile from <sha>"), because the build itself
 // does not report it. dev-rover waits for the build of exactly the pushed commit on every job; a
 // newer build of another commit does not count.
 {
@@ -31,14 +31,14 @@
           },
           {
             "tool": "get_build_console_output",
-            "args": { "fullname": "{= pipeline & '/' & $replace(branch, '/', '%2F') }", "number": "{build.number}", "pattern": "Obtained Jenkinsfile from" },
+            "args": { "fullname": "{= pipeline & '/' & $replace(branch, '/', '%2F') }", "number": "{build.number}", "pattern": "Obtained .*Jenkinsfile from" },
             "as": "log"
           }
         ],
         "select": "$",
         "map": {
           "id": "$build.number",
-          "sha": "$match($exists($log.result) ? $log.result : $string($log), /Obtained Jenkinsfile from ([0-9a-f]{7,40})/).groups[0]",
+          "sha": "$match($exists($log.result) ? $log.result : $string($log), /Obtained (?:.+?\/)?Jenkinsfile from ([0-9a-f]{7,40})/).groups[0]",
           "status": "$build.building ? 'running' : 'completed'",
           "result": "$build.result",
           "url": "$build.url"

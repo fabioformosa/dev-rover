@@ -45,6 +45,13 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **Jenkins builds of subfolder Jenkinsfiles now match the pushed commit.** A multibranch job
+  whose Jenkinsfile lives in a subfolder logs `Obtained <path>/Jenkinsfile from <sha>`; the Jenkins
+  preset only recognized the root form, so branch CI waited until the queue timeout and failed even
+  though the build was green. The preset now accepts both `Obtained Jenkinsfile from <sha>` and
+  `Obtained <path>/Jenkinsfile from <sha>`; the exact pushed-commit match and timeout behavior are
+  unchanged.
+
 - **The GitHub Issues tracker no longer fails with "issue_read#get_comments did not return a list in
   \"comments\""** against the remote GitHub MCP server. The server sends bare payloads for
   `issue_read` `get`, `get_comments` and `get_sub_issues`; the adapter now accepts both the bare and

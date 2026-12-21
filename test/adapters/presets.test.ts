@@ -967,13 +967,13 @@ describe("preset jenkins", () => {
   const JOB = "Platform And Billing/admin-ui"
   const SHA = "27c95cf84a3991eea16c940287c72d70b985ecd0"
   /** The console of build n: the pipeline library is checked out first, then the repository. */
-  const console = (sha: string) => ({ result: `Obtained Jenkinsfile from ${sha}\nChecking out Revision 1ba848789ca97f96377cb04e2b83957e647a55db (master)\nChecking out Revision ${sha} (master)` })
+  const console = (sha: string, jenkinsfile = "Jenkinsfile") => ({ result: `Obtained ${jenkinsfile} from ${sha}\nChecking out Revision 1ba848789ca97f96377cb04e2b83957e647a55db (master)\nChecking out Revision ${sha} (master)` })
   const clock = (): Clock => {
     let now = 0
     return { now: () => now, sleep: async (ms) => { now += ms } }
   }
 
-  function ci(builds: Array<{ number: number; building: boolean; result: string | null; sha: string }>, log = "") {
+  function ci(builds: Array<{ number: number; building: boolean; result: string | null; sha: string }>, log = "", jenkinsfile = "Jenkinsfile") {
     let look = 0
     const { caller, calls } = recorder({
       // Each look at the build gives the next state of the list: the build list is the timeline.
@@ -981,7 +981,7 @@ describe("preset jenkins", () => {
         const build = builds[Math.min(look++, builds.length - 1)]!
         return { number: build.number, building: build.building, result: build.result, url: `https://ci.test/job/admin-ui/job/master/${build.number}/` }
       },
-      get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained Jenkinsfile from" ? console(builds.find((b) => b.number === args.number)!.sha) : { result: log }),
+      get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained .*Jenkinsfile from" ? console(builds.find((b) => b.number === args.number)!.sha, jenkinsfile) : { result: log }),
       get_item: { name: "admin-ui" },
     })
     const ctx = context((c) => {
@@ -1006,6 +1006,25 @@ describe("preset jenkins", () => {
     assert.ok(calls.some((call) => call.tool === "get_build" && call.args.number === 137), "then it follows that build by number")
   })
 
+  it("matches root, subfolder and deeply nested Jenkinsfile paths and asks for the optional-path log pattern", async () => {
+    for (const jenkinsfile of ["Jenkinsfile", "pnb-mcp-server/Jenkinsfile", "platform/payments/services/api/Jenkinsfile"]) {
+      const { port, calls } = ci([{ number: 137, building: false, result: "SUCCESS", sha: SHA }], "", jenkinsfile)
+
+      const result = await port.waitFor({ repo: ".", sha: SHA, branch: "master" })
+
+      assert.deepEqual(result, { result: "success", url: "https://ci.test/job/admin-ui/job/master/137/" }, jenkinsfile)
+      const logCall = calls.find((call) => call.tool === "get_build_console_output")!
+      assert.equal(logCall.args.pattern, "Obtained .*Jenkinsfile from", `${jenkinsfile}: console output asks for the optional-path pattern`)
+    }
+  })
+
+  it("does not match a subfolder Jenkinsfile build that names a different commit", async () => {
+    const other = "0000000000000000000000000000000000000000"
+    const { port } = ci([{ number: 138, building: false, result: "SUCCESS", sha: other }], "", "pnb-mcp-server/Jenkinsfile")
+
+    assert.deepEqual(await port.waitFor({ repo: ".", sha: SHA, branch: "master" }), { result: "timeout" })
+  })
+
   it("reports a red build with the relevant lines of its log", async () => {
     const { port, calls } = ci([{ number: 140, building: false, result: "FAILURE", sha: SHA }], "ERROR: 2 tests failed\nFinished: FAILURE")
 
@@ -1023,7 +1042,7 @@ describe("preset jenkins", () => {
   it("waits for every job of the repository, and names the red one", async () => {
     const { caller, calls } = recorder({
       get_build: (args: Record<string, unknown>) => ({ number: 7, building: false, result: String(args.fullname).startsWith("Sonar/") ? "FAILURE" : "SUCCESS", url: `https://ci.test/${String(args.fullname)}/7/` }),
-      get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained Jenkinsfile from" ? console(SHA) : { result: "Quality gate failed" }),
+      get_build_console_output: (args: Record<string, unknown>) => (args.pattern === "Obtained .*Jenkinsfile from" ? console(SHA) : { result: "Quality gate failed" }),
     })
     const repoDir = tempDir("dev-rover-origin-")
     mkdirSync(path.join(repoDir, ".git"))

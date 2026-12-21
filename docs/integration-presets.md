@@ -99,8 +99,9 @@ and the individual configuration examples below.
   `{repo}` for every repository, and the Jenkins MCP server configured in OpenCode (`jenkins` by
   default). With `search_if_no_match`, a job off the rule is found by the repository’s `origin`.
 - Set how often dev-rover polls Jenkins (every 60 seconds by default).
-- The job must build the pushed branch and log `Obtained Jenkinsfile from <sha>` so dev-rover
-  can match the build to the pushed commit. A newer build for a different commit does not count.
+- The job must build the pushed branch and log `Obtained [<path>/]Jenkinsfile from <sha>` (the
+  Jenkinsfile at the root or in a subfolder) so dev-rover can match the build to the pushed commit.
+  A newer build for a different commit does not count.
 
 [Configure Jenkins in the reference](reference.md#jenkins-jenkins).
 
