@@ -483,6 +483,42 @@ describe("preset jira", () => {
     assert.deepEqual(calls.filter((call) => call.tool === "createJiraIssue").map((call) => call.args.assignToSprint), ["101", "201"])
   })
 
+  it("resolves the sprint through every known board response shape and rejects malformed ones", async () => {
+    const accepted: Array<[string, unknown]> = [
+      ["a bare array", BOARDS],
+      ["data.boards array", { data: { boards: BOARDS } }],
+      ["data.boards.values array", { data: { boards: { values: BOARDS } } }],
+      ["top-level values array", { values: BOARDS }],
+    ]
+    const malformed: Array<[string, unknown]> = [
+      ["data.boards string", { data: { boards: "not-a-list" } }],
+      ["data.boards object without values", { data: { boards: {} } }],
+      ["data.boards.values string", { data: { boards: { values: "not-a-list" } } }],
+    ]
+    const reads = (answer: unknown) => (args: Record<string, unknown>) =>
+      args.name === "listJiraBoards" ? answer : jiraRead({ boards: [], sprints: ACTIVE_BOTH })(args)
+
+    for (const [label, response] of accepted) {
+      const { caller, calls } = recorder({ createJiraIssue: CREATED_ISSUE, executeRead: reads(response) })
+      const tracker = jira(caller, (c) => { c.tracker.options.board = "Alpha Board" })
+
+      await tracker.create({ title: "Export", description: "X", sprint: "active" })
+
+      const created = calls.find((call) => call.tool === "createJiraIssue")
+      assert.ok(created, `creation proceeds with ${label}`)
+      assert.equal(created.args.assignToSprint, "101", `sprint resolved from ${label}`)
+    }
+
+    for (const [label, response] of malformed) {
+      const { caller, calls } = recorder({ createJiraIssue: CREATED_ISSUE, executeRead: reads(response) })
+      const tracker = jira(caller, (c) => { c.tracker.options.board = "Alpha Board" })
+
+      await assert.rejects(tracker.create({ title: "Export", description: "X", sprint: "active" }),
+        /^Error: Jira board lookup must answer a list$/, `malformed ${label} rejected`)
+      assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false, `no issue created for ${label}`)
+    }
+  })
+
   it("aborts before create when two Scrum boards have active sprints and no board is given", async () => {
     const { caller, calls } = recorder({
       createJiraIssue: CREATED_ISSUE,

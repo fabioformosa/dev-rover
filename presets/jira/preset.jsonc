@@ -119,7 +119,9 @@
       "boards": {
         "tool": "executeRead",
         "args": { "name": "listJiraBoards", "cloudId": "{options.cloudId}", "inputs": { "projectKeyOrId": "{options.project}" } },
-        "select": "($exists(data) ? data : $).boards",
+        // The boards list may arrive bare or wrapped under data.boards, data.boards.values or
+        // top-level values; any other shape is returned unchanged so the adapter rejects it.
+        "select": "$type($) = 'array' ? $ : ($b := $exists(data) ? data.boards : ($exists(boards) ? boards : values); $type($b) = 'array' ? $b : ($type($b.values) = 'array' ? $b.values : $))",
         "map": { "id": "id", "name": "name", "type": "type" }
       },
       // The sprints of one board, active or otherwise, for the same pre-create resolution.

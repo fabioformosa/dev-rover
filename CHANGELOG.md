@@ -34,6 +34,15 @@ release replaces the marker with its version and date.
   coordinator and cleared or replaced by the next development report; unusable entries are dropped
   with a warning.
 
+### Fixed
+
+- **Jira capture no longer stops with "Jira board lookup must answer a list"** when sprint
+  resolution runs against a configured board. The Jira preset's `boards` lookup now extracts the
+  board list whether the Atlassian tool answers with a bare array, `data.boards`,
+  `data.boards.values`, or a top-level `values` array, so capture reaches issue creation instead of
+  aborting before any issue is created. Unrecognized responses still fail with the same error.
+  Projects using Jira boards with sprint resolution were affected.
+
 ## [0.12.1] - 2026-12-19
 
 ### Changed
