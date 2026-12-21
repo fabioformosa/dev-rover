@@ -345,6 +345,21 @@ async function withoutAutoPlanReports<M extends { role: string; metadata?: Recor
 }
 
 /**
+ * Drops read-only display notices and completed-subagent reports of automatic-plan helpers from
+ * one model request built from the raw session history (primary context, compaction, generate,
+ * title): the dialogue stays plugin-driven and a display notice never re-enters a model request.
+ */
+async function withoutAutoPlanModelMessages<M extends { role: string; metadata?: Record<string, unknown>; content?: unknown }>(
+  ctx: Pick<Plugin.Context, "session">,
+  messages: M[],
+  cache: Map<string, boolean>,
+): Promise<M[]> {
+  const visible = messages.filter((message) =>
+    message.metadata?.[DISPLAY_NOTICE_KEY] !== true && message.metadata?.[AUTO_PLAN_TRANSCRIPT_KEY] !== true)
+  return withoutAutoPlanReports(ctx, visible, cache)
+}
+
+/**
  * A completion can wake the parent after another turn has already consumed its report. Keep such
  * wakes tool-free until the next user input, not just the next assistant message.
  */
@@ -388,22 +403,23 @@ export default Plugin.define({
     const rover = new DevRover(ctx, undefined, statuses)
     const autoPlanHelperRoles = new Map<string, boolean>()
 
-    await ctx.session.hook("generate", (event) => {
+    await ctx.session.hook("generate", async (event) => {
       const latest = event.messages.at(-1)
       const prompt = latest?.content[0]
-      if (latest?.role !== "user" || prompt?.type !== "text" || !prompt.text.startsWith(CAPTURE_PROMPT_PREFIX)) return
-      // Capture only the supplied request, not requirements from the session's chat or tools.
-      event.messages = [latest]
-      event.system = []
-      event.tools = {}
+      if (latest?.role === "user" && prompt?.type === "text" && prompt.text.startsWith(CAPTURE_PROMPT_PREFIX)) {
+        // Capture only the supplied request, not requirements from the session's chat or tools.
+        event.messages = [latest]
+        event.system = []
+        event.tools = {}
+        return
+      }
+      event.messages = await withoutAutoPlanModelMessages(ctx, event.messages, autoPlanHelperRoles)
     })
 
     await ctx.session.hook("context", async (event) => {
       // OpenCode replays even empty synthetic text as a user message. The automatic plan summary
       // is a read-only view for the human: it never re-enters a model request or resumes the plan.
-      event.messages = event.messages.filter((message) =>
-        message.metadata?.[DISPLAY_NOTICE_KEY] !== true && message.metadata?.[AUTO_PLAN_TRANSCRIPT_KEY] !== true)
-      event.messages = await withoutAutoPlanReports(ctx, event.messages, autoPlanHelperRoles)
+      event.messages = await withoutAutoPlanModelMessages(ctx, event.messages, autoPlanHelperRoles)
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")
@@ -476,6 +492,15 @@ export default Plugin.define({
       }
 
       await trimWorkerWake(ctx, event)
+    })
+
+    // Compaction and title, like generate above, build their own model requests from the raw session
+    // history, so the auto-plan helper reports and display notices need the same filter there.
+    await ctx.session.hook("compaction", async (event) => {
+      event.messages = await withoutAutoPlanModelMessages(ctx, event.messages, autoPlanHelperRoles)
+    })
+    await ctx.session.hook("title", async (event) => {
+      event.messages = await withoutAutoPlanModelMessages(ctx, event.messages, autoPlanHelperRoles)
     })
 
     await ctx.session.hook("experimental.idle", async (event) => {

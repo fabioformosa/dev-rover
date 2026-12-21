@@ -848,15 +848,11 @@ describe("automatic plan — prompt hygiene", () => {
     const q = questionerPrompt({ record, brief: record.brief, projectDir })
     const a = answererPrompt({ record, question: "How?", projectDir, repos: [{ name: ".", path: projectDir }] })
 
-    assert.match(q, /readable/i, "the questioner is told to write a readable block")
-    assert.match(q, /question.*category/i, "the questioner readable block names the question and its category")
-    assert.match(q, /draft title/i, "the questioner readable block names the draft title on a draft turn")
-    assert.match(q, /```json/, "the questioner is told to fence the protocol JSON")
-    assert.match(a, /readable/i, "the answerer is told to write a readable block")
-    assert.match(a, /echo.*question/i, "the answerer readable block echoes the question")
-    assert.match(a, /answer/i, "the answerer readable block states the answer")
-    assert.match(a, /sources|citations/i, "the answerer readable block lists its sources")
-    assert.match(a, /```json/, "the answerer is told to fence the protocol JSON")
+    assert.match(q, /Lead every reply with a short readable block for the human, then put the protocol JSON in one fenced ```json block at the end\./, "the questioner is told to lead with a readable block and fence the protocol JSON")
+    assert.match(q, /On a question turn the readable block states the question and its category, for example: Question \(ordinary\): <the question>\./, "the questioner readable block names the question and its category with its example")
+    assert.match(q, /On a draft turn the readable block states the draft title, for example: Draft: <the draft title>\./, "the questioner readable block names the draft title with its example")
+    assert.match(a, /Lead every reply with a short readable block for the human, then put the protocol JSON in one fenced ```json block at the end\./, "the answerer is told to lead with a readable block and fence the protocol JSON")
+    assert.match(a, /The readable block echoes the question, states the answer and lists its sources \(citations\): Question: <the question>, Answer: <the answer>, then Sources: with one line per citation\./, "the answerer readable block echoes the question, states the answer and lists its sources with their example")
   })
 
   it("keeps parsing and verification unchanged for readable replies with fenced protocol JSON", () => {
@@ -885,6 +881,32 @@ describe("automatic plan — prompt hygiene", () => {
     )
     assert.equal(rejected.ok, false)
     assert.match(rejected.ok ? "" : rejected.reason, /reversibility/)
+  })
+
+  it("selects the fenced protocol JSON even when the readable block contains a brace", () => {
+    const questionText = "Does exportCsv keep its signature {rows: string[]}?"
+    const questionReply = `Question (ordinary): ${questionText}\n\n\`\`\`json\n${JSON.stringify({ type: "question", question: questionText, category: "ordinary" })}\n\`\`\``
+    assert.deepEqual(parseQuestionerTurn(questionReply), { kind: "question", question: { question: questionText, category: "ordinary" } })
+
+    const draftReply = `Draft: Export {invoices} as CSV\n\n\`\`\`json\n${JSON.stringify({ type: "draft", confidence: 95, draft: { title: "Export invoices as CSV" } })}\n\`\`\``
+    const draft = parseQuestionerTurn(draftReply)
+    assert.equal(draft.kind, "draft")
+    assert.deepEqual(draft.kind === "draft" ? draft.draft : undefined, { title: "Export invoices as CSV" })
+
+    const dir = tempDir("auto-plan-fence-braces-")
+    const verification = { projectDir: dir, repos: [{ name: ".", path: dir }], directions: [] }
+    const answerReply = `Question: Does exportCsv keep its signature {rows: string[]}?\nAnswer: Yes, keep the brace signature.\nSources:\n- container \`parent.description\`: "Exports stay in billing."\n\n\`\`\`json\n${JSON.stringify({
+      answer: "Yes, keep the brace signature.",
+      reversibility: "reversible",
+      citations: [{ kind: "container", path: "parent.description", quote: "Exports stay in billing." }],
+    })}\n\`\`\``
+    const verified = verifyAnswer(answerReply, { ...verification, parent: { id: "EPIC-1", title: "Epic", description: "Exports stay in billing.", acceptanceCriteria: [] } })
+    assert.equal(verified.ok, true)
+    assert.deepEqual(verified.ok ? verified.value : undefined, {
+      answer: "Yes, keep the brace signature.",
+      reversibility: "reversible",
+      citations: [{ kind: "container", path: "parent.description", quote: "Exports stay in billing." }],
+    })
   })
 
   it("appends short decisions and open questions even when their text appears inside a longer word, and creates a missing Context section", () => {

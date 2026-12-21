@@ -1153,6 +1153,69 @@ describe("plugin in OpenCode — automatic plan", { timeout: 900_000 }, () => {
     assertNoReportInModelRequests(sessionID)
   })
 
+  it("filters auto-plan helper reports out of plan-session compaction requests while keeping normal plan context", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const id = await draftTask(f.tracker, "Compacted export invoices")
+    const sessionID = await mainSession(f.project)
+    let questionerCalls = 0
+    const citations = [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }]
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("You MUST summarize the conversation above")) {
+        return { text: "## Objective\n- Compaction summary for the plan session." }
+      }
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) return { text: readableQuestion("Which helper should export use?") }
+        return { text: readableDraft("Export invoices as CSV", { title: "Export invoices as CSV", repos: ["."], sections }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: readableAnswer("Which helper should export use?", {
+            answer: "secret-compaction-answer: reuse exportCsv",
+            reversibility: "reversible",
+            citations,
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"draft"')) {
+          const result = JSON.parse(lastText) as { draft: unknown }
+          return { tool: { name: "dev_rover_plan", input: result.draft } }
+        }
+        return { text: "Plan complete." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${id} --auto` })
+    await until("the compacted plan to be written", async () => ((await f.tracker.markers(id)).some((marker) => marker.marker === "Planned") ? true : undefined))
+    await host.session.wait({ sessionID })
+
+    const entries = await completedSubagentEntries(sessionID)
+    assert.ok(entries.some((entry) => entry.includes("secret-compaction-answer: reuse exportCsv")), "the helper report is in the plan session history")
+
+    const before = requestsOf(sessionID).length
+    await host.session.compact({ sessionID })
+    const compaction = await until("the plan-session compaction request", async () => requestsOf(sessionID)
+      .slice(before)
+      .find((request) => requestText(request).includes("You MUST summarize the conversation above")))
+    await host.session.wait({ sessionID })
+
+    const text = requestText(compaction)
+    assert.ok(text.includes("start the automatic plan of this work item"), "normal plan context reaches the compaction request")
+    assert.ok(!text.includes('<background-result kind="subagent"'), "no completed-subagent report enters the compaction request")
+    assert.ok(!text.includes("secret-compaction-answer"), "no helper dialogue enters the compaction request")
+    assert.ok(!text.includes("Which helper should export use?"), "no helper question enters the compaction request")
+    assert.ok(!text.includes(SUMMARY_MARKER), "the terminal summary notice enters no compaction request")
+    assertNoReportInModelRequests(sessionID, "secret-compaction-answer")
+  })
+
   it("refuses every dev-rover write tool in a worker child and auto-plan outside a plan, writing nothing", async () => {
     const f = fixture()
     const sessionID = await mainSession(f.project)
