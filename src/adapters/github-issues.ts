@@ -92,18 +92,27 @@ export default function githubIssues(options: Record<string, unknown>, context: 
     try { return JSON.parse(value) } catch { throw new Error(`github-issues: ${tool} did not return JSON: ${value}`) }
   }
   const PER_PAGE = 100
-  /** issue_read and issue_dependency_read wrap their payload in an object alongside the method name. */
+  /**
+   * issue_read and issue_dependency_read may wrap their payload in an object alongside the method
+   * name (`{ parent }`), or send the bare payload; get_parent still wraps, while get_comments and
+   * get_sub_issues may send a bare array.
+   */
   function payload(method: string, result: any): any {
     if (!result || typeof result !== "object" || Array.isArray(result)) {
       throw new Error(`github-issues: issue_read#${method} returned an unexpected payload`)
     }
     return result
   }
+  /** A list call answers either a bare array or the named field of an envelope. */
+  function listFrom(result: any, field?: string): unknown {
+    if (Array.isArray(result)) return result
+    return field ? result?.[field] : result
+  }
   async function pages(tool: string, args: Record<string, unknown>, field?: string): Promise<any[]> {
     const all: any[] = []
     for (let page = 1; ; page++) {
       const result = await call(tool, { ...args, page, perPage: PER_PAGE })
-      const items = field ? result?.[field] : result
+      const items = listFrom(result, field)
       if (!Array.isArray(items)) {
         const method = typeof args.method === "string" ? `#${args.method}` : ""
         const location = field ? ` in "${field}"` : ""
@@ -120,8 +129,10 @@ export default function githubIssues(options: Record<string, unknown>, context: 
   }
   async function read(id: string): Promise<Issue> {
     const result = payload("get", await call("issue_read", { method: "get", issue_number: number(id) }))
-    const issue = result.issue as Issue | undefined
-    if (!issue || typeof issue.number !== "number") throw new Error(`github-issues: could not read issue #${id}`)
+    const issue = (result.issue ?? result) as Issue | undefined
+    if (!issue || typeof issue !== "object" || typeof issue.number !== "number") {
+      throw new Error(`github-issues: could not read issue #${id}`)
+    }
     const parent = payload("get_parent", await call("issue_read", { method: "get_parent", issue_number: number(id) }))
     return { ...issue, parent: parent.parent ?? undefined }
   }

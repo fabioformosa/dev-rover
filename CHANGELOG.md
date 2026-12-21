@@ -45,6 +45,12 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **The GitHub Issues tracker no longer fails with "issue_read#get_comments did not return a list in
+  \"comments\""** against the remote GitHub MCP server. The server sends bare payloads for
+  `issue_read` `get`, `get_comments` and `get_sub_issues`; the adapter now accepts both the bare and
+  the wrapped shapes while still reporting drift for any other payload. Projects using the
+  `github-issues` tracker were affected on their first tracker call.
+
 - **Jira board and sprint lookups now follow paginated `data.values` responses through every page.**
   The operation runner and preset schema accept an optional `pagination` step declaration, and the
   Jira preset opts its `boards` and `sprints` lookups into it, keeping `state: all` for sprints and

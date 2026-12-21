@@ -1176,8 +1176,9 @@ describe("preset github-actions", () => {
 
 describe("preset github-issues", () => {
   /**
-   * The GitHub MCP server wraps issue_read payloads in an object that also carries the method name
-   * (`{ issue }`, `{ comments }`, `{ sub_issues }`, `{ parent }`), so the fakes wrap them too.
+   * The GitHub MCP server can wrap issue_read payloads in an object that also carries the method
+   * name (`{ issue }`, `{ comments }`, `{ sub_issues }`, `{ parent }`), or send the bare payload for
+   * get, get_comments and get_sub_issues; get_parent stays wrapped. The fakes cover both shapes.
    */
   function wrapRead(method: unknown, value: unknown) {
     if (method === "get") return { method, issue: value }
@@ -1186,11 +1187,16 @@ describe("preset github-issues", () => {
     if (method === "get_parent") return { method, parent: value ?? null }
     return { method, payload: value }
   }
-  function tracker(answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>, options: Record<string, unknown> = {}) {
+  function tracker(
+    answers: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>,
+    options: Record<string, unknown> = {},
+    wire: "wrapped" | "bare" = "wrapped",
+  ) {
     const read = answers.issue_read
     const readAnswer = (args: Record<string, unknown>) => {
       if (args.method === "get_parent") return wrapRead("get_parent", null)
       const value = typeof read === "function" ? read(args) : read
+      if (wire === "bare" && (args.method === "get" || args.method === "get_comments" || args.method === "get_sub_issues")) return value
       return wrapRead(args.method, value)
     }
     const recorded = recorder({ ...answers, ...(read ? { issue_read: readAnswer } : {}) })
@@ -1214,6 +1220,26 @@ describe("preset github-issues", () => {
     assert.deepEqual(result.blockedBy, ["7"])
     assert.deepEqual(result.acceptanceCriteria, ["exports"])
     assert.equal(calls[2]!.args.issue_number, 12)
+  })
+
+  it("reads unwrapped get, get_comments and get_sub_issues payloads", async () => {
+    const { port } = tracker({
+      issue_read: (args: Record<string, unknown>): unknown => {
+        if (args.method === "get_sub_issues") return [{ number: 13 }]
+        if (args.method === "get_comments") return [{ body: "**[dev-rover] Planned**\n\nReady." }]
+        if (args.method === "get") return args.issue_number === 12 ? issue : { ...issue, number: 13, title: "Child", issue_type: "Feature" }
+        return issue
+      },
+      issue_dependency_read: dependencies,
+    }, {}, "bare")
+
+    const read = await port.fetch("12")
+    assert.equal(read.status, "ready")
+    assert.equal(read.title, "Export")
+    const child = (await port.children("1"))[0]!
+    assert.equal(child.id, "13")
+    assert.equal(child.type, "Feature")
+    assert.deepEqual((await port.markers("12")).map((m) => m.marker), ["Planned"])
   })
 
   it("reads the type from issue_type first, then from type as a string or an object, and keeps none when neither is sent", async () => {
@@ -1267,6 +1293,20 @@ describe("preset github-issues", () => {
 
   it("names the operation when a payload drifts from the MCP contract", async () => {
     const { port } = tracker({ issue_read: (args: Record<string, unknown>) => args.method === "get" ? issue : { comments: [] } })
+    await assert.rejects(port.markers("12"), /issue_read#get_comments did not return a list in "comments"/)
+  })
+
+  it("keeps drift errors for unexpected bare payloads", async () => {
+    const { port } = tracker({
+      issue_read: (args: Record<string, unknown>): unknown => {
+        if (args.method === "get_sub_issues") return { sub_issues: {} }
+        if (args.method === "get_comments") return { comments: {} }
+        return { title: "missing number" }
+      },
+      issue_dependency_read: dependencies,
+    }, {}, "bare")
+    await assert.rejects(port.fetch("12"), /could not read issue #12/)
+    await assert.rejects(port.children("1"), /issue_read#get_sub_issues did not return a list in "sub_issues"/)
     await assert.rejects(port.markers("12"), /issue_read#get_comments did not return a list in "comments"/)
   })
 
