@@ -65,14 +65,16 @@ async function resolveActiveWithoutBoard(options: Record<string, unknown>, looku
     const active = (await loadSprints(lookup, board)).filter((sprint) => sprint.state.toLowerCase() === "active")
     if (active.length > 0) competing.push({ board, active })
   }
-  const severalOnOne = competing.find((entry) => entry.active.length > 1)
-  if (severalOnOne) throw multipleActiveSprints(severalOnOne.board, severalOnOne.active)
-  if (competing.length === 1) return competing[0]!.active[0]!.id
   if (competing.length === 0) {
     throw new Error(`Jira sprint "active" matched no active sprint on any Scrum board of project ${project}.`)
   }
-  const candidates = competing.map((entry) => boardLabel(entry.board)).join(", ")
-  throw new Error(`Jira sprint "active" is ambiguous in project ${project}: ${candidates} have an active sprint. A board must be provided: set the board capture field or tracker.options.board.`)
+  if (competing.length > 1) {
+    const candidates = competing.map((entry) => boardLabel(entry.board)).join(", ")
+    throw new Error(`Jira sprint "active" is ambiguous in project ${project}: ${candidates} have an active sprint. A board must be provided: set the board capture field or tracker.options.board.`)
+  }
+  const selected = competing[0]!
+  if (selected.active.length > 1) throw multipleActiveSprints(selected.board, selected.active)
+  return selected.active[0]!.id
 }
 
 async function selectBoard(value: string, options: Record<string, unknown>, lookup: SprintLookup): Promise<Board> {

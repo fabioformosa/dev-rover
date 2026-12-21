@@ -498,6 +498,55 @@ describe("preset jira", () => {
     assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
   })
 
+  it("aborts before create when two Scrum boards have active sprints even if one has two active sprints", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: BOARDS,
+        sprints: {
+          "10": [
+            { id: 101, name: "Sprint 1", state: "active" },
+            { id: 103, name: "Sprint 2", state: "active" },
+          ],
+          "20": [{ id: 201, name: "Sprint 3", state: "active" }],
+        },
+      }),
+    })
+
+    await assert.rejects(jira(caller).create({ title: "Export", description: "X", sprint: "active" }), (error: Error) => {
+      assert.match(error.message, /Alpha Board \(ID 10\)/)
+      assert.match(error.message, /Beta Board \(ID 20\)/)
+      assert.match(error.message, /board must be provided/i)
+      return true
+    })
+    assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("aborts before create when the only board with active sprints has more than one and no board is given", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: BOARDS,
+        sprints: {
+          "10": [
+            { id: 101, name: "Sprint 1", state: "active" },
+            { id: 103, name: "Sprint 2", state: "active" },
+          ],
+          "20": [{ id: 201, name: "Sprint 3", state: "future" }],
+        },
+      }),
+    })
+
+    await assert.rejects(jira(caller).create({ title: "Export", description: "X", sprint: "active" }), (error: Error) => {
+      assert.match(error.message, /Alpha Board/)
+      assert.match(error.message, /ID 10/)
+      assert.match(error.message, /Sprint 1 \(ID 101\)/)
+      assert.match(error.message, /Sprint 2 \(ID 103\)/)
+      return true
+    })
+    assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
   it("aborts before create on an unknown or ambiguous board, naming the value or candidates", async () => {
     const unknown = recorder({
       createJiraIssue: CREATED_ISSUE,
