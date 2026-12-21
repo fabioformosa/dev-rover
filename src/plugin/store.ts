@@ -65,7 +65,7 @@ export class PluginStore implements StorePort, AutoPlanStorePort {
     await this.storage.set(this.autoPlanKey(record.taskId, record.planSessionId), JSON.parse(JSON.stringify(record)) as never)
   }
 
-  /** The complete ordered exchange log of one automatic plan, for the transcript work item to read. */
+  /** The complete ordered exchange log of one automatic plan, for the terminal exchange count to read. */
   async loadAutoPlanLog(taskId: string, planSessionId: string): Promise<AutoPlanLogEntry[]> {
     const entries = await this.storage.get(this.autoPlanLogKey(taskId, planSessionId))
     if (entries === undefined || entries === null) return []
@@ -82,7 +82,7 @@ export class PluginStore implements StorePort, AutoPlanStorePort {
     return `${this.autoPlans}${encodeURIComponent(taskId)}/${encodeURIComponent(planSessionId)}`
   }
 
-  /** `projects/<projectKey>/auto-plan-log/<taskId>/<planSessionId>`: the transcript log, never in the tracker or repository. */
+  /** `projects/<projectKey>/auto-plan-log/<taskId>/<planSessionId>`: the exchange log, never in the tracker or repository. */
   private autoPlanLogKey(taskId: string, planSessionId: string): string {
     return `${this.autoPlanLogs}${encodeURIComponent(taskId)}/${encodeURIComponent(planSessionId)}`
   }

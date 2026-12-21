@@ -19,7 +19,7 @@ import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, validatePlanDraft, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { advanceAutoPlan, newAutoPlanRecord, renderAutoPlanTranscript, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
+import { advanceAutoPlan, newAutoPlanRecord, renderAutoPlanSummary, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
 import { nextPullRecord, PULL_STEP_ACTIONS, pullActionLabel, pullExplainBrief, pullReport, pullStepBrief, resolvePullStepAction, shortSha, type PullAction, type PullStep, type PullStepAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { developPull } from "../engine/pull-develop.ts"
@@ -108,8 +108,8 @@ export class DevRover {
   private readonly statuses: RunStatuses
   private readonly active = new Map<string, AbortController>()
   private readonly setups = new Map<string, ActiveSetup>()
-  /** Automatic-plan sessions whose terminal transcript was already shown, so it appears once. */
-  private readonly autoPlanTranscripts = new Set<string>()
+  /** Automatic-plan sessions whose terminal summary was already shown, so it appears once. */
+  private readonly autoPlanSummaries = new Set<string>()
   /** Runs asked for with /dev-rover run|resume, waiting for the model to start their dev_rover_run call. */
   private readonly requests = new Map<string, RunRequest>()
   /** Settled when a detached run ends: tests wait on it, the plugin cleanup aborts what is left. */
@@ -1090,7 +1090,7 @@ export class DevRover {
         await this.ctx.session.instructions.entry.remove({ sessionID: call.sessionID, key: AUTO_PLAN_KEY }).catch(() => {})
       }
       if ((outcome.status === "written" || outcome.status === "not-approved") && bound?.activePlan) {
-        await this.showAutoPlanTranscript(project, call.sessionID, bound.activePlan.id)
+        await this.showAutoPlanSummary(project, call.sessionID, bound.activePlan.id)
       }
       return describePlan(outcome)
     } catch (error) {
@@ -1145,25 +1145,26 @@ export class DevRover {
         input: parsed.input,
       })
       if (result.status === "error" || result.status === "stopped") {
-        await this.showAutoPlanTranscript(loadedProject, call.sessionID, record.taskId)
+        await this.showAutoPlanSummary(loadedProject, call.sessionID, record.taskId)
       }
       return JSON.stringify(result)
     } catch (error) {
-      if (project && taskId) await this.showAutoPlanTranscript(project, call.sessionID, taskId)
+      if (project && taskId) await this.showAutoPlanSummary(project, call.sessionID, taskId)
       return describeError(error)
     }
   }
 
   /**
-   * Shows the read-only transcript of one automatic plan in its plan session, once, at the terminal
-   * end of the dialogue. It only reads the recording and posts a synthetic notice with no model
-   * turn: no tracker, repository, plan-record or recording write happens here, and a failure is
-   * reported in one short line without touching the plan outcome.
+   * Shows one short synthetic summary line of an automatic plan in its plan session, once, at the
+   * terminal end of the dialogue: the work item id and its accepted exchange count. It only reads
+   * the recording and posts a notice with no model turn: no tracker, repository, plan-record or
+   * recording write happens here, and a failure is reported in one short line without touching the
+   * plan outcome.
    */
-  private async showAutoPlanTranscript(project: Project, sessionID: string, taskId: string): Promise<void> {
+  private async showAutoPlanSummary(project: Project, sessionID: string, taskId: string): Promise<void> {
     const key = `${project.key}/${sessionID}/${taskId}`
-    if (this.autoPlanTranscripts.has(key)) return
-    this.autoPlanTranscripts.add(key)
+    if (this.autoPlanSummaries.has(key)) return
+    this.autoPlanSummaries.add(key)
     const post = (text: string) => this.ctx.session.synthetic({
       sessionID, text, description: text, resume: false,
       metadata: { [BACKGROUND_NOTICE_KEY]: true, [AUTO_PLAN_TRANSCRIPT_KEY]: true },
@@ -1172,14 +1173,14 @@ export class DevRover {
       const store = this.store(project)
       const record = await store.loadAutoPlan(taskId, sessionID)
       if (!record) {
-        this.autoPlanTranscripts.delete(key)
+        this.autoPlanSummaries.delete(key)
         return
       }
       if (typeof record !== "object" || Array.isArray(record) || record.planSessionId !== sessionID || record.taskId !== taskId) {
         throw new Error("the automatic plan record is unreadable")
       }
       const entries = await store.loadAutoPlanLog(taskId, sessionID)
-      await post(renderAutoPlanTranscript(entries, taskId))
+      await post(renderAutoPlanSummary(entries, taskId))
     } catch (error) {
       const reason = describeError(error).replace(/\s+/g, " ").trim() || "unknown error"
       try {

@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { directionsDisplayPath, type DirectionsEntry } from "../directions/index.ts"
-import { formatBlock, MONO } from "../plugin/format.ts"
+import { formatLine, MONO } from "../plugin/format.ts"
 import type { PlanBrief, PlanDraft, PlanValidation } from "./plan.ts"
 
 /** One block of automatic exchanges: at the cap the human is asked whether to continue. */
@@ -149,9 +149,9 @@ function applyHumanResponse(
 }
 
 /**
- * The dialogue as the transcript shows it: every recorded question, answer with its citations,
- * and human intervention in recorded order. Retried rejections, drafts and lifecycle entries are
- * not dialogue and stay out of the view.
+ * The dialogue selection used for the terminal exchange count: every recorded question, answer
+ * with its citations, and human intervention in recorded order. Retried rejections, drafts and
+ * lifecycle entries are not dialogue and stay out of the selection.
  */
 export function buildAutoPlanTranscript(entries: readonly AutoPlanLogEntry[]): AutoPlanTranscriptBlock[] {
   const blocks: AutoPlanTranscriptBlock[] = []
@@ -164,39 +164,15 @@ export function buildAutoPlanTranscript(entries: readonly AutoPlanLogEntry[]): A
   return blocks
 }
 
-function renderCitation(citation: Citation): string {
-  if (citation.kind === "direction") return `- direction \`${citation.path}\`: "${citation.quote}"`
-  if (citation.kind === "code") {
-    const repo = citation.repo ? `${citation.repo}:` : ""
-    return `- code \`${repo}${citation.path}:${citation.startLine}-${citation.endLine}\`: "${citation.excerpt}"`
-  }
-  return `- container \`${citation.path}\`: "${citation.quote}"`
+/** Accepted exchanges in the recorded dialogue: one per answered question and one per human intervention. */
+export function countAutoPlanExchanges(entries: readonly AutoPlanLogEntry[]): number {
+  return buildAutoPlanTranscript(entries).filter((block) => block.kind === "answer" || block.kind === "human").length
 }
 
-function renderAnswerSources(citations: readonly Citation[]): string[] {
-  if (citations.length === 0) return ["- none recorded"]
-  return citations.map(renderCitation)
-}
-
-function renderHumanBlock(block: HumanTranscriptBlock): string[] {
-  const lines = ["**Human intervention**", `Blocking question: ${block.question}`]
-  if (block.answer !== undefined) return [...lines, `Human answer: ${block.answer}`]
-  return [...lines, block.leftOpen ? "Human answer: left open" : "Human answer: none recorded"]
-}
-
-function renderBlock(block: AutoPlanTranscriptBlock): string[] {
-  if (block.kind === "question") return [`**Question** (${block.category})`, block.question]
-  if (block.kind === "answer") return ["**Answer**", block.answer, "", "Sources:", ...renderAnswerSources(block.citations)]
-  return renderHumanBlock(block)
-}
-
-/** One read-only transcript of the recorded dialogue for the plan session. */
-export function renderAutoPlanTranscript(entries: readonly AutoPlanLogEntry[], taskId: string): string {
-  const blocks = buildAutoPlanTranscript(entries)
-  const body = blocks.length === 0
-    ? "No dialogue was recorded."
-    : blocks.map((block) => renderBlock(block).join("\n")).join("\n\n")
-  return formatBlock(MONO.plan, "transcript", `${taskId} automatic plan`, body)
+/** One short terminal line naming the work item and its accepted exchange count. */
+export function renderAutoPlanSummary(entries: readonly AutoPlanLogEntry[], taskId: string): string {
+  const count = countAutoPlanExchanges(entries)
+  return formatLine(MONO.plan, "automatic plan", `${taskId} · ${count} accepted exchange${count === 1 ? "" : "s"}`)
 }
 
 export interface AutoPlanStorePort {
@@ -431,7 +407,10 @@ export function verifyAnswer(
 
 function protocolQuestioner(): string {
   return [
-    "Answer with one JSON object only, no prose:",
+    "Lead every reply with a short readable block for the human, then put the protocol JSON in one fenced ```json block at the end.",
+    "On a question turn the readable block states the question and its category, for example: Question (ordinary): <the question>.",
+    "On a draft turn the readable block states the draft title, for example: Draft: <the draft title>.",
+    "The fenced json block holds one JSON object, unchanged:",
     '{"type":"question","question":"...","category":"ordinary|contract|data|security|shared-environment|irreversible"}',
     'or {"type":"draft","confidence":95,"draft":{"title":"...","sections":{"Section":"..."},"repos":["."],"mentions":["..."]}}.',
     'Follow the interview-me skill: interview until about 95% confidence before drafting. "confidence" is an integer from 0 to 100, and a draft is accepted only with confidence 95 or higher and at least one recorded exchange; for an already detailed work item ask a restatement or confirmation question first.',
@@ -442,7 +421,9 @@ function protocolQuestioner(): string {
 
 function protocolAnswerer(): string {
   return [
-    "Answer with one JSON object only, no prose:",
+    "Lead every reply with a short readable block for the human, then put the protocol JSON in one fenced ```json block at the end.",
+    "The readable block echoes the question, states the answer and lists its sources (citations): Question: <the question>, Answer: <the answer>, then Sources: with one line per citation.",
+    "The fenced json block holds one JSON object, unchanged:",
     '{"answer":"...","reversibility":"reversible|irreversible|uncertain","citations":[...]}',
     'A citation is {"kind":"direction","path":"...","quote":"..."},',
     '{"kind":"code","repo":"...","path":"src/file.ts","startLine":1,"endLine":2,"excerpt":"..."} or',

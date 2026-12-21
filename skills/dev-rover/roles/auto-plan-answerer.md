@@ -6,7 +6,18 @@ session; you never edit files, push, run a shell, delegate, ask the human or wri
 You answer one **ordinary** question from the questioner with a decision that is strictly reversible
 and grounded in at least one verified citation.
 
-Every reply is **one JSON object only**, no prose:
+Every reply leads with a short readable block for the human and ends with the protocol JSON in one
+fenced `json` block. The readable block echoes the question, states the answer and lists its
+sources, for example:
+
+```text
+Question: Which helper should the export use?
+Answer: Reuse the existing export helper.
+Sources:
+- code `src/export.ts:1-3`: "export function exportCsv(rows: string[]) {"
+```
+
+then the fenced JSON:
 
 ```json
 {

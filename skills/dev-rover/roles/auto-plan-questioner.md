@@ -9,7 +9,16 @@ code and the parent container's written indications given in the context. For an
 work item, ask a restatement or confirmation question before drafting: a draft is accepted only
 after at least one recorded exchange.
 
-Every reply is **one JSON object only**, no prose:
+Every reply leads with a short readable block for the human and ends with the protocol JSON in one
+fenced `json` block.
+
+On a question turn, state the question and its category, for example:
+
+```text
+Question (ordinary): Which helper should the export use?
+```
+
+then the fenced JSON:
 
 ```json
 {"type":"question","question":"…","category":"ordinary"}
@@ -19,7 +28,8 @@ Categories: `ordinary`, or the sensitive `contract`, `data`, `security`, `shared
 `irreversible`. A sensitive category stops for the human immediately, so use it whenever the choice
 touches one of those areas.
 
-When the work item is ready, reply with the complete draft and your confidence:
+When the work item is ready, state the draft title, for example `Draft: Export invoices as CSV`,
+then the complete draft and your confidence in the fenced JSON block:
 
 ```json
 {"type":"draft","confidence":95,"draft":{"title":"…","sections":{"Summary":"…","Context":"…","Acceptance criteria":"…","Tasks":"…","Testability":"…"},"repos":["."],"mentions":["…"]}}

@@ -7,9 +7,11 @@ import {
   answererPrompt,
   applyRecordedResolutions,
   AUTO_PLAN_EXCHANGE_BLOCK,
+  countAutoPlanExchanges,
   newAutoPlanRecord,
+  parseQuestionerTurn,
   questionerPrompt,
-  renderAutoPlanTranscript,
+  renderAutoPlanSummary,
   verifyAnswer,
   verifyCitation,
   type AutoPlanChildPort,
@@ -399,10 +401,10 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
     assert.match(rejected.problems.join(" "), /exchange/i)
     const record = await f.recordStore.loadAutoPlan("ABC-1", "ses_plan")
     assert.equal(record?.exchanges, 1, "the refusal did not count as an exchange")
-    const transcript = renderAutoPlanTranscript(log, "ABC-1")
-    assert.match(transcript, /Does the existing description cover every requirement\?/)
-    assert.match(transcript, /Reuse the existing export helper\./)
-    assert.doesNotMatch(transcript, /No dialogue was recorded/)
+    assert.equal(countAutoPlanExchanges(log), 1, "the refused draft adds no accepted exchange")
+    const summary = renderAutoPlanSummary(log, "ABC-1")
+    assert.equal(summary, "▤ dev-rover▸ automatic plan - ABC-1 · 1 accepted exchange")
+    assert.doesNotMatch(summary, /Does the existing description cover every requirement\?/)
   })
 
   it("refuses drafts with missing, non-integer, out-of-range or below-gate confidence with a clear reason", async () => {
@@ -707,8 +709,8 @@ describe("automatic plan — human resolution, bounds and drafts", () => {
   })
 })
 
-describe("automatic plan — terminal transcript", () => {
-  it("renders questions, answers with every citation and human interventions in recorded order, leaving out retries and the draft", () => {
+describe("automatic plan — terminal summary", () => {
+  it("counts answered questions and human interventions, leaving out retries, drafts and lifecycle entries", () => {
     const entries: AutoPlanLogEntry[] = [
       { at: "1", type: "question", question: "Which helper?", category: "ordinary" },
       { at: "2", type: "answer-rejected", question: "Which helper?", attempt: 1, reason: "uncited" },
@@ -725,54 +727,28 @@ describe("automatic plan — terminal transcript", () => {
       { at: "6", type: "human-answer", question: "Which contract?", answer: "Keep the public endpoint." },
       { at: "7", type: "draft-rejected", problems: ["Summary is required"], attempt: 1 },
       { at: "8", type: "draft", draft: { title: "Export invoices", sections: { Summary: "x" }, repos: ["."] } },
+      { at: "9", type: "error", message: "stopped" },
     ]
 
-    const text = renderAutoPlanTranscript(entries, "ABC-1")
-
-    assert.ok(text.startsWith("▤ dev-rover▸ transcript - ABC-1 automatic plan\n\n**Question** (ordinary)\nWhich helper?"))
-    assert.match(text, /Which helper\?/)
-    assert.match(text, /Reuse exportCsv\./)
-    assert.match(text, /\.dev-rover\/directions\.md/)
-    assert.match(text, /Export files stay deterministic\./)
-    assert.match(text, /app:src\/export\.ts:1-3/)
-    assert.match(text, /return rows\.join\(','\)/)
-    assert.match(text, /parent\.description/)
-    assert.match(text, /Exports stay in the billing boundary\./)
-    assert.match(text, /Human intervention/)
-    assert.match(text, /Blocking question: Which contract\?/)
-    assert.match(text, /Human answer: Keep the public endpoint\./)
-    assert.doesNotMatch(text, /Summary is required/, "a retried validation rejection is not dialogue")
-    assert.doesNotMatch(text, /Export invoices/, "the draft is not part of the dialogue transcript")
-    const order = [
-      "Which helper?",
-      "Reuse exportCsv.",
-      ".dev-rover/directions.md",
-      "src/export.ts:1-3",
-      "parent.description",
-      "Blocking question: Which contract?",
-      "Keep the public endpoint.",
-    ]
-    let from = -1
-    for (const piece of order) {
-      const at = text.indexOf(piece, from + 1)
-      assert.ok(at > from, `${piece} appears after the previous entry`)
-      from = at
-    }
+    assert.equal(countAutoPlanExchanges(entries), 2, "one answered question and one human intervention")
+    const summary = renderAutoPlanSummary(entries, "ABC-1")
+    assert.equal(summary, "▤ dev-rover▸ automatic plan - ABC-1 · 2 accepted exchanges")
+    assert.doesNotMatch(summary, /Which helper\?|Reuse exportCsv\.|directions\.md|summary|Export invoices|stopped/, "the line carries no dialogue, path or lifecycle detail")
+    assert.doesNotMatch(summary, /\n/)
   })
 
-  it("renders an empty recording as one empty transcript view", () => {
-    const text = renderAutoPlanTranscript([], "ABC-1")
-    assert.equal(text, "▤ dev-rover▸ transcript - ABC-1 automatic plan\n\nNo dialogue was recorded.")
+  it("renders an empty log as 0 accepted exchanges without error", () => {
+    assert.equal(countAutoPlanExchanges([]), 0)
+    assert.equal(renderAutoPlanSummary([], "ABC-1"), "▤ dev-rover▸ automatic plan - ABC-1 · 0 accepted exchanges")
   })
 
-  it("renders a question left open as one human intervention block", () => {
-    const text = renderAutoPlanTranscript([
+  it("counts a question left open as one human intervention", () => {
+    const entries: AutoPlanLogEntry[] = [
       { at: "1", type: "human-question", question: "Which legacy format?", reason: "sensitive", category: "data" },
       { at: "2", type: "human-open", question: "Which legacy format?" },
-    ], "ABC-1")
-    assert.match(text, /^▤ dev-rover▸ transcript - ABC-1 automatic plan\n\n\*\*Human intervention\*\*/)
-    assert.match(text, /Blocking question: Which legacy format\?/)
-    assert.match(text, /Human answer: left open/)
+    ]
+    assert.equal(countAutoPlanExchanges(entries), 1)
+    assert.equal(renderAutoPlanSummary(entries, "ABC-1"), "▤ dev-rover▸ automatic plan - ABC-1 · 1 accepted exchange")
   })
 })
 
@@ -847,6 +823,68 @@ describe("automatic plan — prompt hygiene", () => {
     assert.doesNotMatch(a, /"type":"draft"/, "the answerer has no draft turn protocol")
     assert.doesNotMatch(a, /"confidence"/, "the answerer protocol carries no confidence field")
     assert.doesNotMatch(a, /interview-me/, "the answerer carries no interview-me instruction")
+  })
+
+  it("asks both helpers to lead with a readable block and end with the unchanged JSON in a fenced json block", () => {
+    const projectDir = path.resolve("fixture-project", "p")
+    const record = newAutoPlanRecord({
+      taskId: "ABC-1",
+      planSessionId: "ses_plan",
+      questionerSessionId: "ses_q",
+      answererSessionId: "ses_a",
+      brief: {
+        task: testTask({ status: "Draft" }),
+        template: { name: "builtin:work-item", sections: [] } as never,
+        conformance: [],
+        blockedBy: [],
+        targetState: "Ready",
+        language: "en",
+        descriptionFormat: "markdown",
+        repos: ["."],
+      },
+      directions: [],
+    })
+
+    const q = questionerPrompt({ record, brief: record.brief, projectDir })
+    const a = answererPrompt({ record, question: "How?", projectDir, repos: [{ name: ".", path: projectDir }] })
+
+    assert.match(q, /readable/i, "the questioner is told to write a readable block")
+    assert.match(q, /question.*category/i, "the questioner readable block names the question and its category")
+    assert.match(q, /draft title/i, "the questioner readable block names the draft title on a draft turn")
+    assert.match(q, /```json/, "the questioner is told to fence the protocol JSON")
+    assert.match(a, /readable/i, "the answerer is told to write a readable block")
+    assert.match(a, /echo.*question/i, "the answerer readable block echoes the question")
+    assert.match(a, /answer/i, "the answerer readable block states the answer")
+    assert.match(a, /sources|citations/i, "the answerer readable block lists its sources")
+    assert.match(a, /```json/, "the answerer is told to fence the protocol JSON")
+  })
+
+  it("keeps parsing and verification unchanged for readable replies with fenced protocol JSON", () => {
+    const fenced = (body: unknown) => `Question (ordinary): Which helper?\n\nDraft: Export invoices\n\n\`\`\`json\n${JSON.stringify(body)}\n\`\`\``
+    const question = parseQuestionerTurn(fenced({ type: "question", question: "Which helper?", category: "ordinary" }))
+    assert.deepEqual(question, { kind: "question", question: { question: "Which helper?", category: "ordinary" } })
+    const draft = parseQuestionerTurn(fenced({ type: "draft", confidence: 95, draft: { title: "Export invoices" } }))
+    assert.equal(draft.kind, "draft")
+    assert.equal(parseQuestionerTurn("Question (ordinary): Which helper?").kind, "invalid", "prose without the fenced JSON is still rejected")
+    assert.equal(parseQuestionerTurn("Question (ordinary): Which helper?\n\n```json\n{\"type\":\"question\",\"question\":\"\",\"category\":\"ordinary\"}\n```").kind, "invalid")
+
+    const dir = tempDir("auto-plan-readability-")
+    const verification = { projectDir: dir, repos: [{ name: ".", path: dir }], directions: [] }
+    const accepted = verifyAnswer(
+      `Question: How?\nAnswer: Reuse the existing helper.\nSources:\n- container \`parent.description\`: "Exports stay in billing."\n\n\`\`\`json\n${JSON.stringify({
+        answer: "Reuse the existing helper.",
+        reversibility: "reversible",
+        citations: [{ kind: "container", path: "parent.description", quote: "Exports stay in billing." }],
+      })}\n\`\`\``,
+      { ...verification, parent: { id: "EPIC-1", title: "Epic", description: "Exports stay in billing.", acceptanceCriteria: [] } },
+    )
+    assert.equal(accepted.ok, true)
+    const rejected = verifyAnswer(
+      `Question: How?\nAnswer: Maybe.\n\n\`\`\`json\n${JSON.stringify({ answer: "Maybe.", reversibility: "uncertain", citations: [{ kind: "container", path: "parent.description", quote: "Exports stay in billing." }] })}\n\`\`\``,
+      { ...verification, parent: { id: "EPIC-1", title: "Epic", description: "Exports stay in billing.", acceptanceCriteria: [] } },
+    )
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.ok ? "" : rejected.reason, /reversibility/)
   })
 
   it("appends short decisions and open questions even when their text appears inside a longer word, and creates a missing Context section", () => {

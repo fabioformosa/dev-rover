@@ -25,6 +25,15 @@ release replaces the marker with its version and date.
 
 ### Changed
 
+- **`/dev-rover plan <ID> --auto` shows its questioner and answerer as subagents while they work.**
+  Each finished helper turn leaves one completed-subagent entry in the plan session with the
+  readable question and category (or draft title), or the echoed question, answer and citations,
+  followed by the unchanged protocol JSON in a fenced block; rejected retries and draft turns stay
+  visible. The reports never enter the plan session's model requests or add model turns. The
+  terminal transcript is replaced by one short line naming the work item and its accepted exchange
+  count (answered questions plus human interventions); an unreadable log keeps the existing short
+  failure line without changing the plan outcome or recording.
+
 - **A reviewer finding with an undeclared `needsCheck` no longer stops a run at review.** The finding
   reaches the coordinator intact; a declared check still runs with the next development turn, while
   for an undeclared command the coordinator either keeps it as a MUST-FIX asking the development

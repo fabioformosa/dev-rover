@@ -298,6 +298,52 @@ async function applyPullTurn(
   }
 }
 
+/** The text parts of a message, whatever shape its content has: the hook hands parts, a provider a string. */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content.map((part) => part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "").join("\n")
+}
+
+const AUTO_PLAN_REPORT = /<background-result\b[^>]*\bkind="subagent"[^>]*\bdescription="dev-rover · [^"]* · auto-plan (?:questioner|answerer)"/
+
+async function isAutoPlanHelperReport(
+  ctx: Pick<Plugin.Context, "session">,
+  message: { metadata?: Record<string, unknown>; content?: unknown },
+  childID: string,
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  const cached = cache.get(childID)
+  if (cached !== undefined) return cached
+  const child = await ctx.session.get({ sessionID: childID }).catch(() => undefined)
+  const role = (child?.metadata?.devRover as { role?: unknown } | undefined)?.role
+  const autoPlan = child
+    ? typeof role === "string" && role.startsWith("auto-plan.")
+    : AUTO_PLAN_REPORT.test(messageText(message.content))
+  cache.set(childID, autoPlan)
+  return autoPlan
+}
+
+/**
+ * Drops completed-subagent reports of automatic-plan helper children from every plan-session model
+ * request: the plugin drives the dialogue and feeds each helper turn directly, so the model never
+ * sees a report, never wakes to act on one and never replays it. The entries stay in the session
+ * history for the human.
+ */
+async function withoutAutoPlanReports<M extends { role: string; metadata?: Record<string, unknown>; content?: unknown }>(
+  ctx: Pick<Plugin.Context, "session">,
+  messages: M[],
+  cache: Map<string, boolean>,
+): Promise<M[]> {
+  const kept: M[] = []
+  for (const message of messages) {
+    const childID = message.role === "user" && message.metadata?.source === "subagent" ? message.metadata.childID : undefined
+    if (typeof childID === "string" && await isAutoPlanHelperReport(ctx, message, childID, cache)) continue
+    kept.push(message)
+  }
+  return kept
+}
+
 /**
  * A completion can wake the parent after another turn has already consumed its report. Keep such
  * wakes tool-free until the next user input, not just the next assistant message.
@@ -340,6 +386,7 @@ export default Plugin.define({
     const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: ({ sessionID }) => Promise.resolve(statuses.snapshot(sessionID)) })
     await ctx.rpc.register(HelpRpc, helpRpcHandlers)
     const rover = new DevRover(ctx, undefined, statuses)
+    const autoPlanHelperRoles = new Map<string, boolean>()
 
     await ctx.session.hook("generate", (event) => {
       const latest = event.messages.at(-1)
@@ -352,10 +399,11 @@ export default Plugin.define({
     })
 
     await ctx.session.hook("context", async (event) => {
-      // OpenCode replays even empty synthetic text as a user message. The automatic plan transcript
+      // OpenCode replays even empty synthetic text as a user message. The automatic plan summary
       // is a read-only view for the human: it never re-enters a model request or resumes the plan.
       event.messages = event.messages.filter((message) =>
         message.metadata?.[DISPLAY_NOTICE_KEY] !== true && message.metadata?.[AUTO_PLAN_TRANSCRIPT_KEY] !== true)
+      event.messages = await withoutAutoPlanReports(ctx, event.messages, autoPlanHelperRoles)
       // A run notice can reach the transcript behind the prompt, also with role "user".
       const messages = event.messages.slice(event.messages.findLastIndex((message) => message.role === "assistant") + 1)
       const latest = messages.findLast((message) => message.metadata?.[BACKGROUND_NOTICE_KEY] !== true && message.metadata?.source !== "subagent")

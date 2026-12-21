@@ -12,7 +12,7 @@ const cache = new Map<string, string>()
 export const COMMAND_REPORT_KEY = "dev-rover.command-report"
 export const BACKGROUND_NOTICE_KEY = "dev-rover.background-notice"
 export const DISPLAY_NOTICE_KEY = "dev-rover.display-notice"
-/** The automatic plan's terminal transcript: shown in the plan session, never replayed to models. */
+/** The automatic plan's terminal summary (or failure notice): shown in the plan session, never replayed to models. */
 export const AUTO_PLAN_TRANSCRIPT_KEY = "dev-rover.auto-plan-transcript"
 
 export const CAPTURE_PROMPT_PREFIX = "dev-rover - Prepare a capture draft\n"
