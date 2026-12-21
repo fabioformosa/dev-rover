@@ -34,7 +34,10 @@ failure is one line, `🟥 dev-rover▸ capture - failed · <error>`. A gate pro
 `🟥 dev-rover▸ approval - <action>[ <ID>]` above the unchanged summary. The parameters note is
 `≡ dev-rover▸ parameters <ID> - <N> flags` above its packed value/source rows. A route block is
 `⚑︎ dev-rover▸ route <ID> - <done> of <total> legs done · legs: <policy>` above its markdown table in
-run cards, `/dev-rover status` and the board stage notice; tracker comments keep their own header.
+run cards, `/dev-rover status` and tracker comments (which keep their own header); the board stage
+notice shows the same header above a plain-text dependency diagram, one
+`[leg N] <repos>[ [release]] · <status>` line per leg in route order, ending in
+` · after [leg A], [leg B]` when the leg waits on earlier legs and omitting the delivery summary.
 The automatic-plan transcript is `▤ dev-rover▸ transcript - <ID> automatic plan` above the recorded
 dialogue, and an unreadable transcript is `🟥 dev-rover▸ transcript - <ID> automatic plan` above the
 reason. Every setup question is `? dev-rover▸ setup - <section>` above its text, option rows and
@@ -49,7 +52,9 @@ stage line names its title, for example `▶️ dev-rover▸ run <ID> - developm
 `✅ dev-rover▸ dev turn #1 - worker DONE · model · 2 min`. Worker turns follow `<role> turn #<n>`
 (`ci-fixer fix turn #<n>`); container lines use `run <container>▸<child>` with `starting`,
 `resuming`, `done` or `stopped: <reason>`. A route board line is `⚑ dev-rover▸ route <ID> - <done> of
-<total> legs done · legs: <policy>` followed by its markdown table. A multi-line stop notice keeps
+<total> legs done · legs: <policy>` followed by a plain-text dependency diagram: one
+`[leg N] <repos>[ [release]] · <status>` line per leg in route order, without the delivery summary,
+ending in ` · after [leg A], [leg B]` when the leg waits on earlier legs. A multi-line stop notice keeps
 its `Next:` and `Resume with` lines below the first line. A turn line names how long the worker took,
 and a checks line names each check's duration and the pass's total. The call's card opens with the
 work item, its summary and the run parameters (defaults included), shows what runs now and for how

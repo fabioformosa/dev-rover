@@ -25,6 +25,12 @@ release replaces the marker with its version and date.
 
 ### Changed
 
+- **The multi-leg route board stage notice is now a plain-text dependency diagram.** In the
+  session transcript, each leg is one `[leg N] <repos>[ [release]] · <status>` line in route order
+  without the delivery summary, and a leg that waits on earlier legs ends in
+  ` · after [leg A], [leg B]`. Run cards, `/dev-rover status` and tracker comments keep the
+  markdown route table with its Delivers column.
+
 - **`/dev-rover plan <ID> --auto` shows its questioner and answerer as subagents while they work.**
   Each finished helper turn leaves one completed-subagent entry in the plan session with the
   readable question and category (or draft title), or the echoed question, answer and citations,

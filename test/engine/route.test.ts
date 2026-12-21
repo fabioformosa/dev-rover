@@ -292,13 +292,22 @@ describe("route — the board", () => {
 
     const boards = h.events.flatMap((e) => (e.type === "board" ? [e.text] : []))
     assert.equal(boards.length, 5)
+    assert.match(boards[0]!, /^\[leg 1\] billing-model \[release\] · development, turn 1$/m)
+    assert.match(boards[0]!, /^\[leg 2\] billing-service, web-portal · waiting · after \[leg 1\]$/m)
     const last = boards.at(-1)!
-    assert.match(last, /\*\*Route of ABC-1\*\*: 1 of 2 legs done · legs: halt/)
-    assert.match(last, /\| 1 \| billing-model \[release\] \| adds the currency to the invoice model \| done: billing-model merged\d+, published billing-model 1\.0\.0-SNAPSHOT \|/)
-    assert.match(last, /\| 2 \| billing-service, web-portal \| show and export the currency \| \*\*stopped\*\* at merge \|/)
+    assert.match(last, /^Route of ABC-1: 1 of 2 legs done · legs: halt$/m)
+    assert.match(last, /^\[leg 1\] billing-model \[release\] · done: billing-model merged\d+, published billing-model 1\.0\.0-SNAPSHOT$/m)
+    assert.match(last, /^\[leg 2\] billing-service, web-portal · stopped at merge · after \[leg 1\]$/m)
+    assert.doesNotMatch(last, /\|/)
+    assert.doesNotMatch(last, /adds the currency to the invoice model|show and export the currency/)
+    const diagram = last.split("\n").filter((line) => line.startsWith("[leg "))
+    assert.equal(diagram.length, 2)
     const stopped = h.tracker.comments.at(-1)!
     assert.equal(stopped.marker, "Stopped")
-    assert.ok(stopped.body.includes(last))
+    assert.ok(stopped.body.includes("**Route of ABC-1**: 1 of 2 legs done · legs: halt"))
+    assert.match(stopped.body, /\| Leg \| Repositories \| Delivers \| Status \|/)
+    assert.match(stopped.body, /\| 1 \| billing-model \[release\] \| adds the currency to the invoice model \| done: billing-model merged\d+, published billing-model 1\.0\.0-SNAPSHOT \|/)
+    assert.match(stopped.body, /\| 2 \| billing-service, web-portal \| show and export the currency \| \*\*stopped\*\* at merge \|/)
   })
 
   it("shows the route again on resume", async () => {
@@ -310,6 +319,41 @@ describe("route — the board", () => {
     await resumeRun(h.deps, "ABC-1")
 
     assert.deepEqual(h.events.slice(0, 2).map((e) => e.type), ["resumed", "board"])
+  })
+
+  it("shows the finished diagram again when the run closes", async () => {
+    const h = chain({ config: routeConfig((c) => { c.run.legs = "nonstop"; c.run.human_review_point = "never" }) })
+
+    await startRun(h.deps, "ABC-1")
+
+    const boards = h.events.flatMap((e) => (e.type === "board" ? [e.text] : []))
+    assert.equal(boards.length, 3)
+    const last = boards.at(-1)!
+    assert.match(last, /^Route of ABC-1: 2 of 2 legs done · legs: nonstop$/m)
+    assert.match(last, /^\[leg 1\] billing-model \[release\] · done: billing-model merged\d+, published billing-model 1\.0\.0-SNAPSHOT$/m)
+    assert.match(last, /^\[leg 2\] billing-service, web-portal · done: billing-service merged\d+; web-portal merged\d+ · after \[leg 1\]$/m)
+  })
+
+  it("shows every earlier leg a leg waits on after its status, in declared order", async () => {
+    const h = routeHarness({
+      task: routed("1. billing-model [release]: adds the currency\n2. billing-service: shows it\n3. reporting (after 1, 2): exports it"),
+    })
+    h.gate.answers = [false]
+
+    await startRun(h.deps, "ABC-1")
+
+    const last = h.events.flatMap((e) => (e.type === "board" ? [e.text] : [])).at(-1)!
+    assert.match(last, /^\[leg 1\] billing-model \[release\] · stopped at merge$/m)
+    assert.match(last, /^\[leg 2\] billing-service · waiting · after \[leg 1\]$/m)
+    assert.match(last, /^\[leg 3\] reporting · waiting for leg 1, 2 · after \[leg 1\], \[leg 2\]$/m)
+
+    const reversed = routeHarness({
+      task: routed("1. billing-model [release]: adds the currency\n2. billing-service: shows it\n3. reporting (after 2, 1): exports it"),
+    })
+    reversed.gate.answers = [false]
+    await startRun(reversed.deps, "ABC-1")
+    const reverseLast = reversed.events.flatMap((e) => (e.type === "board" ? [e.text] : [])).at(-1)!
+    assert.match(reverseLast, /^\[leg 3\] reporting · waiting for leg 2, 1 · after \[leg 2\], \[leg 1\]$/m)
   })
 
   it("resumes the second leg on another machine without redoing the first", async () => {

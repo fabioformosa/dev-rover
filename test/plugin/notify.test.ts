@@ -130,9 +130,9 @@ describe("card lines", () => {
     assert.equal(line({ type: "landed", repo: ".", branch: "main", commits: [{ sha: "a", subject: "one" }] }), `${MONO.landed} dev-rover▸ landed - 1 commit now on main`)
   })
 
-  it("keeps the route board table and the stop notice as the body below their first line", () => {
-    const board = line({ type: "board", text: "**Route of ABC-1**: 1 of 2 legs done · legs: halt\n\n| Leg | Repositories |\n|---|---|\n| 1 | api |" })
-    assert.equal(board, `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt\n\n| Leg | Repositories |\n|---|---|\n| 1 | api |`)
+  it("keeps the route board diagram and the stop notice as the body below their first line", () => {
+    const board = line({ type: "board", text: "Route of ABC-1: 1 of 2 legs done · legs: halt\n\n[leg 1] api [release] · done: api abc1234\n[leg 2] web · stopped at merge · after [leg 1]" })
+    assert.equal(board, `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt\n\n[leg 1] api [release] · done: api abc1234\n[leg 2] web · stopped at merge · after [leg 1]`)
     const stop = line({ type: "stopped", reason: STOPPED_BY_HUMAN, mainRed: false, action: "try again" })
     assert.equal(stop, "⏸️ dev-rover▸ stop - ABC-1 stopped: stopped with /dev-rover stop\n\nNext: try again\n\nResume with `/dev-rover resume ABC-1`.")
     assert.equal(line({ type: "stopped", reason: "checks failed", mainRed: true }), "🟥 dev-rover▸ stop - ABC-1 stopped — MAIN IS RED: checks failed\n\nResume with `/dev-rover resume ABC-1`.")
@@ -589,11 +589,11 @@ describe("the run's stage lines", () => {
   it("keeps a multi-line board and stop body intact through observer and stage on both notifiers", async () => {
     const sessionLines: string[] = []
     const ctx = { session: { update: async () => ({}), synthetic: async ({ text }: { text: string }) => { sessionLines.push(text) } } } as never
-    const board: RunEvent = { type: "board", text: "**Route of ABC-1**: 1 of 2 legs done · legs: halt\n\n| Leg | Repositories |\n|---|---|\n| 1 | api |" }
+    const board: RunEvent = { type: "board", text: "Route of ABC-1: 1 of 2 legs done · legs: halt\n\n[leg 1] api [release] · done: api abc1234\n[leg 2] web · waiting · after [leg 1]" }
     const stop: RunEvent = { type: "stopped", reason: "checks failed", mainRed: false, action: "fix the test" }
     const boardLine = describeEvent("ABC-1", board, ADAPTERS)!
     const stopLine = describeEvent("ABC-1", stop, ADAPTERS)!
-    assert.match(boardLine, /\n\n\| Leg \| Repositories \|\n\|---\|---\|\n\| 1 \| api \|$/)
+    assert.match(boardLine, /\n\n\[leg 1\] api \[release\] · done: api abc1234\n\[leg 2\] web · waiting · after \[leg 1\]$/)
     assert.match(stopLine, /\n\nNext: fix the test\n\nResume with `\/dev-rover resume ABC-1`\.$/)
 
     const base = new Notifier(ctx, "ses")
@@ -703,7 +703,7 @@ describe("the run's stage lines", () => {
       { type: "release", repo: "api", publication: { status: "published", summary: "1.0.0", artifacts: [] } },
       { type: "transition", to: "in_progress", state: "In Progress" },
       { type: "comment", marker: "Started", why: "the run started", url: "https://t/1" },
-      { type: "board", text: "**Route of ABC-1**: 1 of 2 legs done · legs: halt\n\n| Leg | Status |\n|---|---|\n| 1 | done |" },
+      { type: "board", text: "Route of ABC-1: 1 of 2 legs done · legs: halt\n\n[leg 1] api · done: api abc1234\n[leg 2] web · waiting · after [leg 1]" },
       { type: "warning", message: "watch out" },
       { type: "stopped", reason: "checks failed", mainRed: false, action: "fix it" },
       { type: "done" },
