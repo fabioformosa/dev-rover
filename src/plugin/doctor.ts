@@ -7,6 +7,7 @@ import { absentActions, bitbucketOrigin, capabilityTools, forgeActions, forgeCap
 import { gitlabOrigin } from "../adapters/gitlab-forge.ts"
 import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
 import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
+import { hasBoardSprintResolution } from "../adapters/sprint-resolution.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
@@ -585,7 +586,10 @@ function describeCaptureFields(tracker: ResolvedAdapter): DoctorCheck {
   // A script adapter validates its own keys when it loads; an operation adapter writes templates.
   if (tracker.base !== "mcp" && tracker.base !== "command") return ok(line)
   const command = tracker.base === "command"
-  const unused = fields.filter((field) => !citesField(tracker.options.operations, field.key, command))
+  // A preset with board/sprint lookups consumes `sprint` and `board` in the resolution before create.
+  const resolved = hasBoardSprintResolution(tracker.options.operations)
+  const consumedByResolution = (key: string) => resolved && (key === "sprint" || key === "board")
+  const unused = fields.filter((field) => !consumedByResolution(field.key) && !citesField(tracker.options.operations, field.key, command))
   if (unused.length === 0) return ok(line)
   const keys = unused.map((field) => `"${field.key}"`).join(", ")
   return issue("warning", "tracker", `${line} — no create argument cites: ${unused.map((field) => field.key).join(", ")}`,

@@ -1,6 +1,7 @@
 import { MARKERS, type CreateInput, type CreatedItem, type Marker, type MarkerComment, type Task, type TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, isDescriptionFormat, templateFor, type DescriptionFormat, type Templates } from "../template/index.ts"
 import { runOperation, type Invoker, type Operation } from "./operations.ts"
+import { hasBoardSprintResolution, resolveSprintCreate } from "./sprint-resolution.ts"
 
 /**
  * The operations of a tracker described as configuration (an "mcp" or "command" adapter, or a
@@ -18,6 +19,8 @@ import { runOperation, type Invoker, type Operation } from "./operations.ts"
  * | comments | id | a list of `{ body }` (or of strings), oldest first |
  * | status_id (optional) | id | `{ id }`: the tracker's id for the item's current status |
  * | state (optional) | state | `{ id }`: the tracker's own id for a configured state name |
+ * | boards (optional) | — | a list of `{ id, name, type }`: the Scrum boards matching `options.project` |
+ * | sprints (optional) | boardId | a list of `{ id, name, state }`: the sprints of one board |
  *
  * Descriptions travel in `tracker.options.description_format`: `"markdown"` (the default) or
  * `"html"`, the format the preset's own args ask the tracker for. The reader accepts both forms
@@ -74,7 +77,13 @@ export class OperationTracker implements TrackerPort {
   }
 
   async create(input: CreateInput): Promise<CreatedItem> {
-    const created = (await this.run("create", input)) as { id?: unknown; status?: unknown; status_id?: unknown; url?: unknown; warnings?: unknown } | undefined
+    const resolved = hasBoardSprintResolution(this.operations)
+      ? await resolveSprintCreate(input, this.options, {
+          boards: () => this.run("boards", {}),
+          sprints: (boardId) => this.run("sprints", { boardId }),
+        })
+      : input
+    const created = (await this.run("create", resolved)) as { id?: unknown; status?: unknown; status_id?: unknown; url?: unknown; warnings?: unknown } | undefined
     if (!created || (typeof created.id !== "string" && typeof created.id !== "number")) throw new Error(`tracker adapter "${this.adapter}": create must answer { id }`)
     if (created.warnings !== undefined && !isWarnings(created.warnings)) {
       throw new Error(`tracker adapter "${this.adapter}": create must answer warnings as a list of strings`)

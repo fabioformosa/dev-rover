@@ -217,7 +217,7 @@ A field declaration has only these properties:
 
 The project configuration can replace a preset's list: arrays replace rather than merge, so set
 `tracker.options.capture.fields` to the exact list you want. `/dev-rover doctor` prints the declared
-keys (`capture fields (jira): parent, assignee, sprint`, or `capture fields: none`) and, for an
+keys (`capture fields (jira): parent, assignee, sprint, board`, or `capture fields: none`) and, for an
 operation adapter, warns when no `create` argument cites a declared key.
 
 A tracker whose preset declares no fields asks no questions: capture goes straight from the approved draft to creation.
@@ -1614,12 +1614,30 @@ To use Jira Cloud for work items, add this to your project’s `.dev-rover/confi
   name works too, for that account only. Set `tracker.hierarchy.container_types` for the issue
   types that hold child work items.
 - `capture.fields` declares `parent` (an issue key such as `APP-42`), `assignee` (account ID, email,
-  or display name), and `sprint` (a sprint name or `active`), asked in that order. The answers are
-  sent to `createJiraIssue` as `parent`, `assignee`, and `assignToSprint`; the sprint travels by
-  name, so no board ID or lookup is needed. Override the list in the project configuration to ask
-  fewer fields or to use per-project sprint names; arrays replace, they do not merge. If Jira
-  creates the issue but cannot assign the sprint, `capture` reports “sprint not assigned” and does
-  not retry.
+  or display name), `sprint` (a sprint name, a numeric sprint ID, or `active`), and the optional
+  free-text `board` (a board name or numeric board ID), asked in that order. The answers are sent
+  to `createJiraIssue` as `parent`, `assignee`, and `assignToSprint`; `board` is used only to
+  resolve the sprint and is never sent. Override the list in the project configuration to ask fewer
+  fields or to use per-project sprint names; arrays replace, they do not merge.
+- `tracker.options.board` sets a project-level default board (a Scrum board name or numeric ID): it
+  applies whenever a capture answer or creation input names no board, and an explicit value wins.
+  The same resolution runs for every Jira creation, including `explore` and its containers. Board
+  lookup considers the Scrum boards matching `project`; a numeric ID selects that board directly
+  and a name must identify one matching board.
+- Sprint resolution before `createJiraIssue`: `sprint: "active"` with a board uses that board’s
+  single active sprint and sends its numeric sprint ID; without a board it uses the only matching
+  Scrum board that has an active sprint, so single-board projects need no extra answer. Without a
+  board, an exact sprint name or numeric ID is passed unchanged with no lookup. With a board, the
+  name or ID is looked up only on that board and its numeric ID is sent, so a name that exists on
+  another board is not accepted and a name that collides across boards resolves on the chosen one.
+  A board without a sprint causes no lookup and adds no `assignToSprint`.
+- Ambiguous or unmatched resolution stops before `createJiraIssue` is called, so no unassigned issue
+  is created: two or more Scrum boards with active sprints name every candidate board (name and ID)
+  and require a board; an unknown or duplicate board names the value or candidates; a board with no
+  active sprint, multiple active sprints (parallel sprints), or a sprint absent from the chosen
+  board names the board and, when relevant, the candidate sprints. When Jira instead creates the
+  issue but reports `sprintAssignment.assigned = false`, `capture` reports “sprint not assigned”
+  and does not retry.
 
 ### GitHub Issues (`github-issues`)
 
@@ -1783,6 +1801,13 @@ reshape whatever the tool or command returned into these shapes.
 | `comments` | `id` | a list of `{ body }` or of strings, oldest first |
 | `status_id` (optional) | `id` | `{ id }` |
 | `state` (optional) | `state` | `{ id }` |
+| `boards` (optional) | — | a list of `{ id, name, type }`: the Scrum boards matching `options.project` |
+| `sprints` (optional) | `boardId` | a list of `{ id, name, state }`: the sprints of one board |
+
+When a tracker preset declares both `boards` and `sprints`, `create` resolves the Jira sprint
+placement before running the `create` operation, as described in
+[Jira Cloud](#jira-cloud-jira): `sprint` and `board` are consumed by that resolution and a failed
+lookup stops before the write.
 
 **CI** ([contract](../src/adapters/ci-ops.ts))
 

@@ -23,6 +23,10 @@
     "cloudId": null,
     // Project key where explore creates work items.
     "project": null,
+    // Optional default Scrum board (name or numeric ID) for board-scoped sprint placement. Applied
+    // when a capture answer or creation input names no board; an explicit board wins. A numeric ID
+    // selects that board directly; a name must identify one Scrum board matching `project`.
+    // "board": "Payments",
     // Type of a work item created without one.
     "issue_type": "Story",
     // Format of work item descriptions: "markdown" (default) or "html", the Atlassian HTML the
@@ -30,11 +34,24 @@
     "description_format": "markdown",
     // Placement asked by `/dev-rover capture`, before the approval: each answer reaches `create`
     // under its own key. The project config can replace this list (arrays replace, they do not merge).
+    // `sprint` accepts an exact sprint name, a numeric sprint ID, or `active`. `board` is a free-text
+    // board name or numeric board ID; `tracker.options.board` applies when it is left empty.
+    // Resolution before create:
+    // - `active` with an explicit board uses that board's single active sprint and sends its numeric ID;
+    // - `active` without a board uses the only Scrum board of `project` with an active sprint;
+    // - two or more boards with active sprints, an unknown/ambiguous board, a board with zero or
+    //   several active sprints, or an exact sprint absent from the chosen board all fail before
+    //   `createJiraIssue` is called (no unassigned issue is created);
+    // - without a board, an exact sprint name or numeric ID is passed unchanged with no lookup;
+    //   with a board, the name or ID is looked up only on that board and its numeric ID is sent.
+    // A board without a sprint performs no lookup. A sprint Jira reports as not assigned after the
+    // issue was created remains a `sprint not assigned` warning, never a retry.
     "capture": {
       "fields": [
         { "key": "parent", "prompt": "Parent issue key (optional)", "pattern": "^[A-Z][A-Z0-9]*-[0-9]+$" },
         { "key": "assignee", "prompt": "Assignee (account id, email or display name)" },
-        { "key": "sprint", "prompt": "Sprint name, or active" }
+        { "key": "sprint", "prompt": "Sprint name, numeric ID, or active" },
+        { "key": "board", "prompt": "Board name or ID (optional)" }
       ]
     },
     "operations": {
@@ -96,6 +113,21 @@
         "args": { "cloudId": "{options.cloudId}", "jql": "key = {id}", "maxResults": 1, "view": "full", "fields": ["status"] },
         "select": "(($exists(data) ? data : $).issues)[0]",
         "map": { "id": "fields.status.id" }
+      },
+      // Scrum boards matching the configured project, used to resolve `sprint: active` and
+      // board-scoped sprint names/IDs before create. Kanban boards are ignored by the adapter.
+      "boards": {
+        "tool": "executeRead",
+        "args": { "name": "listJiraBoards", "cloudId": "{options.cloudId}", "inputs": { "projectKeyOrId": "{options.project}" } },
+        "select": "($exists(data) ? data : $).boards",
+        "map": { "id": "id", "name": "name", "type": "type" }
+      },
+      // The sprints of one board, active or otherwise, for the same pre-create resolution.
+      "sprints": {
+        "tool": "executeRead",
+        "args": { "name": "listJiraBoardSprints", "cloudId": "{options.cloudId}", "inputs": { "boardId": "{boardId}", "state": "all" } },
+        "select": "($exists(data) ? data : $).sprints",
+        "map": { "id": "id", "name": "name", "state": "state" }
       },
       // The id of a configured status name. Jira resolves it by its canonical, untranslated name,
       // so the configuration does not depend on the language of the account running dev-rover.

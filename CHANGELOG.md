@@ -7,6 +7,22 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Added
+
+- **Jira capture can disambiguate the active sprint with an optional board.** The Jira preset adds a
+  free-text `board` capture field (a board name or numeric board ID) after `sprint`, and
+  `tracker.options.board` sets a project-level default; an explicit capture answer or creation input
+  wins, and capture, `explore`, and container creation resolve it through the same path. With a
+  board, `sprint: "active"` sends that board’s single active sprint numeric ID; without a board it
+  resolves automatically when only one matching Scrum board has an active sprint, so single-board
+  projects need no extra answer. Two or more boards with active sprints name every candidate board
+  (name and ID) and require a board, and an unknown or duplicate board, a board with zero or several
+  active sprints, or a sprint missing from the chosen board now fail before `createJiraIssue` is
+  called instead of creating an unassigned issue. Without a board, exact sprint names and numeric
+  IDs keep their pass-through behavior with no lookup; with a board they resolve only on that board.
+  A board without a sprint causes no lookup, and the existing `sprint not assigned` warning remains
+  for a successful creation that Jira reports as unassigned, without retrying.
+
 ### Changed
 
 - **A reviewer finding with an undeclared `needsCheck` no longer stops a run at review.** The finding

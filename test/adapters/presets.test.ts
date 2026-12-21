@@ -6,6 +6,7 @@ import type { Clock, OperationCi } from "../../src/adapters/ci-ops.ts"
 import type { ToolCaller } from "../../src/adapters/invokers.ts"
 import { createCi, createTracker, resolveAdapter, type AdapterContext } from "../../src/adapters/registry.ts"
 import { captureFields } from "../../src/config/capture-fields.ts"
+import { capture } from "../../src/engine/capture.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates, routeOf, splitSections } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
 import { tempDir } from "../support/temp.ts"
@@ -114,6 +115,33 @@ const jira = (tools: ToolCaller, edit: Parameters<typeof testConfig>[0] = () => 
   edit(c)
 }, tools))
 
+/** The Jira reads the sprint resolution needs, recorded as the Atlassian MCP shapes them. */
+function jiraRead(options: { boards?: unknown[]; sprints?: Record<string, unknown[]>; transitions?: unknown }) {
+  return (args: Record<string, unknown>): unknown => {
+    if (args.name === "listJiraStatuses") return statusOf(args)
+    if (args.name === "listJiraBoards") return { data: { boards: options.boards ?? [] } }
+    if (args.name === "listJiraBoardSprints") {
+      const boardId = String((args.inputs as Record<string, unknown>).boardId)
+      return { data: { sprints: options.sprints?.[boardId] ?? [] } }
+    }
+    return options.transitions
+  }
+}
+
+const BOARDS = [
+  { id: 10, name: "Alpha Board", type: "scrum" },
+  { id: 20, name: "Beta Board", type: "scrum" },
+  { id: 30, name: "Kanban Board", type: "kanban" },
+]
+
+const ACTIVE_BOTH = {
+  "10": [{ id: 101, name: "Sprint 1", state: "active" }, { id: 102, name: "Shared Sprint", state: "future" }],
+  "20": [{ id: 201, name: "Shared Sprint", state: "active" }, { id: 202, name: "Sprint 2", state: "future" }],
+  "30": [{ id: 301, name: "Kanban Sprint", state: "active" }],
+}
+
+const CREATED_ISSUE = { data: { key: "MOSS-3000", fields: { status: { name: "Draft" } } } }
+
 describe("preset jira", () => {
   it("reads a work item: type, parent, the issues that block it, the criteria from its section", async () => {
     const { caller, calls } = recorder({
@@ -211,7 +239,10 @@ describe("preset jira", () => {
   it("fills a declared capture default on a creation that names no placement, such as an explore container", async () => {
     const { caller, calls } = recorder({
       createJiraIssue: { data: { key: "MOSS-3000", fields: { status: { name: "Bozza", id: "10018" } } } },
-      executeRead: executeRead(undefined),
+      executeRead: jiraRead({
+        boards: [{ id: 10, name: "Alpha Board", type: "scrum" }],
+        sprints: { "10": [{ id: 101, name: "Sprint 1", state: "active" }] },
+      }),
     })
     const port = jira(caller, (c) => {
       c.tracker.options.capture = { fields: [{ key: "sprint", prompt: "Sprint", default: "active" }] }
@@ -220,7 +251,7 @@ describe("preset jira", () => {
     await port.create({ title: "Epic", description: "Container" })
 
     const created = calls.find((call) => call.tool === "createJiraIssue")
-    assert.equal(created!.args.assignToSprint, "active")
+    assert.equal(created!.args.assignToSprint, "101")
   })
 
   it("keeps a value the creation gives over the declared default", async () => {
@@ -310,13 +341,16 @@ describe("preset jira", () => {
     assert.throws(() => resolveAdapter("tracker", { adapter: "jira", options: {} }, { projectDir: ".", packages: [] }), /needs options\.cloudId, options\.project/)
   })
 
-  it("declares parent, assignee and sprint for capture, and the project config replaces the list", () => {
+  it("declares parent, assignee, sprint and board for capture, and the project config replaces the list", () => {
     const resolve = (capture?: unknown) => resolveAdapter("tracker", {
       adapter: "jira",
       options: { cloudId: CLOUD, project: "MOSS", ...(capture === undefined ? {} : { capture }) },
     }, { projectDir: ".", packages: [] })
 
-    assert.deepEqual(captureFields(resolve().options, "jira").map((field) => field.key), ["parent", "assignee", "sprint"])
+    const fields = captureFields(resolve().options, "jira")
+    assert.deepEqual(fields.map((field) => field.key), ["parent", "assignee", "sprint", "board"])
+    assert.equal(fields[3]!.required, false)
+    assert.equal(fields[3]!.values, undefined)
     assert.deepEqual(captureFields(resolve({ fields: [{ key: "sprint", prompt: "Sprint" }] }).options, "jira").map((field) => field.key), ["sprint"])
   })
 
@@ -354,6 +388,281 @@ describe("preset jira", () => {
 
     assert.deepEqual(await jira(caller).create({ title: "Export", description: "X", sprint: "Sprint 7" }),
       { id: "MOSS-3002", status: "Draft", warnings: ["sprint not assigned"] })
+  })
+
+  it("resolves sprint active automatically on the only Scrum board with an active sprint", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: [{ id: 10, name: "Alpha Board", type: "scrum" }, { id: 30, name: "Kanban Board", type: "kanban" }],
+        sprints: {
+          "10": [{ id: 101, name: "Sprint 1", state: "active" }],
+          "30": [{ id: 301, name: "Kanban Sprint", state: "active" }],
+        },
+      }),
+    })
+
+    await jira(caller).create({ title: "Export", description: "X", sprint: "active" })
+
+    const created = calls.find((call) => call.tool === "createJiraIssue")
+    assert.equal(created!.args.assignToSprint, "101")
+    assert.deepEqual(calls.filter((call) => call.tool === "executeRead").map((call) => call.args.name),
+      ["listJiraBoards", "listJiraBoardSprints"])
+  })
+
+  it("uses the only board with an active sprint when several Scrum boards match the project", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: BOARDS,
+        sprints: {
+          "10": [{ id: 101, name: "Sprint 1", state: "future" }],
+          "20": [{ id: 201, name: "Sprint 2", state: "active" }],
+          "30": [{ id: 301, name: "Kanban Sprint", state: "active" }],
+        },
+      }),
+    })
+
+    await jira(caller).create({ title: "Export", description: "X", sprint: "active" })
+
+    assert.equal(calls.find((call) => call.tool === "createJiraIssue")!.args.assignToSprint, "201")
+  })
+
+  it("resolves sprint active on an explicit board by name or numeric ID to its active sprint ID", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+    const tracker = jira(caller)
+
+    await tracker.create({ title: "By name", description: "X", board: "Alpha Board", sprint: "active" })
+    await tracker.create({ title: "By ID", description: "X", board: "20", sprint: "active" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.deepEqual(creates.map((call) => call.args.assignToSprint), ["101", "201"])
+    assert.ok(creates.every((call) => call.args.assignToSprint !== "active"))
+  })
+
+  it("applies tracker.options.board when a creation names no board, and an explicit board answer wins", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+    const port = jira(caller, (c) => {
+      c.tracker.options.board = "Alpha Board"
+      c.tracker.options.capture = { fields: [{ key: "sprint", prompt: "Sprint", default: "active" }] }
+    })
+
+    await port.create({ title: "Container", description: "X" })
+    await port.create({ title: "Explicit", description: "X", board: "Beta Board" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.deepEqual(creates.map((call) => call.args.assignToSprint), ["101", "201"])
+  })
+
+  it("resolves the board through tracker.options.board for a captured answer, and a captured board wins", async () => {
+    const { caller, calls } = recorder({ createJiraIssue: CREATED_ISSUE, executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }) })
+    const ctx = context((c) => {
+      c.tracker.adapter = "jira"
+      c.tracker.options = { cloudId: CLOUD, project: "MOSS", board: "Alpha Board" }
+      c.tracker.options.capture = {
+        fields: [{ key: "sprint", prompt: "Sprint", default: "active" }, { key: "board", prompt: "Board" }],
+      }
+    }, caller)
+    const tracker = createTracker(ctx)
+    const deps = {
+      config: ctx.config, tracker, trackerOptions: ctx.config.tracker.options, adapter: "jira",
+      gate: { approve: async () => true },
+    }
+
+    const fromDefault = await capture({ ...deps, ask: async () => ({ sprint: "active", board: "" }) }, "Export", { title: "Export" })
+    const fromAnswer = await capture({ ...deps, ask: async () => ({ sprint: "active", board: "Beta Board" }) }, "Export", { title: "Export" })
+
+    assert.equal(fromDefault.status, "written")
+    assert.equal(fromAnswer.status, "written")
+    assert.deepEqual(calls.filter((call) => call.tool === "createJiraIssue").map((call) => call.args.assignToSprint), ["101", "201"])
+  })
+
+  it("aborts before create when two Scrum boards have active sprints and no board is given", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+
+    await assert.rejects(jira(caller).create({ title: "Export", description: "X", sprint: "active" }), (error: Error) => {
+      assert.match(error.message, /Alpha Board \(ID 10\)/)
+      assert.match(error.message, /Beta Board \(ID 20\)/)
+      assert.match(error.message, /board must be provided/i)
+      return true
+    })
+    assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("aborts before create on an unknown or ambiguous board, naming the value or candidates", async () => {
+    const unknown = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+    await assert.rejects(jira(unknown.caller).create({ title: "Export", description: "X", board: "Missing Board", sprint: "active" }),
+      /Missing Board/)
+    assert.equal(unknown.calls.some((call) => call.tool === "createJiraIssue"), false)
+
+    const unknownId = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+    await assert.rejects(jira(unknownId.caller).create({ title: "Export", description: "X", board: "99", sprint: "active" }),
+      /99/)
+    assert.equal(unknownId.calls.some((call) => call.tool === "createJiraIssue"), false)
+
+    const duplicate = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: [{ id: 10, name: "Shared", type: "scrum" }, { id: 20, name: "Shared", type: "scrum" }],
+        sprints: ACTIVE_BOTH,
+      }),
+    })
+    await assert.rejects(jira(duplicate.caller).create({ title: "Export", description: "X", board: "Shared", sprint: "active" }), (error: Error) => {
+      assert.match(error.message, /Shared \(ID 10\)/)
+      assert.match(error.message, /Shared \(ID 20\)/)
+      return true
+    })
+    assert.equal(duplicate.calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("aborts before create when the selected board has no active sprint or more than one", async () => {
+    const none = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: BOARDS,
+        sprints: { "10": [{ id: 101, name: "Sprint 1", state: "future" }] },
+      }),
+    })
+    await assert.rejects(jira(none.caller).create({ title: "Export", description: "X", board: "Alpha Board", sprint: "active" }), (error: Error) => {
+      assert.match(error.message, /Alpha Board/)
+      assert.match(error.message, /ID 10/)
+      assert.match(error.message, /no active sprint/i)
+      return true
+    })
+    assert.equal(none.calls.some((call) => call.tool === "createJiraIssue"), false)
+
+    const several = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: BOARDS,
+        sprints: {
+          "10": [
+            { id: 101, name: "Sprint 1", state: "active" },
+            { id: 103, name: "Sprint 2", state: "active" },
+          ],
+        },
+      }),
+    })
+    await assert.rejects(jira(several.caller).create({ title: "Export", description: "X", board: "Alpha Board", sprint: "active" }), (error: Error) => {
+      assert.match(error.message, /Alpha Board/)
+      assert.match(error.message, /Sprint 1 \(ID 101\)/)
+      assert.match(error.message, /Sprint 2 \(ID 103\)/)
+      return true
+    })
+    assert.equal(several.calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("aborts before create when active matches no active sprint on any Scrum board", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({
+        boards: BOARDS,
+        sprints: { "10": [{ id: 101, name: "Sprint 1", state: "future" }], "20": [] },
+      }),
+    })
+
+    await assert.rejects(jira(caller).create({ title: "Export", description: "X", sprint: "active" }), /no active sprint[\s\S]*MOSS/i)
+    assert.equal(calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("passes an exact sprint name or numeric ID unchanged without a board, with no board or sprint lookup", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+    const tracker = jira(caller)
+
+    await tracker.create({ title: "By name", description: "X", sprint: "Sprint 1" })
+    await tracker.create({ title: "By ID", description: "X", sprint: "202" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.deepEqual(creates.map((call) => call.args.assignToSprint), ["Sprint 1", "202"])
+    assert.equal(calls.some((call) => call.tool === "executeRead"), false)
+  })
+
+  it("resolves an exact sprint name or numeric ID only on the explicit board", async () => {
+    const sprints = {
+      "10": [
+        { id: 101, name: "Shared Sprint", state: "future" },
+        { id: 102, name: "Sprint A", state: "active" },
+      ],
+      "20": [
+        { id: 201, name: "Shared Sprint", state: "active" },
+        { id: 202, name: "Sprint B", state: "future" },
+      ],
+    }
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints }),
+    })
+    const tracker = jira(caller)
+
+    await tracker.create({ title: "Collision", description: "X", board: "Alpha Board", sprint: "Shared Sprint" })
+    await tracker.create({ title: "By ID", description: "X", board: "Alpha Board", sprint: "102" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.deepEqual(creates.map((call) => call.args.assignToSprint), ["101", "102"])
+
+    const otherBoard = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints }),
+    })
+    await assert.rejects(jira(otherBoard.caller).create({ title: "Other", description: "X", board: "Alpha Board", sprint: "Sprint B" }),
+      (error: Error) => {
+        assert.match(error.message, /Sprint B/)
+        assert.match(error.message, /Alpha Board/)
+        assert.match(error.message, /ID 10/)
+        return true
+      })
+    await assert.rejects(jira(otherBoard.caller).create({ title: "Other ID", description: "X", board: "Alpha Board", sprint: "202" }),
+      (error: Error) => {
+        assert.match(error.message, /202/)
+        assert.match(error.message, /Alpha Board/)
+        return true
+      })
+    assert.equal(otherBoard.calls.some((call) => call.tool === "createJiraIssue"), false)
+  })
+
+  it("does no lookup and keeps creation unchanged when a board is supplied without a sprint", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: CREATED_ISSUE,
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+
+    await jira(caller).create({ title: "Export", description: "X", board: "Alpha Board" })
+
+    const creates = calls.filter((call) => call.tool === "createJiraIssue")
+    assert.equal(creates.length, 1)
+    assert.equal("assignToSprint" in creates[0]!.args, false)
+    assert.equal("board" in creates[0]!.args, false)
+    assert.equal(calls.some((call) => call.tool === "executeRead"), false)
+  })
+
+  it("keeps the post-create sprint not assigned warning without retrying", async () => {
+    const { caller, calls } = recorder({
+      createJiraIssue: { data: { key: "MOSS-3003", fields: { status: { name: "Draft" } } }, sprintAssignment: { assigned: false } },
+      executeRead: jiraRead({ boards: BOARDS, sprints: ACTIVE_BOTH }),
+    })
+
+    const created = await jira(caller).create({ title: "Export", description: "X", board: "Alpha Board", sprint: "active" })
+
+    assert.deepEqual(created, { id: "MOSS-3003", status: "Draft", warnings: ["sprint not assigned"] })
+    assert.equal(calls.filter((call) => call.tool === "createJiraIssue").length, 1)
   })
 })
 

@@ -39,10 +39,19 @@ below are specific to each integration.
   [work item templates](reference.md#work-item-templates) show them (Summary as an info panel in
   the work-item one). Reading accepts both forms, so a Markdown description still parses. Comments
   stay Markdown.
-- `capture` asks for the parent issue key, the assignee, and the sprint (by name or `active`) before
-  the approval, and sends them as `parent`, `assignee`, and `assignToSprint` to `createJiraIssue`.
-  Replace the list per project to ask fewer fields or to name that project’s sprints. A sprint that
-  Jira could not assign is reported as a warning, without retrying the creation.
+- `capture` asks for the parent issue key, the assignee, the sprint (by name, numeric ID, or
+  `active`), and the optional board (a name or numeric board ID), and sends `parent`, `assignee`,
+  and the resolved `assignToSprint` to `createJiraIssue`. Replace the list per project to ask fewer
+  fields or to name that project’s sprints.
+- Set `tracker.options.board` for a default board; it applies when the capture answer or creation
+  input names no board, and an explicit answer wins. `sprint: "active"` resolves to the numeric ID
+  of the board’s active sprint, or automatically to the only matching Scrum board with an active
+  sprint when no board is given. Without a board, an exact sprint name or numeric ID is passed
+  unchanged with no lookup; with a board, it is resolved only on that board. Ambiguous or unmatched
+  boards and sprints, and competing boards with active sprints, fail before any issue is created
+  and name the unresolved value or candidates (with board IDs), so a board can be provided.
+- A board without a sprint performs no lookup. A sprint that Jira could not assign after a
+  successful creation is reported as a `sprint not assigned` warning, without retrying the creation.
 
 [Configure Jira Cloud in the reference](reference.md#jira-cloud-jira).
 

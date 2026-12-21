@@ -146,8 +146,9 @@ describe("doctor: capture fields", () => {
 
   it("lists the fields a preset declares, in declaration order", async () => {
     const p = project({}, { tracker: { adapter: "jira", options: { cloudId: "acme.atlassian.net", project: "APP" } } })
-    const { lines } = await doctor({ project: p, models: [], skills: [] })
-    assert.equal(captureLine(lines), "✓ capture fields (jira): parent, assignee, sprint")
+    const { lines, findings } = await doctor({ project: p, models: [], skills: [], tools: async () => ["getJiraIssue", "searchJiraIssuesUsingJql", "createJiraIssue", "editJiraIssue", "transitionJiraIssue", "addOrEditJiraIssueComment", "listJiraIssueComments", "executeRead", "executeWrite"] })
+    assert.equal(captureLine(lines), "✓ capture fields (jira): parent, assignee, sprint, board")
+    assert.equal(findings.some((finding) => finding.area === "tracker" && finding.action.includes("never writes them")), false)
   })
 
   it("warns when an operation adapter declares a key none of its create arguments writes", async () => {
