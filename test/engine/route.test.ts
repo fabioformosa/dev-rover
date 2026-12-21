@@ -45,7 +45,7 @@ const repos = (workspaces: Array<{ repo: string }>) => workspaces.map((w) => w.r
 
 const boardTexts = (events: RunEvent[]) => events.flatMap((event) => (event.type === "board" ? [event.text] : []))
 const legLines = (text: string) => text.split("\n").filter((line) => line.startsWith("[leg "))
-const legOrder = (text: string) => legLines(text).map((line) => line.match(/^\[leg (\d+)\]/)?.[1])
+const legOrder = (text: string) => legLines(text).map((line) => /^\[leg (\d+)\]/.exec(line)?.[1])
 
 describe("route — a chain of legs", () => {
   it("merges and publishes the producer before the consumer leg starts", async () => {
