@@ -4,7 +4,7 @@ import { allowedLayers, ConfigError, driveModeProblem, duration, formatDuration,
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
-import { routeBoard } from "./board.ts"
+import { routeBoard, routeBoardNotice } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { demoteReopenedNotes, describeFinding, describeTally, findingPath, mergeReviewFindings, tallyOf } from "./findings.ts"
 import { changedLineRanges, integrityFindings, type LineRange } from "./integrity.ts"
@@ -779,7 +779,7 @@ class Run {
   }
 
   showBoard() {
-    if (this.multiLeg) this.emit({ type: "board", text: this.board() })
+    if (this.multiLeg) this.emit({ type: "board", text: routeBoardNotice(this.state, this.config.run.legs) })
   }
 
   private get config() {

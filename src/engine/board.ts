@@ -17,8 +17,8 @@ const DOING: Record<Step, string> = {
 }
 
 /**
- * Where every leg of the route stands, as a markdown table: shown in the main session at every
- * leg, gate and stop, and in the tracker comments that end a leg, stop or close the run.
+ * Where every leg of the route stands, as a markdown table: shown in run cards, `/dev-rover status`
+ * and the tracker comments that end a leg, stop or close the run.
  */
 export function routeBoard(state: RunState, legs: LegsPolicy): string {
   const done = state.legs.filter((leg) => leg.status === "done").length
@@ -28,6 +28,22 @@ export function routeBoard(state: RunState, legs: LegsPolicy): string {
     return `| ${index + 1} | ${cell(repos)} | ${cell(leg.summary)} | ${cell(legStatus(state, index))} |`
   })
   return [header, "", "| Leg | Repositories | Delivers | Status |", "|---|---|---|---|", ...rows].join("\n")
+}
+
+/**
+ * Where every leg of the route stands, as a plain-text dependency diagram: one line per leg in route
+ * order, shown in the main session at every leg, gate and stop, and when the run resumes or closes.
+ */
+export function routeBoardNotice(state: RunState, legs: LegsPolicy): string {
+  const done = state.legs.filter((leg) => leg.status === "done").length
+  const header = `Route of ${state.taskId}: ${done} of ${state.route.length} legs done · legs: ${legs}`
+  const lines = state.route.map((leg, index) => {
+    const repos = `${leg.repos.join(", ")}${leg.release ? " [release]" : ""}`
+    const after = dependsOn(state.route, index).map((dependency) => `[leg ${dependency + 1}]`)
+    const waits = after.length > 0 ? ` · after ${after.join(", ")}` : ""
+    return `[leg ${index + 1}] ${repos} · ${plain(legStatus(state, index))}${waits}`
+  })
+  return [header, "", ...lines].join("\n")
 }
 
 function legStatus(state: RunState, index: number): string {
@@ -60,4 +76,9 @@ function legStatus(state: RunState, index: number): string {
 
 function cell(text: string): string {
   return text.replaceAll("|", String.raw`\|`).replaceAll("\n", " ")
+}
+
+/** Inline Markdown reduced to the words it styles, for plain-text lines. */
+function plain(text: string): string {
+  return text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1").replace(/`([^`]+)`/g, "$1")
 }

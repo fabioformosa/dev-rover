@@ -96,6 +96,14 @@ export function routeBlock(taskId: string, board: string): string {
   return formatBlock(MONO.flag, `route ${taskId}`, fact, table)
 }
 
+/** The route notice of a board stage event: the flag glyph, the route fact and the plain-text diagram. */
+export function routeNotice(taskId: string, notice: string): string {
+  const [header, ...rest] = notice.split("\n")
+  const fact = /^(?:\*\*)?Route of .+?(?:\*\*)?: (.+)$/.exec(header ?? "")?.[1] ?? header ?? ""
+  const diagram = rest.join("\n").replace(/^\n+/, "")
+  return formatBlock(MONO.flag, `route ${taskId}`, fact, diagram)
+}
+
 /** The live block of a card: what runs now, with its elapsed time. */
 export function liveBlock(what: string, elapsed: string): string {
   return `${STATE.running} ${normalizeText(what)} · ${normalizeText(elapsed)}`

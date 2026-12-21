@@ -11,6 +11,7 @@ import {
   liveBlock,
   MONO,
   routeBlock,
+  routeNotice,
   STATE,
   VS15,
   VS16,
@@ -98,6 +99,14 @@ describe("the shared message formatter", () => {
     assert.equal(
       routeBlock("ABC-1", board),
       `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt\n\n| Leg | Repositories |\n|---|---|\n| 1 | api |`,
+    )
+  })
+
+  it("renders a route notice with the flag glyph, the route fact and the plain-text diagram", () => {
+    const notice = "Route of ABC-1: 1 of 2 legs done · legs: halt\n\n[leg 1] api [release] · done: api abc1234\n[leg 2] web · waiting · after [leg 1]"
+    assert.equal(
+      routeNotice("ABC-1", notice),
+      `${MONO.flag} dev-rover▸ route ABC-1 - 1 of 2 legs done · legs: halt\n\n[leg 1] api [release] · done: api abc1234\n[leg 2] web · waiting · after [leg 1]`,
     )
   })
 
