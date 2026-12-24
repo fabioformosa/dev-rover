@@ -130,6 +130,8 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
     fields: [
       text("server", "MCP server", "Name of the OpenCode MCP server the tracker operations call.", { required: true }),
       json("operations", "Operations", "Maps tracker operations to MCP tools, arguments and result projections.", { required: true }),
+      select("description_format", "Description format", "Format of work item descriptions.", ["markdown", "html"]),
+      json("capture", "Capture fields", "Placement questions asked before creating a work item."),
     ],
     test: MCP_TEST,
   },
@@ -138,6 +140,8 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
     description: "Describe tracker operations as shell commands and templates.",
     fields: [
       json("operations", "Operations", "Maps tracker operations to shell commands and templates.", { required: true }),
+      select("description_format", "Description format", "Format of work item descriptions.", ["markdown", "html"]),
+      json("capture", "Capture fields", "Placement questions asked before creating a work item."),
     ],
     test: { ...NO_LIVE_TEST, summary: "Validates adapter resolution and options only; command adapters are never executed during tests." },
   },
@@ -146,6 +150,7 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
     description: "Load a custom TypeScript or JavaScript module that implements the tracker port.",
     fields: [
       text("module", "Adapter module", "Path or package exporting the tracker implementation.", { required: true }),
+      json("capture", "Capture fields", "Placement questions asked before creating a work item."),
     ],
     test: { ...NO_LIVE_TEST, summary: "Validates adapter resolution and options only; custom modules are never loaded during tests." },
   },
@@ -161,6 +166,11 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
     fields: [
       text("server", "MCP server", "Name of the OpenCode MCP server the CI operations call.", { required: true }),
       json("operations", "Operations", "Maps CI operations to MCP tools and arguments.", { required: true }),
+      json("pipelines", "Pipelines to wait for", "Use \"triggered\" for every run the push starts, or a list of pipeline names."),
+      number("poll", "Poll interval", "Seconds between two looks at builds.", { constraints: { min: 1 } }),
+      text("owner", "Repository owner", "Owner used in pipeline rules and operations; defaults to the repository origin owner."),
+      text("repo", "Repository name", "Repository name used in pipeline rules and operations; defaults to the repository origin name."),
+      boolean("search_if_no_match", "Search jobs off the rule", "Look for a pipeline whose configuration builds the repository origin when a rule does not match."),
     ],
     test: MCP_TEST,
   },
@@ -169,6 +179,11 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
     description: "Describe CI operations as shell commands.",
     fields: [
       json("operations", "Operations", "Maps CI operations to shell commands.", { required: true }),
+      json("pipelines", "Pipelines to wait for", "Use \"triggered\" for every run the push starts, or a list of pipeline names."),
+      number("poll", "Poll interval", "Seconds between two looks at builds.", { constraints: { min: 1 } }),
+      text("owner", "Repository owner", "Owner used in pipeline rules and operations; defaults to the repository origin owner."),
+      text("repo", "Repository name", "Repository name used in pipeline rules and operations; defaults to the repository origin name."),
+      boolean("search_if_no_match", "Search jobs off the rule", "Look for a pipeline whose configuration builds the repository origin when a rule does not match."),
     ],
     test: { ...NO_LIVE_TEST, summary: "Validates adapter resolution and options only; command adapters are never executed during tests." },
   },
@@ -192,6 +207,7 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
     fields: [
       text("server", "MCP server", "Name of the OpenCode MCP server the forge operations call.", { required: true }),
       json("operations", "Operations", "Maps pull-request actions to MCP tools and arguments.", { required: true }),
+      text("cloudId", "Atlassian site", "Atlassian site the meta-tools name on every call."),
     ],
     test: MCP_TEST,
   },

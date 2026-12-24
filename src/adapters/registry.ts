@@ -15,7 +15,7 @@ import { OperationForge } from "./forge-ops.ts"
 import { GitLabForge } from "./gitlab-forge.ts"
 import { GITHUB_ISSUES_CAPTURE_FIELDS } from "./github-issues.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
-import { LocalMdTracker } from "./local-md.ts"
+import { LOCAL_MD_OPTIONS, LocalMdTracker } from "./local-md.ts"
 import type { Invoker } from "./operations.ts"
 import { CommandRelease, OperationRelease, SkillRelease, type SkillRunner } from "./release.ts"
 import { OperationTracker } from "./tracker-ops.ts"
@@ -37,6 +37,12 @@ export const EXTENDABLE: Record<Port, readonly string[]> = {
   release: ["command", "skill", "mcp", "script"],
   forge: ["mcp", "script"],
 }
+
+/** Transport options every built-in adapter reads: the MCP server or the script module. */
+export const ADAPTER_TRANSPORT_OPTIONS = {
+  server: "server",
+  module: "module",
+} as const
 
 const BUILT_IN_PRESETS = fileURLToPath(new URL("../../presets/", import.meta.url))
 const GITHUB_ISSUES_MODULE = fileURLToPath(new URL("./github-issues.ts", import.meta.url))
@@ -65,7 +71,16 @@ export class AdapterError extends Error {
  * `<project>/.dev-rover/adapters/<name>/`, in the locations listed in `adapters` (directories
  * relative to the project, or npm packages with a `presets/` folder), and in dev-rover's `presets/`.
  */
-export function resolveAdapter(port: Port, config: PortConfig, where: { projectDir: string; packages: readonly string[] }): ResolvedAdapter {
+export interface AdapterResolutionEnvironment {
+  readonly env?: Record<string, string | undefined>
+  readonly onSubstitution?: (value: string) => void
+}
+
+export function resolveAdapter(
+  port: Port,
+  config: PortConfig,
+  where: { projectDir: string; packages: readonly string[] } & AdapterResolutionEnvironment,
+): ResolvedAdapter {
   const name = config.adapter
   const options = isPlainObject(config.options) ? config.options : {}
   if (BUILT_IN[port].includes(name)) return { name, base: name, options, source: "built-in" }
@@ -73,7 +88,7 @@ export function resolveAdapter(port: Port, config: PortConfig, where: { projectD
   for (const root of roots) {
     const file = path.join(root, name, "preset.jsonc")
     if (!existsSync(file)) continue
-    const preset = readPreset(file, port, name)
+    const preset = readPreset(file, port, name, where)
     const merged = deepMerge(preset.options ?? {}, options)
     const missing = Object.keys(preset.options ?? {}).filter((key) => preset.options![key] === null && (merged[key] === null || merged[key] === undefined))
     if (missing.length > 0) {
@@ -143,8 +158,8 @@ export interface Preset {
 }
 
 /** Reads and validates one preset.jsonc file with substitutions; used by adapter resolution. */
-export function readPresetFile(file: string, port: Port, name: string): Preset {
-  return readPreset(file, port, name)
+export function readPresetFile(file: string, port: Port, name: string, environment: AdapterResolutionEnvironment = {}): Preset {
+  return readPreset(file, port, name, environment)
 }
 
 /**
@@ -157,8 +172,13 @@ export function readRawPresetFile(file: string, port: Port, name: string): Prese
   return validatePreset(raw, file, port, name)
 }
 
-function readPreset(file: string, port: Port, name: string): Preset {
-  const context = { env: process.env, issues: [] as Array<{ message: string }>, warnings: [] as string[] }
+function readPreset(file: string, port: Port, name: string, environment: AdapterResolutionEnvironment = {}): Preset {
+  const context = {
+    env: environment.env ?? process.env,
+    issues: [] as Array<{ message: string }>,
+    warnings: [] as string[],
+    ...(environment.onSubstitution ? { onSubstitution: environment.onSubstitution } : {}),
+  }
   const value = readLayer(file, file, context as never)
   if (!value) throw new AdapterError(`preset ${file}: ${context.issues.map((i) => i.message).join("; ") || "unreadable"}`)
   return validatePreset(value, file, port, name)
@@ -241,10 +261,10 @@ function trackerFor(resolved: ResolvedAdapter, context: AdapterContext): Tracker
         throw new AdapterError(`tracker adapter "${resolved.name}": options.capture.fields is not supported: Markdown work items have no sprint or assignee to place them with`)
       }
       return new LocalMdTracker({
-        dir: path.resolve(context.projectDir, typeof options.dir === "string" ? options.dir : "tasks"),
-        prefix: typeof options.prefix === "string" ? options.prefix : "DR",
+        dir: path.resolve(context.projectDir, typeof options[LOCAL_MD_OPTIONS.dir] === "string" ? options[LOCAL_MD_OPTIONS.dir] as string : "tasks"),
+        prefix: typeof options[LOCAL_MD_OPTIONS.prefix] === "string" ? options[LOCAL_MD_OPTIONS.prefix] as string : "DR",
         templates: context.templates,
-        ...(typeof options.initial_status === "string" ? { initialStatus: options.initial_status } : {}),
+        ...(typeof options[LOCAL_MD_OPTIONS.initialStatus] === "string" ? { initialStatus: options[LOCAL_MD_OPTIONS.initialStatus] as string } : {}),
       })
     }
     case "script": {
@@ -321,7 +341,7 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
     })
   }
   // A module configured directly uses the project-relative path; a module shipped in a preset is absolute.
-  const module = resolved.options.module
+  const module = resolved.options[ADAPTER_TRANSPORT_OPTIONS.module]
   if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
   return lazyPort<ForgePort>(
     { ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } },
@@ -342,10 +362,11 @@ function identityOf(repoDir: string): RepoIdentity {
 
 function invokerFor(resolved: ResolvedAdapter, context: AdapterContext, cwd: string): Invoker {
   if (resolved.base === "mcp") {
-    if (typeof resolved.options.server !== "string" || !resolved.options.server) {
+    const server = resolved.options[ADAPTER_TRANSPORT_OPTIONS.server]
+    if (typeof server !== "string" || !server) {
       throw new AdapterError(`adapter "${resolved.name}": options.server must name the MCP server configured in OpenCode`)
     }
-    return new McpInvoker(context.tools, resolved.options.server)
+    return new McpInvoker(context.tools, server)
   }
   return new CommandInvoker(cwd, context.signal)
 }
@@ -366,8 +387,9 @@ export interface ScriptContext {
  * first use.
  */
 function lazyPort<T extends object>(resolved: ResolvedAdapter, context: AdapterContext, methods: string[], optional: readonly string[] = []): T {
-  if (typeof resolved.options.module !== "string") throw new AdapterError(`adapter "${resolved.name}": options.module must be the path of the module`)
-  const file = path.resolve(context.projectDir, resolved.options.module)
+  const configuredModule = resolved.options[ADAPTER_TRANSPORT_OPTIONS.module]
+  if (typeof configuredModule !== "string") throw new AdapterError(`adapter "${resolved.name}": options.module must be the path of the module`)
+  const file = path.resolve(context.projectDir, configuredModule)
   let loaded: Promise<Record<string, unknown>> | undefined
   const load = () => (loaded ??= (async () => {
     if (!existsSync(file)) throw new AdapterError(`adapter "${resolved.name}": module ${file} does not exist`)

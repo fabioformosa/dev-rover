@@ -222,6 +222,7 @@ export class ConfigEditService {
       scope.projectDir,
       configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
       resolution.substitutions,
+      this.env,
     )
     if (integrationIssues.length > 0) return { kind: "invalid", issues: integrationIssues }
     if (this.beforeRevisionRecheck) await this.beforeRevisionRecheck()
@@ -491,6 +492,7 @@ export class ConfigEditService {
         scope.projectDir,
         configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
         resolution.substitutions,
+        this.env,
       )
     const valid = resolution.kind !== "invalid" && integrationIssues.length === 0
     const issues = [...validationIssuesOf(resolution), ...integrationIssues]

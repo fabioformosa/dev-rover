@@ -51,6 +51,10 @@ import {
   type StatusResponse,
   type SuggestionsResponse,
 } from "../../src/ui/contracts/index.ts"
+import {
+  sanitizeConnectionTestResult,
+  sanitizeIntegrationCatalog,
+} from "./redaction.ts"
 
 /** A structured error returned by the local server. */
 export class ApiError extends Error {
@@ -327,6 +331,7 @@ export function refreshDiscovery(projectId: string, fetchImpl: FetchLike = fetch
 /** Reads the shared integration catalog (built-ins, discovered presets, fields and problems) for one project. */
 export function fetchIntegrationCatalog(projectId: string, fetchImpl: FetchLike = fetch): Promise<IntegrationCatalog> {
   return requestJson(fetchImpl, projectIntegrationCatalogPath(projectId), { method: "GET" }, IntegrationCatalogSchema)
+    .then(sanitizeIntegrationCatalog)
 }
 
 /** Runs a read-only connection test of the unsaved config-edit candidate draft for one port. */
@@ -341,5 +346,5 @@ export function testIntegrationConnection(
     projectIntegrationTestPath(projectId),
     { method: "POST", body: JSON.stringify(body) },
     ConnectionTestResultSchema,
-  )
+  ).then(sanitizeConnectionTestResult)
 }

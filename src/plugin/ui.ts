@@ -13,6 +13,7 @@ import {
 } from "../ui/server/index.ts"
 import { packageRoot, readPackageVersion } from "./bot.ts"
 import { UI_REPLY_KEY } from "./prompts.ts"
+import { OpenCodeTools } from "./tools.ts"
 
 export const UI_COMMAND = "dev-rover-ui"
 export const UI_USAGE = "Usage: /dev-rover-ui — opens the local dev-rover UI and prints its one-time URL. It takes no arguments or flags."
@@ -101,7 +102,10 @@ function mcpEnvironment(ctx: OpenCodeEnvironmentContext, location: { directory: 
   }
 }
 
-function toolEnvironment(ctx: OpenCodeEnvironmentContext): Pick<UiHost, "listMcpTools"> {
+function toolEnvironment(
+  ctx: OpenCodeEnvironmentContext,
+  sessionID: () => string | undefined,
+): Pick<UiHost, "listMcpTools" | "callMcpTool"> {
   const tool = ctx.tool
   if (typeof tool?.list !== "function") return {}
   return {
@@ -118,6 +122,11 @@ function toolEnvironment(ctx: OpenCodeEnvironmentContext): Pick<UiHost, "listMcp
         grouped[namespace] = tools
       }
       return grouped
+    },
+    callMcpTool: async (server, name, args) => {
+      const id = sessionID()
+      if (!id) throw new Error("Run /dev-rover-ui from a session before calling an MCP tool from the Connect connection tests.")
+      return new OpenCodeTools({ tool } as Pick<Plugin.Context, "tool">, id).call(server, name, args)
     },
   }
 }
@@ -178,14 +187,22 @@ function providerEnvironment(ctx: OpenCodeEnvironmentContext, location: { direct
   }
 }
 
+export interface OpenCodeUiHostOptions {
+  /** The session the `/dev-rover-ui` command runs in; safe MCP tool calls are made for it. */
+  readonly sessionID?: () => string | undefined
+}
+
 /** Implements the host port from the running OpenCode plugin context. */
-export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location"> & OpenCodeEnvironmentContext): UiHost {
+export function createOpenCodeUiHost(
+  ctx: Pick<Plugin.Context, "location"> & OpenCodeEnvironmentContext,
+  options: OpenCodeUiHostOptions = {},
+): UiHost {
   const directory = ctx.location.project.directory
   const location = { directory }
   const cleanup = new Set<() => void | Promise<void>>()
   const environment = {
     ...mcpEnvironment(ctx, location),
-    ...toolEnvironment(ctx),
+    ...toolEnvironment(ctx, options.sessionID ?? (() => undefined)),
     ...skillEnvironment(ctx, location),
     ...providerEnvironment(ctx, location),
   }
@@ -268,6 +285,20 @@ export function registerDevRoverUi(
 
 /** Creates the OpenCode-hosted UI command and its cleanup. */
 export function createDevRoverUi(ctx: Pick<Plugin.Context, "session" | "location"> & OpenCodeEnvironmentContext): DevRoverUi {
-  const host = createOpenCodeUiHost(ctx)
-  return registerDevRoverUi(ctx, host)
+  let sessionID: string | undefined
+  const host = createOpenCodeUiHost(ctx, { sessionID: () => sessionID })
+  const ui = registerDevRoverUi(ctx, host)
+  const execute = ui.command.execute
+  return {
+    command: {
+      ...ui.command,
+      async execute(input) {
+        sessionID = input.sessionID
+        await execute(input)
+      },
+    },
+    host: ui.host,
+    runtime: ui.runtime,
+    dispose: ui.dispose,
+  }
 }

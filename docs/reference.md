@@ -227,16 +227,20 @@ a model turn.
   are rendered only from catalog metadata and config-read provenance: effective value, default
   baseline, source and higher-layer override explanations come from config-read and the live config
   edit preview. Selecting an adapter resets that port's `options` in the shared draft (one undoable
-  action), reset-to-inherited removes the explicit option, and the always-available raw JSON options
-  editor edits only `tracker`, `forge`, `ci` and `release` `.adapter`/`.options` keys in the project
-  layer; invalid JSON, missing required options, unknown or invalid keys and adapter resolution
-  failures are shown inline without executing commands, scripts, modules or hooks. Nothing is written
+  action) when the project layer owns them; when another layer sets the port's options, Connect
+  blocks the switch and links to All settings instead of carrying stale options over.
+  Reset-to-inherited is offered only for explicit project-layer options, and the always-available
+  raw JSON options editor edits only `tracker`, `forge`, `ci` and `release` `.adapter`/`.options`
+  keys in the project layer; invalid JSON, missing required options, unknown or invalid keys and
+  adapter resolution failures are shown inline without executing commands, scripts, modules or
+  hooks. Nothing is written
   until the normal config-edit preview/save flow: the review dialog lists only affected project files
   and diffs, saving is atomic and revision-checked, and stale revisions return the existing `409`
   `CONFIG_CONFLICT` while preserving the draft. Credential-like values, references and substituted
-  secrets stay masked in catalog metadata, forms, the raw editor, previews and connection-test
-  responses; untouched values and `{env:...}`/`{file:...}` references are never rewritten or
-  materialised.
+  secrets stay masked in catalog metadata, forms, the raw editor, previews, validation issues and
+  connection-test responses (including preset `{env:...}`/`{file:...}` values); untouched values
+  and references are never rewritten or materialised, and editing a sibling of a nested redacted
+  credential leaf preserves that leaf.
   `POST /api/projects/<projectId>/integrations/test` accepts `{ port, draft, trackerWorkItemId? }`
   where `draft` is the config-edit candidate draft (`edits` plus optional `createInitial`), builds the
   candidate JSONC in memory, loads it with `loadConfig({ fileContents })`, resolves the adapter and

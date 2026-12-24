@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { parse } from "jsonc-parser"
-import { exec } from "../../adapters/exec.ts"
+import { exec, resolveExecutable, shell } from "../../adapters/exec.ts"
 import { githubOriginSlug } from "../../../presets/github/forge.ts"
 import { createTracker, isBundledPreset, resolveAdapter, type ResolvedAdapter } from "../../adapters/registry.ts"
 import type { ToolCaller } from "../../adapters/invokers.ts"
@@ -157,13 +157,22 @@ function testKindFor(port: IntegrationPort, resolved: ResolvedAdapter, config: D
   return resolved.base === "mcp" ? "mcp" : "none"
 }
 
-async function defaultGhAuthProbe(cwd: string): Promise<GhAuthStatus> {
+const GH_AUTH_ARGS = ["auth", "status", "--hostname", "github.com"] as const
+/** Fixed timeout of the GitHub CLI auth probe, in milliseconds. */
+export const GH_AUTH_TIMEOUT_MS = 15_000
+
+/**
+ * Runs the fixed `gh auth status --hostname github.com` probe with prompts disabled. On Windows a
+ * `.cmd`/`.bat` shim resolved from PATH runs through cmd.exe because batch files cannot be spawned
+ * directly; an installed `gh.exe` is spawned as is.
+ */
+export async function defaultGhAuthProbe(cwd: string, timeoutMs = GH_AUTH_TIMEOUT_MS): Promise<GhAuthStatus> {
+  const command = resolveExecutable("gh")
+  const options = { cwd, timeout: timeoutMs, env: { GH_PROMPT_DISABLED: "1" } }
   try {
-    const answer = await exec("gh", ["auth", "status", "--hostname", "github.com"], {
-      cwd,
-      timeout: 15_000,
-      env: { GH_PROMPT_DISABLED: "1" },
-    })
+    const answer = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command)
+      ? await shell(`"${command}" ${GH_AUTH_ARGS.join(" ")}`, options)
+      : await exec(command, [...GH_AUTH_ARGS], options)
     if (answer.code === 0) return { ok: true }
     const detail = answer.killed === "timeout" ? "gh auth status timed out" : (answer.stderr || answer.stdout).trim()
     return { ok: false, ...(detail.length > 0 ? { detail } : {}) }
@@ -274,9 +283,16 @@ export class IntegrationService {
         invalidConfigDetails(issues, [...substitutions]),
       ), [...substitutions])
     }
-    const secrets = [...substitutions]
-    const integrationIssues = validateIntegrationConfiguration(config, projectDir, ".dev-rover/config.jsonc", secrets)
+    const integrationIssues = validateIntegrationConfiguration(
+      config,
+      projectDir,
+      ".dev-rover/config.jsonc",
+      substitutions,
+      this.env,
+      onSubstitution,
+    )
     if (integrationIssues.length > 0) {
+      const secrets = [...substitutions]
       return redactResult(result(
         request.port, rawAdapter, "invalid-config",
         "The candidate configuration is invalid.",
@@ -286,8 +302,14 @@ export class IntegrationService {
     }
     let resolved: ResolvedAdapter
     try {
-      resolved = resolveAdapter(request.port, config[request.port], { projectDir, packages: config.adapters })
+      resolved = resolveAdapter(request.port, config[request.port], {
+        projectDir,
+        packages: config.adapters,
+        env: this.env,
+        onSubstitution,
+      })
     } catch (error) {
+      const secrets = [...substitutions]
       return redactResult(result(
         request.port, rawAdapter, "invalid-config",
         "The adapter could not be resolved for the candidate configuration.",
@@ -310,7 +332,7 @@ export class IntegrationService {
           "Save the configuration when ready, or choose an adapter with a safe live test.",
         )
     }
-    return redactResult(outcome, secrets)
+    return redactResult(outcome, [...substitutions])
   }
 
   private async snapshot(context: TestContext): Promise<{ ok: true; snapshot: DiscoverySnapshot } | { ok: false; message: string; guidance: string }> {

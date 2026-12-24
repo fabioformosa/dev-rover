@@ -35,6 +35,14 @@ import { hasBoardSprintResolution, resolveSprintCreate } from "./sprint-resoluti
  * shares. Transitions receive the id as `state_id` in their scope, so a preset can pick a
  * destination by id instead of by its label.
  */
+/** Option keys OperationTracker reads from tracker.options. */
+export const TRACKER_OPERATION_OPTIONS = {
+  operations: "operations",
+  descriptionFormat: "description_format",
+} as const
+
+export const TRACKER_OPERATION_OPTION_KEYS: readonly string[] = Object.values(TRACKER_OPERATION_OPTIONS)
+
 export class OperationTracker implements TrackerPort {
   readonly descriptionFormat: DescriptionFormat
   private readonly operations: Record<string, Operation>
@@ -48,12 +56,12 @@ export class OperationTracker implements TrackerPort {
   private resolvedStates?: Promise<Map<string, string>>
 
   constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; templates: Templates; states?: Record<string, string | null | undefined> }) {
-    const operations = input.options.operations
+    const operations = input.options[TRACKER_OPERATION_OPTIONS.operations]
     if (!operations || typeof operations !== "object") throw new Error(`tracker adapter "${input.adapter}": options.operations is missing`)
     for (const required of ["fetch", "transition", "comment", "comments"]) {
       if (!(required in operations)) throw new Error(`tracker adapter "${input.adapter}": options.operations.${required} is missing`)
     }
-    const format = input.options.description_format
+    const format = input.options[TRACKER_OPERATION_OPTIONS.descriptionFormat]
     if (format !== undefined && !isDescriptionFormat(format)) {
       throw new Error(`tracker adapter "${input.adapter}": options.description_format must be "markdown" or "html", not ${JSON.stringify(format)}`)
     }

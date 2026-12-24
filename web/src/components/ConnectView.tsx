@@ -27,6 +27,7 @@ import { ConfigReviewModal } from "./ConfigReviewModal.tsx"
 import { ConnectCard } from "./ConnectCard.tsx"
 import { ConnectDiscoveryPanel } from "./ConnectDiscovery.tsx"
 import { computeIntegrationBadge, resolvePortState } from "./connect/model.ts"
+import { sanitizeConfigPreviewResponse, sanitizeConfigResponse } from "../redaction.ts"
 
 export interface ConnectViewProps {
   readonly fetchImpl?: FetchLike
@@ -257,10 +258,11 @@ interface ConnectCardsProps {
   readonly discovery: DiscoverySnapshot | undefined
   readonly onAppendEdits: (edits: ConfigPropertyEdit[]) => void
   readonly onRemove: (path: string) => void
+  readonly onOpenSettings?: () => void
   readonly runTest: (port: IntegrationPort) => (input: Pick<ConnectionTestRequest, "trackerWorkItemId">) => Promise<ConnectionTestResult>
 }
 
-function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, discovery, onAppendEdits, onRemove, runTest }: ConnectCardsProps) {
+function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, discovery, onAppendEdits, onRemove, onOpenSettings, runTest }: ConnectCardsProps) {
   if (!catalog) return null
   return (
     <div className="connect-cards">
@@ -290,6 +292,7 @@ function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, 
             onAppendEdits={onAppendEdits}
             onRemove={onRemove}
             onTest={runTest(portView.port)}
+            {...(onOpenSettings ? { onOpenSettings } : {})}
           />
         )
       })}
@@ -389,8 +392,8 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
     setSavedNotice(false)
   }, [activeProjectId])
 
-  const data = configQuery.data
-  const { previewRequest, previewQuery, previewCurrent } = useDraftPreview(
+  const data = configQuery.data ? sanitizeConfigResponse(configQuery.data) : undefined
+  const { previewRequest, previewQuery, previewCurrent: rawPreviewCurrent } = useDraftPreview(
     activeProjectId,
     undefined,
     draft.edits,
@@ -398,6 +401,7 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
     data?.revisions,
     fetchImpl,
   )
+  const previewCurrent = rawPreviewCurrent ? sanitizeConfigPreviewResponse(rawPreviewCurrent) : undefined
 
   if (!activeProjectId) {
     return (
@@ -467,6 +471,7 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
         discovery={discovery.data}
         onAppendEdits={appendEdits}
         onRemove={(path) => appendEdits([{ kind: "remove", layer: "project", path }])}
+        {...(onOpenSettings ? { onOpenSettings } : {})}
         runTest={runTest}
       />
       <ConnectDiscoveryPanel

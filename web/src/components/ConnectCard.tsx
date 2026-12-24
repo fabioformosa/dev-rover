@@ -13,12 +13,12 @@ import { errorMessage } from "../errors.ts"
 import {
   REDACTED,
   adapterSwitchEdits,
+  fieldValueEdits,
   isEmptyOptionValue,
   isPlainRecord,
   issuesForPath,
   parseRawOptions,
   rawOptionsEdits,
-  setEdit,
   type IntegrationBadge,
   type IntegrationFieldState,
   type PortResolvedState,
@@ -33,6 +33,7 @@ export interface ConnectCardProps {
   readonly onAppendEdits: (edits: ConfigPropertyEdit[]) => void
   readonly onRemove: (path: string) => void
   readonly onTest: (request: Pick<ConnectionTestRequest, "trackerWorkItemId">) => Promise<ConnectionTestResult>
+  readonly onOpenSettings?: () => void
 }
 
 const TEST_STATUS_LABEL: Record<ConnectionTestResult["status"], string> = {
@@ -307,7 +308,7 @@ function FieldRow({ fieldState, issues, onSet, onRemove }: FieldRowProps) {
         <button
           type="button"
           className="btn sm"
-          disabled={!fieldState.explicit && !fieldState.pending}
+          disabled={!fieldState.projectConfigured && !fieldState.pending}
           title="Remove the explicit option from .dev-rover/config.jsonc and inherit the adapter or preset value"
           onClick={onRemove}
         >
@@ -422,13 +423,15 @@ function AdapterDetail({ state }: { readonly state: PortResolvedState }) {
 }
 
 function AdapterSelect({
-  portView, state, onSwitch,
+  portView, state, onSwitch, onOpenSettings,
 }: {
   readonly portView: IntegrationPortView
   readonly state: PortResolvedState
   readonly onSwitch: (next: string) => void
+  readonly onOpenSettings?: () => void
 }) {
   const known = portView.adapters.some((adapter) => adapter.name === state.adapterName)
+  const blockedSource = state.optionsOverrideSource
   return (
     <div className="connect-selector">
       <label>
@@ -436,7 +439,9 @@ function AdapterSelect({
         <select
           aria-label={`${portView.label} adapter`}
           value={state.adapterName ?? ""}
+          disabled={Boolean(blockedSource)}
           onChange={(event) => {
+            if (blockedSource) return
             if (event.target.value && event.target.value !== state.adapterName) onSwitch(event.target.value)
           }}
         >
@@ -447,6 +452,12 @@ function AdapterSelect({
           {state.adapterName && !known ? <option value={state.adapterName}>{`Unknown adapter (${state.adapterName})`}</option> : null}
         </select>
       </label>
+      {blockedSource ? (
+        <div className="fixbox connect-switch-block" role="status">
+          <p>Cannot switch adapter while this port's options are set by {blockedSource}. Edit that override first so the previous adapter's options are not carried over.</p>
+          {onOpenSettings ? <button type="button" className="btn sm" onClick={onOpenSettings}>Open All settings</button> : null}
+        </div>
+      ) : null}
       <AdapterDetail state={state} />
     </div>
   )
@@ -510,7 +521,7 @@ function TestPanel({ portView, adapter, fingerprint, onTest }: TestPanelProps) {
   )
 }
 
-export function ConnectCard({ portView, state, badge, issues, draftFingerprint, onAppendEdits, onRemove, onTest }: ConnectCardProps) {
+export function ConnectCard({ portView, state, badge, issues, draftFingerprint, onAppendEdits, onRemove, onTest, onOpenSettings }: ConnectCardProps) {
   const port = portView.port
   const knownPaths = new Set(state.fields.map((entry) => entry.path))
   knownPaths.add(`${port}.adapter`)
@@ -540,7 +551,10 @@ export function ConnectCard({ portView, state, badge, issues, draftFingerprint, 
       <AdapterSelect
         portView={portView}
         state={state}
-        onSwitch={(next) => onAppendEdits(adapterSwitchEdits(port, next))}
+        onSwitch={(next) => {
+          if (!state.optionsOverrideSource) onAppendEdits(adapterSwitchEdits(port, next))
+        }}
+        {...(onOpenSettings ? { onOpenSettings } : {})}
       />
       {adapterIssues.length > 0 ? (
         <p className="editor-error" role="alert">{adapterIssues.map((message) => <span key={message}>{message}</span>)}</p>
@@ -552,7 +566,10 @@ export function ConnectCard({ portView, state, badge, issues, draftFingerprint, 
               key={fieldState.field.key}
               fieldState={fieldState}
               issues={issues}
-              onSet={(value) => onAppendEdits([setEdit(fieldState.path, value)])}
+              onSet={(value) => {
+                const edits = fieldValueEdits(fieldState.path, fieldState.value, value)
+                if (edits.length > 0) onAppendEdits(edits)
+              }}
               onRemove={() => onRemove(fieldState.path)}
             />
           ))}

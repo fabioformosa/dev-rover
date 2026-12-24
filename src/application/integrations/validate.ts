@@ -245,13 +245,26 @@ export function validateIntegrationConfiguration(
   projectDir: string,
   source = ".dev-rover/config.jsonc",
   substitutions: Iterable<string> = [],
+  env?: Record<string, string | undefined>,
+  onSubstitution?: (value: string) => void,
 ): ConfigIssue[] {
   const issues: ConfigIssue[] = []
+  const secrets = new Set<string>(substitutions)
+  const collect = (value: string) => {
+    if (!value) return
+    secrets.add(value)
+    onSubstitution?.(value)
+  }
   const catalog = buildIntegrationCatalog(projectDir, config.adapters)
   for (const port of PORTS) {
     let resolved: ResolvedAdapter
     try {
-      resolved = resolveAdapter(port, config[port], { projectDir, packages: config.adapters })
+      resolved = resolveAdapter(port, config[port], {
+        projectDir,
+        packages: config.adapters,
+        ...(env ? { env } : {}),
+        onSubstitution: collect,
+      })
     } catch (error) {
       issues.push(...issuesFromError(port, error, projectDir, source))
       continue
@@ -259,7 +272,7 @@ export function validateIntegrationConfiguration(
     const adapter = catalog.ports.find((entry) => entry.port === port)?.adapters.find((entry) => entry.name === resolved.name)
     issues.push(...validateResolvedPort(port, resolved, adapter, source))
   }
-  const secrets = [...substitutions]
+  const values = [...secrets]
   const seen = new Set<string>()
   return issues
     .filter((entry) => {
@@ -268,5 +281,5 @@ export function validateIntegrationConfiguration(
       seen.add(key)
       return true
     })
-    .map((entry) => ({ ...entry, message: redactSensitiveText(entry.message, secrets) }))
+    .map((entry) => ({ ...entry, message: redactSensitiveText(entry.message, values) }))
 }

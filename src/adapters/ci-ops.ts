@@ -44,6 +44,18 @@ interface Timing {
   running?: number
 }
 
+/** Option keys OperationCi reads from ci.options. */
+export const CI_OPERATION_OPTIONS = {
+  operations: "operations",
+  pipelines: "pipelines",
+  poll: "poll",
+  owner: "owner",
+  repo: "repo",
+  searchIfNoMatch: "search_if_no_match",
+} as const
+
+export const CI_OPERATION_OPTION_KEYS: readonly string[] = Object.values(CI_OPERATION_OPTIONS)
+
 export interface Clock {
   now(): number
   sleep(ms: number, signal?: AbortSignal): Promise<void>
@@ -93,21 +105,22 @@ export class OperationCi implements CiPort {
     adapter: string; options: Record<string, unknown>; invoker: Invoker; queueTimeout: string; runTimeout: string
     identity?: RepoIdentity; clock?: Clock; signal?: AbortSignal
   }) {
-    const operations = input.options.operations as Record<string, Operation> | undefined
+    const operations = input.options[CI_OPERATION_OPTIONS.operations] as Record<string, Operation> | undefined
     if (!operations?.find) throw new Error(`ci adapter "${input.adapter}": options.operations.find is missing`)
     this.operations = operations
     this.identity = input.identity ?? {}
     // A repository's owner and name default to its origin's: one rule serves every repository.
     this.options = {
       ...input.options,
-      ...(input.options.owner == null && this.identity.owner ? { owner: this.identity.owner } : {}),
-      ...(input.options.repo == null && this.identity.repo ? { repo: this.identity.repo } : {}),
+      ...(input.options[CI_OPERATION_OPTIONS.owner] == null && this.identity.owner ? { owner: this.identity.owner } : {}),
+      ...(input.options[CI_OPERATION_OPTIONS.repo] == null && this.identity.repo ? { repo: this.identity.repo } : {}),
     }
     this.invoker = input.invoker
     this.adapter = input.adapter
     this.queueTimeout = duration(input.queueTimeout)
     this.runTimeout = duration(input.runTimeout)
-    this.poll = (typeof input.options.poll === "number" ? input.options.poll : 30) * 1000
+    const poll = input.options[CI_OPERATION_OPTIONS.poll]
+    this.poll = (typeof poll === "number" ? poll : 30) * 1000
     this.clock = input.clock ?? realClock
     this.signal = input.signal
   }
@@ -115,7 +128,7 @@ export class OperationCi implements CiPort {
   /** The pipelines of the configuration, with `{repo}` and `{owner}` replaced. */
   // eslint-disable-next-line sonarjs/function-return-type -- "triggered" selects discovery instead of a configured pipeline list.
   pipelines(): string[] | "triggered" {
-    const configured = this.options.pipelines
+    const configured = this.options[CI_OPERATION_OPTIONS.pipelines]
     if (configured === "triggered") return "triggered"
     if (configured === undefined || configured === null) return [""]
     if (!Array.isArray(configured) || configured.length === 0 || configured.some((p) => typeof p !== "string" || !p)) {
@@ -162,7 +175,7 @@ export class OperationCi implements CiPort {
         continue
       }
       let found: string | undefined
-      if (this.options.search_if_no_match === true && this.operations.candidates && this.operations.source) {
+      if (this.options[CI_OPERATION_OPTIONS.searchIfNoMatch] === true && this.operations.candidates && this.operations.source) {
         candidates ??= await this.candidates()
         found = await this.search(name, candidates)
       }

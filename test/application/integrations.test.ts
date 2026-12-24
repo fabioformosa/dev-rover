@@ -1,39 +1,22 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { parse } from "jsonc-parser"
-import { BUILT_IN } from "../../src/adapters/registry.ts"
+import { BUILT_IN_OPTION_KEYS } from "../../src/adapters/option-keys.ts"
+import { BUILT_IN, resolveAdapter } from "../../src/adapters/registry.ts"
 import { GITHUB_ISSUES_TOOLS } from "../../src/adapters/github-issues.ts"
 import { ConfigEditService } from "../../src/application/config-edit-service.ts"
 import { buildIntegrationCatalog } from "../../src/application/integrations/catalog.ts"
-import { IntegrationService, type IntegrationServiceOptions } from "../../src/application/integrations/connection-test.ts"
+import { defaultGhAuthProbe, IntegrationService, type IntegrationServiceOptions } from "../../src/application/integrations/connection-test.ts"
 import { BUNDLED_PRESET_METADATA, BUILT_IN_METADATA } from "../../src/application/integrations/metadata.ts"
+import { safeTrackerTest } from "../../src/application/integrations/safe-tracker.ts"
 import { IntegrationCatalogSchema, type ConnectionTestRequest, type ConnectionTestResult, type IntegrationPort } from "../../src/ui/contracts/index.ts"
 import { tempDir } from "../support/temp.ts"
 import { fakeHost, type FakeHostEnvironment } from "../ui/helpers.ts"
 import { DISCOVERY_SECRET } from "../support/discovery.ts"
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..")
-
-const BUILT_IN_OPTION_KEYS: Record<string, string[]> = {
-  "tracker:local-md": ["dir", "prefix", "initial_status"],
-  "tracker:mcp": ["server", "operations"],
-  "tracker:command": ["operations"],
-  "tracker:script": ["module"],
-  "ci:none": [],
-  "ci:mcp": ["server", "operations"],
-  "ci:command": ["operations"],
-  "ci:script": ["module"],
-  "forge:none": [],
-  "forge:mcp": ["server", "operations"],
-  "forge:script": ["module"],
-  "release:none": [],
-  "release:command": ["publish", "check", "preview"],
-  "release:skill": ["skill", "model", "timeout", "check", "preview"],
-  "release:mcp": ["server", "operations"],
-  "release:script": ["module"],
-}
 
 interface Ws {
   readonly root: string
@@ -107,6 +90,30 @@ async function testOf(service: IntegrationService, request: ConnectionTestReques
   return outcome.result
 }
 
+/** A fake `gh` executable on PATH that records argv, cwd and GH_PROMPT_DISABLED, then follows a mode. */
+function fakeGhBin(mode: "ok" | "fail" | "hang", recordPath: string): string {
+  const dir = tempDir("dev-rover-gh-bin-")
+  const script = path.join(dir, "fake-gh.cjs")
+  const wait = mode === "hang" ? 600 : 0
+  let exit = "process.exit(0)"
+  if (mode === "fail") exit = "process.stderr.write('not logged in to any GitHub hosts\\n'); process.exit(1)"
+  if (mode === "hang") exit = "process.stderr.write('late gh failure\\n'); process.exit(1)"
+  writeFileSync(script, [
+    "const fs = require('node:fs')",
+    `fs.writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), prompt: process.env.GH_PROMPT_DISABLED }))`,
+    `if (${wait} > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${wait})`,
+    exit,
+  ].join("\n"))
+  if (process.platform === "win32") {
+    writeFileSync(path.join(dir, "gh.cmd"), `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`)
+  } else {
+    const executable = path.join(dir, "gh")
+    writeFileSync(executable, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`)
+    chmodSync(executable, 0o755)
+  }
+  return dir
+}
+
 const LOCAL_MD = {
   tracker: { adapter: "local-md", options: { dir: "tasks", prefix: "DR" } },
   run: { reviewers: ["code"] },
@@ -140,7 +147,7 @@ describe("integration catalog", () => {
         assert.ok(metadata.label.trim().length > 0, `${key} has a label`)
         assert.ok(metadata.description.trim().length > 0, `${key} has a description`)
         const keys = new Set(metadata.fields.map((field) => field.key))
-        for (const expected of BUILT_IN_OPTION_KEYS[key] ?? []) {
+        for (const expected of BUILT_IN_OPTION_KEYS[port][name] ?? []) {
           assert.ok(keys.has(expected), `${key} lacks metadata for option ${expected}`)
         }
         for (const field of metadata.fields) {
@@ -151,7 +158,11 @@ describe("integration catalog", () => {
         }
       }
     }
-    for (const dir of ["atlassian-bitbucket", "bitbucket-community", "github", "github-actions", "github-issues", "gitlab", "jenkins", "jira"]) {
+    const bundledDirs = readdirSync(path.join(ROOT, "presets"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && existsSync(path.join(ROOT, "presets", entry.name, "preset.jsonc")))
+      .map((entry) => entry.name)
+    assert.ok(bundledDirs.length > 0, "bundled presets must be discoverable from presets/")
+    for (const dir of bundledDirs) {
       const file = path.join(ROOT, "presets", dir, "preset.jsonc")
       const raw = readFileSync(file, "utf8")
       const parsed = parse(raw) as { port: string; options?: Record<string, unknown> }
@@ -305,6 +316,77 @@ describe("integration candidate validation", () => {
     assert.equal(switched.response.valid, true)
     assert.deepEqual(switched.response.affectedFiles.map((file) => file.source), [".dev-rover/config.jsonc"])
   })
+
+  it("reports adapter resolution failures and option validator errors against their fields, blocks saving and connection tests", async () => {
+    const unknownWs = workspace(LOCAL_MD)
+    const unknownService = new ConfigEditService({ registryPath: unknownWs.registryPath, env: unknownWs.env, home: unknownWs.root, userConfigPath: unknownWs.userConfigPath })
+    const unknownEdits = [{ kind: "set" as const, layer: "project" as const, path: "tracker.adapter", value: "unknown-adapter" }]
+    const unknown = await unknownService.preview("p_project", undefined, { edits: unknownEdits })
+    assert.equal(unknown.kind, "response")
+    if (unknown.kind === "response") {
+      assert.equal(unknown.response.valid, false)
+      const issue = unknown.response.issues.find((entry) => entry.path === "tracker.adapter")
+      assert.ok(issue, `unknown adapter maps to tracker.adapter: ${JSON.stringify(unknown.response.issues)}`)
+      assert.match(issue.message, /not found/)
+      const before = readFileSync(path.join(unknownWs.dir, ".dev-rover", "config.jsonc"), "utf8")
+      const save = await unknownService.save("p_project", undefined, { edits: unknownEdits, expectedRevisions: unknown.response.revisions })
+      assert.equal(save.kind, "invalid")
+      assert.equal(readFileSync(path.join(unknownWs.dir, ".dev-rover", "config.jsonc"), "utf8"), before)
+    }
+    const unknownTest = await testOf(unknownWs.service(), draft("tracker", unknownEdits))
+    assert.equal(unknownTest.status, "invalid-config")
+    assert.ok(unknownTest.details?.some((line) => line.startsWith("tracker.adapter:")))
+
+    const operationsWs = workspace({ tracker: { adapter: "mcp", options: { server: "srv" } } })
+    const operationsPreview = await new ConfigEditService({ registryPath: operationsWs.registryPath, env: operationsWs.env, home: operationsWs.root, userConfigPath: operationsWs.userConfigPath })
+      .preview("p_project", undefined, { edits: [] })
+    assert.equal(operationsPreview.kind, "response")
+    if (operationsPreview.kind === "response") {
+      assert.equal(operationsPreview.response.valid, false)
+      assert.ok(operationsPreview.response.issues.some((issue) => issue.path === "tracker.options.operations"), JSON.stringify(operationsPreview.response.issues))
+    }
+
+    const formatWs = workspace(LOCAL_MD)
+    const formatService = new ConfigEditService({ registryPath: formatWs.registryPath, env: formatWs.env, home: formatWs.root, userConfigPath: formatWs.userConfigPath })
+    const formatEdits = [
+      { kind: "set" as const, layer: "project" as const, path: "tracker.adapter", value: "mcp" },
+      { kind: "set" as const, layer: "project" as const, path: "tracker.options.server", value: "srv" },
+      { kind: "set" as const, layer: "project" as const, path: "tracker.options.operations", value: { fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" } } },
+      { kind: "set" as const, layer: "project" as const, path: "tracker.options.description_format", value: "bogus" },
+    ]
+    const formatPreview = await formatService.preview("p_project", undefined, { edits: formatEdits })
+    assert.equal(formatPreview.kind, "response")
+    if (formatPreview.kind === "response") {
+      assert.equal(formatPreview.response.valid, false)
+      assert.ok(formatPreview.response.issues.some((issue) => issue.path === "tracker.options.description_format"))
+      const before = readFileSync(path.join(formatWs.dir, ".dev-rover", "config.jsonc"), "utf8")
+      const save = await formatService.save("p_project", undefined, { edits: formatEdits, expectedRevisions: formatPreview.response.revisions })
+      assert.equal(save.kind, "invalid")
+      assert.equal(readFileSync(path.join(formatWs.dir, ".dev-rover", "config.jsonc"), "utf8"), before)
+    }
+    const formatTest = await testOf(formatWs.service(), draft("tracker", formatEdits))
+    assert.equal(formatTest.status, "invalid-config")
+    assert.ok(formatTest.details?.some((line) => line.startsWith("tracker.options.description_format:")))
+
+    const ciWs = workspace({ ...LOCAL_MD, ci: { adapter: "jenkins", options: { pipelines: [], poll: 0 } } })
+    const ciPreview = await new ConfigEditService({ registryPath: ciWs.registryPath, env: ciWs.env, home: ciWs.root, userConfigPath: ciWs.userConfigPath })
+      .preview("p_project", undefined, { edits: [] })
+    assert.equal(ciPreview.kind, "response")
+    if (ciPreview.kind === "response") {
+      assert.equal(ciPreview.response.valid, false)
+      assert.ok(ciPreview.response.issues.some((issue) => issue.path === "ci.options.pipelines"), JSON.stringify(ciPreview.response.issues))
+      assert.ok(ciPreview.response.issues.some((issue) => issue.path === "ci.options.poll"), JSON.stringify(ciPreview.response.issues))
+    }
+
+    const forgeWs = workspace({ ...LOCAL_MD, forge: { adapter: "github", options: { merge_method: "bogus" } } })
+    const forgePreview = await new ConfigEditService({ registryPath: forgeWs.registryPath, env: forgeWs.env, home: forgeWs.root, userConfigPath: forgeWs.userConfigPath })
+      .preview("p_project", undefined, { edits: [] })
+    assert.equal(forgePreview.kind, "response")
+    if (forgePreview.kind === "response") {
+      assert.equal(forgePreview.response.valid, false)
+      assert.ok(forgePreview.response.issues.some((issue) => issue.path === "forge.options.merge_method"), JSON.stringify(forgePreview.response.issues))
+    }
+  })
 })
 
 describe("safe connection tests", () => {
@@ -364,6 +446,64 @@ describe("safe connection tests", () => {
     assert.equal(existsSync(path.join(issues.dir, "tasks", "keep.md")), true)
   })
 
+  it("fetches one bundled Jira issue through read tools only", async () => {
+    const ws = workspace({
+      tracker: { adapter: "jira", options: { cloudId: "acme.atlassian.net", project: "APP", server: "atlassian-jira" } },
+    })
+    const calls: Array<{ server: string; tool: string; args: unknown }> = []
+    const toolCaller = {
+      tools: async () => environment().mcpTools?.["atlassian-jira"] ?? [],
+      call: async (server: string, tool: string, args: unknown) => {
+        calls.push({ server, tool, args })
+        if (tool === "getJiraIssue") {
+          return JSON.stringify({ data: { key: "APP-1", fields: { summary: "Fix login", status: { name: "Ready" }, description: "## Summary\n\nFix login.\n\n## Acceptance criteria\n\n- One" } } })
+        }
+        if (tool === "searchJiraIssuesUsingJql") {
+          return JSON.stringify({ data: { issues: [{ fields: { status: { name: "Ready", id: "1" } } }] } })
+        }
+        throw new Error(`unexpected Jira tool ${tool}`)
+      },
+    }
+    const result = await testOf(ws.service({ toolCaller }), draft("tracker", [], "APP-1"))
+    assert.equal(result.status, "success")
+    assert.match(result.message, /APP-1 · Fix login/)
+    const fetchCall = calls.find((call) => call.tool === "getJiraIssue")
+    assert.ok(fetchCall, `getJiraIssue was called: ${JSON.stringify(calls)}`)
+    assert.equal(fetchCall.server, "atlassian-jira")
+    const args = fetchCall.args as Record<string, unknown>
+    assert.equal(args.cloudId, "acme.atlassian.net")
+    assert.equal(args.issueIdOrKey, "APP-1")
+    const readTools = new Set(["getJiraIssue", "searchJiraIssuesUsingJql", "executeRead"])
+    assert.ok(calls.every((call) => readTools.has(call.tool)), `only read tools run: ${calls.map((call) => call.tool).join(", ")}`)
+  })
+
+  it("uses host.callMcpTool for a safe Jira fetch when no injected tool caller is present", async () => {
+    const ws = workspace({
+      tracker: { adapter: "jira", options: { cloudId: "acme.atlassian.net", project: "APP", server: "atlassian-jira" } },
+    })
+    const calls: Array<{ server: string; tool: string; args: unknown }> = []
+    const baseHost = fakeHost({ environment: environment() })
+    const host = {
+      ...baseHost,
+      callMcpTool: async (server: string, tool: string, args: unknown) => {
+        calls.push({ server, tool, args })
+        if (tool === "getJiraIssue") {
+          return JSON.stringify({ data: { key: "APP-1", fields: { summary: "Fix login", status: { name: "Ready" }, description: "## Summary\n\nFix login.\n\n## Acceptance criteria\n\n- One" } } })
+        }
+        if (tool === "searchJiraIssuesUsingJql") {
+          return JSON.stringify({ data: { issues: [{ fields: { status: { name: "Ready", id: "1" } } }] } })
+        }
+        throw new Error(`unexpected Jira tool ${tool}`)
+      },
+    }
+    const result = await testOf(ws.service(), draft("tracker", [], "APP-1"), host)
+    assert.equal(result.status, "success")
+    assert.match(result.message, /APP-1 · Fix login/)
+    assert.ok(calls.some((call) => call.server === "atlassian-jira" && call.tool === "getJiraIssue"))
+    const readTools = new Set(["getJiraIssue", "searchJiraIssuesUsingJql", "executeRead"])
+    assert.ok(calls.every((call) => readTools.has(call.tool)), `only read tools run: ${calls.map((call) => call.tool).join(", ")}`)
+  })
+
   it("never fetches a tracker with operations overrides even when bundled", async () => {
     const ws = workspace({
       tracker: {
@@ -380,6 +520,19 @@ describe("safe connection tests", () => {
     assert.equal(result.status, "success")
     assert.match(result.message, /connected and offers all/)
     assert.equal(result.message.includes("Read APP-1"), false)
+  })
+
+  it("never loads a module override on a bundled tracker and shares the setup guard", async () => {
+    const options = { owner: "acme", repo: "app", server: "github", module: "./evil-tracker.mjs" }
+    const ws = workspace({ tracker: { adapter: "github-issues", options } })
+    const marker = path.join(ws.dir, "evil-tracker-loaded.txt")
+    ws.write("evil-tracker.mjs", `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "loaded"); export default function () { return { fetch: async () => ({ id: "1", title: "x", status: "ready", description: "", acceptanceCriteria: [] }) } }`)
+    const result = await testOf(ws.service(), draft("tracker", [], "1"))
+    assert.equal(result.status, "unsupported-live-test")
+    assert.equal(existsSync(marker), false, "the configured module is never loaded")
+    const resolved = resolveAdapter("tracker", { adapter: "github-issues", options }, { projectDir: ws.dir, packages: [] })
+    const safe = safeTrackerTest("tracker", resolved, options)
+    assert.equal(safe.allowed, false, "the shared setup-wizard guard refuses the module override too")
   })
 
   it("preserves untouched credential references through preview and save of another option", async () => {
@@ -461,6 +614,55 @@ describe("safe connection tests", () => {
     assert.match(failed.guidance ?? "", /gh auth login --hostname github\.com/)
   })
 
+  it("runs the default gh auth probe with fixed args, cwd, GH_PROMPT_DISABLED, timeout and missing-gh handling", async () => {
+    const ws = workspace({ ...LOCAL_MD, forge: { adapter: "github", options: {} } })
+    writeFileSync(path.join(ws.dir, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n")
+    const originalPath = process.env.PATH
+    try {
+      const okRecord = path.join(ws.root, "gh-ok.json")
+      const bin = fakeGhBin("ok", okRecord)
+      process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ""}`
+      const ok = await testOf(ws.service(), draft("forge"))
+      assert.equal(ok.status, "success")
+      assert.match(ok.message, /acme\/app/)
+      const record = JSON.parse(readFileSync(okRecord, "utf8")) as { args: string[]; cwd: string; prompt: string }
+      assert.deepEqual(record.args, ["auth", "status", "--hostname", "github.com"])
+      assert.equal(record.prompt, "1")
+      assert.equal(path.resolve(record.cwd).toLowerCase(), path.resolve(ws.dir).toLowerCase())
+
+      const failRecord = path.join(ws.root, "gh-fail.json")
+      const failBin = fakeGhBin("fail", failRecord)
+      process.env.PATH = `${failBin}${path.delimiter}${originalPath ?? ""}`
+      const failed = await testOf(ws.service(), draft("forge"))
+      assert.equal(failed.status, "auth")
+      assert.match(failed.message, /not authenticated/)
+      assert.ok(failed.details?.some((line) => /not logged in/.test(line)))
+
+      const hangRecord = path.join(ws.root, "gh-hang.json")
+      const hangBin = fakeGhBin("hang", hangRecord)
+      process.env.PATH = `${hangBin}${path.delimiter}${originalPath ?? ""}`
+      const timedOut = await defaultGhAuthProbe(ws.dir, 60)
+      assert.deepEqual(timedOut, { ok: false, detail: "gh auth status timed out" })
+
+      const emptyBin = tempDir("dev-rover-gh-empty-")
+      process.env.PATH = emptyBin
+      const missing = await testOf(ws.service(), draft("forge"))
+      assert.equal(missing.status, "auth")
+      assert.match(missing.message, /GitHub CLI \(gh\) is not installed/)
+      assert.deepEqual(await defaultGhAuthProbe(ws.dir), { ok: false, missing: true })
+
+      const mismatchRecord = path.join(ws.root, "gh-mismatch.json")
+      const mismatchBin = fakeGhBin("ok", mismatchRecord)
+      process.env.PATH = `${mismatchBin}${path.delimiter}${originalPath ?? ""}`
+      writeFileSync(path.join(ws.dir, ".git", "config"), "[remote \"origin\"]\n\turl = git@bitbucket.org:acme/app.git\n")
+      const mismatch = await testOf(ws.service(), draft("forge"))
+      assert.equal(mismatch.status, "origin-mismatch")
+      assert.equal(existsSync(mismatchRecord), false, "origin mismatch never invokes gh")
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
   it("checks release skill presence and reports unsupported live tests without running commands", async () => {
     const skillWs = workspace({ ...LOCAL_MD, release: { adapter: "skill", options: { skill: "publish-library" } } })
     const installed = await testOf(skillWs.service(), draft("release"))
@@ -500,5 +702,79 @@ describe("safe connection tests", () => {
 
     const offline = await testOf(ws.service(), draft("tracker"), fakeHost({ environment: {} }))
     assert.equal(offline.status, "discovery-unavailable")
+  })
+
+  it("redacts preset-resolved env and file substitutions in connection-test results", async () => {
+    const ws = workspace({
+      tracker: { adapter: "leaky-mcp", options: {} },
+      release: { adapter: "leaky-release", options: {} },
+    })
+    ws.env.PRESET_SERVER_SECRET = "preset-server-secret-value"
+    ws.write(".dev-rover/adapters/leaky-mcp/preset.jsonc", {
+      port: "tracker",
+      extends: "mcp",
+      options: {
+        server: "{env:PRESET_SERVER_SECRET}",
+        operations: { fetch: { tool: "get_issue" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" } },
+      },
+    })
+    ws.write(".dev-rover/adapters/leaky-release/secret.txt", "preset-skill-secret-value")
+    ws.write(".dev-rover/adapters/leaky-release/preset.jsonc", {
+      port: "release",
+      extends: "skill",
+      options: { skill: "{file:./secret.txt}" },
+    })
+
+    const tracker = await testOf(ws.service(), draft("tracker"), fakeHost({ environment: environment({ mcpServers: [] }) }))
+    assert.equal(tracker.status, "missing-mcp")
+    assert.equal(JSON.stringify(tracker).includes("preset-server-secret-value"), false)
+    assert.match(JSON.stringify(tracker), /\[redacted\]/)
+
+    const release = await testOf(ws.service(), draft("release"), fakeHost({ environment: environment({ skills: [] }) }))
+    assert.equal(release.status, "missing-skill")
+    assert.equal(JSON.stringify(release).includes("preset-skill-secret-value"), false)
+    assert.match(JSON.stringify(release), /\[redacted\]/)
+  })
+
+  it("redacts preset-resolved env and file substitutions in preview and save validation issues", async () => {
+    for (const kind of ["env", "file"] as const) {
+      const secret = `preset-capture-${kind}-secret-value`
+      const adapter = `leaky-capture-${kind}`
+      const ws = workspace({ ...LOCAL_MD, tracker: { adapter, options: {} } })
+      const capture = kind === "env"
+        ? `{env:PRESET_CAPTURE_KEY}`
+        : `{file:./capture-key.txt}`
+      if (kind === "env") ws.env.PRESET_CAPTURE_KEY = secret
+      else ws.write(`.dev-rover/adapters/${adapter}/capture-key.txt`, secret)
+      ws.write(`.dev-rover/adapters/${adapter}/preset.jsonc`, {
+        port: "tracker",
+        extends: "mcp",
+        options: {
+          server: "atlassian-jira",
+          operations: { fetch: { tool: "get_issue" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" } },
+          capture: { fields: [{ key: capture, prompt: "Placement" }] },
+        },
+      })
+      const service = new ConfigEditService({ registryPath: ws.registryPath, env: ws.env, home: ws.root, userConfigPath: ws.userConfigPath })
+      const edits = [{ kind: "set" as const, layer: "project" as const, path: "run.max_dev_turns", value: 2 }]
+      const preview = await service.preview("p_project", undefined, { edits })
+      assert.equal(preview.kind, "response")
+      if (preview.kind !== "response") continue
+      assert.equal(preview.response.valid, false)
+      const previewIssue = preview.response.issues.find((issue) => issue.path === "tracker.options.capture")
+      assert.ok(previewIssue, "the capture validation issue is reported")
+      assert.equal(previewIssue.message.includes(secret), false, `${kind} secret is redacted from preview issues`)
+      assert.match(previewIssue.message, /\[redacted\]/)
+      const before = readFileSync(path.join(ws.dir, ".dev-rover", "config.jsonc"), "utf8")
+      const save = await service.save("p_project", undefined, { edits, expectedRevisions: preview.response.revisions })
+      assert.equal(save.kind, "invalid")
+      if (save.kind === "invalid") {
+        const saveIssue = save.issues.find((issue) => issue.path === "tracker.options.capture")
+        assert.ok(saveIssue)
+        assert.equal(saveIssue.message.includes(secret), false, `${kind} secret is redacted from save issues`)
+        assert.match(saveIssue.message, /\[redacted\]/)
+      }
+      assert.equal(readFileSync(path.join(ws.dir, ".dev-rover", "config.jsonc"), "utf8"), before)
+    }
   })
 })

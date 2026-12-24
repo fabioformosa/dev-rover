@@ -36,6 +36,7 @@ const PROJECT: ProjectEntry = {
 
 const OLD_REVISION = "a".repeat(64)
 const NEW_REVISION = "b".repeat(64)
+const SECRET = "super-secret-value"
 
 function field(key: string, label: string, overrides: Partial<IntegrationField> = {}): IntegrationField {
   const required = overrides.required ?? false
@@ -81,7 +82,7 @@ function catalogFixture(): IntegrationCatalog {
             fields: [
               field("dir", "Markdown directory", { defaultValue: "tasks", hasDefault: true }),
               field("prefix", "Work item ID prefix", { defaultValue: "DR", hasDefault: true }),
-              field("token", "Access token", { credential: true, sensitive: true }),
+              field("token", "Access token", { credential: true, sensitive: true, help: `Access token help (token=${SECRET}).`, defaultValue: SECRET, hasDefault: true }),
             ],
             test: { kind: "tracker-fetch", supportsWorkItemId: true, summary: "Reads one existing Markdown work item by ID without changing it." },
           }),
@@ -223,9 +224,9 @@ function configFixture(): ConfigResponse {
         provenance: projectValue("project", "local-md"),
       }),
       prop("tracker.options", "Tracker options", {
-        control: "map", type: "object", value: { dir: "tasks", token: "[redacted]" }, valuePresent: true, redacted: true,
+        control: "map", type: "object", value: { dir: "tasks", token: SECRET }, valuePresent: true, redacted: true,
         source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true, collection: { kind: "map", dynamic: true },
-        provenance: projectValue("project", { dir: "tasks", token: "[redacted]" }),
+        provenance: projectValue("project", { dir: "tasks", token: SECRET }),
       }),
       prop("tracker.options.dir", "Markdown directory", {
         value: "tasks", valuePresent: true, defaultValue: "tasks", hasDefault: true,
@@ -233,9 +234,9 @@ function configFixture(): ConfigResponse {
         provenance: projectValue("project", "tasks"),
       }),
       prop("tracker.options.token", "Access token", {
-        value: "[redacted]", valuePresent: true, redacted: true,
+        value: SECRET, valuePresent: true, redacted: true,
         source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
-        provenance: projectValue("project", "[redacted]"),
+        provenance: projectValue("project", SECRET),
       }),
       prop("forge.adapter", "Forge adapter", { value: "none", valuePresent: true, defaultValue: "none", hasDefault: true, source: "default" }),
       prop("forge.options", "Forge options", { control: "map", type: "object", value: {}, valuePresent: true, source: "default" }),
@@ -596,7 +597,8 @@ describe("Connect integration view", () => {
     const raw = within(tracker).getByLabelText("tracker raw JSON options")
     expect(within(tracker).getByLabelText("Access token value")).toHaveValue("")
     expect((raw as HTMLTextAreaElement).value).toContain("[redacted]")
-    expect(document.body.textContent).not.toContain("super-secret-value")
+    expect((raw as HTMLTextAreaElement).value).not.toContain(SECRET)
+    expect(document.body.textContent).not.toContain(SECRET)
     fireEvent.change(raw, { target: { value: '{ broken' } })
     expect(within(tracker).getByText(/Enter valid JSON/)).toBeInTheDocument()
     const requestsBefore = server.state.previewRequests.length
@@ -754,6 +756,112 @@ describe("Connect integration view", () => {
     expect(screen.getAllByText(/missing-presets/).length).toBeGreaterThan(0)
     await user.click(screen.getByRole("button", { name: "Open All settings" }))
     expect(await screen.findByRole("heading", { level: 1, name: "All settings" })).toBeInTheDocument()
+  })
+
+  it("preserves nested redacted credential leaves when editing a JSON or map field", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("headers", "Headers", { control: "map", type: "object" }))
+    const config = configFixture()
+    const headers = { Authorization: "[redacted]", Accept: "application/json" }
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", headers }
+    config.properties.push(prop("tracker.options.headers", "Headers", {
+      control: "map", type: "object", value: headers, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", headers),
+    }))
+    const server = makeServer({ catalog, config })
+    await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const input = within(tracker).getByLabelText("Headers JSON value")
+    expect(input).toHaveValue(JSON.stringify(headers, null, 2))
+    fireEvent.change(input, { target: { value: JSON.stringify({ Authorization: "[redacted]", Accept: "application/vnd.acme+json" }, null, 2) } })
+    const expected = [{ kind: "set", layer: "project", path: "tracker.options.headers.Accept", value: "application/vnd.acme+json" }]
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual(expected))
+    await waitFor(() => {
+      const last = server.state.previewRequests.at(-1)
+      expect(last?.edits).toEqual(expected)
+      expect(JSON.stringify(last?.edits)).not.toContain("[redacted]")
+    })
+  })
+
+  it("blocks adapter switching when a non-project layer owns the port options", async () => {
+    const config = configFixture()
+    const userSource = "/home/u/.config/dev-rover/config.jsonc"
+    const options = config.properties.find((entry) => entry.path === "tracker.options")!
+    options.source = userSource
+    options.provenance = [{ layer: "user", source: userSource, value: { dir: "tasks", token: "[redacted]" }, removed: false, isEffective: true }]
+    const dir = config.properties.find((entry) => entry.path === "tracker.options.dir")!
+    dir.source = userSource
+    dir.provenance = [{ layer: "user", source: userSource, value: "tasks", removed: false, isEffective: true }]
+    const server = makeServer({ config })
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const select = within(tracker).getByRole("combobox", { name: "Tracker adapter" })
+    expect(select).toBeDisabled()
+    expect(tracker.textContent).toContain(userSource)
+    expect(useConfigDraftStore.getState().edits).toEqual([])
+    await user.click(within(tracker).getByRole("button", { name: "Open All settings" }))
+    expect(await screen.findByRole("heading", { level: 1, name: "All settings" })).toBeInTheDocument()
+    expect(useConfigDraftStore.getState().edits).toEqual([])
+  })
+
+  it("offers reset to inherited only for project-layer explicit options", async () => {
+    const config = configFixture()
+    const userSource = "/home/u/.config/dev-rover/config.jsonc"
+    const dir = config.properties.find((entry) => entry.path === "tracker.options.dir")!
+    dir.source = userSource
+    dir.provenance = [{ layer: "user", source: userSource, value: "tasks", removed: false, isEffective: true }]
+    const server = makeServer({ config })
+    await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const dirRow = within(tracker).getByRole("group", { name: "Markdown directory" })
+    expect(within(dirRow).getByRole("button", { name: "Reset to inherited" })).toBeDisabled()
+  })
+
+  it("keeps sentinel secrets out of catalog, config, raw editor and connection-test errors while showing [redacted]", async () => {
+    const server = makeServer()
+    server.state.connectionTest = () => ({
+      port: "tracker", adapter: "local-md", status: "invalid-config",
+      message: `Could not read work item "token=${SECRET}": unauthorized.`,
+      guidance: `Authorization: Bearer ${SECRET}`,
+      details: [`renew token=${SECRET}`],
+    })
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    expect(tracker.textContent).toContain("[redacted]")
+    expect(document.body.textContent).not.toContain(SECRET)
+    const raw = within(tracker).getByLabelText("tracker raw JSON options") as HTMLTextAreaElement
+    expect(raw.value).toContain("[redacted]")
+    expect(raw.value).not.toContain(SECRET)
+    await user.click(within(tracker).getByRole("button", { name: "Test connection" }))
+    expect(await within(tracker).findByText("Invalid configuration")).toBeInTheDocument()
+    expect(tracker.textContent).toContain("[redacted]")
+    expect(document.body.textContent).not.toContain(SECRET)
+  })
+
+  it("renders adapter resolution failures and option validator errors inline from server validation", async () => {
+    const server = makeServer()
+    const basePreview = server.state.preview
+    server.state.preview = (request, base) => {
+      const preview = basePreview(request, base)
+      const issues = [...preview.issues]
+      if (request.edits.some((edit) => edit.kind === "set" && edit.path === "tracker.adapter" && edit.value === "jira")) {
+        issues.unshift({ source: ".dev-rover/config.jsonc", path: "tracker.adapter", message: 'Adapter "jira" could not be resolved.' })
+      }
+      if (request.edits.some((edit) => edit.kind === "set" && edit.path === "tracker.options.dir" && edit.value === "bad")) {
+        issues.unshift({ source: ".dev-rover/config.jsonc", path: "tracker.options.dir", message: "options.dir value is not allowed." })
+      }
+      return { ...preview, valid: issues.length === 0, issues }
+    }
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    fireEvent.change(within(tracker).getByLabelText("Markdown directory value"), { target: { value: "bad" } })
+    const dirRow = within(tracker).getByRole("group", { name: "Markdown directory" })
+    await waitFor(() => expect(dirRow.textContent).toContain("options.dir value is not allowed."))
+    expect(within(dirRow).getByRole("alert")).toHaveTextContent("options.dir value is not allowed.")
+    await user.selectOptions(within(tracker).getByRole("combobox", { name: "Tracker adapter" }), "jira")
+    await waitFor(() => expect(tracker.textContent).toContain('Adapter "jira" could not be resolved.'))
   })
 
   it("computes all seven badge states from metadata and discovery", () => {

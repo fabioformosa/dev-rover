@@ -92,10 +92,47 @@ describe("OpenCode host environment capabilities", () => {
     }
   })
 
+  it("exposes read-only MCP tool calling through the host for the command session", async () => {
+    const calls: Array<{ args: unknown; sessionID: string; signal: AbortSignal }> = []
+    const ctx = {
+      location: { project: { directory: "/work/app" } },
+      tool: {
+        list: async () => [
+          {
+            id: "github_issue_read",
+            name: "issue_read",
+            options: { namespace: "github" },
+            execute: async (args: unknown, context: { sessionID: string; signal: AbortSignal }) => {
+              calls.push({ args, sessionID: context.sessionID, signal: context.signal })
+              return { content: JSON.stringify({ number: 42, title: "Fix login" }) }
+            },
+          },
+          {
+            id: "github_issue_write",
+            name: "issue_write",
+            options: { namespace: "github" },
+            execute: async () => {
+              throw new Error("write tool must not be called by a safe connection test")
+            },
+          },
+        ],
+      },
+    }
+    const uiHost = createOpenCodeUiHost(ctx as never, { sessionID: () => "ses_ui" })
+    assert.equal(typeof uiHost.callMcpTool, "function")
+    const answer = await uiHost.callMcpTool!("github", "issue_read", { method: "get", owner: "acme", repo: "app", issue_number: 42 })
+    assert.equal(answer, JSON.stringify({ number: 42, title: "Fix login" }))
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0]!.args, { method: "get", owner: "acme", repo: "app", issue_number: 42 })
+    assert.equal(calls[0]!.sessionID, "ses_ui")
+    assert.ok(calls[0]!.signal instanceof AbortSignal)
+  })
+
   it("omits environment capabilities the host context does not expose", () => {
     const uiHost = createOpenCodeUiHost({ location: { project: { directory: "/work/app" } } } as never)
     assert.equal(uiHost.listMcpServers, undefined)
     assert.equal(uiHost.listMcpTools, undefined)
+    assert.equal(uiHost.callMcpTool, undefined)
     assert.equal(uiHost.listSkills, undefined)
     assert.equal(uiHost.listProviders, undefined)
   })
@@ -106,9 +143,10 @@ describe("OpenCode host environment capabilities", () => {
     await until("the OpenCode plugin to load", () => state.pluginContext)
     const ctx = state.pluginContext
     assert.ok(ctx, "the OpenCode host loaded the plugin")
-    const uiHost = createOpenCodeUiHost(ctx)
+    const uiHost = createOpenCodeUiHost(ctx, { sessionID: () => sessionID })
     assert.equal(typeof uiHost.listMcpServers, "function")
     assert.equal(typeof uiHost.listMcpTools, "function")
+    assert.equal(typeof uiHost.callMcpTool, "function")
     assert.equal(typeof uiHost.listSkills, "function")
     assert.equal(typeof uiHost.listProviders, "function")
 

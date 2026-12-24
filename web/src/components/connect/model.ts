@@ -144,6 +144,7 @@ export interface IntegrationFieldState {
   readonly hasDefault: boolean
   readonly source: string
   readonly explicit: boolean
+  readonly projectConfigured: boolean
   readonly overridden: boolean
   readonly overrideExplanation?: string
   readonly visible: boolean
@@ -160,6 +161,7 @@ export interface PortResolvedState {
   readonly properties: Map<string, ConfigProperty>
   readonly adapterProperty: ConfigProperty | undefined
   readonly optionsProperty: ConfigProperty | undefined
+  readonly optionsOverrideSource: string | undefined
   readonly fields: IntegrationFieldState[]
 }
 
@@ -210,6 +212,7 @@ function fieldStateFor(
   const visible = field.conditional ? integrationConditionVisible(field.conditional, values) : true
   const defaultValue = property?.hasDefault ? property.defaultValue : field.defaultValue
   const hasDefault = property?.hasDefault ?? field.hasDefault
+  const projectConfigured = property?.provenance.some((entry) => entry.layer === "project") ?? false
   return {
     field,
     path,
@@ -218,6 +221,7 @@ function fieldStateFor(
     hasDefault,
     source: fieldSource(property, hasDefault),
     explicit: property?.explicitlyConfigured ?? false,
+    projectConfigured,
     overridden: property?.overridden ?? false,
     ...(property?.overrideExplanation ? { overrideExplanation: property.overrideExplanation } : {}),
     visible,
@@ -246,6 +250,17 @@ function resolvedOptions(port: IntegrationPort, optionsProperty: ConfigProperty 
   return applyOptionEdits(port, optionsProperty?.value, edits)
 }
 
+function optionsOverrideSourceFor(port: IntegrationPort, properties: ReadonlyMap<string, ConfigProperty>): string | undefined {
+  const prefix = `${port}.options`
+  for (const property of properties.values()) {
+    if (property.path !== prefix && !property.path.startsWith(`${prefix}.`)) continue
+    for (const entry of property.provenance ?? []) {
+      if (entry.layer !== "project" && entry.layer !== "detected") return entry.source
+    }
+  }
+  return undefined
+}
+
 export function resolvePortState(input: ResolvePortInput): PortResolvedState {
   const { port, catalogPort, previewCurrent, edits } = input
   const properties = new Map<string, ConfigProperty>()
@@ -266,6 +281,7 @@ export function resolvePortState(input: ResolvePortInput): PortResolvedState {
     properties,
     adapterProperty,
     optionsProperty,
+    optionsOverrideSource: optionsOverrideSourceFor(port, properties),
     fields,
   }
 }
@@ -308,6 +324,20 @@ export function rawOptionsEdits(port: IntegrationPort, base: Record<string, unkn
   const edits: ConfigPropertyEdit[] = []
   diffRawValue(base, next, `${port}.options`, edits)
   return edits
+}
+
+/**
+ * Diffs an edited JSON/map field against its redacted base value: untouched `[redacted]` leaves emit
+ * no edit, and changed leaves emit project-layer set edits at their nested paths so existing
+ * credential values and references survive the edit.
+ */
+export function fieldValueEdits(path: string, base: unknown, next: unknown): ConfigPropertyEdit[] {
+  if (isPlainRecord(base) && isPlainRecord(next)) {
+    const edits: ConfigPropertyEdit[] = []
+    diffRawValue(base, next, path, edits)
+    return edits
+  }
+  return sameJson(base, next) ? [] : [setEdit(path, next)]
 }
 
 export function adapterSwitchEdits(port: IntegrationPort, nextAdapter: string): ConfigPropertyEdit[] {
