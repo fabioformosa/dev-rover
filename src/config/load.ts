@@ -337,9 +337,14 @@ export function hubRepoFile(projectDir: string, repoName: string): string {
   return path.join(projectDir, ".dev-rover", "repos", `${repoName}.jsonc`)
 }
 
-export function defaultUserConfigPath(env: Record<string, string | undefined> = process.env): string {
-  const base = env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config")
-  return path.join(base, "dev-rover", "config.jsonc")
+/** The per-user dev-rover configuration directory: `$XDG_CONFIG_HOME/dev-rover` or `~/.config/dev-rover`. */
+export function defaultUserConfigDir(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
+  const base = env.XDG_CONFIG_HOME ?? path.join(home, ".config")
+  return path.join(base, "dev-rover")
+}
+
+export function defaultUserConfigPath(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
+  return path.join(defaultUserConfigDir(env, home), "config.jsonc")
 }
 
 /** Project files are shown relative to the project; everything else as an absolute path. */

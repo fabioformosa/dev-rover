@@ -152,23 +152,75 @@ a model turn.
 - **Contracts and API.** Shared zod schemas and inferred DTOs in `src/ui/contracts/` validate
   requests and shape responses. Errors use one envelope,
   `{ error: { code, message, details?: [{ path, message }] } }`, with `400` validation, `401`
-  unauthenticated, `403` Host/Origin, `404` unknown, `405` method, and `500` generic failure
-  without stack traces, filesystem paths or internal details. All API routes except the token
-  exchange require a valid session cookie; unknown API routes return structured `404` and
-  unsupported methods `405`. The only domain endpoint is authenticated `GET /api/status`, returning
+  unauthenticated, `403` Host/Origin, `404` unknown, `405` method, `500` corrupt-registry or generic
+  failure without stack traces, filesystem paths or internal details. All API routes except the
+  token exchange require a valid session cookie; unknown API routes return structured `404` and
+  unsupported methods `405`. Authenticated `GET /api/status` returns
   `{ project: { name, directory }, server: { version } }` resolved by the host from the running
-  plugin's project context and installed package. Request data never chooses a project path.
+  plugin's project context and installed package; request data never chooses a project path. The
+  project and folder endpoints are `GET /api/projects` (`{ projects, active }`),
+  `GET /api/projects/active` (`{ active }`), `POST /api/projects` and `POST /api/projects/inspect`
+  (`{ path }` or `{ folderId }`), `PUT /api/projects/active` (`{ id }`),
+  `DELETE /api/projects/<id>`, `GET /api/folders/browse` (optional `?id=`), and
+  `POST /api/folders/suggestions` (`{ path }`). Clients select and mutate the active project only by
+  registry id, never by directory path.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
-  Repos, All settings and Doctor, each opening a placeholder that says the feature arrives in a
-  later slice. Sessions and Inbox are visible but disabled (`aria-disabled`, skipped by keyboard
-  activation) and labelled as future features. Docs and GitHub open externally in a new tab with
-  `rel="noopener noreferrer"`. Light and dark themes follow the system preference by default, can be
-  toggled, and persist the choice locally. The shell provides a skip link, semantic `nav` and `main`
-  landmarks, headings, visible focus styles, `aria-current` for the active view, and full keyboard
-  navigation without traps. The frontend has no OpenCode SDK dependency or direct OpenCode API
+  Repos, All settings and Doctor; Projects opens the Projects home and the other sections open
+  placeholders that say the feature arrives in a later slice. Sessions and Inbox are visible but
+  disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
+  and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
+  follow the system preference by default, can be toggled, and persist the choice locally. The
+  shell provides a skip link, semantic `nav` and `main` landmarks, headings, visible focus styles,
+  `aria-current` for the active view, and full keyboard navigation without traps. Project and
+  active-project state is fetched and cached through TanStack Query and invalidated after add,
+  switch and remove mutations. The frontend has no OpenCode SDK dependency or direct OpenCode API
   calls, enforced by an automated check over `web/` sources and configs.
+- **Projects home and top-bar switcher.** The Projects screen matches the mockup: an empty state
+  with a typed-path form and a Choose a folder action, a filterable personal list of projects, a
+  confirmation before removal, and feedback for structured inspection errors. Each row shows
+  whether the folder is a single Git repository or a multi-repository hub, its repository count,
+  maximum discovered depth and whether `.dev-rover/config.jsonc` exists (presence only; the file is
+  never read or returned). The top-bar switcher lists the registry with a filter by name or path,
+  marks the active entry, and switches it by registry id; selecting a row or switcher entry persists
+  the active project. The top bar also exposes a pending-changes indicator accepting a `dirty` flag
+  (rendering an unsaved-changes marker only while dirty) and a neutral health-badge placeholder
+  until real doctor counts arrive.
+- **Personal project registry.** The registry is `projects.json` in the same per-user config
+  directory as `config.jsonc`: `$XDG_CONFIG_HOME/dev-rover/projects.json` when `XDG_CONFIG_HOME` is
+  set, otherwise `~/.config/dev-rover/projects.json`. It stores a schema version, project entries
+  (server-generated stable id, display name, canonical path from `realpath`, kind and optional
+  inspection metadata) and the active project id. A missing file is an empty registry and reads
+  create nothing. Malformed content returns the structured `REGISTRY_CORRUPT` error and is never
+  overwritten. Reads and updates are serialised through one queue and updates are written atomically
+  through a sibling temporary file and rename. Duplicate additions compare canonical paths, refresh
+  the existing entry after revalidation and return it with `created: false`.
+- **Project inspection.** Inspection reuses `scanRepos` defaults (root `.`, depth 8, default skipped
+  names, no descent into repositories). A folder with its own `.git` entry is a single repository
+  even if it contains nested clones; a non-Git folder whose scan finds at least one nested
+  repository is a hub; a folder with neither is rejected. Inspection reports kind, repository count,
+  maximum depth and configuration presence. Missing, non-directory, unreadable, non-Git, relative,
+  traversing and invalid paths return structured `400` client errors; typed paths resolve `~` and
+  `~/…` against the host home and are canonicalised with `realpath`, and stored entries keep that
+  canonical path.
+- **Active project.** The active project id is persisted in the registry, resolved and re-validated
+  server-side on every read and selection (canonical path exists, is a directory and is still a Git
+  repository or valid hub). A stale active entry is returned with `state: "stale"` and an explicit
+  reason (`missing`, `not-a-directory`, `not-a-repository`, `unreadable` or `path-changed`); the
+  server never substitutes another entry, and the UI reports the stale project and asks the user to
+  switch or remove it. Selecting a stale project is rejected without changing the active selection.
+  Removing the active entry clears the active selection.
+- **Folder picker and nearby suggestions.** The picker starts from explicit host roots (the user
+  home and filesystem roots) and addresses directories only by opaque server-issued identifiers
+  bound to canonical directories; identifiers with separators or traversal, forged or unknown ids,
+  and directories changed on disk are rejected with structured errors. Responses expose only
+  directory names, server-issued ids, breadcrumbs and Git/hub markers, never file names or
+  contents. Symlinks resolving outside the browse root are returned as non-navigable entries with
+  no id; links pointing inside the root remain navigable. Nearby Git/hub suggestions come from the
+  picker's current directory or from the parent of a typed path through the same inspection and are
+  hidden when unavailable. Removing a project changes only the registry and never deletes, moves
+  or modifies files on disk.
 - **Host seam and packaging.** The server depends on a small host port supplying project name and
   directory, package version, browser-open action, static asset root and disposal registration.
   The OpenCode plugin implements it; tests use a fake host, and a future standalone host can reuse

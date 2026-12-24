@@ -1,8 +1,14 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import type { StatusResponse } from "../../src/ui/contracts/index.ts"
 import { ApiError, bootstrapSession, type FetchLike } from "./api.ts"
+import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
+import { ProjectsView } from "./components/ProjectsView.tsx"
+import { TopBar } from "./components/TopBar.tsx"
+import { errorMessage, staleReasonMessage } from "./errors.ts"
 import { SECTIONS } from "./navigation.ts"
+import { useProjects, useSelectActiveProject } from "./queries.ts"
 import { applyTheme, initialTheme, readStoredTheme, systemTheme, writeStoredTheme, type Theme } from "./theme.ts"
 
 type SessionState =
@@ -15,6 +21,8 @@ const SESSION_EXPIRED_MESSAGE = "Your session is missing or expired. Run /dev-ro
 
 export interface AppProps {
   readonly fetchImpl?: FetchLike
+  /** Pending-changes hook for later configuration editing: the top bar marks unsaved changes while true. */
+  readonly dirty?: boolean
 }
 
 function failureState(error: unknown): SessionState {
@@ -27,12 +35,16 @@ function failureState(error: unknown): SessionState {
   return { kind: "error", message: "The dev-rover UI could not reach its local server. Reload to try again." }
 }
 
-export function App({ fetchImpl }: AppProps) {
+export function App({ fetchImpl, dirty = false }: AppProps) {
+  const [queryClient] = useState(() => new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, refetchOnWindowFocus: false },
+      mutations: { retry: false },
+    },
+  }))
   const [session, setSession] = useState<SessionState>({ kind: "loading" })
-  const [activeId, setActiveId] = useState(() => SECTIONS[0]!.id)
   const [explicitTheme, setExplicitTheme] = useState(() => readStoredTheme() !== null)
   const [theme, setTheme] = useState<Theme>(() => initialTheme())
-  const mainRef = useRef<HTMLElement>(null)
 
   const load = useCallback(async () => {
     setSession({ kind: "loading" })
@@ -81,15 +93,8 @@ export function App({ fetchImpl }: AppProps) {
     writeStoredTheme(next)
   }
 
-  const skipToMain = (event: MouseEvent<HTMLAnchorElement>) => {
-    event.preventDefault()
-    mainRef.current?.focus()
-    mainRef.current?.scrollIntoView?.()
-  }
-
   return (
     <>
-      <a className="skip-link" href="#main-content" onClick={skipToMain}>Skip to main content</a>
       {session.kind === "loading" && (
         <div className="status-screen" role="status" aria-live="polite">
           <p className="status-kicker">dev-rover</p>
@@ -113,32 +118,118 @@ export function App({ fetchImpl }: AppProps) {
         </div>
       )}
       {session.kind === "ready" && (
-        <div className="shell">
-          <NavigationRail activeId={activeId} onSelect={setActiveId} />
-          <main id="main-content" className="main" ref={mainRef} tabIndex={-1}>
-            <header className="topbar">
-              <div className="project-block">
-                <p className="eyebrow">Active project</p>
-                <p className="project-name">{session.status.project.name}</p>
-                <p className="project-directory">{session.status.project.directory}</p>
-              </div>
-              <div className="topbar-actions">
-                <span className="version-pill">Server v{session.status.server.version}</span>
-                <button
-                  type="button"
-                  className="theme-toggle"
-                  onClick={toggleTheme}
-                  aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-                  aria-pressed={theme === "dark"}
-                >
-                  {theme === "dark" ? "Light" : "Dark"}
-                </button>
-              </div>
-            </header>
-            <ActiveView sectionId={activeId} />
-          </main>
-        </div>
+        <QueryClientProvider client={queryClient}>
+          <Shell status={session.status} fetchImpl={fetchImpl} dirty={dirty} theme={theme} onToggleTheme={toggleTheme} />
+        </QueryClientProvider>
       )}
+    </>
+  )
+}
+
+interface ShellProps {
+  readonly status: StatusResponse
+  readonly fetchImpl?: FetchLike
+  readonly dirty: boolean
+  readonly theme: Theme
+  readonly onToggleTheme: () => void
+}
+
+function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
+  const [activeId, setActiveId] = useState(() => SECTIONS[0]!.id)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const projectsQuery = useProjects(fetchImpl)
+  const selectActive = useSelectActiveProject(fetchImpl)
+  const projects = projectsQuery.data?.projects ?? []
+  const active = projectsQuery.data?.active
+  const section = SECTIONS.find((entry) => entry.id === activeId) ?? SECTIONS[0]!
+
+  useEffect(() => {
+    if (!toast) return undefined
+    const timer = setTimeout(() => setToast(null), 4000)
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  const notify = (message: string) => {
+    setToast(message)
+    setActionError(null)
+  }
+
+  const selectProject = async (id: string) => {
+    setActionError(null)
+    try {
+      await selectActive.mutateAsync(id)
+      setToast("Active project switched.")
+    } catch (failure) {
+      setActionError(errorMessage(failure, "The active project could not be switched."))
+    }
+  }
+
+  const skipToMain = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    mainRef.current?.focus()
+    mainRef.current?.scrollIntoView?.()
+  }
+
+  const staleNotice = active && active.state === "stale" ? (
+    <div className="stale-banner" role="alert">
+      <div>
+        <b>Active project is stale</b>
+        <p>{`“${active.project.name}” — ${staleReasonMessage(active.reason)} No other project was selected automatically. Restore the folder, remove it from Projects, or choose another project.`}</p>
+      </div>
+      {activeId !== "projects" ? (
+        <button type="button" className="btn sm" onClick={() => setActiveId("projects")}>Open Projects</button>
+      ) : null}
+    </div>
+  ) : null
+
+  return (
+    <>
+      <a className="skip-link" href="#main-content" onClick={skipToMain}>Skip to main content</a>
+      <div className="shell">
+        <NavigationRail activeId={activeId} onSelect={(id) => { setActiveId(id); setActionError(null) }} />
+        <main id="main-content" className="main" ref={mainRef} tabIndex={-1}>
+          <TopBar
+            status={status}
+            sectionLabel={section.label}
+            projects={projects}
+            active={active}
+            theme={theme}
+            dirty={dirty}
+            onToggleTheme={onToggleTheme}
+            onSelectProject={(id) => { void selectProject(id) }}
+            onAddProject={() => setPickerOpen(true)}
+            onAllProjects={() => setActiveId("projects")}
+          />
+          {staleNotice}
+          {actionError ? <p className="alert-line" role="alert">{actionError}</p> : null}
+          {activeId === "projects" ? (
+            <ProjectsView
+              fetchImpl={fetchImpl}
+              data={projectsQuery.data}
+              error={projectsQuery.error}
+              pending={projectsQuery.isPending}
+              onRetry={() => { void projectsQuery.refetch() }}
+              onOpenPicker={() => setPickerOpen(true)}
+              onNotify={notify}
+            />
+          ) : (
+            <ActiveView sectionId={activeId} />
+          )}
+          {pickerOpen ? (
+            <FolderPicker
+              fetchImpl={fetchImpl}
+              onClose={() => setPickerOpen(false)}
+              onAdded={(result) => {
+                notify(result.created ? "Project added." : "Already in the list — switched to it.")
+              }}
+            />
+          ) : null}
+          {toast ? <div className="toast" role="status">{toast}</div> : null}
+        </main>
+      </div>
     </>
   )
 }
@@ -147,8 +238,6 @@ function ActiveView({ sectionId }: { readonly sectionId: string }) {
   const section = SECTIONS.find((entry) => entry.id === sectionId) ?? SECTIONS[0]!
   return (
     <section className="view" aria-labelledby="view-title">
-      <p className="view-kicker">dev-rover workspace</p>
-      <h1 id="view-title">{section.label}</h1>
       <div className="placeholder-card">
         <h2>Arrives in a later slice</h2>
         <p>{section.description}</p>

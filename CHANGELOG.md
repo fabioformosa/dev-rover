@@ -22,6 +22,23 @@ release replaces the marker with its version and date.
   keyboard navigation. Requests are protected by exact Host/Origin checks, a self-only CSP, frame
   denial and safe static serving from the packaged `dist/ui`; plugin disposal closes the server and
   invalidates tokens and sessions. No configuration is needed to open the shell.
+- **Projects home, personal project registry and top-bar project switcher.** The Projects screen
+  opens on an empty state with a typed-path form and a folder picker over your home and filesystem
+  roots, lists your local Git repositories and multi-repository hub folders with a filter by name
+  or path, shows single-repository versus hub details (repository count, maximum discovery depth
+  and whether `.dev-rover/config.jsonc` exists — presence only, never its contents), and removes
+  entries after a confirmation without touching files on disk. The personal list lives in
+  `$XDG_CONFIG_HOME/dev-rover/projects.json` (`~/.config/dev-rover/projects.json` when
+  `XDG_CONFIG_HOME` is unset), is written atomically, survives server restarts and browser reloads,
+  and avoids duplicates by canonical path; a malformed registry reports an explicit error instead
+  of being overwritten. The active project is persisted in the registry, selected only by registry
+  id, and re-validated server-side on every use: a stale or missing folder is reported explicitly
+  without silently switching to another project, and removing it clears the selection. Folder
+  picker identifiers are server-issued; traversals, unknown ids and links escaping the browse root
+  are rejected, and the picker exposes only directory names and Git/hub markers, never file
+  contents. Nearby Git folder suggestions appear when the picker or a typed path parent supplies
+  them. The top bar also renders an unsaved-changes indicator hook for upcoming configuration
+  editing and a neutral health-badge placeholder.
 
 ### Changed
 

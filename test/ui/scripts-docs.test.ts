@@ -43,6 +43,10 @@ describe("UI scripts and documentation", () => {
     assert.match(reference, /loopback-only/)
     assert.match(reference, /HttpOnly/)
     assert.match(reference, /Content-Security-Policy/)
+    assert.match(reference, /Projects home and top-bar switcher/)
+    assert.match(reference, /Personal project registry/)
+    assert.match(reference, /XDG_CONFIG_HOME\/dev-rover\/projects\.json/)
+    assert.match(reference, /Folder picker and nearby suggestions/)
 
     const nextStart = changelog.indexOf("## [NEXT-VERSION]")
     assert.notEqual(nextStart, -1)
@@ -52,5 +56,7 @@ describe("UI scripts and documentation", () => {
     assert.match(nextSection, /\/dev-rover-ui/)
     assert.match(nextSection, /embedded local UI/i)
     assert.match(nextSection, /loopback-only/)
+    assert.match(nextSection, /Projects home, personal project registry and top-bar project switcher/i)
+    assert.match(nextSection, /XDG_CONFIG_HOME\/dev-rover\/projects\.json/)
   })
 })

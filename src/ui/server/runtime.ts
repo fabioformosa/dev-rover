@@ -1,14 +1,28 @@
 import type { Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import { homedir } from "node:os"
 import { AuthStore } from "./auth.ts"
+import { FolderBrowser, type BrowseRootInput } from "./folders.ts"
 import { createUiHttpServer } from "./http.ts"
 import type { UiHost } from "./host.ts"
+import { ProjectService } from "./projects.ts"
+import { defaultProjectsRegistryPath } from "./registry.ts"
 
 export interface UiRuntimeOptions {
   readonly tokenTtlMs?: number
   readonly sessionTtlMs?: number
   readonly now?: () => number
   readonly secret?: Buffer
+  /** Environment used to resolve the per-user config directory; defaults to `process.env`. */
+  readonly env?: Record<string, string | undefined>
+  /** Host home directory for `~/…` typed paths and the default browse root. */
+  readonly home?: string
+  /** Explicit browse roots for the folder picker; defaults to the host home and filesystem roots. */
+  readonly browseRoots?: readonly BrowseRootInput[]
+  /** Overrides the registry path resolved from `env` and `home`. */
+  readonly registryPath?: string
+  /** Deterministic project id generator for tests. */
+  readonly generateProjectId?: () => string
 }
 
 export interface UiOpenResult {
@@ -111,6 +125,19 @@ export class UiRuntime {
       ...(this.options.now !== undefined ? { now: this.options.now } : {}),
       ...(this.options.secret !== undefined ? { secret: this.options.secret } : {}),
     })
+    const env = this.options.env ?? process.env
+    const home = this.options.home ?? homedir()
+    const registryPath = this.options.registryPath ?? defaultProjectsRegistryPath(env, home)
+    const folders = new FolderBrowser({
+      home,
+      ...(this.options.browseRoots ? { roots: this.options.browseRoots } : {}),
+    })
+    const projects = new ProjectService({
+      registryPath,
+      folders,
+      home,
+      ...(this.options.generateProjectId ? { generateId: this.options.generateProjectId } : {}),
+    })
     let port: number | undefined
     const authority = (): string | undefined => (port === undefined ? undefined : `127.0.0.1:${port}`)
     const origin = (): string | undefined => (port === undefined ? undefined : `http://127.0.0.1:${port}`)
@@ -118,6 +145,8 @@ export class UiRuntime {
       host: this.host,
       auth,
       assetRoot: this.host.assetRoot,
+      projects,
+      folders,
       authority,
       origin,
     })

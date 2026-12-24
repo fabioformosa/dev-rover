@@ -2,20 +2,38 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http"
 import { createServer } from "node:http"
 import type { ZodError } from "zod"
 import {
+  ACTIVE_PROJECT_PATH,
+  ActiveProjectResponseSchema,
+  AddProjectResponseSchema,
+  BrowseResponseSchema,
+  ERROR_CODES,
   ErrorDetailSchema,
   ErrorEnvelopeSchema,
-  ERROR_CODES,
+  FOLDERS_BROWSE_PATH,
+  FOLDERS_SUGGESTIONS_PATH,
+  FolderTargetRequestSchema,
+  INSPECT_PROJECT_PATH,
+  InspectProjectResponseSchema,
+  PROJECTS_PATH,
+  ProjectsResponseSchema,
+  RemoveProjectResponseSchema,
   SESSION_COOKIE,
   STATUS_PATH,
   StatusResponseSchema,
+  SuggestionsRequestSchema,
+  SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeRequestSchema,
   TokenExchangeResponseSchema,
+  SetActiveProjectRequestSchema,
   type ErrorCode,
   type ErrorDetail,
 } from "../contracts/index.ts"
 import type { AuthStore } from "./auth.ts"
+import { RegistryCorruptError, UiServiceError } from "./errors.ts"
+import type { FolderBrowser } from "./folders.ts"
 import type { UiHost } from "./host.ts"
+import type { ProjectService } from "./projects.ts"
 import { readAsset, resolveAsset } from "./static.ts"
 
 /** Self-only policy: no inline scripts or styles, no framing, no external origins. */
@@ -39,6 +57,8 @@ export interface HttpServerContext {
   readonly host: UiHost
   readonly auth: AuthStore
   readonly assetRoot: string
+  readonly projects: ProjectService
+  readonly folders: FolderBrowser
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
   readonly origin: () => string | undefined
@@ -138,6 +158,28 @@ async function handleApi(
     return
   }
 
+  try {
+    await handleAuthenticatedApi(context, request, response, method, pathname)
+  } catch (error) {
+    if (error instanceof UiServiceError) {
+      sendError(response, error.status, error.code, error.message, error.details)
+      return
+    }
+    if (error instanceof RegistryCorruptError) {
+      sendError(response, 500, "REGISTRY_CORRUPT", error.message)
+      return
+    }
+    throw error
+  }
+}
+
+async function handleAuthenticatedApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<void> {
   if (pathname === STATUS_PATH) {
     if (method !== "GET") {
       response.setHeader("Allow", "GET")
@@ -151,8 +193,169 @@ async function handleApi(
     sendJson(response, 200, status)
     return
   }
-
+  if (await handleProjectsApi(context, request, response, method, pathname)) return
+  if (await handleFoldersApi(context, request, response, method, pathname)) return
   sendError(response, 404, "NOT_FOUND", "Not found.")
+}
+
+async function handleProjectsApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  if (pathname === PROJECTS_PATH) return handleProjectsCollection(context, request, response, method)
+  if (pathname === ACTIVE_PROJECT_PATH) return handleActiveProject(context, request, response, method)
+  if (pathname === INSPECT_PROJECT_PATH) return handleInspectProject(context, request, response, method)
+  if (pathname.startsWith(`${PROJECTS_PATH}/`)) return handleRemoveProject(context, request, response, method, pathname)
+  return false
+}
+
+async function handleProjectsCollection(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+): Promise<boolean> {
+  if (method === "GET") {
+    sendJson(response, 200, ProjectsResponseSchema.parse(await context.projects.list()))
+    return true
+  }
+  if (method === "POST") {
+    const body = await readBody(request, response, FolderTargetRequestSchema)
+    if (!body) return true
+    const result = await context.projects.add(body)
+    sendJson(response, result.created ? 201 : 200, AddProjectResponseSchema.parse(result))
+    return true
+  }
+  methodNotAllowed(response, "GET, POST")
+  return true
+}
+
+async function handleActiveProject(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+): Promise<boolean> {
+  if (method === "GET") {
+    const active = await context.projects.active()
+    sendJson(response, 200, ActiveProjectResponseSchema.parse({ active }))
+    return true
+  }
+  if (method === "PUT" || method === "POST") {
+    const body = await readBody(request, response, SetActiveProjectRequestSchema)
+    if (!body) return true
+    const active = await context.projects.select(body.id)
+    sendJson(response, 200, ActiveProjectResponseSchema.parse({ active }))
+    return true
+  }
+  methodNotAllowed(response, "GET, PUT")
+  return true
+}
+
+async function handleInspectProject(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+): Promise<boolean> {
+  if (method !== "POST") {
+    methodNotAllowed(response, "POST")
+    return true
+  }
+  const body = await readBody(request, response, FolderTargetRequestSchema)
+  if (!body) return true
+  const inspection = context.projects.inspect(body)
+  sendJson(response, 200, InspectProjectResponseSchema.parse({ inspection }))
+  return true
+}
+
+async function handleRemoveProject(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  if (method !== "DELETE") {
+    methodNotAllowed(response, "DELETE")
+    return true
+  }
+  const rawId = pathname.slice(PROJECTS_PATH.length + 1)
+  let id: string
+  try {
+    id = decodeURIComponent(rawId)
+  } catch {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return true
+  }
+  const result = await context.projects.remove(id)
+  sendJson(response, 200, RemoveProjectResponseSchema.parse(result))
+  return true
+}
+
+async function handleFoldersApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  if (pathname === FOLDERS_BROWSE_PATH) {
+    if (method !== "GET") {
+      methodNotAllowed(response, "GET")
+      return true
+    }
+    const url = new URL(request.url ?? "/", "http://127.0.0.1")
+    const ids = url.searchParams.getAll("id")
+    if (ids.length > 1) {
+      sendError(response, 400, "VALIDATION_ERROR", "Invalid folder identifier.", [{ path: "id", message: "Invalid folder identifier." }])
+      return true
+    }
+    sendJson(response, 200, BrowseResponseSchema.parse(context.folders.browse(ids[0])))
+    return true
+  }
+  if (pathname === FOLDERS_SUGGESTIONS_PATH) {
+    if (method !== "POST") {
+      methodNotAllowed(response, "POST")
+      return true
+    }
+    const body = await readBody(request, response, SuggestionsRequestSchema)
+    if (!body) return true
+    const suggestions = context.projects.suggestions(body.path)
+    sendJson(response, 200, SuggestionsResponseSchema.parse({ suggestions }))
+    return true
+  }
+  return false
+}
+
+interface BodySchema<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false; error: ZodError }
+}
+
+async function readBody<T>(
+  request: IncomingMessage,
+  response: ServerResponse,
+  schema: BodySchema<T>,
+): Promise<T | undefined> {
+  const raw = await readJsonBody(request)
+  if (!raw.ok) {
+    sendError(response, 400, "VALIDATION_ERROR", raw.message, raw.details)
+    return undefined
+  }
+  const parsed = schema.safeParse(raw.value)
+  if (!parsed.success) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid request body.", validationDetails(parsed.error))
+    return undefined
+  }
+  return parsed.data
+}
+
+function methodNotAllowed(response: ServerResponse, allow: string): void {
+  response.setHeader("Allow", allow)
+  sendError(response, 405, "METHOD_NOT_ALLOWED", "Method not allowed.")
 }
 
 async function handleStatic(

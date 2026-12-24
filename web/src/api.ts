@@ -1,10 +1,31 @@
 import {
+  ACTIVE_PROJECT_PATH,
+  ActiveProjectResponseSchema,
+  AddProjectResponseSchema,
+  BrowseResponseSchema,
   ErrorEnvelopeSchema,
+  FOLDERS_BROWSE_PATH,
+  FOLDERS_SUGGESTIONS_PATH,
+  FolderTargetRequestSchema,
+  INSPECT_PROJECT_PATH,
+  InspectProjectResponseSchema,
+  PROJECTS_PATH,
+  ProjectsResponseSchema,
+  RemoveProjectResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
+  SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
+  type ActiveProjectState,
+  type AddProjectResponse,
+  type BrowseResponse,
+  type FolderTargetRequest,
+  type ProjectInspection,
+  type ProjectsResponse,
+  type RemoveProjectResponse,
   type StatusResponse,
+  type SuggestionsResponse,
 } from "../../src/ui/contracts/index.ts"
 
 /** A structured error returned by the local server. */
@@ -52,6 +73,46 @@ async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(response.status, "HTTP_ERROR", `The local server answered ${response.status}.`)
 }
 
+function invalidResponse(status: number): ApiError {
+  return new ApiError(status, "INVALID_RESPONSE", "The local server sent an unexpected response.")
+}
+
+interface ResponseParser<T> {
+  safeParse(value: unknown): { success: true; data: T } | { success: false }
+}
+
+async function requestJson<T>(
+  fetchImpl: FetchLike,
+  path: string,
+  init: RequestInit,
+  schema: ResponseParser<T>,
+): Promise<T> {
+  let response: Response
+  try {
+    response = await fetchImpl(path, {
+      credentials: "same-origin",
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(init.headers ?? {}),
+      },
+    })
+  } catch {
+    throw new ApiError(0, "NETWORK_ERROR", "The local dev-rover server is not reachable.")
+  }
+  if (!response.ok) throw await errorFrom(response)
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw invalidResponse(response.status)
+  }
+  const parsed = schema.safeParse(body)
+  if (!parsed.success) throw invalidResponse(response.status)
+  return parsed.data
+}
+
 /** Exchanges the single-use token in a JSON body for the HttpOnly session cookie. */
 export async function exchangeToken(token: string, fetchImpl: FetchLike = fetch): Promise<void> {
   let response: Response
@@ -70,14 +131,12 @@ export async function exchangeToken(token: string, fetchImpl: FetchLike = fetch)
   try {
     body = await response.json()
   } catch {
-    throw new ApiError(response.status, "INVALID_RESPONSE", "The local server sent an unexpected response.")
+    throw invalidResponse(response.status)
   }
-  if (!TokenExchangeResponseSchema.safeParse(body).success) {
-    throw new ApiError(response.status, "INVALID_RESPONSE", "The local server sent an unexpected response.")
-  }
+  if (!TokenExchangeResponseSchema.safeParse(body).success) throw invalidResponse(response.status)
 }
 
-/** Fetches the active project and server version with the session cookie. */
+/** Fetches the host-resolved project and server version with the session cookie. */
 export async function fetchStatus(fetchImpl: FetchLike = fetch): Promise<StatusResponse> {
   let response: Response
   try {
@@ -94,12 +153,10 @@ export async function fetchStatus(fetchImpl: FetchLike = fetch): Promise<StatusR
   try {
     body = await response.json()
   } catch {
-    throw new ApiError(response.status, "INVALID_RESPONSE", "The local server sent an unexpected response.")
+    throw invalidResponse(response.status)
   }
   const parsed = StatusResponseSchema.safeParse(body)
-  if (!parsed.success) {
-    throw new ApiError(response.status, "INVALID_RESPONSE", "The local server sent an unexpected response.")
-  }
+  if (!parsed.success) throw invalidResponse(response.status)
   return parsed.data
 }
 
@@ -114,4 +171,75 @@ export async function bootstrapSession(fetchImpl: FetchLike = fetch): Promise<St
     await exchangeToken(token, fetchImpl)
   }
   return fetchStatus(fetchImpl)
+}
+
+/** Lists the personal project registry and the re-validated active project state. */
+export function fetchProjects(fetchImpl: FetchLike = fetch): Promise<ProjectsResponse> {
+  return requestJson(fetchImpl, PROJECTS_PATH, { method: "GET" }, ProjectsResponseSchema)
+}
+
+/** Reads the active project state on its own; always re-validated by the server. */
+export async function fetchActiveProject(fetchImpl: FetchLike = fetch): Promise<ActiveProjectState> {
+  const response = await requestJson(fetchImpl, ACTIVE_PROJECT_PATH, { method: "GET" }, ActiveProjectResponseSchema)
+  return response.active
+}
+
+/** Inspects a folder by typed path or server-issued picker identifier, without reading config contents. */
+export async function inspectProject(target: FolderTargetRequest, fetchImpl: FetchLike = fetch): Promise<ProjectInspection> {
+  const request = FolderTargetRequestSchema.parse(target)
+  const response = await requestJson(
+    fetchImpl,
+    INSPECT_PROJECT_PATH,
+    { method: "POST", body: JSON.stringify(request) },
+    InspectProjectResponseSchema,
+  )
+  return response.inspection
+}
+
+/** Adds a folder to the personal registry by typed path or picker identifier; duplicates return the existing entry. */
+export function addProject(target: FolderTargetRequest, fetchImpl: FetchLike = fetch): Promise<AddProjectResponse> {
+  const request = FolderTargetRequestSchema.parse(target)
+  return requestJson(
+    fetchImpl,
+    PROJECTS_PATH,
+    { method: "POST", body: JSON.stringify(request) },
+    AddProjectResponseSchema,
+  )
+}
+
+/** Switches the active project by registry id; the server re-validates it before persisting. */
+export async function selectActiveProject(id: string, fetchImpl: FetchLike = fetch): Promise<ActiveProjectState> {
+  const response = await requestJson(
+    fetchImpl,
+    ACTIVE_PROJECT_PATH,
+    { method: "PUT", body: JSON.stringify({ id }) },
+    ActiveProjectResponseSchema,
+  )
+  return response.active
+}
+
+/** Removes one registry entry only; files on disk are untouched. */
+export function removeProject(id: string, fetchImpl: FetchLike = fetch): Promise<RemoveProjectResponse> {
+  return requestJson(
+    fetchImpl,
+    `${PROJECTS_PATH}/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    RemoveProjectResponseSchema,
+  )
+}
+
+/** Browses the folder picker from its home root or from a server-issued directory identifier. */
+export function browseFolders(folderId?: string, fetchImpl: FetchLike = fetch): Promise<BrowseResponse> {
+  const query = folderId === undefined ? "" : `?id=${encodeURIComponent(folderId)}`
+  return requestJson(fetchImpl, `${FOLDERS_BROWSE_PATH}${query}`, { method: "GET" }, BrowseResponseSchema)
+}
+
+/** Suggests nearby Git/hub folders around a typed path parent through the same inspection. */
+export function suggestFolders(path: string, fetchImpl: FetchLike = fetch): Promise<SuggestionsResponse> {
+  return requestJson(
+    fetchImpl,
+    FOLDERS_SUGGESTIONS_PATH,
+    { method: "POST", body: JSON.stringify({ path }) },
+    SuggestionsResponseSchema,
+  )
 }

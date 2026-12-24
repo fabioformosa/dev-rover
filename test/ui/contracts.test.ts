@@ -39,6 +39,7 @@ describe("UI transport contracts", () => {
       FORBIDDEN: 403,
       NOT_FOUND: 404,
       METHOD_NOT_ALLOWED: 405,
+      REGISTRY_CORRUPT: 500,
       INTERNAL_ERROR: 500,
     })
     const envelope = { error: { code: "VALIDATION_ERROR", message: "Invalid request body.", details: [{ path: "token", message: "Invalid input" }] } }

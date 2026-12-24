@@ -1,0 +1,73 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import type { FolderTargetRequest } from "../../src/ui/contracts/index.ts"
+import {
+  addProject,
+  browseFolders,
+  fetchProjects,
+  inspectProject,
+  removeProject,
+  selectActiveProject,
+  suggestFolders,
+  type FetchLike,
+} from "./api.ts"
+
+export const queryKeys = {
+  projects: ["projects"] as const,
+  browse: (folderId?: string) => ["folders", "browse", folderId ?? "root"] as const,
+  inspect: (folderId: string | null) => ["folders", "inspect", folderId ?? ""] as const,
+  suggestions: (path: string | null) => ["folders", "suggestions", path ?? ""] as const,
+}
+
+export function useProjects(fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.projects,
+    queryFn: () => fetchProjects(fetchImpl),
+  })
+}
+
+export function useAddProject(fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (target: FolderTargetRequest) => addProject(target, fetchImpl),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.projects }),
+  })
+}
+
+export function useSelectActiveProject(fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => selectActiveProject(id, fetchImpl),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.projects }),
+  })
+}
+
+export function useRemoveProject(fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => removeProject(id, fetchImpl),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.projects }),
+  })
+}
+
+export function useBrowseFolders(folderId: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.browse(folderId),
+    queryFn: () => browseFolders(folderId, fetchImpl),
+  })
+}
+
+export function useInspectFolder(folderId: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.inspect(folderId),
+    queryFn: () => inspectProject({ folderId: folderId! }, fetchImpl),
+    enabled: Boolean(folderId),
+  })
+}
+
+export function useSuggestions(path: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.suggestions(path),
+    queryFn: () => suggestFolders(path!, fetchImpl),
+    enabled: Boolean(path),
+  })
+}

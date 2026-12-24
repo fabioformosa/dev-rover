@@ -159,7 +159,7 @@ Open a fresh session and run:
 
 Ask in natural language how to get started, configure your workflow or use a command. The bot uses the documentation shipped with your installed version and can explain what changed after an update.
 
-To open the local visual surface, run `/dev-rover-ui` in any session. It starts a loopback-only server, prints a one-time sign-in URL and opens your default browser without starting a model turn. The UI ships with the package, needs no frontend tooling, and serves the navigation shell and project status while the feature screens arrive in later slices.
+To open the local visual surface, run `/dev-rover-ui` in any session. It starts a loopback-only server, prints a one-time sign-in URL and opens your default browser without starting a model turn. The UI ships with the package, needs no frontend tooling, and opens the Projects home: add local Git repositories or multi-repository hub folders by typed path or folder picker, inspect their kind and configuration presence, filter your personal list in `projects.json` and switch the active project from the top bar. Other feature screens arrive in later slices.
 
 ## Workflow
 
@@ -251,7 +251,7 @@ See the [configuration reference](docs/reference.md#workflow-configuration), [co
 ## Questions and troubleshooting
 
 - `/dev-rover bot`: ask questions about the installed version, workflow and recent changes, without starting a work item. It uses the documentation shipped with the package.
-- `/dev-rover-ui`: open the embedded local UI on a loopback-only server. It prints a complete one-time URL, opens your default browser best-effort and starts no model turn. See the [local UI reference](docs/reference.md#local-ui).
+- `/dev-rover-ui`: open the embedded local UI on a loopback-only server. It prints a complete one-time URL, opens your default browser best-effort and starts no model turn; the Projects home manages your local project registry and top-bar switcher. See the [local UI reference](docs/reference.md#local-ui).
 - `/dev-rover doctor`: check your setup.
 - `/dev-rover config <key>`: inspect an effective configuration value and where it came from.
 - `/dev-rover status`: track execution progress.

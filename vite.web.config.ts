@@ -11,6 +11,11 @@ const WEB = path.join(ROOT, "web")
  * plugin. Production builds never include this plugin and are served by the authenticated server.
  */
 function devMockApi(): Plugin {
+  const sendJson = (res: { statusCode: number; setHeader: (name: string, value: string) => void; end: (body: string) => void }, body: unknown, status = 200) => {
+    res.statusCode = status
+    res.setHeader("Content-Type", "application/json; charset=utf-8")
+    res.end(JSON.stringify(body))
+  }
   return {
     name: "dev-rover-ui-dev-mock-api",
     configureServer(server) {
@@ -18,18 +23,37 @@ function devMockApi(): Plugin {
         const url = new URL(req.url ?? "/", "http://127.0.0.1")
         if (url.pathname === "/api/session" && req.method === "POST") {
           req.on("end", () => {
-            res.statusCode = 200
-            res.setHeader("Content-Type", "application/json; charset=utf-8")
             res.setHeader("Set-Cookie", "dev_rover_ui_session=dev-mock; HttpOnly; SameSite=Strict; Path=/")
-            res.end(JSON.stringify({ authenticated: true }))
+            sendJson(res, { authenticated: true })
           })
           req.resume()
           return
         }
         if (url.pathname === "/api/status" && req.method === "GET") {
-          res.statusCode = 200
-          res.setHeader("Content-Type", "application/json; charset=utf-8")
-          res.end(JSON.stringify({ project: { name: "dev-project", directory: process.cwd() }, server: { version: "dev" } }))
+          sendJson(res, { project: { name: "dev-project", directory: process.cwd() }, server: { version: "dev" } })
+          return
+        }
+        if (url.pathname === "/api/projects" && req.method === "GET") {
+          sendJson(res, { projects: [], active: { state: "none" } })
+          return
+        }
+        if (url.pathname === "/api/projects/active" && req.method === "GET") {
+          sendJson(res, { active: { state: "none" } })
+          return
+        }
+        if (url.pathname === "/api/folders/suggestions" && req.method === "POST") {
+          req.on("end", () => sendJson(res, { suggestions: [] }))
+          req.resume()
+          return
+        }
+        if (url.pathname === "/api/folders/browse" && req.method === "GET") {
+          sendJson(res, {
+            roots: [{ id: "d_dev_home", label: "Home", kind: "home" }],
+            current: { id: "d_dev_home", name: "~", marker: null },
+            crumbs: [{ id: "d_dev_home", name: "~" }],
+            entries: [],
+            suggestions: [],
+          })
           return
         }
         next()

@@ -9,6 +9,8 @@ const STATUS = {
   server: { version: "1.2.3" },
 }
 
+const EMPTY_PROJECTS = { projects: [], active: { state: "none" } }
+
 function response(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -20,6 +22,8 @@ function response(body: unknown, status = 200): Response {
 function readyFetch() {
   return vi.fn(async (url: string) => {
     if (url === "/api/session") return response({ authenticated: true })
+    if (url === "/api/projects") return response(EMPTY_PROJECTS)
+    if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     return response(STATUS)
   })
 }
@@ -48,6 +52,8 @@ describe("authenticated shell", () => {
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init, hash: window.location.hash })
       if (url === "/api/session") return response({ authenticated: true })
+      if (url === "/api/projects") return response(EMPTY_PROJECTS)
+      if (url === "/api/folders/suggestions") return response({ suggestions: [] })
       return response(STATUS)
     })
 
@@ -74,6 +80,8 @@ describe("authenticated shell", () => {
         if (attempts === 1) return response({ error: { code: "UNAUTHENTICATED", message: "Invalid or expired session token." } }, 401)
         return response({ authenticated: true })
       }
+      if (url === "/api/projects") return response(EMPTY_PROJECTS)
+      if (url === "/api/folders/suggestions") return response({ suggestions: [] })
       return response(STATUS)
     })
     const user = userEvent.setup()
@@ -90,9 +98,12 @@ describe("authenticated shell", () => {
 
   it("shows a recoverable error state when the network fails and retries", async () => {
     let attempts = 0
-    const fetchImpl = vi.fn(async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
       attempts++
       if (attempts === 1) throw new TypeError("fetch failed")
+      if (url === "/api/session") return response({ authenticated: true })
+      if (url === "/api/projects") return response(EMPTY_PROJECTS)
+      if (url === "/api/folders/suggestions") return response({ suggestions: [] })
       return response(STATUS)
     })
     const user = userEvent.setup()
@@ -115,7 +126,7 @@ describe("navigation and accessibility", () => {
     expect(main).toHaveAttribute("id", "main-content")
     expect(main).toHaveAttribute("tabindex", "-1")
     expect(screen.getByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument()
-    expect(screen.getByText(/arrives in a later slice/i)).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 2, name: "Add your first project" })).toBeInTheDocument()
 
     const skip = screen.getByRole("link", { name: "Skip to main content" })
     expect(skip).toHaveAttribute("href", "#main-content")
