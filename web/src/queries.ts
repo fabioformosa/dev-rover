@@ -4,8 +4,10 @@ import {
   addProject,
   browseFolders,
   fetchConfig,
+  fetchDiscovery,
   fetchProjects,
   inspectProject,
+  refreshDiscovery,
   removeProject,
   selectActiveProject,
   suggestFolders,
@@ -18,6 +20,7 @@ export const queryKeys = {
   inspect: (folderId: string | null) => ["folders", "inspect", folderId ?? ""] as const,
   suggestions: (path: string | null) => ["folders", "suggestions", path ?? ""] as const,
   config: (projectId: string | null, repo?: string) => ["config", projectId ?? "", repo ?? ""] as const,
+  discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -79,5 +82,23 @@ export function useConfig(projectId: string | null, repo: string | undefined, fe
     queryKey: queryKeys.config(projectId, repo),
     queryFn: () => fetchConfig(projectId!, repo, fetchImpl),
     enabled: Boolean(projectId),
+  })
+}
+
+export function useDiscovery(projectId: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.discovery(projectId),
+    queryFn: () => fetchDiscovery(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useRefreshDiscovery(projectId: string | null, fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () => refreshDiscovery(projectId!, fetchImpl),
+    onSuccess: (snapshot) => {
+      client.setQueryData(queryKeys.discovery(projectId), snapshot)
+    },
   })
 }

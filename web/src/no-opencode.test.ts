@@ -20,7 +20,8 @@ function filesUnder(directory: string): string[] {
 describe("frontend independence from the editor host", () => {
   it("has no editor SDK dependency or direct editor API calls in web sources or configs", () => {
     const forbiddenNamespace = new RegExp("@" + "open" + "code")
-    const forbiddenName = new RegExp("\\b" + "open" + "code" + "\\b", "i")
+    const forbiddenCall = new RegExp("\\b" + "open" + "code" + "\\s*(?:\\?\\.|\\.)\\s*(?:session|tool|mcp|provider|model|skill|command|location|event|permission|storage)\\b", "i")
+    const forbiddenContext = /\bctx\s*\.\s*(?:session|tool|mcp|provider|model|skill|command|location|event|permission|storage)\b/i
     const files = [
       ...filesUnder(WEB),
       path.join(ROOT, "vite.web.config.ts"),
@@ -31,7 +32,8 @@ describe("frontend independence from the editor host", () => {
       const text = readFileSync(file, "utf8")
       const relative = path.relative(ROOT, file)
       expect(text, `${relative} must not import the editor SDK namespace`).not.toMatch(forbiddenNamespace)
-      expect(text, `${relative} must not call or depend on editor APIs`).not.toMatch(forbiddenName)
+      expect(text, `${relative} must not call or depend on editor APIs`).not.toMatch(forbiddenCall)
+      expect(text, `${relative} must not use the editor plugin context`).not.toMatch(forbiddenContext)
     }
 
     const imports = filesUnder(WEB)

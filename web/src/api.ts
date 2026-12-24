@@ -4,6 +4,7 @@ import {
   AddProjectResponseSchema,
   BrowseResponseSchema,
   ConfigResponseSchema,
+  DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
   FOLDERS_BROWSE_PATH,
   FOLDERS_SUGGESTIONS_PATH,
@@ -19,10 +20,13 @@ import {
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
   projectConfigPath,
+  projectDiscoveryPath,
+  projectDiscoveryRefreshPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
   type ConfigResponse,
+  type DiscoverySnapshot,
   type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
@@ -254,4 +258,14 @@ export function suggestFolders(path: string, fetchImpl: FetchLike = fetch): Prom
 export function fetchConfig(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<ConfigResponse> {
   const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
   return requestJson(fetchImpl, `${projectConfigPath(projectId)}${query}`, { method: "GET" }, ConfigResponseSchema)
+}
+
+/** Reads a fresh environment discovery snapshot for a registry project. */
+export function fetchDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
+  return requestJson(fetchImpl, projectDiscoveryPath(projectId), { method: "GET" }, DiscoverySnapshotSchema)
+}
+
+/** Explicitly refreshes environment discovery: re-queries the host and returns a new snapshot. */
+export function refreshDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
+  return requestJson(fetchImpl, projectDiscoveryRefreshPath(projectId), { method: "POST" }, DiscoverySnapshotSchema)
 }
