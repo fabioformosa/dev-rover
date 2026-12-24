@@ -1,4 +1,4 @@
-import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type {
@@ -338,7 +338,6 @@ function settingCell(row: HTMLElement, label: "Effective" | "Default" | "Source"
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 3000 })
   useConfigDraftStore.getState().reset()
 })
 

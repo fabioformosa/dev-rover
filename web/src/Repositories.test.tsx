@@ -1,4 +1,4 @@
-import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type {
@@ -443,7 +443,6 @@ function edits(): ConfigPreviewRequest["edits"] {
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 4000 })
   useConfigDraftStore.getState().reset()
 })
 
