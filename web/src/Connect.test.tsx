@@ -922,6 +922,155 @@ describe("Connect integration view", () => {
     })
   })
 
+  it("refuses deleting, inserting or reordering redacted-bearing array entries in a JSON field", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("targets", "Targets", { control: "list", type: "array" }))
+    const config = configFixture()
+    const targets = [{ token: "[redacted]", name: "alpha" }, { token: "[redacted]", name: "beta" }]
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", targets }
+    config.properties.push(prop("tracker.options.targets", "Targets", {
+      control: "list", type: "array", value: targets, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", targets),
+    }))
+    const server = makeServer({ catalog, config })
+    await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const input = within(tracker).getByLabelText("Targets JSON value")
+    const attempts = [
+      [{ name: "beta", token: "[redacted]" }],
+      [{ name: "inserted", token: "[redacted]" }, { name: "alpha", token: "[redacted]" }, { name: "beta", token: "[redacted]" }],
+      [{ name: "beta", token: "[redacted]" }, { name: "alpha", token: "[redacted]" }],
+    ]
+    const group = within(tracker).getByRole("group", { name: "Targets" })
+    for (const attempt of attempts) {
+      fireEvent.change(input, { target: { value: JSON.stringify(attempt, null, 2) } })
+      expect(within(group).getByRole("alert")).toHaveTextContent(/redacted credentials/i)
+      expect(useConfigDraftStore.getState().edits).toEqual([])
+      expect(JSON.stringify(useConfigDraftStore.getState().edits)).not.toContain("[redacted]")
+    }
+    expect(server.state.previewRequests).toHaveLength(0)
+  })
+
+  it("refuses deleting, inserting or reordering redacted-bearing array entries in the raw JSON editor", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("targets", "Targets", { control: "list", type: "array" }))
+    const config = configFixture()
+    const targets = [{ token: "[redacted]", name: "alpha" }, { token: "[redacted]", name: "beta" }]
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", targets }
+    config.properties.push(prop("tracker.options.targets", "Targets", {
+      control: "list", type: "array", value: targets, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", targets),
+    }))
+    const server = makeServer({ catalog, config })
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const raw = within(tracker).getByLabelText("tracker raw JSON options") as HTMLTextAreaElement
+    const base = JSON.parse(raw.value) as Record<string, unknown>
+    const attempts = [
+      [{ name: "beta", token: "[redacted]" }],
+      [{ name: "inserted", token: "[redacted]" }, { name: "alpha", token: "[redacted]" }, { name: "beta", token: "[redacted]" }],
+      [{ name: "beta", token: "[redacted]" }, { name: "alpha", token: "[redacted]" }],
+    ]
+    for (const attempt of attempts) {
+      fireEvent.change(raw, { target: { value: JSON.stringify({ ...base, targets: attempt }, null, 2) } })
+      await user.click(within(tracker).getByRole("button", { name: "Apply raw JSON" }))
+      expect(within(tracker).getByRole("alert")).toHaveTextContent(/redacted credentials/i)
+      expect(useConfigDraftStore.getState().edits).toEqual([])
+    }
+    expect(server.state.previewRequests).toHaveLength(0)
+  })
+
+  it("emits a whole-field set when editing an element of a preset-default array or object option", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("tags", "Tags", { control: "list", type: "array", defaultValue: ["alpha", "beta"], hasDefault: true }))
+    local.fields.push(field("capture", "Capture", {
+      control: "json", type: "object",
+      defaultValue: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+      hasDefault: true,
+    }))
+    const server = makeServer({ catalog })
+    await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const tagsInput = within(tracker).getByLabelText("Tags JSON value")
+    expect(tagsInput).toHaveValue(JSON.stringify(["alpha", "beta"], null, 2))
+    fireEvent.change(tagsInput, { target: { value: JSON.stringify(["alpha", "gamma"], null, 2) } })
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "set", layer: "project", path: "tracker.options.tags", value: ["alpha", "gamma"] },
+    ]))
+    const captureInput = within(tracker).getByLabelText("Capture JSON value")
+    fireEvent.change(captureInput, { target: { value: JSON.stringify({ fields: [{ key: "assignee", prompt: "Owner" }] }, null, 2) } })
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "set", layer: "project", path: "tracker.options.tags", value: ["alpha", "gamma"] },
+      { kind: "set", layer: "project", path: "tracker.options.capture", value: { fields: [{ key: "assignee", prompt: "Owner" }] } },
+    ]))
+    await waitFor(() => expect(server.state.previewRequests.at(-1)?.edits).toEqual(useConfigDraftStore.getState().edits))
+    await waitFor(() => expect(within(tracker).getByLabelText("Tags JSON value")).toHaveValue(JSON.stringify(["alpha", "gamma"], null, 2)))
+    expect(within(tracker).getByLabelText("Capture JSON value")).toHaveValue(JSON.stringify({ fields: [{ key: "assignee", prompt: "Owner" }] }, null, 2))
+  })
+
+  it("keeps adapter-switch undo atomic after reverting a field of the new adapter to its default base", async () => {
+    const server = makeServer()
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    await user.selectOptions(within(tracker).getByRole("combobox", { name: "Tracker adapter" }), "jira")
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "remove", layer: "project", path: "tracker.options" },
+      { kind: "set", layer: "project", path: "tracker.adapter", value: "jira" },
+    ]))
+    const serverInput = within(tracker).getByLabelText("Atlassian MCP server value")
+    expect(serverInput).toHaveValue("atlassian-jira")
+    fireEvent.change(serverInput, { target: { value: "other-server" } })
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toHaveLength(3))
+    fireEvent.change(serverInput, { target: { value: "atlassian-jira" } })
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "remove", layer: "project", path: "tracker.options" },
+      { kind: "set", layer: "project", path: "tracker.adapter", value: "jira" },
+    ]))
+    expect(useConfigDraftStore.getState().historyGroups).toEqual([2])
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual([]))
+    expect(useConfigDraftStore.getState().historyGroups).toEqual([])
+    await waitFor(() => expect(within(tracker).getByRole("combobox", { name: "Tracker adapter" })).toHaveValue("local-md"))
+    expect(within(tracker).getByLabelText("Markdown directory value")).toHaveValue("tasks")
+    const raw = within(tracker).getByLabelText("tracker raw JSON options") as HTMLTextAreaElement
+    expect(raw.value).toContain("[redacted]")
+  })
+
+  it("keeps the JSON field textarea in sync after a no-op reformat and undo/redo", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("headers", "Headers", { control: "map", type: "object" }))
+    const config = configFixture()
+    const headers = { Authorization: "[redacted]", Accept: "application/json" }
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", headers }
+    config.properties.push(prop("tracker.options.headers", "Headers", {
+      control: "map", type: "object", value: headers, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", headers),
+    }))
+    const server = makeServer({ catalog, config })
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const input = within(tracker).getByLabelText("Headers JSON value")
+    const edited = { Authorization: "[redacted]", Accept: "application/vnd.acme+json" }
+    fireEvent.change(input, { target: { value: JSON.stringify(edited, null, 2) } })
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "set", layer: "project", path: "tracker.options.headers.Accept", value: "application/vnd.acme+json" },
+    ]))
+    await waitFor(() => expect(input).toHaveValue(JSON.stringify(edited, null, 2)))
+    fireEvent.change(input, { target: { value: JSON.stringify(edited, null, 4) } })
+    expect(useConfigDraftStore.getState().edits).toHaveLength(1)
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(input).toHaveValue(JSON.stringify(headers, null, 2)))
+    await user.click(screen.getByRole("button", { name: "Redo" }))
+    await waitFor(() => expect(input).toHaveValue(JSON.stringify(edited, null, 2)))
+  })
+
   it("blocks adapter switching when a non-project layer owns the port options", async () => {
     const config = configFixture()
     const userSource = "/home/u/.config/dev-rover/config.jsonc"

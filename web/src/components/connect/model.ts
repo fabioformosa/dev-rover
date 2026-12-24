@@ -167,6 +167,8 @@ export interface IntegrationFieldState {
   readonly source: string
   readonly explicit: boolean
   readonly projectConfigured: boolean
+  /** Whether the base value comes from an explicit project entry, so nested project edits target materialised containers. */
+  readonly projectBase: boolean
   readonly overridden: boolean
   readonly overrideExplanation?: string
   readonly visible: boolean
@@ -249,13 +251,15 @@ function fieldStateFor(
 ): IntegrationFieldState {
   const path = `${port}.options.${field.key}`
   const property = properties.get(path)
-  const base = fieldBaseValue(baseProperties.get(path), field)
+  const baseProperty = baseProperties.get(path)
+  const base = fieldBaseValue(baseProperty, field)
   const matching = edits.filter((edit) => fieldMatchesPath(edit, path))
   const last = matching.at(-1)
   const visible = field.conditional ? integrationConditionVisible(field.conditional, values) : true
   const defaultValue = property?.hasDefault ? property.defaultValue : field.defaultValue
   const hasDefault = property?.hasDefault ?? field.hasDefault
   const projectConfigured = property?.provenance.some((entry) => entry.layer === "project") ?? false
+  const projectBase = baseProperty?.provenance.some((entry) => entry.layer === "project" && !entry.removed) ?? false
   return {
     field,
     path,
@@ -266,6 +270,7 @@ function fieldStateFor(
     source: fieldSource(property, hasDefault),
     explicit: property?.explicitlyConfigured ?? false,
     projectConfigured,
+    projectBase,
     overridden: property?.overridden ?? false,
     ...(property?.overrideExplanation ? { overrideExplanation: property.overrideExplanation } : {}),
     visible,
@@ -354,64 +359,131 @@ function containsRedacted(value: unknown): boolean {
   return false
 }
 
-function diffObject(base: Record<string, unknown>, next: Record<string, unknown>, at: string, edits: ConfigPropertyEdit[]): void {
+export interface EditDiffOptions {
+  /** Emit one whole-field set instead of nested paths when the field's base is an unconfigured default. */
+  readonly wholeField?: boolean
+  /** Receives an actionable message when the edit cannot be represented safely and no edit is emitted. */
+  readonly onError?: (message: string) => void
+}
+
+interface DiffState {
+  readonly edits: ConfigPropertyEdit[]
+  readonly errors: string[]
+  readonly onError?: (message: string) => void
+}
+
+function reportDiffError(state: DiffState, message: string): void {
+  if (!state.errors.includes(message)) state.errors.push(message)
+  state.onError?.(message)
+}
+
+function compareStrings(left: string, right: string): number {
+  return left.localeCompare(right)
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  if (isPlainRecord(value)) {
+    const entries = Object.keys(value)
+      .sort(compareStrings)
+      .map((key) => JSON.stringify(key) + ":" + canonicalJson(value[key]))
+    return "{" + entries.join(",") + "}"
+  }
+  return JSON.stringify(value) ?? "undefined"
+}
+
+function arrayStructureChanged(base: readonly unknown[], next: readonly unknown[]): boolean {
+  if (base.length !== next.length) return true
+  const baseItems = base.map(canonicalJson)
+  const nextItems = next.map(canonicalJson)
+  if (baseItems.every((item, index) => item === nextItems[index])) return false
+  const sortedBase = [...baseItems].sort(compareStrings)
+  const sortedNext = [...nextItems].sort(compareStrings)
+  if (sortedBase.every((item, index) => item === sortedNext[index])) return true
+  return nextItems.some((item, index) => baseItems.some((baseItem, baseIndex) => baseIndex !== index && item === baseItem))
+}
+
+function diffObject(base: Record<string, unknown>, next: Record<string, unknown>, at: string, state: DiffState): void {
   const keys = new Set([...Object.keys(base), ...Object.keys(next)])
   for (const key of keys) {
     const path = `${at}.${key}`
-    if (!Object.hasOwn(next, key)) edits.push({ kind: "remove", layer: "project", path })
+    if (!Object.hasOwn(next, key)) state.edits.push({ kind: "remove", layer: "project", path })
     else if (!Object.hasOwn(base, key)) {
-      if (!containsRedacted(next[key])) edits.push(setEdit(path, next[key]))
-    } else diffRawValue(base[key], next[key], path, edits)
+      if (!containsRedacted(next[key])) state.edits.push(setEdit(path, next[key]))
+    } else diffRawValue(base[key], next[key], path, state)
   }
 }
 
-function diffArray(base: readonly unknown[], next: readonly unknown[], at: string, edits: ConfigPropertyEdit[]): void {
+function diffArray(base: readonly unknown[], next: readonly unknown[], at: string, state: DiffState): void {
+  if ((containsRedacted(base) || containsRedacted(next)) && arrayStructureChanged(base, next)) {
+    reportDiffError(
+      state,
+      `Cannot add, remove or reorder items in ${at} because it contains redacted credentials; each credential must stay attached to its original item. Edit item values in place, or replace the credential value explicitly.`,
+    )
+    return
+  }
   const shared = Math.min(base.length, next.length)
-  for (let index = 0; index < shared; index++) diffRawValue(base[index], next[index], `${at}.${index}`, edits)
+  for (let index = 0; index < shared; index++) diffRawValue(base[index], next[index], `${at}.${index}`, state)
   for (let index = shared; index < next.length; index++) {
-    if (!containsRedacted(next[index])) edits.push(setEdit(`${at}.${index}`, next[index]))
+    if (!containsRedacted(next[index])) state.edits.push(setEdit(`${at}.${index}`, next[index]))
   }
   for (let index = base.length - 1; index >= next.length; index--) {
-    edits.push({ kind: "remove", layer: "project", path: `${at}.${index}` })
+    state.edits.push({ kind: "remove", layer: "project", path: `${at}.${index}` })
   }
 }
 
-function diffRawValue(base: unknown, next: unknown, at: string, edits: ConfigPropertyEdit[]): void {
+function diffRawValue(base: unknown, next: unknown, at: string, state: DiffState): void {
   if (base === REDACTED && next === REDACTED) return
   if (isPlainRecord(base) && isPlainRecord(next)) {
-    diffObject(base, next, at, edits)
+    diffObject(base, next, at, state)
     return
   }
   if (Array.isArray(base) && Array.isArray(next)) {
-    diffArray(base, next, at, edits)
+    diffArray(base, next, at, state)
     return
   }
   if (sameJson(base, next) || containsRedacted(next)) return
-  edits.push(setEdit(at, next))
+  state.edits.push(setEdit(at, next))
+}
+
+function safeDiff(base: unknown, next: unknown, at: string, options?: EditDiffOptions): ConfigPropertyEdit[] {
+  const state: DiffState = { edits: [], errors: [], ...(options?.onError ? { onError: options.onError } : {}) }
+  diffRawValue(base, next, at, state)
+  return state.errors.length > 0 ? [] : state.edits
 }
 
 /**
  * Diffs the raw options object shown in the editor (redacted) against the edited object. Untouched
  * `[redacted]` leaves emit no edit, so existing credential values and references are preserved.
+ * Adding, removing or reordering entries of an array containing redacted leaves emits no edit and
+ * reports an error instead, because index paths cannot move a redacted reference with its entry.
  */
-export function rawOptionsEdits(port: IntegrationPort, base: Record<string, unknown>, next: Record<string, unknown>): ConfigPropertyEdit[] {
-  const edits: ConfigPropertyEdit[] = []
-  diffRawValue(base, next, `${port}.options`, edits)
-  return edits
+export function rawOptionsEdits(
+  port: IntegrationPort,
+  base: Record<string, unknown>,
+  next: Record<string, unknown>,
+  options?: EditDiffOptions,
+): ConfigPropertyEdit[] {
+  return safeDiff(base, next, `${port}.options`, options)
 }
 
 /**
  * Diffs an edited JSON/map/list field against its redacted base value: untouched `[redacted]` leaves
  * emit no edit, and changed leaves emit project-layer set edits at their nested paths so existing
- * credential values and references survive the edit.
+ * credential values and references survive the edit. A field whose base is only an unconfigured
+ * default emits one whole-field set instead, because its containers are absent from the project file.
  */
-export function fieldValueEdits(path: string, base: unknown, next: unknown): ConfigPropertyEdit[] {
-  const composite = (isPlainRecord(base) && isPlainRecord(next)) || (Array.isArray(base) && Array.isArray(next))
-  if (composite) {
-    const edits: ConfigPropertyEdit[] = []
-    diffRawValue(base, next, path, edits)
-    return edits
+export function fieldValueEdits(path: string, base: unknown, next: unknown, options?: EditDiffOptions): ConfigPropertyEdit[] {
+  if (options?.wholeField) {
+    if (sameJson(base, next)) return []
+    if (containsRedacted(next)) {
+      options.onError?.(`Cannot emit ${path} as a whole value because it still shows redacted credential placeholders. Replace the credential value explicitly or edit the stored option directly.`)
+      return []
+    }
+    return [setEdit(path, next)]
   }
+  const composite = (isPlainRecord(base) && isPlainRecord(next)) || (Array.isArray(base) && Array.isArray(next))
+  if (composite) return safeDiff(base, next, path, options)
   if (sameJson(base, next) || containsRedacted(next)) return []
   return [setEdit(path, next)]
 }

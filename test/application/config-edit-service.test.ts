@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
+import { parse } from "jsonc-parser"
 import { ConfigEditService, type ConfigEditServiceOptions } from "../../src/application/config-edit-service.ts"
 import { contentHash } from "../../src/application/config-files.ts"
 import { projectConfigText, projectScaffold } from "../../src/plugin/init.ts"
@@ -855,6 +856,44 @@ describe("ConfigEditService save", () => {
     if (retry.kind !== "conflict") return
     assert.deepEqual(retry.files, [".dev-rover/config.jsonc"])
     assert.equal(readFileSync(ws.projectFile, "utf8"), externalEdit, "external edit is preserved")
+  })
+
+  it("writes arrays instead of numeric-keyed objects when nested edits target preset-default options absent from config.jsonc", async () => {
+    const ws = workspace("single", JSON.stringify({
+      tracker: { adapter: "github-issues", options: { owner: "acme", repo: "app" } },
+      ci: { adapter: "jenkins", options: { pipelines: ["Platform/{repo}"] } },
+      release: { adapter: "tagged" },
+    }))
+    ws.write(".dev-rover/adapters/tagged/preset.jsonc", {
+      port: "release",
+      extends: "command",
+      options: { publish: "echo publish", tags: ["alpha", "beta"] },
+    })
+    const service = singleService(ws)
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "tracker.options.capture.fields.0.prompt", value: "Owner (GitHub login)" },
+      { kind: "set", layer: "project", path: "ci.options.operations.find.steps.0.tool", value: "get_item" },
+      { kind: "set", layer: "project", path: "release.options.tags.1", value: "gamma" },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    assert.equal(preview.response.valid, true, JSON.stringify(preview.response.issues))
+    const saved = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions))
+    assert.equal(saved.kind, "response")
+    if (saved.kind !== "response") return
+    assert.equal(saved.response.status, "saved")
+    const parsed = parse(readFileSync(ws.projectFile, "utf8")) as {
+      tracker: { options: { capture: { fields: unknown } } }
+      ci: { options: { operations: { find: { steps: unknown } } } }
+      release: { options: { tags: unknown } }
+    }
+    assert.equal(Array.isArray(parsed.tracker.options.capture.fields), true, JSON.stringify(parsed.tracker.options.capture))
+    assert.deepEqual(parsed.tracker.options.capture.fields, [{ key: "assignee", prompt: "Owner (GitHub login)" }])
+    assert.equal(Array.isArray(parsed.ci.options.operations.find.steps), true, JSON.stringify(parsed.ci.options.operations.find))
+    assert.equal((parsed.ci.options.operations.find.steps as Array<{ tool?: string }>)[0]?.tool, "get_item")
+    assert.equal(Array.isArray(parsed.release.options.tags), true, JSON.stringify(parsed.release.options))
+    assert.deepEqual(parsed.release.options.tags, ["alpha", "gamma"])
   })
 
   it("rejects gitignore edits and client-supplied paths through the contracts", async () => {

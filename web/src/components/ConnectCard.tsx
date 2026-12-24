@@ -160,6 +160,7 @@ function JsonFieldInput({ field, value, onSet }: { readonly field: IntegrationFi
       lastEmitted.current = undefined
       return
     }
+    lastEmitted.current = undefined
     setText(inputText(value))
     setError(null)
   }, [valueKey])
@@ -254,7 +255,7 @@ function FieldErrors({ errors }: { readonly errors: readonly string[] }) {
 interface FieldRowProps {
   readonly fieldState: IntegrationFieldState
   readonly issues: ConfigPreviewResponse["issues"]
-  readonly onSet: (value: unknown) => void
+  readonly onSet: (value: unknown, reportError: (message: string) => void) => void
   readonly onRemove: () => void
 }
 
@@ -305,6 +306,11 @@ function FieldProvenance({ fieldState }: { readonly fieldState: IntegrationField
 
 function FieldRow({ fieldState, issues, onSet, onRemove }: FieldRowProps) {
   const { field } = fieldState
+  const [editError, setEditError] = useState<string | undefined>(undefined)
+  const valueKey = JSON.stringify(fieldState.value) ?? "undefined"
+  useEffect(() => {
+    setEditError(undefined)
+  }, [valueKey])
   if (!fieldState.visible) return null
   return (
     <div className="connect-field" role="group" aria-label={field.label}>
@@ -312,7 +318,14 @@ function FieldRow({ fieldState, issues, onSet, onRemove }: FieldRowProps) {
       <p className="connect-help">{field.help}</p>
       <div className="connect-field-control">
         <div>
-          <FieldControl field={field} fieldState={fieldState} onSet={onSet} />
+          <FieldControl
+            field={field}
+            fieldState={fieldState}
+            onSet={(value) => {
+              setEditError(undefined)
+              onSet(value, setEditError)
+            }}
+          />
         </div>
         <button
           type="button"
@@ -325,7 +338,7 @@ function FieldRow({ fieldState, issues, onSet, onRemove }: FieldRowProps) {
         </button>
       </div>
       <FieldProvenance fieldState={fieldState} />
-      <FieldErrors errors={fieldErrors(fieldState, issues)} />
+      <FieldErrors errors={[...fieldErrors(fieldState, issues), ...(editError ? [editError] : [])]} />
     </div>
   )
 }
@@ -360,8 +373,16 @@ function RawOptionsEditor({
       setError(parsed.error)
       return
     }
+    let refusal: string | undefined
+    const edits = rawOptionsEdits(port, baseOptions, parsed.value, {
+      onError: (message) => { refusal = message },
+    })
+    if (refusal !== undefined) {
+      setError(refusal)
+      setApplied(false)
+      return
+    }
     setError(undefined)
-    const edits = rawOptionsEdits(port, baseOptions, parsed.value)
     if (edits.length > 0) onAppendEdits(edits)
     setDirty(false)
     setApplied(true)
@@ -575,12 +596,15 @@ export function ConnectCard({ portView, state, badge, issues, draftFingerprint, 
               key={fieldState.field.key}
               fieldState={fieldState}
               issues={issues}
-              onSet={(value) => {
+              onSet={(value, reportError) => {
                 if (fieldState.pending && sameJson(value, fieldState.baseValue)) {
                   onCancelFieldEdits(fieldState.path)
                   return
                 }
-                const edits = fieldValueEdits(fieldState.path, fieldState.value, value)
+                const edits = fieldValueEdits(fieldState.path, fieldState.value, value, {
+                  wholeField: !fieldState.projectBase,
+                  onError: reportError,
+                })
                 if (edits.length > 0) onAppendEdits(edits)
               }}
               onRemove={() => onRemove(fieldState.path)}

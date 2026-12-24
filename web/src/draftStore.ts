@@ -147,10 +147,26 @@ export const useConfigDraftStore = create<DraftState>((set, get) => ({
     set((state) => {
       const matches = (edit: ConfigPropertyEdit) => edit.path === path || edit.path.startsWith(`${path}.`)
       if (!state.edits.some(matches)) return state
-      const edits = state.edits.filter((edit) => !matches(edit))
+      const edits: ConfigPropertyEdit[] = []
+      const historyGroups: number[] = []
+      let cursor = 0
+      for (const size of state.historyGroups) {
+        const kept = state.edits.slice(cursor, cursor + size).filter((edit) => !matches(edit))
+        cursor += size
+        if (kept.length === 0) continue
+        edits.push(...kept)
+        historyGroups.push(kept.length)
+      }
+      if (cursor < state.edits.length) {
+        const kept = state.edits.slice(cursor).filter((edit) => !matches(edit))
+        if (kept.length > 0) {
+          edits.push(...kept)
+          historyGroups.push(kept.length)
+        }
+      }
       return {
         edits,
-        historyGroups: edits.map(() => 1),
+        historyGroups,
         redoStack: [],
         redoGroups: [],
         confirmed: false,
