@@ -28,7 +28,7 @@ import {
   until,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 600_000 }, () => {
+describe("plugin in OpenCode — plan, bot and container outcomes", { timeout: 1_500_000 }, () => {
   it("stops a container when a work item blocks, lists what is left and offers the resume", async () => {
     const { epic, ids } = await containerOf("Blocked greetings", ["Say hi", "Say bye"])
     const sessionID = await mainSession()

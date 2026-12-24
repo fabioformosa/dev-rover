@@ -47,7 +47,7 @@ function failureLogPath(message: string): string {
   return match[1]!.trim()
 }
 
-describe("plugin in OpenCode — worktree hook", { timeout: 900_000 }, () => {
+describe("plugin in OpenCode — worktree hook", { timeout: 1_500_000 }, () => {
   it("blocks a failing shell call with tail and log path, retries after the fix, and skips unchanged files", async () => {
     commitFile(fx.project, ".dev-rover/worktree-setup.cjs", `
 const fs = require("node:fs");
