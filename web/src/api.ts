@@ -6,6 +6,7 @@ import {
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveResponseSchema,
+  DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
   FOLDERS_BROWSE_PATH,
@@ -25,6 +26,8 @@ import {
   projectConfigPath,
   projectConfigPreviewPath,
   projectConfigSavePath,
+  projectDiagnosticsPath,
+  projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
   projectRepositoriesPath,
@@ -37,6 +40,7 @@ import {
   type ConfigResponse,
   type ConfigSaveRequest,
   type ConfigSaveResponse,
+  type DiagnosticsReport,
   type DiscoverySnapshot,
   type ErrorDetail,
   type FolderTargetRequest,
@@ -340,4 +344,14 @@ export function fetchDiscovery(projectId: string, fetchImpl: FetchLike = fetch):
 /** Explicitly refreshes environment discovery: re-queries the host and returns a new snapshot. */
 export function refreshDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
   return requestJson(fetchImpl, projectDiscoveryRefreshPath(projectId), { method: "POST" }, DiscoverySnapshotSchema)
+}
+
+/** Reads the shared doctor diagnostics report and the discovery snapshot that fed it. */
+export function fetchDiagnostics(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiagnosticsReport> {
+  return requestJson(fetchImpl, projectDiagnosticsPath(projectId), { method: "GET" }, DiagnosticsReportSchema)
+}
+
+/** Explicitly re-runs discovery and then doctor, returning the fresh report and snapshot. */
+export function refreshDiagnostics(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiagnosticsReport> {
+  return requestJson(fetchImpl, projectDiagnosticsRefreshPath(projectId), { method: "POST" }, DiagnosticsReportSchema)
 }

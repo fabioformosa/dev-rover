@@ -150,7 +150,8 @@ function assertNarrowed(request: LlmRequest) {
 
 // The budget covers the whole file, the waits inside it only bound one step. Alone the file takes
 // about 60 s; under the plugin shard on a loaded machine it has taken 902 s, cancelling the last
-// test at the 900 s cap, so its cap keeps headroom below the shard's 30 m check ceiling.
+// test at the 900 s cap, so its cap keeps headroom below the shard's 30 m check ceiling and
+// matches the heaviest plugin files instead of cancelling the last tests.
 describe("plugin in OpenCode — chat", { timeout: 1_500_000 }, () => {
   it("serves every auto-approved session from the one permission poller of the process", async () => {
     const first = await mainSession()

@@ -1,4 +1,4 @@
-import type { ActiveProjectState, ProjectEntry, StatusResponse } from "../../../src/ui/contracts/index.ts"
+import type { ActiveProjectState, DiagnosticsReport, ProjectEntry, StatusResponse } from "../../../src/ui/contracts/index.ts"
 import type { Theme } from "../theme.ts"
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx"
 
@@ -11,11 +11,55 @@ export function PendingChangesIndicator({ dirty }: { readonly dirty: boolean }) 
   return <span className="pending-changes" role="status">Unsaved changes</span>
 }
 
-/** Neutral health-badge placeholder: real doctor counts arrive with the Doctor slice. */
-export function HealthBadge() {
+export interface HealthState {
+  readonly projectId: string | null
+  readonly report: DiagnosticsReport | undefined
+  readonly loading: boolean
+}
+
+function countLabel(count: number, singular: string): string {
+  const noun = count === 1 ? singular : `${singular}s`
+  return `${count} ${noun}`
+}
+
+function healthTone(errors: number, warnings: number): "error" | "warning" | "ok" {
+  if (errors > 0) return "error"
+  if (warnings > 0) return "warning"
+  return "ok"
+}
+
+/** Header health badge: neutral until the shared diagnostics report arrives, then doctor error/warning counts. */
+export function HealthBadge({ state }: { readonly state?: HealthState }) {
+  if (!state?.projectId) {
+    return (
+      <span className="health-badge" data-state="neutral" title="Select a project to check its health.">
+        Health: not checked
+      </span>
+    )
+  }
+  if (!state.report) {
+    return (
+      <span
+        className="health-badge"
+        data-state={state.loading ? "loading" : "neutral"}
+        aria-busy={state.loading ? "true" : undefined}
+        title={state.loading ? "Checking the current project's doctor diagnostics." : "Doctor diagnostics are not available yet."}
+      >
+        Health: not checked
+      </span>
+    )
+  }
+  const { errors, warnings } = state.report.counts
+  const tone = healthTone(errors, warnings)
+  const label = `Health: ${countLabel(errors, "error")}, ${countLabel(warnings, "warning")}`
   return (
-    <span className="health-badge" title="Health details arrive with the Doctor slice">
-      Health: not checked
+    <span
+      className={`health-badge is-${tone}`}
+      data-state={tone}
+      aria-live="polite"
+      title={tone === "ok" ? "No problems found by doctor." : `Doctor findings for this project: ${label.slice("Health: ".length)}.`}
+    >
+      {label}
     </span>
   )
 }
@@ -25,6 +69,7 @@ export interface TopBarProps {
   readonly sectionLabel: string
   readonly projects: readonly ProjectEntry[]
   readonly active: ActiveProjectState | undefined
+  readonly health?: HealthState
   readonly theme: Theme
   readonly dirty: boolean
   readonly onToggleTheme: () => void
@@ -38,6 +83,7 @@ export function TopBar({
   sectionLabel,
   projects,
   active,
+  health,
   theme,
   dirty,
   onToggleTheme,
@@ -74,7 +120,7 @@ export function TopBar({
       </div>
       <div className="topbar-actions">
         <PendingChangesIndicator dirty={dirty} />
-        <HealthBadge />
+        <HealthBadge state={health} />
         <span className="version-pill">Server v{status.server.version}</span>
         {sectionLabel === "Projects" && projects.length > 0 ? (
           <button type="button" className="btn pri" onClick={onAddProject}>+ Add project</button>

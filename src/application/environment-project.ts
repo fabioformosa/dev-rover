@@ -3,7 +3,7 @@ import { createForge } from "../adapters/registry.ts"
 import { resolveEffectiveConfig } from "./config-provenance.ts"
 import { discoverRepositories, indexRepositories } from "./project-context.ts"
 import type { PrerequisiteProject } from "./prerequisites.ts"
-import type { DevRoverConfig, LoadOptions } from "../config/index.ts"
+import type { DevRoverConfig, LoadOptions, Sources } from "../config/index.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 
 export type PrerequisiteLoadOptions = Pick<LoadOptions, "env" | "userConfigPath" | "onSubstitution">
@@ -27,17 +27,19 @@ export function openPrerequisiteProject(projectDir: string, options: Prerequisit
   const discovered = discoverRepositories(projectDir, discovery)
   const hitOf = indexRepositories(discovered, discovery).hitOf
   const repoDir = (repo: string): string => (repo === DEFAULT_REPO ? projectDir : hitOf(repo).path)
-  const configs = new Map<string, DevRoverConfig>()
-  const repoConfig = (repo: string): DevRoverConfig => {
-    if (repo === DEFAULT_REPO) return config
+  const configs = new Map<string, { config: DevRoverConfig; sources: Sources }>()
+  const repoResolved = (repo: string): { config: DevRoverConfig; sources: Sources } => {
+    if (repo === DEFAULT_REPO) return { config, sources: resolved.sources }
     let found = configs.get(repo)
     if (!found) {
       const hit = hitOf(repo)
-      found = resolveEffectiveConfig({ ...base, repoDir: hit.path, repoName: hit.name }).config
+      const loaded = resolveEffectiveConfig({ ...base, repoDir: hit.path, repoName: hit.name })
+      found = { config: loaded.config, sources: loaded.sources }
       configs.set(repo, found)
     }
     return found
   }
+  const repoConfig = (repo: string): DevRoverConfig => repoResolved(repo).config
   return {
     dir: projectDir,
     config,
@@ -45,6 +47,7 @@ export function openPrerequisiteProject(projectDir: string, options: Prerequisit
     discovered,
     repoConfig,
     repoDir,
+    repoSources: (repo) => repoResolved(repo).sources,
     forgeFor: (repo, signal) => {
       const context: AdapterContext = {
         projectDir,

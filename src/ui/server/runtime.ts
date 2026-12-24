@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net"
 import { homedir } from "node:os"
 import { ConfigEditService } from "../../application/config-edit-service.ts"
 import { ConfigReadService } from "../../application/config-service.ts"
+import { DiagnosticsService } from "../../application/diagnostics.ts"
 import { DiscoveryService } from "../../application/discovery.ts"
 import { RepositoriesService } from "../../application/repositories-service.ts"
 import { AuthStore } from "./auth.ts"
@@ -164,6 +165,13 @@ export class UiRuntime {
       home,
       ...(this.options.now ? { now: this.options.now } : {}),
     })
+    const diagnostics = new DiagnosticsService({
+      registryPath,
+      env,
+      home,
+      ...(this.options.now ? { now: this.options.now } : {}),
+      discoveries,
+    })
     let port: number | undefined
     const authority = (): string | undefined => (port === undefined ? undefined : `127.0.0.1:${port}`)
     const origin = (): string | undefined => (port === undefined ? undefined : `http://127.0.0.1:${port}`)
@@ -177,6 +185,7 @@ export class UiRuntime {
       configEdits,
       repositories,
       discoveries,
+      diagnostics,
       authority,
       origin,
     })

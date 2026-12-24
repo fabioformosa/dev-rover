@@ -12,7 +12,7 @@ export const SECTIONS: readonly NavSection[] = [
   { id: "connect", label: "Connect", description: "Discover the MCP servers, skills, models and missing prerequisites OpenCode reports." },
   { id: "repos", label: "Repos", description: "Inspect discovered repositories and edit discovery settings, target branch, checks, worktree hook and repository/hub overrides." },
   { id: "settings", label: "All settings", description: "Effective values, defaults, sources and provenance across the configuration layers." },
-  { id: "doctor", label: "Doctor", description: "Environment discovery and diagnostics arrive in a later slice." },
+  { id: "doctor", label: "Doctor", description: "Blocking errors, warnings, suggested actions and environment discovery for the current project." },
 ]
 
 /** Navigation entries shown disabled until their slices exist. */

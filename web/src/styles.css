@@ -2696,3 +2696,262 @@ a {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Doctor view and header health badge */
+.health-badge.is-error {
+  border-color: var(--danger);
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.health-badge.is-warning {
+  border-color: var(--warn);
+  background: #fffbeb;
+  color: var(--warn);
+}
+
+.health-badge.is-ok {
+  border-color: var(--ok);
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+:root[data-theme="dark"] .health-badge.is-error {
+  background: #3b1212;
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .health-badge.is-warning {
+  background: #2a1c0d;
+  color: var(--warn);
+}
+
+:root[data-theme="dark"] .health-badge.is-ok {
+  background: #06281d;
+  color: #6ee7b7;
+}
+
+.doctor-view {
+  gap: 14px;
+}
+
+.doctor-panel {
+  max-width: 1040px;
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 18px 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.doctor-summary {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.doctor-clean {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  gap: 14px;
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.doctor-clean h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.doctor-clean p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.doctor-finding-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.doctor-group-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.doctor-finding-group.is-error .doctor-group-title {
+  color: var(--danger);
+}
+
+.doctor-finding-group.is-warning .doctor-group-title {
+  color: var(--warn);
+}
+
+.doctor-finding-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.doctor-finding-item {
+  padding: 10px 0;
+}
+
+.doctor-finding-item + .doctor-finding-item {
+  border-top: 1px solid var(--hair);
+}
+
+.doctor-finding-button,
+.doctor-finding-static {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  width: 100%;
+  text-align: left;
+  border-radius: 8px;
+  padding: 4px;
+  color: var(--text);
+}
+
+.doctor-finding-button:hover {
+  background: var(--bg);
+}
+
+.doctor-marker {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  flex: none;
+  background: var(--bg);
+}
+
+.doctor-marker.ok {
+  background: #dcfce7;
+  color: var(--ok);
+}
+
+.doctor-marker.warning {
+  background: #fef3c7;
+  color: var(--warn);
+}
+
+.doctor-marker.error {
+  background: #fee2e2;
+  color: var(--danger);
+}
+
+.doctor-finding-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.doctor-finding-area {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.doctor-finding-message {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.doctor-finding-action {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.doctor-finding-action b {
+  font-weight: 600;
+}
+
+.doctor-finding-destination {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.doctor-discovery-panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+  align-items: start;
+  border-top: 1px solid var(--hair);
+  padding-top: 16px;
+}
+
+.doctor-discovery-panel {
+  min-width: 0;
+}
+
+.doctor-informational-note {
+  margin: -4px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.doctor-discovery-summary {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.doctor-discovery-summary p {
+  margin: 2px 0;
+}
+
+.settings-focus-note {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.setting-row.is-focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), inset 3px 0 0 var(--accent);
+}
+
+.settings-group h2:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 900px) {
+  .doctor-panel {
+    padding: 16px;
+  }
+
+  .doctor-discovery-panels {
+    grid-template-columns: 1fr;
+  }
+}

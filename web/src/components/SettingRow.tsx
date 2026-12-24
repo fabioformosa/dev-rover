@@ -1,4 +1,4 @@
-import { useId, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import type { ConfigConstraints, ConfigLayerId, ConfigProperty, ConfigProvenanceEntry, WritableConfigLayer } from "../../../src/ui/contracts/index.ts"
 import { SettingEditor } from "./SettingEditor.tsx"
 
@@ -17,6 +17,7 @@ export interface SettingRowEditor {
 export interface SettingRowProps {
   readonly property: ConfigProperty
   readonly activeLayerIds: ReadonlySet<ConfigLayerId>
+  readonly focused?: boolean
   readonly editor?: SettingRowEditor
 }
 
@@ -171,9 +172,12 @@ function SettingDetail({ property, allowed, detailId }: { readonly property: Con
   )
 }
 
-export function SettingRow({ property, activeLayerIds, editor }: SettingRowProps) {
+export function SettingRow({ property, activeLayerIds, focused = false, editor }: SettingRowProps) {
   const [expanded, setExpanded] = useState(false)
   const detailId = useId()
+  useEffect(() => {
+    if (focused) setExpanded(true)
+  }, [focused])
   const activeEntry = [...property.provenance].reverse().find((entry) => activeLayerIds.has(entry.layer))
   const effectiveEntry = property.provenance.find((entry) => entry.isEffective)
   const overriddenInLayer = activeEntry !== undefined && !activeEntry.isEffective
@@ -183,10 +187,10 @@ export function SettingRow({ property, activeLayerIds, editor }: SettingRowProps
   const constraints = constraintParts(property.constraints, property.type)
   const allowed = property.allowedValues ?? property.constraints.allowedValues
   const badges = settingBadges(property, activeEntry, effectiveEntry, overriddenInLayer, overridesLower)
-  const rowClass = ["setting-row", explicitInActive ? "is-explicit" : "", overriddenInLayer ? "is-overridden" : ""].filter(Boolean).join(" ")
+  const rowClass = ["setting-row", explicitInActive ? "is-explicit" : "", overriddenInLayer ? "is-overridden" : "", focused ? "is-focused" : ""].filter(Boolean).join(" ")
 
   return (
-    <article className={rowClass} aria-label={property.label}>
+    <article className={rowClass} id={`setting-${property.path}`} aria-label={property.label}>
       <button
         type="button"
         className="setting-summary"

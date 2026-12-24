@@ -134,7 +134,7 @@ test("smoke journey: launch, auth, reload, status, navigation, keyboard, theme a
   await expect(page.getByRole("heading", { level: 1, name: "Doctor" })).toBeVisible()
   await expect(rail.getByRole("button", { name: "Doctor" })).toHaveAttribute("aria-current", "page")
   await expect(rail.getByRole("button", { name: "Projects" })).not.toHaveAttribute("aria-current")
-  await expect(page.getByText(/arrives in a later slice/i)).toBeVisible()
+  await expect(page.getByText("Select or add a project to run doctor.")).toBeVisible()
 
   // Disabled Sessions and Inbox are visible, aria-disabled and skipped by keyboard activation.
   for (const label of ["Sessions", "Inbox"]) {

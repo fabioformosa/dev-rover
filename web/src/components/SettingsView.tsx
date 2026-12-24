@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import type {
   ConfigDoctorReport,
@@ -14,9 +14,11 @@ import type {
   WritableConfigLayer,
 } from "../../../src/ui/contracts/index.ts"
 import { ApiError, conflictFilesOf, type FetchLike } from "../api.ts"
+import { screenLabel, type DiagnosticFocus } from "../diagnostics-navigation.ts"
 import { draftHasPendingChanges, useConfigDraftStore } from "../draftStore.ts"
 import { errorMessage } from "../errors.ts"
 import {
+  invalidateDiagnosticsAfterConfigSave,
   useConfig,
   useConfigPreview,
   useDebouncedValue,
@@ -30,6 +32,7 @@ export interface SettingsViewProps {
   readonly fetchImpl?: FetchLike
   readonly activeProjectId: string | null
   readonly unavailableMessage?: string
+  readonly focus?: DiagnosticFocus
 }
 
 const LAYER_RANK: Record<string, number> = {
@@ -140,14 +143,25 @@ function matchesSearch(property: ConfigProperty, needle: string): boolean {
   return haystack.includes(needle)
 }
 
-function groupedProperties(properties: readonly ConfigProperty[]): Array<[string, ConfigProperty[]]> {
-  const groups = new Map<string, ConfigProperty[]>()
-  for (const property of properties) {
-    const label = property.groupLabel
-    groups.set(label, [...(groups.get(label) ?? []), property])
-  }
-  return [...groups.entries()]
+interface PropertyGroup {
+  readonly id: string
+  readonly label: string
+  readonly properties: ConfigProperty[]
 }
+
+function groupedProperties(properties: readonly ConfigProperty[]): PropertyGroup[] {
+  const groups = new Map<string, PropertyGroup>()
+  for (const property of properties) {
+    const existing = groups.get(property.groupLabel)
+    if (existing) existing.properties.push(property)
+    else groups.set(property.groupLabel, { id: property.group, label: property.groupLabel, properties: [property] })
+  }
+  return [...groups.values()]
+}
+
+type FocusMatch =
+  | { readonly kind: "property"; readonly property: ConfigProperty }
+  | { readonly kind: "section"; readonly group: string }
 
 function higherOverrideExplanation(property: ConfigProperty, target: WritableConfigLayer): string | undefined {
   const effective = property.provenance.find((entry) => entry.isEffective)
@@ -459,26 +473,29 @@ function PropertyGroups({
   targetLabel,
   edits,
   appendEdit,
+  focusedProperty,
 }: {
-  readonly groups: ReadonlyArray<[string, ConfigProperty[]]>
+  readonly groups: ReadonlyArray<PropertyGroup>
   readonly activeLayers: ReadonlySet<ConfigTab["layers"][number]>
   readonly editTarget: WritableConfigLayer | undefined
   readonly targetLabel: string
   readonly edits: ConfigPreviewRequest["edits"]
   readonly appendEdit: (edit: ConfigPreviewRequest["edits"][number]) => void
+  readonly focusedProperty?: string
 }) {
   if (groups.length === 0) return null
   return (
     <>
-      {groups.map(([groupLabel, properties]) => (
-        <section className="settings-group" key={groupLabel} aria-label={groupLabel}>
-          <h2>{groupLabel}</h2>
+      {groups.map((group) => (
+        <section className="settings-group" key={group.label} aria-labelledby={`settings-group-${group.id}`}>
+          <h2 id={`settings-group-${group.id}`} tabIndex={-1}>{group.label}</h2>
           <div className="settings-rows">
-            {properties.map((property) => (
+            {group.properties.map((property) => (
               <SettingRow
                 key={`${property.path}-${property.adapter?.adapter ?? ""}-${property.dynamic ? "d" : "s"}`}
                 property={property}
                 activeLayerIds={activeLayers}
+                focused={focusedProperty === property.path}
                 {...(rowEditorFor(property, editTarget, targetLabel, edits, appendEdit) ? { editor: rowEditorFor(property, editTarget, targetLabel, edits, appendEdit) } : {})}
               />
             ))}
@@ -490,7 +507,7 @@ function PropertyGroups({
 }
 
 /** All settings: layer tabs, metadata-driven draft editing, live preview, review and save. */
-export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }: SettingsViewProps) {
+export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, focus }: SettingsViewProps) {
   const draft = useConfigDraftStore()
   const queryClient = useQueryClient()
   const configQuery = useConfig(activeProjectId, draft.selectedRepo, fetchImpl)
@@ -512,6 +529,18 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
     postSaveDoctor.clear()
   }, [activeProjectId, draft.selectedRepo])
 
+  useEffect(() => {
+    if (!focus) return
+    const store = useConfigDraftStore.getState()
+    store.setSearch("")
+    if (focus.repository) {
+      store.setSelectedRepo(focus.repository)
+      store.setActiveTab("repo")
+    } else {
+      store.setActiveTab("project")
+    }
+  }, [focus, activeProjectId])
+
   const data = configQuery.data
   const { previewRequest, previewQuery, previewCurrent } = useDraftPreview(
     activeProjectId,
@@ -525,6 +554,44 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
     if (!data) return undefined
     return data.tabs.find((tab) => tab.id === draft.activeTabId) ?? data.tabs[0]
   }, [data, draft.activeTabId])
+
+  const focusMatch = useMemo<FocusMatch | undefined>(() => {
+    if (!data || !focus) return undefined
+    const visible = data.properties.filter((property) => property.conditional.visible)
+    if (focus.property) {
+      const exact = visible.find((property) => property.path === focus.property)
+      if (exact) return { kind: "property", property: exact }
+      const nested = visible.find((property) => property.path.startsWith(`${focus.property}.`))
+      if (nested) return { kind: "property", property: nested }
+    }
+    if (focus.section) {
+      const property = visible.find((candidate) => candidate.group === focus.section)
+      if (property) return { kind: "section", group: property.group }
+    }
+    return undefined
+  }, [data, focus])
+
+  const appliedFocus = useRef<DiagnosticFocus | undefined>(undefined)
+  useEffect(() => {
+    if (!focus || !data || !focusMatch) {
+      if (!data || !focusMatch) appliedFocus.current = undefined
+      return
+    }
+    if (appliedFocus.current === focus) return
+    if (focusMatch.kind === "property") {
+      const row = document.getElementById(`setting-${focusMatch.property.path}`)
+      if (!row) return
+      appliedFocus.current = focus
+      row.scrollIntoView?.({ block: "center" })
+      row.querySelector<HTMLButtonElement>(".setting-summary")?.focus()
+      return
+    }
+    const heading = document.getElementById(`settings-group-${focusMatch.group}`)
+    if (!heading) return
+    appliedFocus.current = focus
+    heading.scrollIntoView?.({ block: "start" })
+    heading.focus()
+  }, [focus, data, focusMatch, draft.search])
 
   if (!activeProjectId) {
     return (
@@ -602,6 +669,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
       if (result.status === "saved") {
         draft.clearAfterSave()
         postSaveDoctor.store(result.doctor)
+        invalidateDiagnosticsAfterConfigSave(queryClient, activeProjectId)
         await configQuery.refetch()
         return
       }
@@ -619,8 +687,20 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
     }
   }
 
+  const focusedProperty = focusMatch?.kind === "property" ? focusMatch.property.path : undefined
+
   return (
     <section className="view settings-view" aria-labelledby="view-title">
+      {focus?.fallbackScreen ? (
+        <p className="settings-focus-note" role="note">
+          {screenLabel(focus.fallbackScreen)} arrives in a later slice; All settings focused the matching setting instead.
+        </p>
+      ) : null}
+      {focus && !focusMatch && (focus.property || focus.section) ? (
+        <p className="settings-focus-note" role="status">
+          The referenced setting or section is not available in this configuration.
+        </p>
+      ) : null}
       <SettingsHeaderNotices
         tabs={data.tabs}
         activeTab={activeTab}
@@ -658,6 +738,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
         activeLayers={activeLayers}
         draft={draft}
         appendEdit={appendEdit}
+        focusedProperty={focusedProperty}
       />
       {draft.reviewOpen ? (
         <ConfigReviewModal
@@ -753,10 +834,11 @@ interface SettingsPanelContentProps {
   readonly targetLabel: string
   readonly properties: readonly ConfigProperty[]
   readonly visible: readonly ConfigProperty[]
-  readonly groups: ReadonlyArray<[string, ConfigProperty[]]>
+  readonly groups: ReadonlyArray<PropertyGroup>
   readonly activeLayers: ReadonlySet<ConfigTab["layers"][number]>
   readonly draft: ReturnType<typeof useConfigDraftStore.getState>
   readonly appendEdit: (edit: ConfigPreviewRequest["edits"][number]) => void
+  readonly focusedProperty?: string
 }
 
 function SettingsPanelContent(props: SettingsPanelContentProps) {
@@ -813,6 +895,7 @@ function SettingsPanelContent(props: SettingsPanelContentProps) {
           targetLabel={props.targetLabel}
           edits={draft.edits}
           appendEdit={props.appendEdit}
+          focusedProperty={props.focusedProperty}
         />
       )}
     </div>
