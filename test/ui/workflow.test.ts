@@ -110,6 +110,92 @@ describe("workflow HTTP API", () => {
     }
   })
 
+  it("updates Plan, Explore and Capture through real workflow preview requests", async () => {
+    const ws = makeWorkspace()
+    const dir = path.join(ws.work, "configured")
+    mkdirSync(path.join(dir, ".git"), { recursive: true })
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    writeRegistry(ws, [{ id: "p_single", name: "configured", path: dir, kind: "single" }])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const preview = await api.post("/api/projects/p_single/workflow/preview", cookie, {
+        edits: [
+          { kind: "set", layer: "project", path: "tracker.options.capture.fields", value: [{ key: "sprint", prompt: "Which sprint?", required: true }] },
+          { kind: "set", layer: "project", path: "tracker.language", value: "it" },
+          { kind: "set", layer: "project", path: "tracker.states.draft", value: "Backlog" },
+          { kind: "set", layer: "project", path: "plan.templates", value: { "*": "builtin:bug" } },
+          { kind: "set", layer: "project", path: "plan.entry_states", value: ["draft", "ready", "in_progress"] },
+          { kind: "set", layer: "project", path: "plan.target_state", value: "in_progress" },
+          { kind: "set", layer: "project", path: "explore.templates.container", value: "builtin:initiative" },
+          { kind: "set", layer: "project", path: "explore.templates.item", value: "builtin:draft" },
+          { kind: "set", layer: "project", path: "explore.target_state", value: "ready" },
+        ],
+      })
+      assert.equal(preview.status, 200)
+      const body = WorkflowResponseSchema.parse(preview.json())
+      assert.equal(body.preview.valid, true, JSON.stringify(body.preview.issues))
+      const captureFields = body.preview.properties.find((property) => property.path === "tracker.options.capture.fields")!
+      assert.deepEqual(captureFields.value, [{ key: "sprint", prompt: "Which sprint?", required: true }])
+      assert.equal(captureFields.label, "Capture fields")
+      const summaries: Array<[string, string, RegExp]> = [
+        ["plan", "pl-write", /Template "\*" builtin:bug/],
+        ["plan", "pl-mark", /Leaves the item in in_progress/],
+        ["capture", "cp-fields", /1 capture field\(s\): sprint/],
+        ["capture", "cp-language", /Tracker language: it/],
+        ["capture", "cp-mark", /Moves to Backlog/],
+        ["capture", "cp-handoff", /Explored items land in ready/],
+        ["explore", "ex-split", /Container template builtin:initiative · item template builtin:draft/],
+        ["explore", "ex-mark", /Leaves items in ready · plan accepts draft, ready, in_progress/],
+      ]
+      for (const [tabId, stepId, expected] of summaries) {
+        const tab = body.model.tabs.find((entry) => entry.id === tabId)!
+        const found = tab.steps.find((entry) => entry.id === stepId)!
+        assert.match(found.summary, expected)
+      }
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("reports real provenance origins through the HTTP workflow endpoint and resets a project override", async () => {
+    const ws = makeWorkspace()
+    const dir = path.join(ws.work, "configured")
+    mkdirSync(path.join(dir, ".git"), { recursive: true })
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" }, run: { max_dev_turns: 5 } }))
+    writeFile(dir, ".dev-rover/config.local.jsonc", JSON.stringify({ run: { review_gate: "none" } }))
+    writeFile(dir, "package.json", JSON.stringify({ name: "configured", scripts: { test: "node --test" } }))
+    writeRegistry(ws, [{ id: "p_single", name: "configured", path: dir, kind: "single" }])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const read = WorkflowResponseSchema.parse((await api.get("/api/projects/p_single/workflow", cookie)).json())
+      const origins = new Map(read.model.provenance.map((entry) => [entry.path, entry]))
+      assert.equal(origins.get("run.max_dev_turns")!.origin, "explicit")
+      assert.equal(origins.get("run.max_dev_turns")!.layer, "project")
+      assert.equal(origins.get("run.max_dev_turns")!.resetAvailable, true)
+      assert.equal(origins.get("run.review_gate")!.origin, "inherited")
+      assert.equal(origins.get("checks")!.origin, "detected")
+      assert.equal(origins.get("run.turn_ceiling")!.origin, "default")
+      assert.ok(read.model.lensCounts.explicit > 0)
+      assert.ok(read.model.lensCounts.inherited > 0)
+      assert.ok(read.model.lensCounts.detected > 0)
+      assert.ok(read.model.lensCounts.default > 0)
+
+      const reset = await api.post("/api/projects/p_single/workflow/preview", cookie, {
+        edits: [{ kind: "remove", layer: "project", path: "run.max_dev_turns" }],
+      })
+      assert.equal(reset.status, 200)
+      const body = WorkflowResponseSchema.parse(reset.json())
+      const resetEntry = body.model.provenance.find((entry) => entry.path === "run.max_dev_turns")!
+      assert.equal(resetEntry.origin, "default")
+      assert.equal(resetEntry.resetAvailable, false)
+      assert.equal(body.preview.properties.find((property) => property.path === "run.max_dev_turns")!.value, 3)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it("returns creation shapes for an unconfigured project and saves a shape through preview and save", async () => {
     const ws = makeWorkspace()
     const dir = path.join(ws.work, "fresh")
@@ -123,6 +209,9 @@ describe("workflow HTTP API", () => {
       assert.equal(read.model.creation.available, true)
       const blankShape = read.model.creation.shapes.find((shape) => shape.id === "blank")!
       assert.equal(blankShape.saveable, false)
+      const defaultsShape = read.model.creation.shapes.find((shape) => shape.id === "defaults")!
+      assert.equal(defaultsShape.saveable, false)
+      assert.match(defaultsShape.reason ?? "", /tracker\.adapter/)
 
       const blankPreview = await api.post("/api/projects/p_single/workflow/preview", cookie, {
         edits: blankShape.edits,

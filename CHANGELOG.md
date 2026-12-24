@@ -67,11 +67,14 @@ release replaces the marker with its version and date.
   branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed branch
   (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
   (`vcs.merge.mode: "pull-request"`, `vcs.push_branch: true`, `forge.adapter: "github"`), start from
-  defaults (no project overrides) or blank workflow (only `$schema`, blocked until
-  `tracker.adapter` is set), all through draft preview and save; invalid workflow combinations such
-  as pull request without publishing or a PR-capable forge, or branch CI without publishing, are
-  explained and cannot be saved. Tabs, steps and checkpoint moves are keyboard accessible with
-  live announcements and reduced-motion styling.
+  defaults (only `$schema`, no project overrides, blocked until `tracker.adapter` is set) or blank
+  workflow (only `$schema`, blocked until `tracker.adapter` is set), all through draft preview and
+  save, including when a creation draft started in Workflow is completed from All settings; invalid
+  workflow combinations such as pull request without publishing or a PR-capable forge, or branch CI
+  without publishing, are explained and cannot be saved. Workflow responses keep credentials and
+  resolved substitutions `[redacted]` in capture fields, provenance and model summaries. Tabs,
+  steps and checkpoint moves are keyboard accessible with live announcements and reduced-motion
+  styling.
 
 ### Changed
 

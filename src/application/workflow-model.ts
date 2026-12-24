@@ -1,4 +1,5 @@
 import { isPlainObject } from "../config/jsonc.ts"
+import { redactConfiguredValue } from "../config/redact.ts"
 import type { ConfigContext, ConfigProperty, ConfigPropertyEdit, ConfigStatus, ConfigValidationIssue, CreationShapeId, HumanReviewPoint, WritableConfigLayer, WorkflowCheckpoint, WorkflowCheckpointSlot, WorkflowCreation, WorkflowLane, WorkflowLegGate, WorkflowLensCounts, WorkflowLoop, WorkflowModel, WorkflowOrigin, WorkflowProvenance, WorkflowStep, WorkflowTab, WorkflowUnavailable } from "../ui/contracts/index.ts"
 
 export interface WorkflowModelInput {
@@ -8,6 +9,7 @@ export interface WorkflowModelInput {
   readonly properties: ConfigProperty[]
   readonly valid: boolean
   readonly issues: ConfigValidationIssue[]
+  readonly substitutions?: readonly string[]
 }
 
 const REPO_ONLY_PREFIXES = ["checks", "worktree"]
@@ -84,15 +86,16 @@ function provenanceOf(properties: readonly ConfigProperty[]): WorkflowProvenance
 }
 
 /** Adds the real nested capture fields key with metadata taken from the tracker options property. */
-export function augmentWorkflowProperties(properties: ConfigProperty[], effective: Record<string, unknown>): ConfigProperty[] {
+export function augmentWorkflowProperties(properties: ConfigProperty[], effective: Record<string, unknown>, substitutions: readonly string[] = []): ConfigProperty[] {
   if (properties.some((property) => property.path === "tracker.options.capture.fields")) return properties
   const base = properties.find((property) => property.path === "tracker.options")
-  const rawFields = valueAt(effective, "tracker.options.capture.fields")
-  const valuePresent = Array.isArray(rawFields)
+  const redactedFields = base
+    ? valueAt(mapValue(base.value), "capture.fields")
+    : redactConfiguredValue(valueAt(effective, "tracker.options.capture.fields"), "tracker.options.capture.fields", substitutions)
+  const valuePresent = Array.isArray(redactedFields)
   const provenance = base?.provenance.map((entry) => ({
     ...entry,
-    path: "tracker.options.capture.fields",
-    value: valuePresent ? rawFields : entry.value,
+    value: valuePresent ? redactedFields : entry.value,
   })) ?? []
   const synthetic: ConfigProperty = {
     path: "tracker.options.capture.fields",
@@ -106,7 +109,7 @@ export function augmentWorkflowProperties(properties: ConfigProperty[], effectiv
     constraints: {},
     defaultValue: null,
     hasDefault: false,
-    value: valuePresent ? rawFields : null,
+    value: valuePresent ? redactedFields : null,
     valuePresent,
     source: base?.source ?? "default",
     explicitlyConfigured: base?.explicitlyConfigured ?? false,
@@ -1126,10 +1129,11 @@ function creationShapes(): WorkflowCreation["shapes"] {
     {
       id: "defaults",
       label: "Start from defaults",
-      description: "Keep every workflow value inherited from the engine defaults; only the required tracker adapter is configured.",
+      description: "Keep every workflow value inherited from the engine defaults; only $schema is written and tracker.adapter must be configured before saving.",
       keys: [],
       edits: [],
-      saveable: true,
+      saveable: false,
+      reason: "Set tracker.adapter before this configuration can validate and be saved.",
     },
     {
       id: "blank",
@@ -1196,9 +1200,12 @@ export function buildWorkflowModel(input: WorkflowModelInput): WorkflowModel {
       lensCounts: { explicit: 0, inherited: 0, detected: 0, default: 0 },
     }
   }
-  const properties = augmentWorkflowProperties(input.properties, input.effective)
+  const substitutions = input.substitutions ?? []
+  const redacted = redactConfiguredValue(input.effective, "", substitutions)
+  const config = isPlainObject(redacted) ? redacted : input.effective
+  const properties = augmentWorkflowProperties(input.properties, config, substitutions)
   const byPath = new Map(properties.map((property) => [property.path, property]))
-  const ctx: TabContext = { config: input.effective, byPath }
+  const ctx: TabContext = { config, byPath }
   const tabs = [buildRunTab(ctx), buildReviewTab(ctx), buildPlanTab(ctx), buildCaptureTab(ctx), buildExploreTab(ctx)]
   const provenance = provenanceOf(properties)
   return {

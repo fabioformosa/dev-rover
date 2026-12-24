@@ -246,6 +246,7 @@ function DraftToolbar({
 function useWorkflowDraftPreview(
   activeProjectId: string | null,
   draft: ReturnType<typeof useConfigDraftStore.getState>,
+  selectedRepo: string | undefined,
   revisions: WorkflowResponse["preview"]["revisions"] | undefined,
   fetchImpl: FetchLike | undefined,
 ) {
@@ -258,7 +259,7 @@ function useWorkflowDraftPreview(
   const debouncedRequestKey = debouncedRequest ? JSON.stringify(debouncedRequest) : ""
   const baseKey = revisions ? [revisions.project, revisions.hub, revisions.repo, revisions.gitignore].map((value) => value ?? "null").join("|") : ""
   const activeRequest = debouncedRequestKey === requestKey ? debouncedRequest : null
-  const previewQuery = useWorkflowPreview(activeProjectId, draft.selectedRepo, activeRequest, debouncedRequestKey, baseKey, fetchImpl)
+  const previewQuery = useWorkflowPreview(activeProjectId, selectedRepo, activeRequest, debouncedRequestKey, baseKey, fetchImpl)
   const previewCurrent = previewQuery.data && debouncedRequestKey === requestKey && !previewQuery.isFetching && activeRequest !== null
     ? previewQuery.data
     : undefined
@@ -275,11 +276,12 @@ function ShapeBanner({
   readonly onTrackerAdapterChange: (value: string) => void
 }) {
   if (!draft.createInitial) return null
+  const requiresTrackerAdapter = draft.creationShape === "blank" || draft.creationShape === "defaults"
   return (
     <div className="settings-initial workflow-initial" role="status">
       <b>{shape ? `Creation draft: ${shape.label}` : "Initial configuration draft"}</b>
       <p>{shape ? shape.description : "The project configuration is scaffolded in .dev-rover/config.jsonc."}</p>
-      {draft.creationShape === "blank" ? <BlankAdapterControl edits={draft.edits} onSet={onTrackerAdapterChange} /> : null}
+      {requiresTrackerAdapter ? <BlankAdapterControl edits={draft.edits} onSet={onTrackerAdapterChange} /> : null}
     </div>
   )
 }
@@ -445,8 +447,9 @@ async function persistWorkflowDraft(input: {
 function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProjectId: string; readonly fetchImpl: FetchLike | undefined }) {
   const draft = useConfigDraftStore()
   const queryClient = useQueryClient()
-  const dataQuery = useWorkflow(activeProjectId, draft.selectedRepo, fetchImpl)
-  const saveMutation = useSaveConfig(activeProjectId, draft.selectedRepo, fetchImpl)
+  const selectedRepo = draft.scope === activeProjectId ? draft.selectedRepo : undefined
+  const dataQuery = useWorkflow(activeProjectId, selectedRepo, fetchImpl)
+  const saveMutation = useSaveConfig(activeProjectId, selectedRepo, fetchImpl)
   const [tabId, setTabId] = useState<WorkflowTabId>("run")
   const [selectedStepId, setSelectedStepId] = useState<string | undefined>(undefined)
   const [lens, setLens] = useState<WorkflowLens>("all")
@@ -455,7 +458,7 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
   const [reloading, setReloading] = useState(false)
   const baseRevisions = dataQuery.data?.preview.revisions
-  const { previewRequest, previewQuery, previewCurrent } = useWorkflowDraftPreview(activeProjectId, draft, baseRevisions, fetchImpl)
+  const { previewRequest, previewQuery, previewCurrent } = useWorkflowDraftPreview(activeProjectId, draft, selectedRepo, baseRevisions, fetchImpl)
   const displayed = previewCurrent ?? dataQuery.data
   const previewError = previewRequest && previewQuery.error ? errorMessage(previewQuery.error, "The workflow preview could not be computed.") : undefined
   const previewPending = Boolean(previewRequest && !previewCurrent && !previewError)
@@ -468,7 +471,7 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
     saveMutation.reset()
     setSaveError(undefined)
     setSavedMessage(undefined)
-  }, [activeProjectId, draft.selectedRepo])
+  }, [activeProjectId, selectedRepo])
 
   const announce = (message: string) => {
     setAnnouncement((current) => (current === message ? `${message} ` : message))
@@ -541,7 +544,7 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
     setSaveError(undefined)
     try {
       await dataQuery.refetch()
-      await queryClient.invalidateQueries({ queryKey: ["workflow-preview", activeProjectId, draft.selectedRepo ?? ""] })
+      await queryClient.invalidateQueries({ queryKey: ["workflow-preview", activeProjectId, selectedRepo ?? ""] })
       saveMutation.reset()
       draft.clearConflict(true)
     } finally {

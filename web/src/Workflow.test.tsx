@@ -608,7 +608,7 @@ const CREATION_SHAPES: WorkflowCreationShape[] = [
   { id: "local-branch", label: "Local branch", description: "Merge locally; branch stays local.", keys: ["vcs.merge.mode", "vcs.push_branch"], edits: [{ kind: "set", layer: "project", path: "vcs.merge.mode", value: "local-merge" }, { kind: "set", layer: "project", path: "vcs.push_branch", value: false }], saveable: true },
   { id: "pushed-branch", label: "Pushed branch", description: "Merge locally and publish the branch.", keys: ["vcs.merge.mode", "vcs.push_branch"], edits: [{ kind: "set", layer: "project", path: "vcs.merge.mode", value: "local-merge" }, { kind: "set", layer: "project", path: "vcs.push_branch", value: true }], saveable: true },
   { id: "pull-request", label: "Pull request", description: "Open a pull request through the GitHub forge preset.", keys: ["vcs.merge.mode", "vcs.push_branch", "forge.adapter"], edits: [{ kind: "set", layer: "project", path: "vcs.merge.mode", value: "pull-request" }, { kind: "set", layer: "project", path: "vcs.push_branch", value: true }, { kind: "set", layer: "project", path: "forge.adapter", value: "github" }], saveable: true },
-  { id: "defaults", label: "Start from defaults", description: "Keep every workflow value inherited.", keys: [], edits: [], saveable: true },
+  { id: "defaults", label: "Start from defaults", description: "Keep every workflow value inherited; only $schema is written and tracker.adapter must be configured.", keys: [], edits: [], saveable: false, reason: "Set tracker.adapter before this configuration can validate and be saved." },
   { id: "blank", label: "Blank workflow", description: "Start from an empty configuration with only $schema.", keys: ["tracker.adapter"], edits: [], saveable: false, reason: "Set tracker.adapter before this configuration can validate and be saved." },
 ]
 
@@ -655,7 +655,7 @@ function initialState(configured = true): FakeState {
 function initialFixtureValues(state: FakeState, request: ConfigPreviewRequest | undefined, creating: boolean): Record<string, unknown> {
   if (!creating) return { ...state.values }
   const initial = { ...defaults() }
-  if (request?.creationShape === "blank") initial["tracker.adapter"] = undefined
+  if (request?.creationShape === "blank" || request?.creationShape === "defaults") initial["tracker.adapter"] = undefined
   return initial
 }
 
@@ -925,7 +925,7 @@ describe("Workflow view", () => {
     expect(screen.getByText("Rehearsal simulation is out of scope in this slice.")).toBeInTheDocument()
   })
 
-  it("adds, removes and moves the checkpoint only among valid positions, rejecting invalid drops with a reason and showing multi-leg rules", async () => {
+  it("adds, removes and moves the checkpoint only among valid positions and shows multi-leg rules", async () => {
     const server = makeServer(initialState())
     const { user } = await openWorkflow(server.fetchImpl)
     const checkpoint = await screen.findByRole("region", { name: "Human checkpoint" })
@@ -953,14 +953,28 @@ describe("Workflow view", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Pull request\. / })).toBeInTheDocument())
     const pushSlot = document.querySelector('[data-slot="before-push"]') as HTMLElement
     expect(pushSlot).toHaveAttribute("data-slot-valid", "false")
-    const invalidReason = within(pushSlot).getByText(/Pull-request mode has no direct target push/)
-    expect(invalidReason).toBeInTheDocument()
+    expect(within(pushSlot).getByText(/Pull-request mode has no direct target push/)).toBeInTheDocument()
+  })
+
+  it("rejects an invalid pull-request checkpoint drop without writing before-push from a before-merge checkpoint", async () => {
+    const server = makeServer(initialState())
+    const { user } = await openWorkflow(server.fetchImpl)
+    const checkpoint = await screen.findByRole("region", { name: "Human checkpoint" })
+    expect(within(checkpoint).getByText("run.human_review_point: before-merge")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: /Merge\. / }))
+    await user.selectOptions(screen.getByLabelText("Merge mode value"), "pull-request")
+    await waitFor(() => expect(screen.getByRole("button", { name: /Pull request\. / })).toBeInTheDocument())
+    const pushSlot = document.querySelector('[data-slot="before-push"]') as HTMLElement
+    expect(pushSlot).toHaveAttribute("data-slot-valid", "false")
     fireEvent.dragStart(within(checkpoint).getByLabelText("Human checkpoint drag handle"))
     fireEvent.drop(pushSlot)
     await waitFor(() => expect(screen.getAllByText(/Cannot move the human checkpoint to Before pushing the target branch: Pull-request mode has no direct target push/).length).toBeGreaterThan(0))
-    const lastEdit = server.state.workflowPreviewRequests.at(-1)?.edits.find((edit) => edit.path === "run.human_review_point")
-    expect(lastEdit).toEqual({ kind: "set", layer: "project", path: "run.human_review_point", value: "before-push" })
-    expect(screen.getByRole("button", { name: /Pull request\. / })).toBeInTheDocument()
+    for (const request of server.state.workflowPreviewRequests) {
+      expect(request.edits.some((edit) => edit.path === "run.human_review_point" && edit.kind === "set" && edit.value === "before-push")).toBe(false)
+    }
+    await waitFor(() => expect(screen.getByRole("region", { name: "Human checkpoint" })).toHaveAttribute("data-checkpoint-value", "before-merge"))
+    expect(within(screen.getByRole("region", { name: "Human checkpoint" })).getByText("run.human_review_point: before-merge")).toBeInTheDocument()
   })
 
   it("distinguishes provenance lenses from server metadata and resets a project override to inherited/default", async () => {
@@ -997,7 +1011,9 @@ describe("Workflow view", () => {
     for (const label of ["Choose Local branch", "Choose Pushed branch", "Choose Pull request", "Choose Start from defaults", "Choose Blank workflow"]) {
       expect(within(shapes).getByRole("button", { name: label })).toBeInTheDocument()
     }
-    expect(within(shapes).getByText("Set tracker.adapter before this configuration can validate and be saved.")).toBeInTheDocument()
+    for (const label of ["Choose Start from defaults", "Choose Blank workflow"]) {
+      expect(within(within(shapes).getByRole("button", { name: label })).getByText("Set tracker.adapter before this configuration can validate and be saved.")).toBeInTheDocument()
+    }
 
     await user.click(within(shapes).getByRole("button", { name: "Choose Blank workflow" }))
     expect(await screen.findByText("Creation draft: Blank workflow")).toBeInTheDocument()
@@ -1015,6 +1031,70 @@ describe("Workflow view", () => {
     await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
     expect(server.state.saveRequests[0]).toMatchObject({ createInitial: true, creationShape: "blank", edits: expect.arrayContaining([{ kind: "set", layer: "project", path: "tracker.adapter", value: "local-md" }]) })
     await waitFor(() => expect(screen.getAllByText(/Configuration saved/).length).toBeGreaterThan(0))
+  })
+
+  it("previews and saves a non-blank pull-request creation shape with its real key edits", async () => {
+    const server = makeServer(initialState(false))
+    const { user } = await openWorkflow(server.fetchImpl)
+    const shapes = await screen.findByRole("list", { name: "Creation shapes" })
+    await user.click(within(shapes).getByRole("button", { name: "Choose Pull request" }))
+    expect(await screen.findByText("Creation draft: Pull request")).toBeInTheDocument()
+    await waitFor(() => {
+      const request = server.state.workflowPreviewRequests.at(-1)
+      expect(request).toMatchObject({ createInitial: true, creationShape: "pull-request" })
+      expect(request?.edits).toEqual(expect.arrayContaining([
+        { kind: "set", layer: "project", path: "vcs.merge.mode", value: "pull-request" },
+        { kind: "set", layer: "project", path: "vcs.push_branch", value: true },
+        { kind: "set", layer: "project", path: "forge.adapter", value: "github" },
+      ]))
+    })
+    const review = screen.getByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]).toMatchObject({ createInitial: true, creationShape: "pull-request" })
+    expect(server.state.saveRequests[0]?.edits).toEqual(expect.arrayContaining([
+      { kind: "set", layer: "project", path: "vcs.merge.mode", value: "pull-request" },
+      { kind: "set", layer: "project", path: "vcs.push_branch", value: true },
+      { kind: "set", layer: "project", path: "forge.adapter", value: "github" },
+    ]))
+    await waitFor(() => expect(screen.getAllByText(/Configuration saved/).length).toBeGreaterThan(0))
+  })
+
+  it("forwards the chosen creation shape when All settings previews and saves the creation draft", async () => {
+    const server = makeServer(initialState(false))
+    const { user, nav } = await openWorkflow(server.fetchImpl)
+    const shapes = await screen.findByRole("list", { name: "Creation shapes" })
+    await user.click(within(shapes).getByRole("button", { name: "Choose Blank workflow" }))
+    expect(await screen.findByText("Creation draft: Blank workflow")).toBeInTheDocument()
+
+    await user.click(within(nav).getByRole("button", { name: "All settings" }))
+    await waitFor(() => expect(server.state.configPreviewRequests.length).toBeGreaterThan(0))
+    expect(server.state.configPreviewRequests[0]).toMatchObject({ edits: [], createInitial: true, creationShape: "blank" })
+    expect(await screen.findByText(/Validation failed: save is blocked/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Review and save" })).toBeDisabled()
+
+    const adapterRow = await screen.findByRole("article", { name: "Tracker adapter" })
+    const adapterInput = within(adapterRow).getByLabelText("Tracker adapter value")
+    await user.clear(adapterInput)
+    await user.type(adapterInput, "local-md")
+    await waitFor(() => {
+      const request = server.state.configPreviewRequests.at(-1)
+      expect(request).toMatchObject({ createInitial: true, creationShape: "blank" })
+      expect(request?.edits).toContainEqual({ kind: "set", layer: "project", path: "tracker.adapter", value: "local-md" })
+    })
+    const review = screen.getByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]).toMatchObject({ createInitial: true, creationShape: "blank" })
+    expect(server.state.saveRequests[0]?.edits).toContainEqual({ kind: "set", layer: "project", path: "tracker.adapter", value: "local-md" })
   })
 
   it("supports keyboard-only tab navigation and announces checkpoint and lens changes", async () => {

@@ -162,6 +162,84 @@ test("workflow view edits the real draft live, updates from All settings, moves 
   }
 })
 
+test("unconfigured project previews and saves the pull-request creation shape with its real key edits", async ({ browser }) => {
+  const fixture = await openWorkflow(browser, () => {}, false)
+  const { page } = fixture
+  const previewBodies: Array<Record<string, unknown>> = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().includes("/workflow/preview")) {
+      previewBodies.push(request.postDataJSON() as Record<string, unknown>)
+    }
+  })
+  try {
+    const shapes = page.getByRole("list", { name: "Creation shapes" })
+    await shapes.getByRole("button", { name: "Choose Pull request" }).click()
+    await expect(page.getByText("Creation draft: Pull request")).toBeVisible()
+    await expect.poll(() => previewBodies.some((body) => body.creationShape === "pull-request")).toBe(true)
+    const shapePreview = previewBodies.find((body) => body.creationShape === "pull-request")!
+    expect(shapePreview.createInitial).toBe(true)
+    expect(shapePreview.edits).toEqual(expect.arrayContaining([
+      { kind: "set", layer: "project", path: "vcs.merge.mode", value: "pull-request" },
+      { kind: "set", layer: "project", path: "vcs.push_branch", value: true },
+      { kind: "set", layer: "project", path: "forge.adapter", value: "github" },
+    ]))
+
+    const review = page.getByRole("button", { name: "Review and save" })
+    await expect(review).toBeEnabled()
+    await review.click()
+    const dialog = page.getByRole("dialog", { name: "Review and save configuration" })
+    await dialog.getByRole("checkbox", { name: /I reviewed the affected files/ }).check()
+    await dialog.getByRole("button", { name: "Save changes" }).click()
+    await expect(page.getByText(/Configuration saved/).first()).toBeVisible()
+    const configFile = path.join(fixture.projectDir, ".dev-rover/config.jsonc")
+    const saved = JSON.parse(readFileSync(configFile, "utf8")) as Record<string, unknown>
+    expect(Object.keys(saved).sort((left, right) => left.localeCompare(right))).toEqual(["$schema", "forge", "tracker", "vcs"])
+    expect((saved.forge as { adapter: string }).adapter).toBe("github")
+    expect((saved.vcs as { merge: { mode: string }; push_branch: boolean }).merge.mode).toBe("pull-request")
+    expect((saved.vcs as { push_branch: boolean }).push_branch).toBe(true)
+    expect((saved.tracker as { adapter: string }).adapter).toBe("local-md")
+    expect("run" in saved).toBe(false)
+    expect(fixture.consoleErrors).toEqual([])
+  } finally {
+    await fixture.dispose()
+  }
+})
+
+test("completing a blank creation draft from All settings keeps only $schema and tracker.adapter", async ({ browser }) => {
+  const fixture = await openWorkflow(browser, () => {}, false)
+  const { page } = fixture
+  try {
+    const shapes = page.getByRole("list", { name: "Creation shapes" })
+    await shapes.getByRole("button", { name: "Choose Blank workflow" }).click()
+    await expect(page.getByText("Creation draft: Blank workflow")).toBeVisible()
+
+    const nav = page.getByRole("navigation", { name: "Main navigation" })
+    await nav.getByRole("button", { name: "All settings" }).click()
+    await expect(page.getByRole("alert").filter({ hasText: "Validation failed: save is blocked" })).toContainText("tracker.adapter")
+    const review = page.getByRole("button", { name: "Review and save" })
+    await expect(review).toBeDisabled()
+
+    await page.getByLabel("Tracker adapter value").fill("local-md")
+    await expect(review).toBeEnabled()
+    await review.click()
+    const dialog = page.getByRole("dialog", { name: "Review and save configuration" })
+    await dialog.getByRole("checkbox", { name: /I reviewed the affected files/ }).check()
+    await dialog.getByRole("button", { name: "Save changes" }).click()
+    await expect(page.getByRole("heading", { name: "Doctor findings after the last save" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Review and save" })).toBeDisabled()
+
+    const configFile = path.join(fixture.projectDir, ".dev-rover/config.jsonc")
+    const saved = JSON.parse(readFileSync(configFile, "utf8")) as Record<string, unknown>
+    expect(Object.keys(saved).sort((left, right) => left.localeCompare(right))).toEqual(["$schema", "tracker"])
+    expect(Object.keys(saved.tracker as object)).toEqual(["adapter"])
+    expect((saved.tracker as { adapter: string }).adapter).toBe("local-md")
+    expect("run" in saved).toBe(false)
+    expect(fixture.consoleErrors).toEqual([])
+  } finally {
+    await fixture.dispose()
+  }
+})
+
 test("unconfigured project creates a blank workflow: blocked until tracker.adapter is set, saved through preview/save and reloaded with inherited defaults", async ({ browser }) => {
   const fixture = await openWorkflow(browser, () => {}, false)
   const { page } = fixture

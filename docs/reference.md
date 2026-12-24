@@ -226,13 +226,18 @@ a model turn.
   reviewers, and multi-leg `run.legs` rules are represented explicitly (with `halt` every leg gets
   a gate at before-merge even when `human_review_point` is `never`; with `nonstop` only the first
   leg has the configured gate and its answer covers the route). Invalid drops are rejected by the
-  UI with the slot reason. Unconfigured projects also receive five creation shapes with their exact
-  real key edits: local branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed
-  branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
+  UI with the slot reason. Workflow responses reuse the configuration service redaction, so
+  credential-named capture fields and resolved substitutions stay `[redacted]` in the synthetic
+  capture-fields property, its provenance and every model summary. Unconfigured projects also
+  receive five creation shapes with their exact real key edits: local branch
+  (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed branch
+  (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
   (`vcs.merge.mode: "pull-request"`, `vcs.push_branch: true`, `forge.adapter: "github"`), start
-  from defaults (no project overrides; the required base tracker adapter is kept) and blank
-  workflow (only `$schema`, no materialised defaults; save is blocked until `tracker.adapter` is
-  configured). All shapes go through the existing draft preview and save, write through
+  from defaults (only `$schema`, no project overrides; every engine default stays inherited and
+  save is blocked until `tracker.adapter` is configured) and blank workflow (only `$schema`, no
+  materialised defaults; save is blocked until `tracker.adapter` is configured). All shapes go
+  through the existing draft preview and save, including when a draft started in Workflow is
+  completed from All settings, write through
   `jsonc-parser` and are validated by the real loader; workflow constraints from
   `src/config/workflow.ts` (pull request without publishing or PR-capable forge, branch CI without
   publishing) are reported as validation issues and block saving. `POST /api/projects/<projectId>/config/preview`

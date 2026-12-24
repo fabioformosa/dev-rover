@@ -113,6 +113,23 @@ describe("workflow model from effective configuration", () => {
     assert.ok(runIds.indexOf("target-push") < runIds.indexOf("target-ci"))
     assert.ok(runIds.indexOf("target-ci") < runIds.indexOf("release"))
     assert.ok(runIds.indexOf("release") < runIds.indexOf("cleanup"))
+    const expectedLanes: Record<string, string> = {
+      branch: "task",
+      develop: "task",
+      checks: "task",
+      review: "task",
+      push: "task",
+      "branch-ci": "task",
+      checkpoint: "main",
+      merge: "main",
+      "target-push": "main",
+      "target-ci": "main",
+      release: "main",
+      cleanup: "main",
+    }
+    for (const [id, lane] of Object.entries(expectedLanes)) {
+      assert.equal(step(response, "run", id).lane, lane, `step ${id} belongs to lane ${lane}`)
+    }
 
     const develop = step(response, "run", "develop")
     assert.match(develop.summary, /Budget 3 turns/)
@@ -153,8 +170,10 @@ describe("workflow model from effective configuration", () => {
     assert.equal(loop(response, "review").to, "develop")
     assert.match(loop(response, "review").limit ?? "", /max_dev_turns: 3/)
     assert.equal(loop(response, "branch-ci").active, false)
+    assert.equal(loop(response, "branch-ci").to, "develop")
     assert.match(loop(response, "branch-ci").reason ?? "", /No CI adapter configured/)
     assert.equal(loop(response, "target-ci").active, false)
+    assert.equal(loop(response, "target-ci").to, null)
 
     for (const tabId of ["review", "plan", "capture", "explore"]) {
       const tab = model.tabs.find((entry) => entry.id === tabId)!
@@ -261,6 +280,59 @@ describe("workflow model from effective configuration", () => {
     assert.equal(prReview.steps.find((entry) => entry.id === "pr-address")!.state, "on")
     assert.equal(prReview.loops.length, 2)
     assert.ok(prReview.loops.every((entry) => entry.active))
+  })
+
+  it("shows active branch and target CI loops with destinations and fix-forward recovery limits", async () => {
+    const ws = workspace({
+      tracker: { adapter: "local-md" },
+      ci: { adapter: "github-actions" },
+      run: { max_dev_turns: 4, ci: { max_fix_turns: 4 } },
+    })
+    const response = await responseOf(ws.service())
+    assert.equal(response.preview.valid, true, JSON.stringify(response.preview.issues))
+    assert.equal(step(response, "run", "branch-ci").state, "on")
+    assert.equal(step(response, "run", "target-ci").state, "on")
+    const branchCi = loop(response, "branch-ci")
+    assert.equal(branchCi.active, true)
+    assert.equal(branchCi.from, "branch-ci")
+    assert.equal(branchCi.to, "develop")
+    assert.equal(branchCi.limit, "max_dev_turns: 4")
+    assert.equal(branchCi.budgetKey, "run.max_dev_turns")
+    const targetCi = loop(response, "target-ci")
+    assert.equal(targetCi.active, true)
+    assert.equal(targetCi.from, "target-ci")
+    assert.equal(targetCi.to, "develop")
+    assert.equal(targetCi.limit, "max_fix_turns: 4")
+    assert.equal(targetCi.budgetKey, "run.ci.max_fix_turns")
+  })
+
+  it("reflects updated merge strategy, check fix budget, check timeout and turn timeouts in summaries and loops", async () => {
+    const ws = workspace({
+      tracker: { adapter: "local-md" },
+      vcs: { merge: { mode: "local-merge", strategy: "squash" }, push_branch: true },
+      run: {
+        local_checks: "on",
+        max_check_fixes: 5,
+        check_timeout: "45m",
+        max_dev_turns: 7,
+        turn_idle_timeout: "20m",
+        turn_ceiling: "8h",
+        reviewers: ["code"],
+      },
+    })
+    const response = await responseOf(ws.service())
+    assert.equal(response.preview.valid, true, JSON.stringify(response.preview.issues))
+    assert.match(step(response, "run", "merge").summary, /Merges with squash into target branch/)
+    const checks = step(response, "run", "checks")
+    assert.equal(checks.state, "on")
+    assert.match(checks.summary, /max fixes 5/)
+    assert.match(checks.summary, /timeout 45m/)
+    const develop = step(response, "run", "develop")
+    assert.match(develop.summary, /Budget 7 turns/)
+    assert.match(develop.summary, /idle 20m/)
+    assert.match(develop.summary, /ceiling 8h/)
+    assert.equal(loop(response, "checks").limit, "max_check_fixes: 5")
+    assert.equal(loop(response, "review").limit, "max_dev_turns: 7 · gate: must-fix")
   })
 
   it("updates the model from draft edits, explains invalid PR and branch CI combinations and blocks saving them", async () => {
@@ -382,6 +454,35 @@ describe("workflow model from effective configuration", () => {
     assert.ok(prCheckpoint.notes.some((note) => /Branch CI: watched on github-actions/.test(note)))
   })
 
+  it("reflects vcs.push_branch: false in checkpoint slots, notes and the before-merge fallback step", async () => {
+    const ws = workspace({ tracker: { adapter: "local-md" } })
+    const service = ws.service()
+    const withReviewers = await responseOf(service, {
+      edits: [
+        { kind: "set", layer: "project", path: "vcs.push_branch", value: false },
+        { kind: "set", layer: "project", path: "run.reviewers", value: ["code"] },
+      ],
+    })
+    assert.equal(withReviewers.preview.valid, true, JSON.stringify(withReviewers.preview.issues))
+    const reviewedCheckpoint = withReviewers.model.tabs.find((tab) => tab.id === "run")!.checkpoint!
+    const pushSlot = reviewedCheckpoint.slots.find((slot) => slot.value === "before-push")!
+    assert.equal(pushSlot.valid, true)
+    assert.match(pushSlot.description, /before pushing target branch to origin/)
+    assert.match(pushSlot.description, /stays local because vcs\.push_branch is false/)
+    assert.ok(reviewedCheckpoint.notes.some((note) => /Merge mode: local-merge; branch publishing: off\./.test(note)))
+    assert.equal(reviewedCheckpoint.slots.find((slot) => slot.value === "before-merge")!.afterStepId, "review")
+    assert.equal(step(withReviewers, "run", "push").state, "off")
+
+    const withoutReviewers = await responseOf(service, {
+      edits: [
+        { kind: "set", layer: "project", path: "vcs.push_branch", value: false },
+        { kind: "set", layer: "project", path: "run.reviewers", value: [] },
+      ],
+    })
+    const soloCheckpoint = withoutReviewers.model.tabs.find((tab) => tab.id === "run")!.checkpoint!
+    assert.equal(soloCheckpoint.slots.find((slot) => slot.value === "before-merge")!.afterStepId, "develop")
+  })
+
   it("derives the provenance lens from server metadata and resetting removes the project override", async () => {
     const ws = workspace({ tracker: { adapter: "local-md" }, run: { max_dev_turns: 5 } })
     writeFileSync(ws.localFile, JSON.stringify({ run: { review_gate: "none" } }))
@@ -407,6 +508,57 @@ describe("workflow model from effective configuration", () => {
     const resetEntry = reset.model.provenance.find((entry) => entry.path === "run.max_dev_turns")!
     assert.equal(resetEntry.origin, "default")
     assert.equal(reset.preview.properties.find((property) => property.path === "run.max_dev_turns")!.value, 3)
+  })
+
+  it("never returns credential-named capture keys or resolved substitutions in the workflow response", async () => {
+    const captureSecret = "resolved-capture-secret-42"
+    const summarySecret = "resolved-summary-secret-99"
+    const plainCredential = "plain-capture-credential-77"
+    const ws = workspace({
+      tracker: {
+        adapter: "local-md",
+        options: {
+          capture: {
+            fields: [
+              { key: "sprint", prompt: "Which sprint is {env:DEV_ROVER_CAPTURE_SECRET}?", token: plainCredential },
+              { key: "{env:DEV_ROVER_CAPTURE_SECRET}", prompt: "Who owns it?" },
+            ],
+          },
+        },
+        states: { draft: "{env:DEV_ROVER_SUMMARY_SECRET}" },
+        language: "{env:DEV_ROVER_SUMMARY_SECRET}",
+      },
+      vcs: { branch: "{env:DEV_ROVER_SUMMARY_SECRET}" },
+      pr: { language: "{env:DEV_ROVER_SUMMARY_SECRET}", "dev-rover-signature": "{env:DEV_ROVER_SUMMARY_SECRET}" },
+      plan: { templates: { "*": "{env:DEV_ROVER_SUMMARY_SECRET}" } },
+      explore: { templates: { container: "{env:DEV_ROVER_SUMMARY_SECRET}", item: "{env:DEV_ROVER_SUMMARY_SECRET}" } },
+    })
+    ws.env.DEV_ROVER_CAPTURE_SECRET = captureSecret
+    ws.env.DEV_ROVER_SUMMARY_SECRET = summarySecret
+    const service = ws.service()
+    for (const response of [
+      await responseOf(service),
+      await responseOf(service, { edits: [{ kind: "set", layer: "project", path: "run.max_dev_turns", value: 4 }] }),
+    ]) {
+      const serialized = JSON.stringify(response)
+      for (const secret of [captureSecret, summarySecret, plainCredential]) {
+        assert.equal(serialized.includes(secret), false, `workflow response never exposes ${secret}`)
+      }
+      assert.match(serialized, /\[redacted\]/)
+      const captureFields = response.preview.properties.find((property) => property.path === "tracker.options.capture.fields")!
+      assert.deepEqual(captureFields.value, [
+        { key: "sprint", prompt: "Which sprint is [redacted]?", token: "[redacted]" },
+        { key: "[redacted]", prompt: "Who owns it?" },
+      ])
+      assert.equal(JSON.stringify(captureFields.provenance).includes(plainCredential), false)
+      assert.match(step(response, "run", "branch").summary, /\[redacted\]/)
+      assert.match(step(response, "review", "pr-reply").summary, /\[redacted\]/)
+      assert.match(step(response, "plan", "pl-write").summary, /\[redacted\]/)
+      assert.match(step(response, "capture", "cp-fields").summary, /\[redacted\]/)
+      assert.match(step(response, "capture", "cp-language").summary, /\[redacted\]/)
+      assert.match(step(response, "capture", "cp-mark").summary, /\[redacted\]/)
+      assert.match(step(response, "explore", "ex-split").summary, /\[redacted\]/)
+    }
   })
 
   it("offers five creation shapes that write only their real keys, defaults leaves values inherited and blank blocks save until tracker.adapter is set", async () => {
@@ -438,6 +590,8 @@ describe("workflow model from effective configuration", () => {
       { kind: "set", layer: "project", path: "forge.adapter", value: "github" },
     ])
     assert.deepEqual(byId.get("defaults")!.edits, [])
+    assert.equal(byId.get("defaults")!.saveable, false)
+    assert.match(byId.get("defaults")!.reason ?? "", /tracker\.adapter/)
     assert.deepEqual(byId.get("blank")!.edits, [])
     assert.equal(byId.get("blank")!.saveable, false)
     assert.match(byId.get("blank")!.reason ?? "", /tracker\.adapter/)
@@ -460,6 +614,18 @@ describe("workflow model from effective configuration", () => {
     })
     assert.equal(blankSavedBlocked.kind, "invalid")
     assert.equal(existsSync(ws.projectFile), false, "blocked blank writes nothing")
+
+    const defaults = await previewShape("defaults")
+    assert.equal(defaults.response.preview.valid, false)
+    assert.ok(defaults.response.preview.issues.some((issue) => issue.path === "tracker.adapter" && /no tracker configured/.test(issue.message)))
+    const defaultsSavedBlocked = await service.save("p_project", undefined, {
+      edits: defaults.request.edits,
+      createInitial: true,
+      creationShape: "defaults",
+      expectedRevisions: defaults.response.preview.revisions,
+    })
+    assert.equal(defaultsSavedBlocked.kind, "invalid")
+    assert.equal(existsSync(ws.projectFile), false, "blocked defaults writes nothing")
 
     const blankWithAdapter = await previewShape("blank", [{ kind: "set", layer: "project", path: "tracker.adapter", value: "local-md" }])
     assert.equal(blankWithAdapter.response.preview.valid, true)
@@ -487,11 +653,14 @@ describe("workflow model from effective configuration", () => {
       const service = ws.service()
       const base = await responseOf(service)
       const shape = base.model.creation.shapes.find((entry) => entry.id === shapeId)!
-      const preview = await responseOf(service, { edits: shape.edits, createInitial: true, creationShape: shape.id as CreationShapeId })
+      const edits = shapeId === "defaults"
+        ? [...shape.edits, { kind: "set" as const, layer: "project" as const, path: "tracker.adapter", value: "local-md" }]
+        : shape.edits
+      const preview = await responseOf(service, { edits, createInitial: true, creationShape: shape.id as CreationShapeId })
       assert.equal(preview.preview.valid, true, `${shapeId}: ${JSON.stringify(preview.preview.issues)}`)
       assert.equal(preview.preview.affectedFiles.some((file) => file.layer === "project"), true)
       const saved = await service.save("p_project", undefined, {
-        edits: shape.edits,
+        edits,
         createInitial: true,
         creationShape: shape.id,
         expectedRevisions: preview.preview.revisions,

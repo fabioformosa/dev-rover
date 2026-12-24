@@ -11,6 +11,7 @@ import type {
   ConfigTab,
   ConfigTabId,
   ConfigValidationIssue,
+  CreationShapeId,
   WritableConfigLayer,
 } from "../../../src/ui/contracts/index.ts"
 import { ApiError, conflictFilesOf, type FetchLike } from "../api.ts"
@@ -311,14 +312,19 @@ function useDraftPreview(
   selectedRepo: string | undefined,
   edits: ConfigPreviewRequest["edits"],
   createInitial: boolean,
+  creationShape: CreationShapeId | undefined,
   revisions: ConfigResponse["revisions"] | undefined,
   fetchImpl: FetchLike | undefined,
 ) {
   const previewRequest = useMemo<ConfigPreviewRequest | null>(() => {
     if (!activeProjectId) return null
     if (edits.length === 0 && !createInitial) return null
-    return { edits, ...(createInitial ? { createInitial: true } : {}) }
-  }, [activeProjectId, edits, createInitial])
+    return {
+      edits,
+      ...(createInitial ? { createInitial: true } : {}),
+      ...(createInitial && creationShape ? { creationShape } : {}),
+    }
+  }, [activeProjectId, edits, createInitial, creationShape])
   const requestKey = previewRequest ? JSON.stringify(previewRequest) : ""
   const debouncedRequest = useDebouncedValue(previewRequest, 120)
   const debouncedRequestKey = debouncedRequest ? JSON.stringify(debouncedRequest) : ""
@@ -510,9 +516,10 @@ function PropertyGroups({
 export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, focus }: SettingsViewProps) {
   const draft = useConfigDraftStore()
   const queryClient = useQueryClient()
-  const configQuery = useConfig(activeProjectId, draft.selectedRepo, fetchImpl)
-  const saveMutation = useSaveConfig(activeProjectId, draft.selectedRepo, fetchImpl)
-  const postSaveDoctor = usePostSaveDoctor(activeProjectId, draft.selectedRepo)
+  const selectedRepo = draft.scope === activeProjectId ? draft.selectedRepo : undefined
+  const configQuery = useConfig(activeProjectId, selectedRepo, fetchImpl)
+  const saveMutation = useSaveConfig(activeProjectId, selectedRepo, fetchImpl)
+  const postSaveDoctor = usePostSaveDoctor(activeProjectId, selectedRepo)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
   const [reloading, setReloading] = useState(false)
 
@@ -527,7 +534,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
     saveMutation.reset()
     setSaveError(undefined)
     postSaveDoctor.clear()
-  }, [activeProjectId, draft.selectedRepo])
+  }, [activeProjectId, selectedRepo])
 
   useEffect(() => {
     if (!focus) return
@@ -544,9 +551,10 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
   const data = configQuery.data
   const { previewRequest, previewQuery, previewCurrent } = useDraftPreview(
     activeProjectId,
-    draft.selectedRepo,
+    selectedRepo,
     draft.edits,
     draft.createInitial,
+    draft.creationShape,
     data?.revisions,
     fetchImpl,
   )
@@ -650,7 +658,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
     setSaveError(undefined)
     try {
       await configQuery.refetch()
-      await queryClient.invalidateQueries({ queryKey: ["config-preview", activeProjectId, draft.selectedRepo ?? ""] })
+      await queryClient.invalidateQueries({ queryKey: ["config-preview", activeProjectId, selectedRepo ?? ""] })
       saveMutation.reset()
       draft.clearConflict(true)
     } finally {
@@ -664,6 +672,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
       const result = await saveMutation.mutateAsync({
         edits: draft.edits,
         ...(draft.createInitial ? { createInitial: true } : {}),
+        ...(draft.createInitial && draft.creationShape ? { creationShape: draft.creationShape } : {}),
         expectedRevisions: previewCurrent.revisions,
       })
       if (result.status === "saved") {

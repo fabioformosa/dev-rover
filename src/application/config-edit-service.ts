@@ -185,7 +185,8 @@ export class ConfigEditService {
       const resolution = this.resolveCandidate(scope, built.fileContents)
       const preview = this.previewResponse(scope, built, resolution, edits)
       const effective = resolution.kind === "invalid" ? undefined : resolution.effective
-      const properties = resolution.kind === "invalid" ? [] : augmentWorkflowProperties(preview.properties, effective!)
+      const substitutions = resolution.kind === "invalid" ? [] : resolution.substitutions
+      const properties = resolution.kind === "invalid" ? [] : augmentWorkflowProperties(preview.properties, effective!, substitutions)
       const augmented: ConfigPreviewResponse = { ...preview, properties }
       const model = buildWorkflowModel({
         status: augmented.status,
@@ -194,6 +195,7 @@ export class ConfigEditService {
         properties,
         valid: augmented.valid,
         issues: augmented.issues,
+        substitutions,
       })
       return { kind: "response", response: { model, preview: augmented } }
     } catch (error) {
@@ -621,7 +623,7 @@ function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit
 }
 
 function creationBaseText(shape: CreationShapeId): string {
-  if (shape === "blank") {
+  if (shape === "blank" || shape === "defaults") {
     return `${JSON.stringify({ $schema: CONFIG_SCHEMA }, null, 2)}\n`
   }
   return `${JSON.stringify({ $schema: CONFIG_SCHEMA, tracker: { adapter: "local-md" } }, null, 2)}\n`
