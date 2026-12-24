@@ -270,6 +270,49 @@ describe("All settings view", () => {
     expect(screen.getByText(/No settings match/)).toBeInTheDocument()
   })
 
+  it("renders an explicit null removal as the effective outcome instead of an override by default", async () => {
+    const removed = prop("run.review_gate", "Automated review gate", {
+      control: "select",
+      type: "string | null",
+      defaultValue: "must-fix",
+      value: null,
+      valuePresent: false,
+      source: ".dev-rover/config.local.jsonc",
+      explicitlyConfigured: true,
+      overridden: true,
+      overrideExplanation: "Higher-priority layers override lower ones: .dev-rover/config.jsonc sets \"all\"; .dev-rover/config.local.jsonc overrides .dev-rover/config.jsonc and removes the inherited value (null). The value stays unset: .dev-rover/config.local.jsonc removed it.",
+      provenance: [
+        { layer: "project", source: ".dev-rover/config.jsonc", value: "all", removed: false, isEffective: false },
+        { layer: "local", source: ".dev-rover/config.local.jsonc", value: null, removed: true, isEffective: true },
+      ],
+    })
+    const fetchImpl = baseFetch(SINGLE_PROJECT, () => response(configResponse({ properties: [removed] })))
+    const user = await openSettings(fetchImpl)
+    const row = await screen.findByRole("article", { name: "Automated review gate" })
+    expect(within(row).getByText("Overridden by .dev-rover/config.local.jsonc")).toBeInTheDocument()
+    expect(within(row).queryByText(/Overridden by default/)).not.toBeInTheDocument()
+    expect(row.className).toContain("is-overridden")
+    expect(within(row).getByText("(unset)")).toBeInTheDocument()
+    expect(within(row).getByText("Removed (null)")).toBeInTheDocument()
+
+    await user.click(within(row).getByRole("button", { name: /Automated review gate/ }))
+    expect(within(row).getByText("removes the inherited value (null)")).toBeInTheDocument()
+    const provenanceItems = within(row).getAllByRole("listitem")
+    const localEntry = provenanceItems.find((item) => item.textContent?.includes("removes the inherited value"))!
+    expect(localEntry).toHaveTextContent("effective")
+    expect(localEntry).not.toHaveTextContent("overridden")
+    const projectEntry = provenanceItems.find((item) => item.textContent?.trim().endsWith("overridden"))!
+    expect(projectEntry).toHaveTextContent("all")
+
+    const tabs = screen.getByRole("tablist", { name: "Configuration layers" })
+    await user.click(within(tabs).getByRole("tab", { name: "Local" }))
+    const localRow = screen.getByRole("article", { name: "Automated review gate" })
+    expect(localRow.className).not.toContain("is-overridden")
+    expect(within(localRow).getByText("Set in this layer")).toBeInTheDocument()
+    expect(within(localRow).getByText("Removed (null)")).toBeInTheDocument()
+    expect(within(localRow).queryByText(/Overridden by default/)).not.toBeInTheDocument()
+  })
+
   it("shows conditional fields only from API visibility, redaction and deprecation indicators", async () => {
     const properties = [
       prop("tracker.adapter", "Tracker adapter", { value: "local-md", explicitlyConfigured: true }),

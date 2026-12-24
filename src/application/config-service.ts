@@ -17,8 +17,8 @@ import {
 import { readConfigProvenance, type ConfigReadInput, type ConfigReadSuccess } from "./config-provenance.ts"
 import { defaultUserConfigPath } from "../config/load.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { redactConfiguredValue, isCredentialPath } from "../config/redact.ts"
-import { sourceOf, type ConfigIssue, type ConfigLayerId, type ConfigProvenanceEntry, type DiscoveryConfig } from "../config/index.ts"
+import { redactConfiguredValue, redactSubstitutions, isCredentialPath } from "../config/redact.ts"
+import { sourceOf, type ConfigIssue, type ConfigLayerId, type ConfigProvenanceEntry, type DiscoveryConfig, type Sources } from "../config/index.ts"
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
 import { discoverRepositories, resolveRepositorySelector, safeRepositorySelector, SAFE_REPOSITORY_NAME, type ResolvedRepository } from "./project-context.ts"
 import type { ConfigContext, ConfigItemProperty, ConfigProvenanceEntry as ConfigProvenanceDto, ConfigProperty, ConfigResponse, ConfigTab } from "../ui/contracts/index.ts"
@@ -58,9 +58,9 @@ function defaultMap(defaults: Record<string, unknown>, collectionPath: string): 
   return isPlainObject(value) ? value : {}
 }
 
-function entriesFor(provenance: Record<string, ConfigProvenanceEntry[]>, path: string, includeDescendants: boolean): ConfigProvenanceEntry[] {
+function entriesFor(provenance: Record<string, ConfigProvenanceEntry[]>, path: string): ConfigProvenanceEntry[] {
   const exact = provenance[path] ?? []
-  if (exact.length > 0 || !includeDescendants) return [...exact].sort((left, right) => left.order - right.order)
+  if (exact.length > 0) return [...exact].sort((left, right) => left.order - right.order)
   const prefix = `${path}.`
   return Object.entries(provenance)
     .filter(([key]) => key.startsWith(prefix))
@@ -68,17 +68,48 @@ function entriesFor(provenance: Record<string, ConfigProvenanceEntry[]>, path: s
     .sort((left, right) => left.order - right.order)
 }
 
-function winnerOrder(entries: ConfigProvenanceEntry[], source: string, value: unknown, valuePresent: boolean): number | undefined {
-  if (!valuePresent) return undefined
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!
-    if (!entry.removed && entry.source === source && isDeepStrictEqual(entry.value, value)) return entry.order
+interface EffectiveProvenance {
+  orders: Set<number>
+  winner: ConfigProvenanceEntry | undefined
+  source: string
+}
+
+function provenanceByPath(entries: ConfigProvenanceEntry[]): Map<string, ConfigProvenanceEntry[]> {
+  const byPath = new Map<string, ConfigProvenanceEntry[]>()
+  for (const entry of entries) {
+    const group = byPath.get(entry.path)
+    if (group) group.push(entry)
+    else byPath.set(entry.path, [entry])
   }
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!
-    if (!entry.removed && entry.source === source) return entry.order
+  return byPath
+}
+
+function effectiveEntryForPath(group: ConfigProvenanceEntry[], sources: Sources | undefined, fallbackSource: string): ConfigProvenanceEntry | undefined {
+  const last = group.at(-1)
+  if (!last) return undefined
+  if (last.removed) return last
+  const sourceAt = sources ? (sources[last.path] ?? sourceOf(sources, last.path)) : fallbackSource
+  for (let index = group.length - 1; index >= 0; index--) {
+    const entry = group[index]!
+    if (!entry.removed && entry.source === sourceAt) return entry
   }
   return undefined
+}
+
+/**
+ * Resolves the effective outcome per leaf path: the last explicit entry wins, a final explicit null
+ * is the winning removal, and entries dropped by a later adapter switch stay overridden.
+ */
+function effectiveProvenance(entries: ConfigProvenanceEntry[], sources: Sources | undefined, fallbackSource: string): EffectiveProvenance {
+  const orders = new Set<number>()
+  let winner: ConfigProvenanceEntry | undefined
+  for (const group of provenanceByPath(entries).values()) {
+    const effective = effectiveEntryForPath(group, sources, fallbackSource)
+    if (!effective) continue
+    orders.add(effective.order)
+    if (!winner || effective.order > winner.order) winner = effective
+  }
+  return { orders, winner, source: winner?.source ?? fallbackSource }
 }
 
 interface RowSource {
@@ -97,6 +128,7 @@ interface RowSource {
   hasDefault: boolean
   source: string
   entries: ConfigProvenanceEntry[]
+  sources?: Sources
   substitutions: string[]
   adapter?: { port: string; adapter: string | null; known: boolean }
   dynamic?: boolean
@@ -110,8 +142,9 @@ function redactYourText(value: unknown, path: string, substitutions: string[]): 
   return redactConfiguredValue(value, path, substitutions)
 }
 
-function buildPropertyText(entries: ConfigProvenanceEntry[], winner: number | undefined, effectiveRedacted: unknown, valuePresent: boolean, explicitlySetToDefault: boolean, source: string): string | undefined {
+function buildPropertyText(entries: ConfigProvenanceEntry[], winner: number | undefined, effectiveOrders: ReadonlySet<number>, effectiveRedacted: unknown, valuePresent: boolean, explicitlySetToDefault: boolean, source: string): string | undefined {
   if (entries.length === 0) return undefined
+  if (new Set(entries.map((entry) => entry.path)).size > 1) return buildContainerText(entries, effectiveOrders, explicitlySetToDefault)
   const last = entries.at(-1)!
   const describe = (entry: ConfigProvenanceEntry) => entry.removed
     ? `${entry.source} removes the inherited value (explicit null)`
@@ -134,7 +167,32 @@ function buildPropertyText(entries: ConfigProvenanceEntry[], winner: number | un
   return `Higher-priority layers override lower ones: ${head}; ${transitions.join("; ")}. ${conclusion}${suffix}`
 }
 
+function containerOutcome(effective: ConfigProvenanceEntry | undefined): string {
+  if (effective?.removed) return `the value stays unset: ${effective.source} removed it`
+  if (effective) return `the effective value comes from ${effective.source}`
+  return "no explicit entry is effective"
+}
+
+function buildContainerText(entries: ConfigProvenanceEntry[], effectiveOrders: ReadonlySet<number>, explicitlySetToDefault: boolean): string {
+  const details = [...provenanceByPath(entries).entries()].map(([propertyPath, group]) => {
+    const chain = group.map((entry, index) => {
+      if (index === 0) {
+        return entry.removed ? `${entry.source} removes the inherited value (explicit null)` : `${entry.source} sets ${valueText(entry.value)}`
+      }
+      const lower = group[index - 1]!
+      return entry.removed
+        ? `${entry.source} overrides ${lower.source} and removes the inherited value (null)`
+        : `${entry.source} overrides ${lower.source} with ${valueText(entry.value)}`
+    }).join("; ")
+    const effective = group.filter((entry) => effectiveOrders.has(entry.order)).at(-1)
+    return `${propertyPath}: ${chain}; ${containerOutcome(effective)}`
+  })
+  const suffix = explicitlySetToDefault ? " It is explicitly set to its default value." : ""
+  return `Explicit descendant settings: ${details.join(". ")}.${suffix}`
+}
+
 function conclusionText(winning: ConfigProvenanceEntry | undefined, valuePresent: boolean, last: ConfigProvenanceEntry, effectiveRedacted: unknown, source: string): string {
+  if (winning?.removed) return `The value stays unset: ${winning.source} removed it.`
   if (winning !== undefined) return `The effective value ${valueText(effectiveRedacted)} comes from ${winning.source}.`
   if (valuePresent) return `The effective value ${valueText(effectiveRedacted)} falls back to its default (source ${source}).`
   if (last.removed) return `The value stays unset: ${last.source} removed it.`
@@ -146,13 +204,15 @@ function makeRow(input: RowSource): ConfigProperty {
   const redactedDefault = input.hasDefault ? redactYourText(input.defaultValue, input.path, input.substitutions) : null
   const explicitlyConfigured = input.entries.length > 0
   const explicitlySetToDefault = explicitlyConfigured && input.valuePresent && input.hasDefault && isDeepStrictEqual(input.value, input.defaultValue)
-  const winner = winnerOrder(input.entries, input.source, input.value, input.valuePresent)
+  const effective = effectiveProvenance(input.entries, input.sources, input.source)
+  const winner = effective.winner?.order
+  const source = effective.source
   const provenance: ConfigProvenanceDto[] = input.entries.map((entry) => ({
     layer: entry.layer as ConfigLayerId,
     source: entry.source,
     value: entry.removed ? null : redactYourText(entry.value, entry.path, input.substitutions),
     removed: entry.removed,
-    isEffective: winner !== undefined && entry.order === winner,
+    isEffective: effective.orders.has(entry.order),
   }))
   const redactedEntries = input.entries.map((entry, index) => ({
     ...entry,
@@ -166,10 +226,11 @@ function makeRow(input: RowSource): ConfigProperty {
   const overrideExplanation = buildPropertyText(
     explanationEntries,
     winner,
+    effective.orders,
     redactedValue,
     input.valuePresent,
     explicitlySetToDefault,
-    input.source,
+    source,
   )
   const shownJson = JSON.stringify(redactedValue ?? null)
   const redacted = isCredentialPath(input.path) || shownJson.includes("[redacted]")
@@ -192,12 +253,12 @@ function makeRow(input: RowSource): ConfigProperty {
     hasDefault: input.hasDefault,
     value: redactedValue,
     valuePresent: input.valuePresent,
-    source: input.source,
+    source,
     explicitlyConfigured,
     explicitlySetToDefault,
     provenance,
     ...(overrideExplanation !== undefined ? { overrideExplanation } : {}),
-    overridden: input.entries.length > 1,
+    overridden: input.entries.length > 1 && provenance.some((entry) => !entry.isEffective),
     deprecated: input.metadata.deprecated === true,
     ...(input.metadata.deprecationNote !== undefined ? { deprecationNote: input.metadata.deprecationNote } : {}),
     examples: input.metadata.examples ?? [],
@@ -229,7 +290,7 @@ function staticRow(catalog: CatalogProperty, resolution: ConfigReadSuccess): Con
   const value = propertyValue(resolution, path)
   const valuePresent = value !== undefined
   const source = resolution.sources[path] ?? sourceOf(resolution.sources, path)
-  const entries = entriesFor(resolution.provenance, path, Boolean(catalog.metadata.collection))
+  const entries = entriesFor(resolution.provenance, path)
   const itemProperties = itemPropertiesFor(path)
   return row({
     path,
@@ -247,6 +308,7 @@ function staticRow(catalog: CatalogProperty, resolution: ConfigReadSuccess): Con
     hasDefault: catalog.hasDefault,
     source,
     entries,
+    sources: resolution.sources,
     substitutions: resolution.substitutions,
     condition: conditionFor(catalog.metadata, config),
     ...(itemProperties.length > 0 ? { itemProperties } : {}),
@@ -358,7 +420,7 @@ function mapEntryRow(
     control: "json" as const,
   }
   const dynamicPath = `${collectionPath}.${key}`
-  const entries = entriesFor(resolution.provenance, dynamicPath, true)
+  const entries = entriesFor(resolution.provenance, dynamicPath)
   const source = resolution.sources[dynamicPath] ?? sourceOf(resolution.sources, dynamicPath)
   const defaultValue = defaults[key]
   return dynamicRow({
@@ -419,7 +481,7 @@ function adapterFieldOptionRow(
     defaultValue: hasDefault ? (field.defaultValue ?? defaults[field.key]) : undefined,
     hasDefault,
     source: resolution.sources[dynamicPath] ?? sourceOf(resolution.sources, dynamicPath),
-    entries: entriesFor(resolution.provenance, dynamicPath, true),
+    entries: entriesFor(resolution.provenance, dynamicPath),
     substitutions: resolution.substitutions,
     config: resolution.effective,
     adapter: { port, adapter, known: true },
@@ -456,7 +518,7 @@ function customAdapterOptionRow(
     defaultValue,
     hasDefault: defaultValue !== undefined,
     source: resolution.sources[dynamicPath] ?? sourceOf(resolution.sources, dynamicPath),
-    entries: entriesFor(resolution.provenance, dynamicPath, true),
+    entries: entriesFor(resolution.provenance, dynamicPath),
     substitutions: resolution.substitutions,
     config: resolution.effective,
     adapter: { port, adapter, known: metadata !== undefined },
@@ -485,7 +547,7 @@ function checkRows(resolution: ConfigReadSuccess): ConfigProperty[] {
   if (!Array.isArray(checks)) return []
   const base = catalogEntry("checks")
   if (!base) return []
-  const entries = entriesFor(resolution.provenance, "checks", true)
+  const entries = entriesFor(resolution.provenance, "checks")
   const source = resolution.sources.checks ?? sourceOf(resolution.sources, "checks")
   return checks.filter((check): check is Record<string, unknown> => isPlainObject(check) && typeof check.id === "string").map((check) => {
     const id = String(check.id)
@@ -495,7 +557,7 @@ function checkRows(resolution: ConfigReadSuccess): ConfigProperty[] {
       metadata: {
         ...base.metadata,
         label: `Check "${id}"`,
-        description: `Configured repository check "${id}": ${String(check.run ?? "")}.`,
+        description: `Configured repository check "${id}": ${redactSubstitutions(String(check.run ?? ""), resolution.substitutions)}.`,
         consequences: "This check runs during local verification and may block merging.",
       },
       type: "object",
@@ -618,11 +680,13 @@ function discoveryOf(resolution: ConfigReadSuccess | undefined): DiscoveryConfig
 export class ConfigReadService {
   private readonly store: ProjectsRegistryStore
   private readonly env: Record<string, string | undefined>
+  private readonly home?: string
   private readonly userConfigPath?: string
 
   constructor(options: ConfigReadServiceOptions) {
     this.store = new ProjectsRegistryStore({ filePath: options.registryPath })
     this.env = options.env ?? process.env
+    this.home = options.home
     this.userConfigPath = options.userConfigPath
   }
 
@@ -637,7 +701,7 @@ export class ConfigReadService {
     const base: ConfigReadInput = {
       projectDir: project.path,
       env: this.env,
-      userConfigPath: this.userConfigPath ?? defaultUserConfigPath(this.env),
+      userConfigPath: this.userConfigPath ?? defaultUserConfigPath(this.env, this.home),
     }
     if (project.kind === "single") return this.readSingle(project, base, selector)
     return this.readHub(project, base, selector)

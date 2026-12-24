@@ -105,6 +105,40 @@ describe("configuration provenance service", () => {
     assert.deepEqual(inherited.provenance, [])
   })
 
+  it("aggregates descendant provenance for configured object containers", () => {
+    const ws = workspace()
+    ws.project({ tracker: { adapter: "local-md" }, run: { max_dev_turns: 4 } })
+    const resolved = readConfigProvenance({ projectDir: ws.projectDir, userConfigPath: ws.userConfigPath, env: ws.env })
+    assert.equal(resolved.kind, "ok")
+    if (resolved.kind !== "ok") return
+    const rows = buildConfigProperties(resolved)
+    const run = rows.find((row) => row.path === "run")!
+    assert.equal((run.value as Record<string, unknown>).max_dev_turns, 4)
+    assert.equal(run.explicitlyConfigured, true)
+    assert.equal(run.explicitlySetToDefault, false)
+    assert.equal(run.source, ".dev-rover/config.jsonc")
+    assert.equal(run.overridden, false)
+    assert.deepEqual(run.provenance.map((entry) => [entry.layer, entry.source, entry.value, entry.isEffective]), [
+      ["project", ".dev-rover/config.jsonc", 4, true],
+    ])
+    assert.match(run.overrideExplanation ?? "", /\.dev-rover\/config\.jsonc/)
+    const chat = rows.find((row) => row.path === "chat")!
+    assert.equal(chat.explicitlyConfigured, false)
+    assert.equal(chat.source, "default")
+    assert.deepEqual(chat.provenance, [])
+
+    const defaultWs = workspace()
+    defaultWs.project({ tracker: { adapter: "local-md" }, run: { max_dev_turns: 3 } })
+    const defaultResolved = readConfigProvenance({ projectDir: defaultWs.projectDir, userConfigPath: defaultWs.userConfigPath, env: defaultWs.env })
+    assert.equal(defaultResolved.kind, "ok")
+    if (defaultResolved.kind !== "ok") return
+    const explicitDefault = buildConfigProperties(defaultResolved).find((row) => row.path === "run")!
+    assert.equal(explicitDefault.explicitlyConfigured, true)
+    assert.equal(explicitDefault.explicitlySetToDefault, true)
+    assert.equal(explicitDefault.source, ".dev-rover/config.jsonc")
+    assert.equal(explicitDefault.provenance.at(-1)?.isEffective, true)
+  })
+
   it("preserves null deletion outside tracker.states and null transition inside it", () => {
     const ws = workspace()
     ws.project({
@@ -122,10 +156,22 @@ describe("configuration provenance service", () => {
     const dir = rows.find((row) => row.path === "tracker.options.dir")!
     assert.equal(dir.valuePresent, false)
     assert.equal(dir.explicitlyConfigured, true)
-    assert.equal(dir.provenance.at(-1)?.removed, true)
-    assert.equal(dir.provenance.at(-1)?.layer, "local")
+    assert.equal(dir.source, ".dev-rover/config.local.jsonc")
+    assert.deepEqual(dir.provenance.map((entry) => [entry.layer, entry.removed, entry.isEffective]), [
+      ["project", false, false],
+      ["local", true, true],
+    ])
     assert.match(dir.overrideExplanation ?? "", /removes the inherited value/)
     assert.equal(rows.find((row) => row.path === "tracker.options.prefix")?.value, "DR")
+
+    const tracker = rows.find((row) => row.path === "tracker")!
+    assert.equal(tracker.explicitlyConfigured, true)
+    assert.equal(tracker.source, ".dev-rover/config.local.jsonc")
+    assert.ok(tracker.provenance.some((entry) => entry.layer === "local" && entry.removed && entry.isEffective))
+    const release = rows.find((row) => row.path === "release")!
+    assert.equal(release.explicitlyConfigured, true)
+    assert.equal(release.source, ".dev-rover/config.local.jsonc")
+    assert.ok(release.provenance.some((entry) => entry.layer === "local" && entry.removed && entry.isEffective))
 
     const blocked = rows.find((row) => row.path === "tracker.states.blocked")!
     assert.equal(blocked.valuePresent, true)
@@ -139,8 +185,11 @@ describe("configuration provenance service", () => {
     const params = rows.find((row) => row.path === "release.params")!
     assert.deepEqual(params.value, {})
     assert.equal(params.explicitlyConfigured, true)
-    assert.equal(params.provenance.at(-1)?.removed, true)
-    assert.equal(params.provenance.at(-1)?.layer, "local")
+    assert.equal(params.source, ".dev-rover/config.local.jsonc")
+    assert.deepEqual(params.provenance.map((entry) => [entry.layer, entry.removed, entry.isEffective]), [
+      ["project", false, false],
+      ["local", true, true],
+    ])
     assert.equal(rows.some((row) => row.path === "release.params.kind"), false, "deleted map entries are not effective entries")
   })
 
@@ -190,6 +239,24 @@ describe("configuration provenance service", () => {
     assert.ok(limitIssue)
     assert.equal(limitIssue.message.includes("plain-secret-token"), false)
     assert.match(limitIssue.message, /\[redacted\]/)
+
+    for (const [kind, tokenValue, secretText] of [
+      ["array", ["array-secret-value"], "array-secret-value"],
+      ["object", { nested: "object-secret-value" }, "object-secret-value"],
+    ] as const) {
+      const nonStringWs = workspace()
+      nonStringWs.project({
+        tracker: { adapter: "local-md", options: { token: tokenValue } },
+        limits: { "tracker.options.token": ["allowed-value"] },
+      })
+      const nonString = readConfigProvenance({ projectDir: nonStringWs.projectDir, userConfigPath: nonStringWs.userConfigPath, env: nonStringWs.env })
+      assert.equal(nonString.kind, "invalid", `${kind} credential with a limit rule is invalid`)
+      if (nonString.kind !== "invalid") continue
+      const issue = nonString.issues.find((entry) => entry.path === "tracker.options.token")
+      assert.ok(issue, `${kind} credential produces a property-level issue`)
+      assert.equal(issue.message.includes(secretText), false, `${kind} credential secret never appears in the issue text`)
+      assert.match(issue.message, /\[redacted\]/)
+    }
   })
 
   it("returns the defaults inventory for an unconfigured project and structured issues for an invalid one", () => {

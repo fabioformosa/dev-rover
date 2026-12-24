@@ -86,6 +86,7 @@ describe("GET /api/projects/{projectId}/config", () => {
       run: { max_dev_turns: 3, review_gate: "all" },
     })
     writeConfig(dir, ".dev-rover/config.local.jsonc", { run: { review_gate: "none" } })
+    writeConfig(dir, ".dev-rover/repo.jsonc", { checks: [{ id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" }] })
     writeConfig(ws.xdg, "dev-rover/config.jsonc", { run: { max_dev_turns: 5 } })
     writeRegistry(ws, [{ id: "p_single", name: "configured", path: dir, kind: "single" }])
     ws.env.DEV_ROVER_SECRET = "super-secret-value"
@@ -143,8 +144,47 @@ describe("GET /api/projects/{projectId}/config", () => {
       assert.equal(response.body.includes("plain-secret-token"), false, "credential never appears in the response")
       assert.equal(response.body.includes("super-secret-value"), false, "substituted secret never appears in the response")
       assert.equal(body.properties.find((row) => row.path === "tracker.options.note")?.value, "[redacted]")
+      const check = body.properties.find((row) => row.path === "checks.leaky")!
+      assert.match(check.description, /\[redacted\]/)
+      assert.equal(check.description.includes("super-secret-value"), false, "substituted secret never appears in a dynamic check description")
       assert.equal(body.properties.find((row) => row.path === "tracker.options.dir")?.value, "tasks")
       assert.equal(body.properties.find((row) => row.path === "tracker.options.dir")?.adapter?.known, true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("reads the Global layer from the configured home when XDG_CONFIG_HOME is unset", async () => {
+    const ws = makeWorkspace()
+    const dir = path.join(ws.work, "home-config")
+    mkdirSync(path.join(dir, ".git"), { recursive: true })
+    writeConfig(dir, ".dev-rover/config.jsonc", { tracker: { adapter: "local-md" } })
+    const userConfig = path.join(ws.home, ".config", "dev-rover", "config.jsonc")
+    writeConfig(ws.home, ".config/dev-rover/config.jsonc", { run: { max_dev_turns: 7, review_gate: "all" } })
+    writeRegistry(ws, [{ id: "p_home", name: "home-config", path: dir, kind: "single" }])
+    const runtime = new UiRuntime(fakeHost(), {
+      env: {},
+      home: ws.home,
+      browseRoots: [{ label: "Home", kind: "home", path: ws.home }],
+      registryPath: ws.registryPath,
+    })
+    try {
+      const { api, exchange } = await connect(runtime)
+      const cookie = await exchange()
+      const response = await api.get("/api/projects/p_home/config", cookie)
+      assert.equal(response.status, 200)
+      const body = ConfigResponseSchema.parse(response.json())
+      const userLayer = body.layers.find((layer) => layer.id === "user")!
+      assert.equal(userLayer.present, true)
+      assert.equal(userLayer.source, userConfig)
+      const turns = body.properties.find((row) => row.path === "run.max_dev_turns")!
+      assert.equal(turns.value, 7)
+      assert.equal(turns.source, userConfig)
+      assert.equal(turns.explicitlyConfigured, true)
+      assert.deepEqual(turns.provenance.map((entry) => [entry.layer, entry.source, entry.value, entry.isEffective]), [
+        ["user", userConfig, 7, true],
+      ])
+      assert.equal(body.properties.find((row) => row.path === "run.review_gate")?.value, "all")
     } finally {
       await runtime.dispose()
     }
