@@ -9,5 +9,13 @@ export default defineConfig({
     setupFiles: ["./web/src/test-setup.ts"],
     include: ["web/src/**/*.test.{ts,tsx}"],
     css: false,
+    coverage: {
+      enabled: true,
+      provider: "v8",
+      reporter: ["lcovonly"],
+      reportsDirectory: "coverage/web",
+      include: ["web/src/**/*.{ts,tsx}"],
+      exclude: ["web/src/**/*.test.{ts,tsx}", "web/src/test-setup.ts"],
+    },
   },
 })

@@ -23,6 +23,14 @@ describe("UI scripts and documentation", () => {
     assert.match(scripts.build ?? "", /scripts\/build\.ts/)
   })
 
+  it("reports frontend unit coverage as lcov for the Sonar scan", () => {
+    const config = read("vitest.web.config.ts")
+    assert.match(config, /enabled: true/)
+    assert.match(config, /provider: "v8"/)
+    assert.match(config, /reporter: \["lcovonly"\]/)
+    assert.match(config, /reportsDirectory: "coverage\/web"/)
+  })
+
   it("documents /dev-rover-ui and the UI in README, reference and the NEXT-VERSION changelog", () => {
     const readme = read("README.md")
     const reference = read("docs/reference.md")
