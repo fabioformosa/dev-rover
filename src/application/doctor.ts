@@ -419,25 +419,29 @@ async function describePrePushHook(label: string, repo: string, dir: string, che
 async function describeWorkflows(project: DoctorProject, repos: string[]): Promise<DoctorCheck[]> {
   const results: DoctorCheck[] = []
   for (const repo of adaptersOf(repos)) {
-    const label = repo === DEFAULT_REPO ? "workflow" : `workflow (${repo})`
-    try {
-      const effective = project.repoConfig(repo)
-      const problem = workflowProblem(effective)
-      if (problem) {
-        const property = problem.includes("forge") ? "forge.adapter" : "vcs.push_branch"
-        results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} is inconsistent.** ${problem}.`,
-          { target: configTarget("workflow", property, repo) }))
-        continue
-      }
-      results.push(...await describeWorkflow(project, repo, label, effective))
-    } catch (error) {
-      const problem = errorText(error)
-      const target = error instanceof AdapterError ? configTarget("workflow", "forge.adapter", repo) : undefined
-      results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} needs attention.** ${problem}.`,
-        target ? { target } : {}))
-    }
+    results.push(...await describeRepositoryWorkflow(project, repo))
   }
   return results
+}
+
+/** The workflow checks of one repository, converting its configuration or discovery errors into findings. */
+async function describeRepositoryWorkflow(project: DoctorProject, repo: string): Promise<DoctorCheck[]> {
+  const label = repo === DEFAULT_REPO ? "workflow" : `workflow (${repo})`
+  try {
+    const effective = project.repoConfig(repo)
+    const problem = workflowProblem(effective)
+    if (problem) {
+      const property = problem.includes("forge") ? "forge.adapter" : "vcs.push_branch"
+      return [issue("error", "repository", `${label}: ${problem}`, `**${label} is inconsistent.** ${problem}.`,
+        { target: configTarget("workflow", property, repo) })]
+    }
+    return await describeWorkflow(project, repo, label, effective)
+  } catch (error) {
+    const problem = errorText(error)
+    const target = error instanceof AdapterError ? configTarget("workflow", "forge.adapter", repo) : undefined
+    return [issue("error", "repository", `${label}: ${problem}`, `**${label} needs attention.** ${problem}.`,
+      target ? { target } : {})]
+  }
 }
 
 /** The pull-request merge and branch-CI expectations of one repository's workflow. */
