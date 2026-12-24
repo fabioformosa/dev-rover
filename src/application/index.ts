@@ -42,11 +42,31 @@ export {
 } from "./discovery.ts"
 export {
   ConfigEditService,
+  type ConfigCandidateOutcome,
   type ConfigEditServiceOptions,
   type ConfigPreviewOutcome,
   type ConfigSaveOutcome,
   type ConfigScopeError,
 } from "./config-edit-service.ts"
+export {
+  BUNDLED_PRESET_METADATA,
+  BUILT_IN_METADATA,
+  IntegrationService,
+  PORT_PRESENTATION,
+  adapterRequirements,
+  buildIntegrationCatalog,
+  configuredAdapterPackages,
+  integrationConditionVisible,
+  safeTrackerTest,
+  validateIntegrationConfiguration,
+  type AdapterRequirements,
+  type ConnectionTestOutcome,
+  type GhAuthProbe,
+  type GhAuthStatus,
+  type IntegrationCatalogOutcome,
+  type IntegrationServiceOptions,
+  type SafeTrackerTest,
+} from "./integrations/index.ts"
 export {
   runConfigDoctor,
   type ConfigDoctorContext,

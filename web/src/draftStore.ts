@@ -14,6 +14,10 @@ export interface DraftState {
   scope: string
   edits: ConfigPropertyEdit[]
   redoStack: ConfigPropertyEdit[]
+  /** Number of edits added by each undoable action, so a batch (adapter switch) undoes atomically. */
+  historyGroups: number[]
+  /** Number of edits in each redo action, parallel to redoStack. */
+  redoGroups: number[]
   createInitial: boolean
   selectedRepo: string | undefined
   activeTabId: ConfigTabId
@@ -29,6 +33,7 @@ export interface DraftState {
   setEditTarget(layer: WritableConfigLayer): void
   setSearch(search: string): void
   appendEdit(edit: ConfigPropertyEdit): void
+  appendBatch(edits: ConfigPropertyEdit[]): void
   undo(): void
   redo(): void
   discard(): void
@@ -45,13 +50,15 @@ export interface DraftState {
 
 function initial(scope = ""): Pick<
   DraftState,
-  "scope" | "edits" | "redoStack" | "createInitial" | "selectedRepo" | "activeTabId" |
+  "scope" | "edits" | "redoStack" | "historyGroups" | "redoGroups" | "createInitial" | "selectedRepo" | "activeTabId" |
   "editTarget" | "search" | "reviewOpen" | "confirmed" | "conflict" | "reapplyNotice"
 > {
   return {
     scope,
     edits: [],
     redoStack: [],
+    historyGroups: [],
+    redoGroups: [],
     createInitial: false,
     selectedRepo: undefined,
     activeTabId: "project",
@@ -64,10 +71,12 @@ function initial(scope = ""): Pick<
   }
 }
 
-function clearDraft(): Pick<DraftState, "edits" | "redoStack" | "createInitial" | "reviewOpen" | "confirmed" | "conflict" | "reapplyNotice"> {
+function clearDraft(): Pick<DraftState, "edits" | "redoStack" | "historyGroups" | "redoGroups" | "createInitial" | "reviewOpen" | "confirmed" | "conflict" | "reapplyNotice"> {
   return {
     edits: [],
     redoStack: [],
+    historyGroups: [],
+    redoGroups: [],
     createInitial: false,
     reviewOpen: false,
     confirmed: false,
@@ -109,22 +118,40 @@ export const useConfigDraftStore = create<DraftState>((set, get) => ({
     set((state) => {
       const last = state.edits.at(-1)
       const coalesce = last && last.kind === edit.kind && last.layer === edit.layer && last.path === edit.path
+        && state.historyGroups.at(-1) === 1
       return {
         edits: coalesce ? [...state.edits.slice(0, -1), edit] : [...state.edits, edit],
+        historyGroups: coalesce ? state.historyGroups : [...state.historyGroups, 1],
         redoStack: [],
+        redoGroups: [],
         confirmed: false,
         conflict: undefined,
         reapplyNotice: false,
       }
     })
   },
+  appendBatch(edits) {
+    if (edits.length === 0) return
+    set((state) => ({
+      edits: [...state.edits, ...edits],
+      historyGroups: [...state.historyGroups, edits.length],
+      redoStack: [],
+      redoGroups: [],
+      confirmed: false,
+      conflict: undefined,
+      reapplyNotice: false,
+    }))
+  },
   undo() {
     set((state) => {
-      const last = state.edits.at(-1)
-      if (!last) return state
+      const size = state.historyGroups.at(-1) ?? 1
+      if (state.edits.length === 0) return state
+      const removed = state.edits.slice(-size)
       return {
-        edits: state.edits.slice(0, -1),
-        redoStack: [...state.redoStack, last],
+        edits: state.edits.slice(0, -size),
+        historyGroups: state.historyGroups.slice(0, -1),
+        redoStack: [...state.redoStack, ...removed],
+        redoGroups: [...state.redoGroups, size],
         confirmed: false,
         conflict: undefined,
         reapplyNotice: false,
@@ -133,11 +160,14 @@ export const useConfigDraftStore = create<DraftState>((set, get) => ({
   },
   redo() {
     set((state) => {
-      const last = state.redoStack.at(-1)
-      if (!last) return state
+      const size = state.redoGroups.at(-1) ?? 1
+      if (state.redoStack.length === 0) return state
+      const restored = state.redoStack.slice(-size)
       return {
-        edits: [...state.edits, last],
-        redoStack: state.redoStack.slice(0, -1),
+        edits: [...state.edits, ...restored],
+        historyGroups: [...state.historyGroups, size],
+        redoStack: state.redoStack.slice(0, -size),
+        redoGroups: state.redoGroups.slice(0, -1),
         confirmed: false,
         conflict: undefined,
         reapplyNotice: false,

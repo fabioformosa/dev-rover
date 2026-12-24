@@ -9,7 +9,7 @@ export const SECTIONS: readonly NavSection[] = [
   { id: "projects", label: "Projects", description: "The project registry, folder picker and project switching arrive in a later slice." },
   { id: "workflow", label: "Workflow", description: "The workflow designer arrives in a later slice." },
   { id: "work-items", label: "Work items", description: "Work-item templates and inspection arrive in a later slice." },
-  { id: "connect", label: "Connect", description: "Discover the MCP servers, skills, models and missing prerequisites OpenCode reports." },
+  { id: "connect", label: "Connect", description: "Configure integrations, run safe connection tests and discover the OpenCode environment." },
   { id: "repos", label: "Repos", description: "Repository configuration arrives in a later slice." },
   { id: "settings", label: "All settings", description: "Effective values, defaults, sources and provenance across the configuration layers." },
   { id: "doctor", label: "Doctor", description: "Environment discovery and diagnostics arrive in a later slice." },

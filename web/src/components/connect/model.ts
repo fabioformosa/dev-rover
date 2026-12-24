@@ -1,0 +1,405 @@
+import type {
+  ConfigProperty,
+  ConfigPropertyEdit,
+  DiscoverySnapshot,
+  IntegrationAdapter,
+  IntegrationCondition,
+  IntegrationField,
+  IntegrationPort,
+  IntegrationPortView,
+} from "../../../../src/ui/contracts/index.ts"
+
+export const REDACTED = "[redacted]"
+
+/** Evaluates a declarative field visibility condition from catalog metadata against draft option values. */
+export function integrationConditionVisible(condition: IntegrationCondition | undefined, options: Record<string, unknown>): boolean {
+  if (!condition) return true
+  const value = options[condition.key]
+  const empty = value === undefined || value === null || (typeof value === "string" && value.trim() === "") || (Array.isArray(value) && value.length === 0)
+  switch (condition.operator) {
+    case "present": return !empty
+    case "absent": return empty
+    case "equals": return JSON.stringify(value) === JSON.stringify(condition.value)
+  }
+}
+
+export type IntegrationBadgeState =
+  | "ready"
+  | "needs-setup"
+  | "mcp-unavailable"
+  | "missing-tools"
+  | "auth-needed"
+  | "not-configured"
+  | "unknown"
+
+export interface IntegrationBadge {
+  readonly state: IntegrationBadgeState
+  readonly label: string
+  readonly className: "ok" | "warn" | "error" | "unknown" | "muted"
+  readonly guidance?: string
+}
+
+const BADGE: Record<IntegrationBadgeState, Omit<IntegrationBadge, "guidance">> = {
+  ready: { state: "ready", label: "Ready", className: "ok" },
+  "needs-setup": { state: "needs-setup", label: "Needs setup", className: "warn" },
+  "mcp-unavailable": { state: "mcp-unavailable", label: "MCP unavailable", className: "error" },
+  "missing-tools": { state: "missing-tools", label: "Missing tools", className: "error" },
+  "auth-needed": { state: "auth-needed", label: "Auth needed", className: "warn" },
+  "not-configured": { state: "not-configured", label: "Not configured", className: "muted" },
+  unknown: { state: "unknown", label: "Unknown/unsupported", className: "unknown" },
+}
+
+function badge(state: IntegrationBadgeState, guidance?: string): IntegrationBadge {
+  return { ...BADGE[state], ...(guidance ? { guidance } : {}) }
+}
+
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function isEmptyOptionValue(value: unknown): boolean {
+  return value === undefined || value === null
+    || (typeof value === "string" && value.trim() === "")
+    || (Array.isArray(value) && value.length === 0)
+}
+
+function cloneJson<T>(value: T): T {
+  return value === undefined ? value : JSON.parse(JSON.stringify(value)) as T
+}
+
+type JsonEditValue = Extract<ConfigPropertyEdit, { kind: "set" }>["value"]
+
+/** Builds a project-layer set edit with the JSON value type the transport contract expects. */
+export function setEdit(path: string, value: unknown): ConfigPropertyEdit {
+  return { kind: "set", layer: "project", path, value: value as JsonEditValue }
+}
+
+function setNested(target: Record<string, unknown>, segments: readonly string[], value: unknown): void {
+  let current = target
+  for (const segment of segments.slice(0, -1)) {
+    const next: unknown = current[segment]
+    if (!isPlainRecord(next)) current[segment] = {}
+    current = current[segment] as Record<string, unknown>
+  }
+  const last = segments.at(-1)
+  if (last !== undefined) current[last] = cloneJson(value)
+}
+
+function deleteNested(target: Record<string, unknown>, segments: readonly string[]): void {
+  let current: Record<string, unknown> | undefined = target
+  for (const segment of segments.slice(0, -1)) {
+    const next: unknown = current?.[segment]
+    current = isPlainRecord(next) ? next : undefined
+  }
+  const last = segments.at(-1)
+  if (current && last !== undefined) delete current[last]
+}
+
+function clearOptions(result: Record<string, unknown>): void {
+  for (const key of Object.keys(result)) delete result[key]
+}
+
+function applyOptionsEdit(result: Record<string, unknown>, prefix: string, edit: ConfigPropertyEdit): void {
+  if (edit.path === prefix) {
+    if (edit.kind === "set" && isPlainRecord(edit.value)) {
+      clearOptions(result)
+      Object.assign(result, cloneJson(edit.value))
+    } else if (edit.kind === "remove") {
+      clearOptions(result)
+    }
+    return
+  }
+  if (!edit.path.startsWith(`${prefix}.`)) return
+  const segments = edit.path.slice(prefix.length + 1).split(".")
+  if (edit.kind === "set") setNested(result, segments, edit.value)
+  else deleteNested(result, segments)
+}
+
+/** Applies the project-layer options edits in order to a redacted base options object. */
+export function applyOptionEdits(port: IntegrationPort, base: unknown, edits: readonly ConfigPropertyEdit[]): Record<string, unknown> {
+  const result: Record<string, unknown> = isPlainRecord(base) ? cloneJson(base) : {}
+  const prefix = `${port}.options`
+  for (const edit of edits) {
+    if (edit.layer === "project") applyOptionsEdit(result, prefix, edit)
+  }
+  return result
+}
+
+function adapterValueFromEdits(port: IntegrationPort, base: ConfigProperty | undefined, edits: readonly ConfigPropertyEdit[]): string | undefined {
+  let value = typeof base?.value === "string" && base.value.length > 0 ? base.value : undefined
+  const path = `${port}.adapter`
+  for (const edit of edits) {
+    if (edit.layer !== "project" || edit.path !== path) continue
+    if (edit.kind === "set" && typeof edit.value === "string") value = edit.value
+    else if (edit.kind === "remove") value = undefined
+  }
+  return value
+}
+
+export interface IntegrationFieldState {
+  readonly field: IntegrationField
+  readonly path: string
+  readonly value: unknown
+  readonly defaultValue: unknown
+  readonly hasDefault: boolean
+  readonly source: string
+  readonly explicit: boolean
+  readonly overridden: boolean
+  readonly overrideExplanation?: string
+  readonly visible: boolean
+  readonly hiddenReason?: string
+  readonly pending: boolean
+  readonly pendingRemoved: boolean
+}
+
+export interface PortResolvedState {
+  readonly adapterName: string | undefined
+  readonly adapter: IntegrationAdapter | undefined
+  readonly options: Record<string, unknown>
+  readonly values: Record<string, unknown>
+  readonly properties: Map<string, ConfigProperty>
+  readonly adapterProperty: ConfigProperty | undefined
+  readonly optionsProperty: ConfigProperty | undefined
+  readonly fields: IntegrationFieldState[]
+}
+
+export interface ResolvePortInput {
+  readonly port: IntegrationPort
+  readonly catalogPort: IntegrationPortView | undefined
+  readonly baseProperties: readonly ConfigProperty[] | undefined
+  readonly previewProperties: readonly ConfigProperty[] | undefined
+  readonly previewCurrent: boolean
+  readonly edits: readonly ConfigPropertyEdit[]
+}
+
+function fieldDefault(field: IntegrationField): unknown {
+  return field.hasDefault ? cloneJson(field.defaultValue) : undefined
+}
+
+function fieldEffectiveValue(
+  property: ConfigProperty | undefined,
+  field: IntegrationField,
+  last: ConfigPropertyEdit | undefined,
+  previewCurrent: boolean,
+): unknown {
+  let value = property?.valuePresent ? property.value : fieldDefault(field)
+  if (previewCurrent) return value
+  if (last?.kind === "set") value = last.value
+  else if (last?.kind === "remove") value = fieldDefault(field)
+  return value
+}
+
+function fieldSource(property: ConfigProperty | undefined, hasDefault: boolean): string {
+  if (property?.explicitlyConfigured) return property.source
+  if (!hasDefault) return "unset"
+  if (property?.source && property.source !== "default") return property.source
+  return "adapter/preset default"
+}
+
+function fieldStateFor(
+  port: IntegrationPort,
+  field: IntegrationField,
+  properties: ReadonlyMap<string, ConfigProperty>,
+  edits: readonly ConfigPropertyEdit[],
+  values: Record<string, unknown>,
+  previewCurrent: boolean,
+): IntegrationFieldState {
+  const path = `${port}.options.${field.key}`
+  const property = properties.get(path)
+  const last = [...edits].reverse().find((edit) => edit.layer === "project" && edit.path === path)
+  const visible = field.conditional ? integrationConditionVisible(field.conditional, values) : true
+  const defaultValue = property?.hasDefault ? property.defaultValue : field.defaultValue
+  const hasDefault = property?.hasDefault ?? field.hasDefault
+  return {
+    field,
+    path,
+    value: fieldEffectiveValue(property, field, last, previewCurrent),
+    defaultValue,
+    hasDefault,
+    source: fieldSource(property, hasDefault),
+    explicit: property?.explicitlyConfigured ?? false,
+    overridden: property?.overridden ?? false,
+    ...(property?.overrideExplanation ? { overrideExplanation: property.overrideExplanation } : {}),
+    visible,
+    ...(field.conditional && !visible ? { hiddenReason: field.conditional.reason } : {}),
+    pending: last !== undefined,
+    pendingRemoved: last?.kind === "remove",
+  }
+}
+
+function valuesWithDefaults(adapter: IntegrationAdapter | undefined, options: Record<string, unknown>): Record<string, unknown> {
+  const values: Record<string, unknown> = {}
+  for (const field of adapter?.fields ?? []) {
+    if (field.hasDefault && field.defaultValue !== undefined) values[field.key] = cloneJson(field.defaultValue)
+  }
+  Object.assign(values, options)
+  return values
+}
+
+function resolvedAdapterName(port: IntegrationPort, adapterProperty: ConfigProperty | undefined, previewCurrent: boolean, edits: readonly ConfigPropertyEdit[]): string | undefined {
+  if (previewCurrent && typeof adapterProperty?.value === "string" && adapterProperty.value.length > 0) return adapterProperty.value
+  return adapterValueFromEdits(port, adapterProperty, edits)
+}
+
+function resolvedOptions(port: IntegrationPort, optionsProperty: ConfigProperty | undefined, previewCurrent: boolean, edits: readonly ConfigPropertyEdit[]): Record<string, unknown> {
+  if (previewCurrent && isPlainRecord(optionsProperty?.value)) return cloneJson(optionsProperty.value)
+  return applyOptionEdits(port, optionsProperty?.value, edits)
+}
+
+export function resolvePortState(input: ResolvePortInput): PortResolvedState {
+  const { port, catalogPort, previewCurrent, edits } = input
+  const properties = new Map<string, ConfigProperty>()
+  const sourceProperties = previewCurrent && input.previewProperties ? input.previewProperties : (input.baseProperties ?? [])
+  for (const property of sourceProperties) properties.set(property.path, property)
+  const adapterProperty = properties.get(`${port}.adapter`)
+  const optionsProperty = properties.get(`${port}.options`)
+  const adapterName = resolvedAdapterName(port, adapterProperty, previewCurrent, edits)
+  const adapter = catalogPort?.adapters.find((entry) => entry.name === adapterName)
+  const options = resolvedOptions(port, optionsProperty, previewCurrent, edits)
+  const values = valuesWithDefaults(adapter, options)
+  const fields = (adapter?.fields ?? []).map((field) => fieldStateFor(port, field, properties, edits, values, previewCurrent))
+  return {
+    adapterName,
+    adapter,
+    options,
+    values,
+    properties,
+    adapterProperty,
+    optionsProperty,
+    fields,
+  }
+}
+
+export function parseRawOptions(text: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { ok: false, error: "Enter valid JSON: the raw options must be a JSON object." }
+  }
+  if (!isPlainRecord(parsed)) return { ok: false, error: "Raw options must be a JSON object." }
+  return { ok: true, value: parsed }
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
+function diffRawValue(base: unknown, next: unknown, at: string, edits: ConfigPropertyEdit[]): void {
+  if (base === REDACTED && next === REDACTED) return
+  if (isPlainRecord(base) && isPlainRecord(next)) {
+    const keys = new Set([...Object.keys(base), ...Object.keys(next)])
+    for (const key of keys) {
+      const path = `${at}.${key}`
+      if (!Object.hasOwn(next, key)) edits.push({ kind: "remove", layer: "project", path })
+      else if (!Object.hasOwn(base, key)) edits.push(setEdit(path, next[key]))
+      else diffRawValue(base[key], next[key], path, edits)
+    }
+    return
+  }
+  if (!sameJson(base, next)) edits.push(setEdit(at, next))
+}
+
+/**
+ * Diffs the raw options object shown in the editor (redacted) against the edited object. Untouched
+ * `[redacted]` leaves emit no edit, so existing credential values and references are preserved.
+ */
+export function rawOptionsEdits(port: IntegrationPort, base: Record<string, unknown>, next: Record<string, unknown>): ConfigPropertyEdit[] {
+  const edits: ConfigPropertyEdit[] = []
+  diffRawValue(base, next, `${port}.options`, edits)
+  return edits
+}
+
+export function adapterSwitchEdits(port: IntegrationPort, nextAdapter: string): ConfigPropertyEdit[] {
+  return [
+    { kind: "remove", layer: "project", path: `${port}.options` },
+    setEdit(`${port}.adapter`, nextAdapter),
+  ]
+}
+
+export function collectRequiredTools(adapter: IntegrationAdapter | undefined, values: Record<string, unknown>): string[] {
+  const tools = new Set(adapter?.mcp?.requiredTools ?? [])
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(walk)
+    else if (isPlainRecord(value)) {
+      if (typeof value.tool === "string" && value.tool.length > 0) tools.add(value.tool)
+      Object.values(value).forEach(walk)
+    }
+  }
+  walk(values.operations)
+  return [...tools]
+}
+
+export interface BadgeInput {
+  readonly adapter: IntegrationAdapter | undefined
+  readonly adapterName: string | undefined
+  readonly values: Record<string, unknown>
+  readonly discovery: DiscoverySnapshot | undefined
+}
+
+function missingRequiredGuidance(adapter: IntegrationAdapter, values: Record<string, unknown>): string | undefined {
+  const missing = adapter.fields.filter((field) => {
+    if (!field.required) return false
+    if (field.conditional && !integrationConditionVisible(field.conditional, values)) return false
+    return isEmptyOptionValue(values[field.key])
+  })
+  if (missing.length === 0) return undefined
+  return `Required options missing: ${missing.map((field) => field.label).join(", ")}.`
+}
+
+function mcpBadge(adapter: IntegrationAdapter, values: Record<string, unknown>, discovery: DiscoverySnapshot | undefined): IntegrationBadge {
+  const configured = typeof values.server === "string" ? values.server.trim() : ""
+  const server = configured.length > 0 ? configured : adapter.mcp?.serverDefault
+  if (!server) return badge("needs-setup", "Set the MCP server option.")
+  if (!discovery) return badge("unknown", "Environment discovery is unavailable, so the MCP server state cannot be verified.")
+  const section = discovery.sections.mcp
+  if (section.status !== "ok") return badge("unknown", section.detail ?? "MCP server discovery is unavailable in this host.")
+  const item = section.items.find((entry) => entry.name === server)
+  if (!item) return badge("mcp-unavailable", `MCP server "${server}" is not configured in OpenCode.`)
+  if (item.status === "auth_required") return badge("auth-needed", `Sign in to MCP server "${server}" in OpenCode (/mcps).`)
+  if (item.status !== "connected") {
+    const suffix = item.error ? `: ${item.error}` : "."
+    return badge("mcp-unavailable", `MCP server "${server}" is ${item.status}${suffix}`)
+  }
+  const missingTools = collectRequiredTools(adapter, values).filter((tool) => !item.tools.includes(tool))
+  if (missingTools.length > 0) return badge("missing-tools", `MCP server "${server}" is missing tools: ${missingTools.join(", ")}.`)
+  return badge("ready")
+}
+
+function releaseSkillBadge(values: Record<string, unknown>, discovery: DiscoverySnapshot | undefined): IntegrationBadge {
+  const skill = typeof values.skill === "string" ? values.skill.trim() : ""
+  if (!skill) return badge("needs-setup", "Set the release skill name.")
+  if (!discovery) return badge("unknown", "Environment discovery is unavailable, so the release skill cannot be verified.")
+  const section = discovery.sections.skills
+  if (section.status !== "ok") return badge("unknown", section.detail ?? "Skill discovery is unavailable in this host.")
+  const installed = section.items.some((entry) => entry.id === skill && entry.installed)
+  if (installed) return badge("ready")
+  return badge("needs-setup", `Missing skill "${skill}". Install it in OpenCode, then Refresh.`)
+}
+
+export function computeIntegrationBadge(input: BadgeInput): IntegrationBadge {
+  const { adapter, adapterName, values, discovery } = input
+  if (!adapterName) return badge("not-configured", "Choose an adapter to configure this integration.")
+  if (!adapter) return badge("unknown", `Adapter "${adapterName}" is not described by the shared integration catalog.`)
+  if (adapter.base === "none" || adapterName === "none") return badge("not-configured", "This integration is disabled; choose another adapter to enable it.")
+  const missing = missingRequiredGuidance(adapter, values)
+  if (missing) return badge("needs-setup", missing)
+  if (adapter.mcp) return mcpBadge(adapter, values, discovery)
+  if (adapter.test.kind === "release-skill") return releaseSkillBadge(values, discovery)
+  if (adapter.test.kind === "none") {
+    return badge("unknown", "No safe discovery signal exists for this adapter; configuration validation is still available.")
+  }
+  if (!discovery) {
+    return badge("unknown", "Environment discovery is unavailable, so this integration's readiness cannot be confirmed.")
+  }
+  return badge("ready")
+}
+
+export function issuesForPath(
+  issues: ReadonlyArray<{ readonly path?: string; readonly message: string; readonly source: string }>,
+  path: string,
+): string[] {
+  return issues
+    .filter((issue) => issue.path === path || (issue.path?.startsWith(`${path}.`) ?? false))
+    .map((issue) => issue.message)
+}

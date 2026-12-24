@@ -162,7 +162,11 @@ Ask in natural language how to get started, configure your workflow or use a com
 To open the local visual surface, run `/dev-rover-ui` in any session. It starts a loopback-only server, prints a one-time sign-in URL and opens your default browser without starting a model turn. The UI ships with the package, needs no frontend tooling, and opens the Projects home: add local Git repositories or multi-repository hub folders by typed path or folder picker, inspect their kind and configuration presence, filter your personal list in `projects.json` and switch the active project from the top bar. All settings opens a read-only view of every supported setting with its effective value, default baseline, exact source, constraints, consequences and provenance across the Global, Project, Local and Repo layers; secrets stay redacted, unconfigured projects show the defaults inventory and hubs prompt for an explicit repository selection. Connect opens the **Discovered in OpenCode** panel: MCP servers with
 connection/sign-in status, tools and required-by context, installed and missing agent skills, model providers/models with configured
 drive-mode and router references marked offered or not, and missing prerequisites with actionable guidance, refreshed on demand through
-`GET /api/projects/<projectId>/discovery` and `POST /api/projects/<projectId>/discovery/refresh`; integration editing, connection tests and credential management stay out of scope. Other feature screens arrive in later slices.
+`GET /api/projects/<projectId>/discovery` and `POST /api/projects/<projectId>/discovery/refresh`. The Tracker, Forge / git hosting, CI and Release
+cards edit only each port's `adapter` and `options` in `.dev-rover/config.jsonc` from the shared integration catalog, including custom presets found in
+`.dev-rover/adapters/` and configured `adapters` locations, with metadata-driven fields, conditional visibility, a raw JSON options editor, reset-to-inherited,
+undo after an adapter switch, inline validation, review-and-save with 409 conflict handling, safe read-only connection tests and badges derived from
+discovery. Sign-in, credentials and MCP server configuration stay in OpenCode; dev-rover never stores or returns resolved secrets. Other feature screens arrive in later slices.
 
 ## Workflow
 

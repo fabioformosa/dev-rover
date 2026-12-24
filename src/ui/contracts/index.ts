@@ -255,3 +255,4 @@ export type SuggestionsResponse = z.infer<typeof SuggestionsResponseSchema>
 
 export * from "./config.ts"
 export * from "./discovery.ts"
+export * from "./integrations.ts"

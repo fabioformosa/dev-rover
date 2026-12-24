@@ -38,6 +38,14 @@ const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $en
 /** The decisions this forge performs, in the order the engine offers them. */
 const ACTIONS: readonly VerdictAction[] = ["approve", "request-changes", "comment", "merge", "close"]
 
+/** The owner/repository a GitHub.com origin URL names, or undefined for any other origin. */
+export function githubOriginSlug(origin: string | undefined): string | undefined {
+  if (!origin) return undefined
+  const match = GITHUB_REMOTE.exec(origin.trim().replace(/\.git\/?$/i, ""))
+  if (!match || /^\.+$/.test(match[2]!)) return undefined
+  return `${match[1]}/${match[2]}`
+}
+
 export async function githubRepository(dir: string, signal?: AbortSignal): Promise<string> {
   const read = async (flags: string[]) => {
     const remote = await exec("git", ["remote", "get-url", ...flags, "origin"], { cwd: dir, ...(signal ? { signal } : {}) })

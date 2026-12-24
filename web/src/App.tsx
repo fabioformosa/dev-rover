@@ -219,6 +219,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
             onRetry={() => { void projectsQuery.refetch() }}
             onOpenPicker={() => setPickerOpen(true)}
             onNotify={notify}
+            onOpenSettings={() => setActiveId("settings")}
           />
           {pickerOpen ? (
             <FolderPicker
@@ -252,9 +253,10 @@ interface ShellSectionProps {
   readonly onRetry: () => void
   readonly onOpenPicker: () => void
   readonly onNotify: (message: string) => void
+  readonly onOpenSettings: () => void
 }
 
-function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, onRetry, onOpenPicker, onNotify }: ShellSectionProps) {
+function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, onRetry, onOpenPicker, onNotify, onOpenSettings }: ShellSectionProps) {
   if (activeId === "projects") {
     return (
       <ProjectsView
@@ -283,6 +285,7 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
         fetchImpl={fetchImpl}
         activeProjectId={active?.state === "usable" ? active.project.id : null}
         unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        onOpenSettings={onOpenSettings}
       />
     )
   }

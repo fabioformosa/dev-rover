@@ -9,7 +9,8 @@ import { isPlainObject } from "../config/jsonc.ts"
 import { getPath } from "../config/merge.ts"
 import { pinRepoSettings } from "../config/pin.ts"
 import { isCredentialPath } from "../config/redact.ts"
-import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
+import type { ConfigIssue, DevRoverConfig, DiscoveryConfig } from "../config/index.ts"
+import { validateIntegrationConfiguration } from "./integrations/validate.ts"
 import { ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
 import type {
   ConfigContext,
@@ -64,6 +65,17 @@ export type ConfigSaveOutcome =
   | { kind: "conflict"; files: string[]; message: string }
   | { kind: "invalid"; issues: ConfigIssue[] }
   | { kind: "unchanged" }
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type ConfigCandidateOutcome =
+  | {
+    kind: "candidate"
+    projectDir: string
+    repoDir?: string
+    repoName?: string
+    fileContents: ReadonlyMap<string, string>
+  }
+  | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
 
 interface ProjectEntryLike {
@@ -163,6 +175,30 @@ export class ConfigEditService {
     }
   }
 
+  /**
+   * Builds the unsaved candidate file contents in memory for a read-only consumer such as the
+   * connection-test service. It never writes and never executes commands, modules or hooks.
+   */
+  async candidate(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<ConfigCandidateOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const files = this.readFiles(scope)
+      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
+      return {
+        kind: "candidate",
+        projectDir: scope.projectDir,
+        ...(scope.repoDir ? { repoDir: scope.repoDir } : {}),
+        ...(scope.repoName ? { repoName: scope.repoName } : {}),
+        fileContents: built.fileContents,
+      }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
   /** Saves through one serial queue: validates every candidate before any write and rechecks revisions twice. */
   save(projectId: string, selector: string | undefined, request: ConfigSaveRequest): Promise<ConfigSaveOutcome> {
     const run = this.tail.then(
@@ -181,6 +217,13 @@ export class ConfigEditService {
     if (prepared.kind === "outcome") return prepared.outcome
     const resolution = this.resolveCandidate(scope, prepared.fileContents)
     if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
+    const integrationIssues = validateIntegrationConfiguration(
+      resolution.effective as unknown as DevRoverConfig,
+      scope.projectDir,
+      configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
+      resolution.substitutions,
+    )
+    if (integrationIssues.length > 0) return { kind: "invalid", issues: integrationIssues }
     if (this.beforeRevisionRecheck) await this.beforeRevisionRecheck()
     const current = this.revisionsOf(scope)
     const changedSinceRead = prepared.changes.filter((change) => current[change.file.id] !== change.previousRevision)
@@ -441,8 +484,16 @@ export class ConfigEditService {
   }
 
   private previewResponse(scope: EditScope, built: CandidateBuild, resolution: ConfigReadResolution, edits: readonly ConfigPropertyEdit[]): ConfigPreviewResponse {
-    const valid = resolution.kind !== "invalid"
-    const issues = validationIssuesOf(resolution)
+    const integrationIssues = resolution.kind === "invalid"
+      ? []
+      : validateIntegrationConfiguration(
+        resolution.effective as unknown as DevRoverConfig,
+        scope.projectDir,
+        configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
+        resolution.substitutions,
+      )
+    const valid = resolution.kind !== "invalid" && integrationIssues.length === 0
+    const issues = [...validationIssuesOf(resolution), ...integrationIssues]
     const properties = resolution.kind === "invalid" ? [] : buildConfigProperties(resolution)
     const status = previewStatus(scope, resolution)
     const affectedFiles = built.changes.map((change) => previewFileChange(change))

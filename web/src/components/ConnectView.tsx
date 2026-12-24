@@ -1,287 +1,403 @@
+import { useEffect, useState } from "react"
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import type {
-  DiscoveryMcpSection,
-  DiscoveryMcpServer,
-  DiscoveryMcpStatus,
-  DiscoveryModelsSection,
-  DiscoveryPrerequisitesSection,
-  DiscoveryPrerequisiteStatus,
-  DiscoverySectionStatus,
-  DiscoverySkill,
-  DiscoverySkillsSection,
+  ConfigPreviewResponse,
+  ConfigProperty,
+  ConfigPropertyEdit,
+  ConfigResponse,
+  ConnectionTestRequest,
+  ConnectionTestResult,
   DiscoverySnapshot,
+  IntegrationCatalog,
+  IntegrationPort,
 } from "../../../src/ui/contracts/index.ts"
-import type { FetchLike } from "../api.ts"
+import { ApiError, conflictFilesOf, type FetchLike } from "../api.ts"
+import { draftHasPendingChanges, useConfigDraftStore, type DraftState } from "../draftStore.ts"
 import { errorMessage } from "../errors.ts"
-import { useDiscovery, useRefreshDiscovery } from "../queries.ts"
+import {
+  useConfig,
+  useDiscovery,
+  useIntegrationCatalog,
+  useRefreshDiscovery,
+  useSaveConfig,
+  useTestConnection,
+} from "../queries.ts"
+import { useDraftPreview } from "../useDraftPreview.ts"
+import { ConfigReviewModal } from "./ConfigReviewModal.tsx"
+import { ConnectCard } from "./ConnectCard.tsx"
+import { ConnectDiscoveryPanel } from "./ConnectDiscovery.tsx"
+import { computeIntegrationBadge, resolvePortState } from "./connect/model.ts"
 
 export interface ConnectViewProps {
   readonly fetchImpl?: FetchLike
   readonly activeProjectId: string | null
   readonly unavailableMessage?: string
+  readonly onOpenSettings?: () => void
 }
 
-const MCP_STATUS_LABEL: Record<DiscoveryMcpStatus, string> = {
-  connected: "Connected",
-  pending: "Pending",
-  auth_required: "Sign-in required",
-  failed: "Failed",
-  disabled: "Disabled",
-  unknown: "Unknown",
+function issuesSummary(preview: ConfigPreviewResponse | undefined): string[] {
+  if (!preview || preview.valid) return []
+  return preview.issues.map((issue) => {
+    const prefix = issue.path ? `${issue.path}: ` : ""
+    return `${prefix}${issue.message}`
+  })
 }
 
-const MCP_STATUS_PILL: Record<DiscoveryMcpStatus, string> = {
-  connected: "ok",
-  pending: "warn",
-  auth_required: "warn",
-  failed: "error",
-  disabled: "unknown",
-  unknown: "unknown",
-}
-
-const PREREQUISITE_LABEL: Record<DiscoveryPrerequisiteStatus, string> = {
-  ok: "OK",
-  warning: "Warning",
-  error: "Error",
-  unknown: "Unknown",
-}
-
-const PREREQUISITE_PILL: Record<DiscoveryPrerequisiteStatus, string> = {
-  ok: "ok",
-  warning: "warn",
-  error: "error",
-  unknown: "unknown",
-}
-
-function sectionNotice(title: string, status: DiscoverySectionStatus, detail?: string, guidance?: string) {
-  if (status === "ok") return null
-  return (
-    <div className="discovery-notice" role="status">
-      <b>{`${title} discovery ${status === "failed" ? "failed" : "is unavailable"}`}</b>
-      {detail ? <p>{detail}</p> : null}
-      {guidance ? <p>{guidance}</p> : null}
-    </div>
-  )
-}
-
-function mcpGuidance(status: DiscoveryMcpStatus): string | undefined {
-  switch (status) {
-    case "auth_required":
-      return "Sign in to this MCP server in OpenCode (/mcps), then Refresh."
-    case "failed":
-      return "Check this MCP server in OpenCode (/mcps), then Refresh."
-    case "disabled":
-      return "Enable this MCP server in OpenCode, then Refresh."
-    case "pending":
-      return "Wait for this MCP server to finish connecting, then Refresh."
-    case "unknown":
-      return "OpenCode did not report this server's state. Check it in OpenCode (/mcps), then Refresh."
-    case "connected":
-      return undefined
+function connectionTestRequest(port: IntegrationPort, draft: DraftState, input: Pick<ConnectionTestRequest, "trackerWorkItemId">): ConnectionTestRequest {
+  return {
+    port,
+    draft: {
+      edits: draft.edits,
+      ...(draft.createInitial ? { createInitial: true } : {}),
+    },
+    ...(input.trackerWorkItemId ? { trackerWorkItemId: input.trackerWorkItemId } : {}),
   }
 }
 
-function requiredByText(entries: DiscoveryMcpServer["requiredBy"]): string {
-  if (!entries || entries.length === 0) return ""
-  return entries.map((entry) => entry.scope ? `${entry.port} (${entry.scope})` : entry.port).join(", ")
+interface SaveFlow {
+  readonly projectId: string
+  readonly draft: DraftState
+  readonly previewCurrent: ConfigPreviewResponse
+  readonly configQuery: ReturnType<typeof useConfig>
+  readonly queryClient: ReturnType<typeof useQueryClient>
+  readonly saveMutation: ReturnType<typeof useSaveConfig>
+  readonly setSaveError: (message: string | undefined) => void
+  readonly setSavedNotice: (saved: boolean) => void
 }
 
-function McpSection({ section }: { readonly section: DiscoveryMcpSection }) {
-  const notice = sectionNotice("MCP servers", section.status, section.detail, section.guidance)
-  return (
-    <section className="discovery-section" aria-labelledby="discovery-mcp-title">
-      <h3 id="discovery-mcp-title" className="discovery-section-title">
-        MCP servers <span className="discovery-count">{section.items.length}</span>
-      </h3>
-      {notice}
-      {section.status === "ok" && section.items.length === 0 ? <p className="discovery-empty">No MCP servers reported by OpenCode.</p> : null}
-      {section.status === "ok" && section.items.length > 0 ? (
-        <ul className="discovery-list">
-          {section.items.map((server) => {
-            const guidance = mcpGuidance(server.status)
-            const requiredBy = requiredByText(server.requiredBy)
-            return (
-              <li key={server.name} className="discovery-item">
-                <div className="discovery-item-head">
-                  <span className="discovery-item-name">
-                    <b>{server.title ?? server.name}</b>
-                    {server.title && server.title !== server.name ? <code>{server.name}</code> : null}
-                  </span>
-                  <span className={`pill ${MCP_STATUS_PILL[server.status]}`}>{MCP_STATUS_LABEL[server.status]}</span>
-                </div>
-                <div className="discovery-meta">
-                  <span>Tools:</span>{" "}
-                  {server.tools.length > 0
-                    ? server.tools.map((tool) => <code key={tool} className="discovery-chip">{tool}</code>)
-                    : <span className="discovery-muted">none reported</span>}
-                </div>
-                {requiredBy ? <p className="discovery-meta"><span>Required by:</span> {requiredBy}</p> : null}
-                {server.error ? <div className="fixbox discovery-error">{server.error}</div> : null}
-                {guidance ? <div className="fixbox">{guidance}</div> : null}
-              </li>
-            )
-          })}
-        </ul>
-      ) : null}
-    </section>
-  )
+async function saveConnectDraft(flow: SaveFlow): Promise<void> {
+  const { projectId, draft, previewCurrent, configQuery, queryClient, saveMutation, setSaveError, setSavedNotice } = flow
+  if (!previewCurrent.valid || !draft.confirmed || previewCurrent.affectedFiles.length === 0) return
+  setSaveError(undefined)
+  try {
+    const result = await saveMutation.mutateAsync({
+      edits: draft.edits,
+      ...(draft.createInitial ? { createInitial: true } : {}),
+      expectedRevisions: previewCurrent.revisions,
+    })
+    if (result.status === "saved") {
+      draft.clearAfterSave()
+      setSavedNotice(true)
+      await configQuery.refetch()
+      await queryClient.invalidateQueries({ queryKey: ["config-preview", projectId, ""] })
+      return
+    }
+    draft.closeReview()
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      const files = conflictFilesOf(error)
+      draft.setConflict({
+        files: files.length > 0 ? files : ["changed configuration file"],
+        message: error.message,
+      })
+      return
+    }
+    setSaveError(errorMessage(error, "The configuration could not be saved."))
+  }
 }
 
-function SkillItem({ skill }: { readonly skill: DiscoverySkill }) {
+type ReloadFlow = Pick<SaveFlow, "projectId" | "draft" | "configQuery" | "queryClient" | "saveMutation" | "setSaveError">
+
+async function reloadConnectLatest(flow: ReloadFlow, setReloading: (value: boolean) => void, reloading: boolean): Promise<void> {
+  if (reloading) return
+  setReloading(true)
+  flow.setSaveError(undefined)
+  try {
+    await flow.configQuery.refetch()
+    await flow.queryClient.invalidateQueries({ queryKey: ["config-preview", flow.projectId, ""] })
+    flow.saveMutation.reset()
+    flow.draft.clearConflict(true)
+  } finally {
+    setReloading(false)
+  }
+}
+
+function ConnectHeader() {
   return (
-    <li className="discovery-item">
-      <div className="discovery-item-head">
-        <span className="discovery-item-name">
-          <b>{skill.name}</b>
-          {skill.name !== skill.id ? <code>{skill.id}</code> : null}
-        </span>
-        <span className="discovery-pills">
-          <span className={`pill ${skill.installed ? "ok" : "error"}`}>{skill.installed ? "Installed" : "Missing"}</span>
-          {skill.required ? <span className="pill vi">Required</span> : null}
-        </span>
+    <div className="connect-toolbar">
+      <div>
+        <p className="eyebrow">Connect</p>
+        <h2 className="connect-title">Integrations</h2>
+        <p className="connect-subtitle">Configure tracker, forge, CI and release adapters. Edits stay in the shared draft until you review and save them to <code>.dev-rover/config.jsonc</code>.</p>
       </div>
-      {skill.description ? <p className="discovery-description">{skill.description}</p> : null}
-      {skill.requiredBy && skill.requiredBy.length > 0 ? (
-        <p className="discovery-meta"><span>Required by:</span> {skill.requiredBy.join(", ")}</p>
-      ) : null}
-    </li>
-  )
-}
-
-function SkillsSection({ section }: { readonly section: DiscoverySkillsSection }) {
-  const notice = sectionNotice("Installed skills", section.status, section.detail, section.guidance)
-  const missing = section.items.filter((skill) => !skill.installed)
-  return (
-    <section className="discovery-section" aria-labelledby="discovery-skills-title">
-      <h3 id="discovery-skills-title" className="discovery-section-title">
-        Agent skills <span className="discovery-count">{section.items.length}</span>
-      </h3>
-      {notice}
-      {missing.length > 0 ? (
-        <div className="fixbox">
-          Install missing skills with <code>npx skills add addyosmani/agent-skills</code>
-          {missing.some((skill) => skill.requiredBy?.includes("release") || skill.requiredBy?.some((reason) => reason.startsWith("release:"))) 
-            ? " or choose an available skill for the release adapter" : ""}
-          , then Refresh.
-        </div>
-      ) : null}
-      {section.status === "ok" && section.items.length === 0 ? <p className="discovery-empty">No agent skills reported by OpenCode.</p> : null}
-      {section.status === "ok" && section.items.length > 0 ? (
-        <ul className="discovery-list">
-          {section.items.map((skill) => <SkillItem key={skill.id} skill={skill} />)}
-        </ul>
-      ) : null}
-    </section>
-  )
-}
-
-function ModelsSection({ section }: { readonly section: DiscoveryModelsSection }) {
-  const notice = sectionNotice("Models", section.status, section.detail, section.guidance)
-  const missingRefs = section.configured?.filter((entry) => !entry.offered) ?? []
-  return (
-    <section className="discovery-section" aria-labelledby="discovery-models-title">
-      <h3 id="discovery-models-title" className="discovery-section-title">
-        Models <span className="discovery-count">{section.items.length}</span>
-      </h3>
-      {notice}
-      {missingRefs.length > 0 ? (
-        <div className="fixbox">
-          Configured models not offered by the host: {missingRefs.map((entry) => `${entry.layer} ${entry.ref}`).join(", ")}. Open <code>/dev-rover setup</code> → AI Models and map an offered model, or select <code>manual</code>, then Refresh.
-        </div>
-      ) : null}
-      {section.status === "ok" ? (
-        <>
-          {section.items.length === 0 ? <p className="discovery-empty">No model providers reported by OpenCode.</p> : (
-            <ul className="discovery-list">
-              {section.items.map((provider) => (
-                <li key={provider.providerID} className="discovery-item">
-                  <div className="discovery-item-head">
-                    <span className="discovery-item-name">
-                      <b>{provider.name ?? provider.providerID}</b>
-                      {provider.name ? <code>{provider.providerID}</code> : null}
-                    </span>
-                    <span className="pill muted">{`${provider.models.length} models`}</span>
-                  </div>
-                  {provider.models.length > 0 ? (
-                    <div className="discovery-meta">
-                      {provider.models.map((model) => (
-                        <span key={model.id} className="discovery-model">
-                          <span>{model.name ?? model.id}</span>
-                          {model.name && model.name !== model.id ? <code>{model.id}</code> : null}
-                        </span>
-                      ))}
-                    </div>
-                  ) : <p className="discovery-muted">No models offered.</p>}
-                </li>
-              ))}
-            </ul>
-          )}
-          {section.configured && section.configured.length > 0 ? (
-            <div className="discovery-subsection">
-              <h4>Configured references</h4>
-              <ul className="discovery-configured">
-                {section.configured.map((entry) => (
-                  <li key={entry.layer}>
-                    <span className="pill vi">{entry.layer}</span>
-                    <code>{entry.ref}</code>
-                    <span className={`pill ${entry.offered ? "ok" : "error"}`}>{entry.offered ? "Offered" : "Not offered"}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-    </section>
-  )
-}
-
-function PrerequisitesSection({ section }: { readonly section: DiscoveryPrerequisitesSection }) {
-  const notice = sectionNotice("Prerequisites", section.status, section.detail, section.guidance)
-  const missing = section.items.filter((item) => item.status !== "ok")
-  return (
-    <section className="discovery-section" aria-labelledby="discovery-prerequisites-title">
-      <h3 id="discovery-prerequisites-title" className="discovery-section-title">
-        Prerequisites <span className="discovery-count">{missing.length}</span>
-      </h3>
-      {notice}
-      {missing.length === 0 && section.status === "ok" ? (
-        <p className="discovery-empty">No missing prerequisites detected.</p>
-      ) : null}
-      {missing.length > 0 ? (
-        <ul className="discovery-list">
-          {missing.map((item) => (
-            <li key={item.id} className="discovery-item">
-              <div className="discovery-item-head">
-                <span className="discovery-item-name">
-                  <b>{item.scope ? `${item.port} (${item.scope})` : item.port}</b>
-                </span>
-                <span className={`pill ${PREREQUISITE_PILL[item.status]}`}>{PREREQUISITE_LABEL[item.status]}</span>
-              </div>
-              <p className="discovery-message">{item.message}</p>
-              {item.action ? <div className="fixbox">{item.action}</div> : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
-  )
-}
-
-function DiscoverySections({ snapshot }: { readonly snapshot: DiscoverySnapshot }) {
-  return (
-    <div className="discovery-sections">
-      <McpSection section={snapshot.sections.mcp} />
-      <SkillsSection section={snapshot.sections.skills} />
-      <ModelsSection section={snapshot.sections.models} />
-      <PrerequisitesSection section={snapshot.sections.prerequisites} />
+      <a className="connect-discovery-link" href="#opencode-discovery">OpenCode discovery</a>
     </div>
   )
 }
 
-/** Connect's read-only "Discovered in OpenCode" panel: environment snapshot and explicit refresh. */
-export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage }: ConnectViewProps) {
+function ConnectSetupBanners({ data, draft, onStartInitial }: {
+  readonly data: ConfigResponse | undefined
+  readonly draft: DraftState
+  readonly onStartInitial: () => void
+}) {
+  if (draft.createInitial) {
+    return (
+      <div className="settings-initial" role="status">
+        <b>Initial configuration draft</b>
+        <p>Connect writes only the project adapter and option keys you edit; saving also creates the existing project scaffold in <code>.dev-rover/config.jsonc</code>.</p>
+      </div>
+    )
+  }
+  if (data?.status === "unconfigured") {
+    return (
+      <div className="settings-banner" role="status">
+        <b>Project not configured</b>
+        <p>{data.guidance}</p>
+        <button type="button" className="btn pri" onClick={onStartInitial}>Create initial configuration</button>
+      </div>
+    )
+  }
+  return null
+}
+
+function ConnectDraftBar({ draft, previewPending, affectedCount, previewCurrent, canReview, onReview }: {
+  readonly draft: DraftState
+  readonly previewPending: boolean
+  readonly affectedCount: number
+  readonly previewCurrent: ConfigPreviewResponse | undefined
+  readonly canReview: boolean
+  readonly onReview: () => void
+}) {
+  const editLabel = draft.edits.length === 1 ? "1 pending edit" : `${draft.edits.length} pending edits`
+  const fileLabel = affectedCount === 1 ? "1 affected file" : `${affectedCount} affected files`
+  return (
+    <div className="settings-draftbar" role="toolbar" aria-label="Connect draft">
+      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.edits.length === 0}>Undo</button>
+      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoStack.length === 0}>Redo</button>
+      <button type="button" className="btn sm" onClick={draft.discard} disabled={!draftHasPendingChanges(draft)}>Discard</button>
+      <span className="settings-count" role="status">{editLabel}</span>
+      {previewPending ? <span className="settings-count" role="status">Validating…</span> : null}
+      {previewCurrent ? <span className="settings-count">{fileLabel}</span> : null}
+      <span className="spacer" />
+      <button type="button" className="btn pri" disabled={!canReview} onClick={onReview}>Review and save</button>
+    </div>
+  )
+}
+
+function ConnectValidationNotices({ previewError, validationSummary, draft, reloading, onReload }: {
+  readonly previewError: string | undefined
+  readonly validationSummary: readonly string[]
+  readonly draft: DraftState
+  readonly reloading: boolean
+  readonly onReload: () => void
+}) {
+  return (
+    <>
+      {previewError ? <p className="err-line" role="alert">{previewError}</p> : null}
+      {validationSummary.length > 0 ? (
+        <div className="settings-validation" role="alert">
+          <b>Validation failed: fix these settings before saving</b>
+          <ul>{validationSummary.map((line, index) => <li key={`${line}-${index}`}>{line}</li>)}</ul>
+        </div>
+      ) : null}
+      {draft.reapplyNotice ? <div className="settings-reapply" role="status">Latest files loaded. Review the updated diff and explicitly confirm saving again.</div> : null}
+      {draft.conflict && !draft.reviewOpen ? (
+        <div className="settings-conflict" role="alert">
+          <b>Configuration changed on disk</b>
+          <p>{draft.conflict.message}</p>
+          <ul>{draft.conflict.files.map((file) => <li key={file}><code>{file}</code></li>)}</ul>
+          <button type="button" className="btn" onClick={onReload} disabled={reloading}>{reloading ? "Reloading…" : "Reload latest files"}</button>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+function ConnectProblems({ catalog, onOpenSettings }: { readonly catalog: IntegrationCatalog | undefined; readonly onOpenSettings?: () => void }) {
+  if (!catalog || catalog.problems.length === 0) return null
+  const problems = catalog.problems
+  return (
+    <div className="settings-warnings connect-problems" role="status">
+      <b>Preset locations need attention (read-only)</b>
+      <ul>
+        {problems.map((problem, index) => (
+          <li key={`${problem.location}-${index}`}><code>{problem.location}</code>: {problem.message}</li>
+        ))}
+      </ul>
+      <p>Configured preset locations are edited in All settings; Connect never adds, installs or removes them.</p>
+      {onOpenSettings ? <button type="button" className="btn sm" onClick={onOpenSettings}>Open All settings</button> : null}
+    </div>
+  )
+}
+
+function ConnectSavedNotice({ saved }: { readonly saved: boolean }) {
+  if (!saved) return null
+  return <p className="review-valid" role="status">Configuration saved to .dev-rover/config.jsonc.</p>
+}
+
+function ConnectDraftBarSection({ data, draft, previewPending, affectedCount, previewCurrent, canReview, onReview }: {
+  readonly data: ConfigResponse | undefined
+  readonly draft: DraftState
+  readonly previewPending: boolean
+  readonly affectedCount: number
+  readonly previewCurrent: ConfigPreviewResponse | undefined
+  readonly canReview: boolean
+  readonly onReview: () => void
+}) {
+  const show = draftHasPendingChanges(draft) || Boolean(data && data.status !== "unconfigured")
+  if (!show) return null
+  return (
+    <ConnectDraftBar
+      draft={draft}
+      previewPending={previewPending}
+      affectedCount={affectedCount}
+      previewCurrent={previewCurrent}
+      canReview={canReview}
+      onReview={onReview}
+    />
+  )
+}
+
+interface ConnectCardsProps {
+  readonly catalog: IntegrationCatalog | undefined
+  readonly data: ConfigResponse | undefined
+  readonly previewProperties: ConfigProperty[] | undefined
+  readonly previewIssues: ConfigPreviewResponse["issues"]
+  readonly draft: DraftState
+  readonly discovery: DiscoverySnapshot | undefined
+  readonly onAppendEdits: (edits: ConfigPropertyEdit[]) => void
+  readonly onRemove: (path: string) => void
+  readonly runTest: (port: IntegrationPort) => (input: Pick<ConnectionTestRequest, "trackerWorkItemId">) => Promise<ConnectionTestResult>
+}
+
+function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, discovery, onAppendEdits, onRemove, runTest }: ConnectCardsProps) {
+  if (!catalog) return null
+  return (
+    <div className="connect-cards">
+      {catalog.ports.map((portView) => {
+        const state = resolvePortState({
+          port: portView.port,
+          catalogPort: portView,
+          baseProperties: data?.properties,
+          previewProperties,
+          previewCurrent: Boolean(previewProperties),
+          edits: draft.edits,
+        })
+        const badge = computeIntegrationBadge({
+          adapter: state.adapter,
+          adapterName: state.adapterName,
+          values: state.values,
+          discovery,
+        })
+        return (
+          <ConnectCard
+            key={portView.port}
+            portView={portView}
+            state={state}
+            badge={badge}
+            issues={previewIssues}
+            draftFingerprint={JSON.stringify(draft.edits)}
+            onAppendEdits={onAppendEdits}
+            onRemove={onRemove}
+            onTest={runTest(portView.port)}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
+function ConnectCatalogNotice({ query, onRetry }: {
+  readonly query: UseQueryResult<IntegrationCatalog>
+  readonly onRetry: () => void
+}) {
+  if (query.isPending) return <div className="status-card" role="status">Loading integration catalog…</div>
+  if (query.error) {
+    return (
+      <div className="error-card" role="alert">
+        <h2>Integration catalog could not be loaded</h2>
+        <p>{errorMessage(query.error, "The local server could not read the integration catalog.")}</p>
+        <button type="button" className="btn" onClick={onRetry}>Retry</button>
+      </div>
+    )
+  }
+  return null
+}
+
+function ConnectConfigNotice({ query, onRetry }: {
+  readonly query: ReturnType<typeof useConfig>
+  readonly onRetry: () => void
+}) {
+  if (!query.error || query.data) return null
+  const details = query.error instanceof ApiError ? query.error.details : []
+  return (
+    <div className="error-card" role="alert">
+      <h2>Configuration could not be loaded</h2>
+      <p>{errorMessage(query.error, "The local server could not read the configuration.")}</p>
+      {details.length > 0 ? (
+        <ul className="settings-error-details">
+          {details.map((detail, index) => (
+            <li key={`${detail.path}-${index}`}><code>{detail.path}</code>: {detail.message}</li>
+          ))}
+        </ul>
+      ) : null}
+      <button type="button" className="btn" onClick={onRetry}>Retry</button>
+    </div>
+  )
+}
+
+function ConnectReviewDialog({ draft, previewCurrent, saveMutation, saveError, onClose, onSave, onReload }: {
+  readonly draft: DraftState
+  readonly previewCurrent: ConfigPreviewResponse | undefined
+  readonly saveMutation: ReturnType<typeof useSaveConfig>
+  readonly saveError: string | undefined
+  readonly onClose: () => void
+  readonly onSave: () => void
+  readonly onReload: () => void
+}) {
+  if (!draft.reviewOpen) return null
+  return (
+    <ConfigReviewModal
+      preview={previewCurrent}
+      previewCurrent={Boolean(previewCurrent)}
+      confirmed={draft.confirmed}
+      saving={saveMutation.isPending}
+      conflict={draft.conflict}
+      saveError={saveError}
+      onClose={onClose}
+      onConfirmChange={draft.setConfirmed}
+      onSave={onSave}
+      onReload={onReload}
+    />
+  )
+}
+
+/** Connect: integration cards driven by the shared server catalog, shared draft, safe tests and discovery. */
+export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, onOpenSettings }: ConnectViewProps) {
+  const draft = useConfigDraftStore()
+  const queryClient = useQueryClient()
+  const catalogQuery = useIntegrationCatalog(activeProjectId, fetchImpl)
+  const configQuery = useConfig(activeProjectId, undefined, fetchImpl)
   const discovery = useDiscovery(activeProjectId, fetchImpl)
   const refresh = useRefreshDiscovery(fetchImpl)
+  const saveMutation = useSaveConfig(activeProjectId, undefined, fetchImpl)
+  const testMutation = useTestConnection(activeProjectId, fetchImpl)
+  const [saveError, setSaveError] = useState<string | undefined>(undefined)
+  const [reloading, setReloading] = useState(false)
+  const [savedNotice, setSavedNotice] = useState(false)
+
+  useEffect(() => {
+    useConfigDraftStore.getState().resetForProject(activeProjectId ?? "")
+    return () => {
+      useConfigDraftStore.getState().reset()
+    }
+  }, [activeProjectId])
+
+  useEffect(() => {
+    saveMutation.reset()
+    setSaveError(undefined)
+    setSavedNotice(false)
+  }, [activeProjectId])
+
+  const data = configQuery.data
+  const { previewRequest, previewQuery, previewCurrent } = useDraftPreview(
+    activeProjectId,
+    undefined,
+    draft.edits,
+    draft.createInitial,
+    data?.revisions,
+    fetchImpl,
+  )
 
   if (!activeProjectId) {
     return (
@@ -296,68 +412,80 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage }: 
   const refreshForProject = refresh.variables === activeProjectId
   const refreshing = refresh.isPending && refreshForProject
   const refreshError = refreshForProject ? refresh.error : undefined
-  const data = discovery.data
-  const error = discovery.error ?? refreshError
-  const retry = () => {
+  const discoveryError = discovery.error ?? refreshError
+  const refreshDiscovery = () => refresh.mutate(activeProjectId)
+  const retryDiscovery = () => {
     if (refreshError) refresh.mutate(activeProjectId)
     else void discovery.refetch()
   }
+  const previewProperties = previewCurrent && previewCurrent.properties.length > 0 ? previewCurrent.properties : undefined
+  const previewIssues = previewCurrent?.issues ?? []
+  const affectedFiles = previewCurrent?.affectedFiles ?? []
+  const previewError = previewRequest && previewQuery.error ? errorMessage(previewQuery.error, "The draft preview could not be computed.") : undefined
+  const previewPending = Boolean(previewRequest && !previewCurrent && !previewError)
+  const canReview = Boolean(previewCurrent && previewCurrent.valid && affectedFiles.length > 0 && !previewQuery.isFetching)
+  const validationSummary = issuesSummary(previewCurrent)
+  const catalog = catalogQuery.data
+
+  const appendEdits = (edits: ConfigPropertyEdit[]) => {
+    setSaveError(undefined)
+    setSavedNotice(false)
+    if (edits.length === 1) draft.appendEdit(edits[0]!)
+    else draft.appendBatch(edits)
+  }
+  const runTest = (port: IntegrationPort) => async (input: Pick<ConnectionTestRequest, "trackerWorkItemId">): Promise<ConnectionTestResult> =>
+    testMutation.mutateAsync(connectionTestRequest(port, draft, input))
+  const reload = () => { void reloadConnectLatest({ projectId: activeProjectId, draft, configQuery, queryClient, saveMutation, setSaveError }, setReloading, reloading) }
+  const onSave = () => {
+    if (previewCurrent) void saveConnectDraft({ projectId: activeProjectId, draft, previewCurrent, configQuery, queryClient, saveMutation, setSaveError, setSavedNotice })
+  }
 
   return (
-    <section className="view connect-view" aria-labelledby="discovered-title">
-      <div className="discovery-panel">
-        <header className="discovery-head">
-          <div>
-            <p className="eyebrow">Connect</p>
-            <h2 id="discovered-title" className="discovery-title">Discovered in OpenCode</h2>
-          </div>
-          {data ? (
-            <div className="discovery-refresh">
-              <span className="discovery-refreshed">
-                Last refreshed: <time dateTime={data.generatedAt}>{data.generatedAt}</time>
-              </span>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={refreshing}
-                aria-busy={refreshing}
-                onClick={() => refresh.mutate(activeProjectId)}
-              >
-                {refreshing ? "Refreshing…" : "Refresh"}
-              </button>
-            </div>
-          ) : null}
-        </header>
-
-        <p className="settings-readonly" role="note">
-          Read-only discovery. Integration editing, testing connections and signing in to MCP servers are hidden in this slice:
-          use <code>/mcps</code> in OpenCode for sign-in and connection status; credentials stay in OpenCode, never stored by dev-rover.
-        </p>
-
-        {error && data ? (
-          <div className="error-banner discovery-error-banner" role="alert">
-            <div>
-              <b>Environment discovery could not be refreshed</b>
-              <p>{errorMessage(error, "The local server could not read the environment discovery snapshot.")}</p>
-            </div>
-            <button type="button" className="btn sm" onClick={retry}>Retry</button>
-          </div>
-        ) : null}
-
-        {!data && discovery.isPending ? (
-          <div className="status-card" role="status" aria-live="polite">Discovering your OpenCode environment…</div>
-        ) : null}
-
-        {!data && !discovery.isPending ? (
-          <div className="error-card" role="alert">
-            <h2>Environment discovery could not be loaded</h2>
-            <p>{errorMessage(discovery.error, "The local server could not read the environment discovery snapshot.")}</p>
-            <button type="button" className="btn" onClick={() => { void discovery.refetch() }}>Retry</button>
-          </div>
-        ) : null}
-
-        {data ? <DiscoverySections snapshot={data} /> : null}
-      </div>
+    <section className="view connect-view" aria-labelledby="view-title">
+      <ConnectHeader />
+      <ConnectSetupBanners data={data} draft={draft} onStartInitial={() => { setSaveError(undefined); setSavedNotice(false); draft.startInitial() }} />
+      <ConnectDraftBarSection
+        data={data}
+        draft={draft}
+        previewPending={previewPending}
+        affectedCount={affectedFiles.length}
+        previewCurrent={previewCurrent}
+        canReview={canReview}
+        onReview={() => { setSaveError(undefined); draft.openReview() }}
+      />
+      <ConnectSavedNotice saved={savedNotice} />
+      <ConnectValidationNotices previewError={previewError} validationSummary={validationSummary} draft={draft} reloading={reloading} onReload={reload} />
+      <ConnectProblems catalog={catalog} {...(onOpenSettings ? { onOpenSettings } : {})} />
+      <ConnectCatalogNotice query={catalogQuery} onRetry={() => { void catalogQuery.refetch() }} />
+      <ConnectConfigNotice query={configQuery} onRetry={() => { void configQuery.refetch() }} />
+      <ConnectCards
+        catalog={catalog}
+        data={data}
+        previewProperties={previewProperties}
+        previewIssues={previewIssues}
+        draft={draft}
+        discovery={discovery.data}
+        onAppendEdits={appendEdits}
+        onRemove={(path) => appendEdits([{ kind: "remove", layer: "project", path }])}
+        runTest={runTest}
+      />
+      <ConnectDiscoveryPanel
+        snapshot={discovery.data}
+        pending={discovery.isPending}
+        error={discoveryError}
+        refreshing={refreshing}
+        onRefresh={refreshDiscovery}
+        onRetry={retryDiscovery}
+      />
+      <ConnectReviewDialog
+        draft={draft}
+        previewCurrent={previewCurrent}
+        saveMutation={saveMutation}
+        saveError={saveError}
+        onClose={() => { setSaveError(undefined); draft.closeReview() }}
+        onSave={onSave}
+        onReload={reload}
+      />
     </section>
   )
 }

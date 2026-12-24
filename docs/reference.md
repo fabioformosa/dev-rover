@@ -201,9 +201,10 @@ a model turn.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
-  Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the Discovered in
-  OpenCode panel, All settings opens the configuration editor with live draft preview, and the other
-  sections open placeholders that say the feature arrives in a later slice. Sessions and Inbox are
+  Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the four integration
+  cards and the Discovered in OpenCode panel, All settings opens the configuration editor with live
+  draft preview, and the other sections open placeholders that say the feature arrives in a later
+  slice. Sessions and Inbox are
   visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
@@ -213,6 +214,46 @@ a model turn.
   active-project state is fetched and cached through TanStack Query and invalidated after add,
   switch and remove mutations. The frontend has no OpenCode SDK dependency or direct OpenCode API
   calls, enforced by an automated check over `web/` sources and configs.
+- **Integrations (Connect).** The Connect screen renders the Tracker, Forge / git hosting, CI and
+  Release cards from the shared server catalog `GET /api/projects/<projectId>/integrations/catalog`.
+  The catalog lists every built-in adapter and every preset discovered from `.dev-rover/adapters/`,
+  each configured `adapters` entry (relative directory or npm package with a `presets/` folder) and
+  the bundled presets, with curated metadata for every real built-in and bundled option key (label,
+  help, control, type, constraints, allowed values, requiredness, preset default, credential and
+  command-influence flags, conditional visibility, MCP server and required tools, safe-test kind)
+  and fields inferred from custom `preset.jsonc` options (`null` marks required; types come from
+  values). Missing or unusable configured preset locations appear as read-only problems linking to
+  All settings; Connect never adds, installs or removes locations. Fields, conditionals and badges
+  are rendered only from catalog metadata and config-read provenance: effective value, default
+  baseline, source and higher-layer override explanations come from config-read and the live config
+  edit preview. Selecting an adapter resets that port's `options` in the shared draft (one undoable
+  action), reset-to-inherited removes the explicit option, and the always-available raw JSON options
+  editor edits only `tracker`, `forge`, `ci` and `release` `.adapter`/`.options` keys in the project
+  layer; invalid JSON, missing required options, unknown or invalid keys and adapter resolution
+  failures are shown inline without executing commands, scripts, modules or hooks. Nothing is written
+  until the normal config-edit preview/save flow: the review dialog lists only affected project files
+  and diffs, saving is atomic and revision-checked, and stale revisions return the existing `409`
+  `CONFIG_CONFLICT` while preserving the draft. Credential-like values, references and substituted
+  secrets stay masked in catalog metadata, forms, the raw editor, previews and connection-test
+  responses; untouched values and `{env:...}`/`{file:...}` references are never rewritten or
+  materialised.
+  `POST /api/projects/<projectId>/integrations/test` accepts `{ port, draft, trackerWorkItemId? }`
+  where `draft` is the config-edit candidate draft (`edits` plus optional `createInitial`), builds the
+  candidate JSONC in memory, loads it with `loadConfig({ fileContents })`, resolves the adapter and
+  runs only safe read-only checks: one work-item fetch for bundled `local-md`, `jira` or
+  `github-issues` trackers without module/operations overrides; discovery MCP server connected and
+  required tools present for MCP-backed adapters; GitHub.com origin plus fixed
+  `gh auth status --hostname github.com` with `GH_PROMPT_DISABLED=1` and a 15 s timeout for the GitHub
+  forge; installed-skill presence for the `skill` release adapter; otherwise configuration/adapter
+  validation with an explicit no-safe-live-test result. Results use the categories success, invalid
+  config, auth, missing MCP, missing tools, missing skill, origin mismatch, unsupported live test and
+  discovery unavailable, are redacted, and never mutate the tracker, forge, CI or release state or
+  write a file. Each card badge is derived from the shared discovery snapshot plus the draft-resolved
+  adapter and MCP server: Ready, Needs setup, MCP unavailable, Missing tools, Auth needed, Not
+  configured and Unknown/unsupported; draft changes recompute badges locally without extra discovery
+  calls and absent discovery or host capabilities degrade explicitly. Refresh calls
+  `POST /api/projects/<projectId>/discovery/refresh` and updates badges, the read-only Discovered in
+  OpenCode pane (MCP servers/status/tools, skills, models, prerequisites) and the last-refreshed time.
 - **Projects home and top-bar switcher.** The Projects screen matches the mockup: an empty state
   with a typed-path form and a Choose a folder action, a filterable personal list of projects, a
   confirmation before removal, and feedback for structured inspection errors. Each row shows

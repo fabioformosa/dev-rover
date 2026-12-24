@@ -6,8 +6,11 @@ import {
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveResponseSchema,
+  ConnectionTestRequestSchema,
+  ConnectionTestResultSchema,
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
+  IntegrationCatalogSchema,
   FOLDERS_BROWSE_PATH,
   FOLDERS_SUGGESTIONS_PATH,
   FolderTargetRequestSchema,
@@ -26,6 +29,8 @@ import {
   projectConfigSavePath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
+  projectIntegrationCatalogPath,
+  projectIntegrationTestPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
@@ -34,7 +39,10 @@ import {
   type ConfigResponse,
   type ConfigSaveRequest,
   type ConfigSaveResponse,
+  type ConnectionTestRequest,
+  type ConnectionTestResult,
   type DiscoverySnapshot,
+  type IntegrationCatalog,
   type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
@@ -314,4 +322,24 @@ export function fetchDiscovery(projectId: string, fetchImpl: FetchLike = fetch):
 /** Explicitly refreshes environment discovery: re-queries the host and returns a new snapshot. */
 export function refreshDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
   return requestJson(fetchImpl, projectDiscoveryRefreshPath(projectId), { method: "POST" }, DiscoverySnapshotSchema)
+}
+
+/** Reads the shared integration catalog (built-ins, discovered presets, fields and problems) for one project. */
+export function fetchIntegrationCatalog(projectId: string, fetchImpl: FetchLike = fetch): Promise<IntegrationCatalog> {
+  return requestJson(fetchImpl, projectIntegrationCatalogPath(projectId), { method: "GET" }, IntegrationCatalogSchema)
+}
+
+/** Runs a read-only connection test of the unsaved config-edit candidate draft for one port. */
+export function testIntegrationConnection(
+  projectId: string,
+  request: ConnectionTestRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<ConnectionTestResult> {
+  const body = ConnectionTestRequestSchema.parse(request)
+  return requestJson(
+    fetchImpl,
+    projectIntegrationTestPath(projectId),
+    { method: "POST", body: JSON.stringify(body) },
+    ConnectionTestResultSchema,
+  )
 }

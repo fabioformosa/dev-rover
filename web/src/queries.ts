@@ -4,6 +4,7 @@ import type {
   ConfigDoctorReport,
   ConfigPreviewRequest,
   ConfigSaveRequest,
+  ConnectionTestRequest,
   FolderTargetRequest,
 } from "../../src/ui/contracts/index.ts"
 import {
@@ -11,6 +12,7 @@ import {
   browseFolders,
   fetchConfig,
   fetchDiscovery,
+  fetchIntegrationCatalog,
   fetchProjects,
   inspectProject,
   previewConfig,
@@ -19,6 +21,7 @@ import {
   saveConfig,
   selectActiveProject,
   suggestFolders,
+  testIntegrationConnection,
   type FetchLike,
 } from "./api.ts"
 
@@ -32,6 +35,7 @@ export const queryKeys = {
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
+  integrationCatalog: (projectId: string | null) => ["integration-catalog", projectId ?? ""] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -164,5 +168,19 @@ export function useRefreshDiscovery(fetchImpl?: FetchLike) {
     onSuccess: (snapshot, projectId) => {
       client.setQueryData(queryKeys.discovery(projectId), snapshot)
     },
+  })
+}
+
+export function useIntegrationCatalog(projectId: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.integrationCatalog(projectId),
+    queryFn: () => fetchIntegrationCatalog(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useTestConnection(projectId: string | null, fetchImpl?: FetchLike) {
+  return useMutation({
+    mutationFn: (request: ConnectionTestRequest) => testIntegrationConnection(projectId!, request, fetchImpl),
   })
 }

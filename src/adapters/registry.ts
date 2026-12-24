@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { parse } from "jsonc-parser"
 import type { DevRoverConfig, PortConfig } from "../config/index.ts"
 import { captureFields } from "../config/capture-fields.ts"
 import { isPlainObject, readLayer } from "../config/jsonc.ts"
@@ -30,7 +31,7 @@ export const BUILT_IN: Record<Port, readonly string[]> = {
 }
 
 /** What a preset may extend: the generic adapters. */
-const EXTENDABLE: Record<Port, readonly string[]> = {
+export const EXTENDABLE: Record<Port, readonly string[]> = {
   tracker: ["mcp", "command", "script"],
   ci: ["mcp", "command", "script"],
   release: ["command", "skill", "mcp", "script"],
@@ -38,6 +39,7 @@ const EXTENDABLE: Record<Port, readonly string[]> = {
 }
 
 const BUILT_IN_PRESETS = fileURLToPath(new URL("../../presets/", import.meta.url))
+const GITHUB_ISSUES_MODULE = fileURLToPath(new URL("./github-issues.ts", import.meta.url))
 
 export interface ResolvedAdapter {
   /** The name in the configuration. */
@@ -86,22 +88,42 @@ export function resolveAdapter(port: Port, config: PortConfig, where: { projectD
   throw new AdapterError(`${port} adapter "${name}" not found: it is not built in (${BUILT_IN[port].join(", ")}) and no ${name}/preset.jsonc is in ${roots.join(", ")}`)
 }
 
+/** One configured adapter preset location, resolved to its preset root directory. */
+export function resolvePresetLocation(projectDir: string, entry: string): string {
+  if (entry.startsWith(".") || path.isAbsolute(entry)) return path.resolve(projectDir, entry)
+  try {
+    const manifest = createRequire(path.join(projectDir, "package.json")).resolve(`${entry}/package.json`)
+    return path.join(path.dirname(manifest), "presets")
+  } catch {
+    throw new AdapterError(`adapters: the npm package "${entry}" is not installed in ${projectDir}`)
+  }
+}
+
 export function presetRoots(projectDir: string, packages: readonly string[]): string[] {
   const roots = [path.join(projectDir, ".dev-rover", "adapters")]
-  for (const entry of packages) {
-    if (entry.startsWith(".") || path.isAbsolute(entry)) {
-      roots.push(path.resolve(projectDir, entry))
-      continue
-    }
-    try {
-      const manifest = createRequire(path.join(projectDir, "package.json")).resolve(`${entry}/package.json`)
-      roots.push(path.join(path.dirname(manifest), "presets"))
-    } catch {
-      throw new AdapterError(`adapters: the npm package "${entry}" is not installed in ${projectDir}`)
-    }
-  }
+  for (const entry of packages) roots.push(resolvePresetLocation(projectDir, entry))
   roots.push(BUILT_IN_PRESETS)
   return roots
+}
+
+/** Directory holding dev-rover's bundled presets. */
+export function bundledPresetsDir(): string {
+  return BUILT_IN_PRESETS
+}
+
+/** File of one bundled preset; a custom preset with the same name has another path. */
+export function bundledPresetFile(name: string): string {
+  return path.join(BUILT_IN_PRESETS, name, "preset.jsonc")
+}
+
+/** Whether a resolved adapter is the bundled preset of that exact name. */
+export function isBundledPreset(resolved: ResolvedAdapter, name: string): boolean {
+  return resolved.name === name && resolved.source === bundledPresetFile(name)
+}
+
+/** Whether a resolved tracker adapter is the bundled GitHub Issues script adapter. */
+export function isGithubIssuesAdapter(port: Port, resolved: ResolvedAdapter): boolean {
+  return port === "tracker" && resolved.base === "script" && sameModule(resolved.options.module, GITHUB_ISSUES_MODULE)
 }
 
 /**
@@ -113,17 +135,36 @@ export function sameModule(configured: unknown, module: string): boolean {
   return typeof configured === "string" && stem(configured) === stem(module)
 }
 
-interface Preset {
+export interface Preset {
   port: Port
   extends: string
   description?: string
   options?: Record<string, unknown>
 }
 
+/** Reads and validates one preset.jsonc file with substitutions; used by adapter resolution. */
+export function readPresetFile(file: string, port: Port, name: string): Preset {
+  return readPreset(file, port, name)
+}
+
+/**
+ * Reads and validates one preset.jsonc without resolving `{env:}` or `{file:}` substitutions, so the
+ * integration catalog can list preset defaults and descriptions without ever touching secret values.
+ */
+export function readRawPresetFile(file: string, port: Port, name: string): Preset {
+  const raw = parse(readFileSync(file, "utf8"), [], { allowTrailingComma: true, disallowComments: false }) as unknown
+  if (!isPlainObject(raw)) throw new AdapterError(`preset ${file}: the file must contain a JSON object`)
+  return validatePreset(raw, file, port, name)
+}
+
 function readPreset(file: string, port: Port, name: string): Preset {
   const context = { env: process.env, issues: [] as Array<{ message: string }>, warnings: [] as string[] }
   const value = readLayer(file, file, context as never)
   if (!value) throw new AdapterError(`preset ${file}: ${context.issues.map((i) => i.message).join("; ") || "unreadable"}`)
+  return validatePreset(value, file, port, name)
+}
+
+function validatePreset(value: Record<string, unknown>, file: string, port: Port, name: string): Preset {
   const problems: string[] = []
   if (value.port !== port) problems.push(`"port" is ${JSON.stringify(value.port)}, but "${name}" is configured as a ${port} adapter`)
   if (typeof value.extends !== "string" || !EXTENDABLE[port].includes(value.extends)) problems.push(`"extends" must be one of: ${EXTENDABLE[port].join(", ")}`)

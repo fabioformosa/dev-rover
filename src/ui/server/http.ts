@@ -9,6 +9,9 @@ import {
   CONFIG_CONFLICT_STATUS,
   CONFIG_INVALID_STATUS,
   ConfigPreviewRequestSchema,
+  ConnectionTestRequestSchema,
+  ConnectionTestResultSchema,
+  IntegrationCatalogSchema,
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveRequestSchema,
@@ -41,6 +44,7 @@ import {
 import type { ConfigEditService } from "../../application/config-edit-service.ts"
 import type { ConfigReadService } from "../../application/config-service.ts"
 import type { DiscoveryService } from "../../application/discovery.ts"
+import type { IntegrationService } from "../../application/integrations/connection-test.ts"
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
 import type { FolderBrowser } from "./folders.ts"
@@ -74,6 +78,7 @@ export interface HttpServerContext {
   readonly configs: ConfigReadService
   readonly configEdits: ConfigEditService
   readonly discoveries: DiscoveryService
+  readonly integrations: IntegrationService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
   readonly origin: () => string | undefined
@@ -209,6 +214,7 @@ async function handleAuthenticatedApi(
     return
   }
   if (await handleConfigApi(context, request, response, method, pathname)) return
+  if (await handleIntegrationApi(context, request, response, method, pathname)) return
   if (await handleDiscoveryApi(context, request, response, method, pathname)) return
   if (await handleProjectsApi(context, request, response, method, pathname)) return
   if (await handleFoldersApi(context, request, response, method, pathname)) return
@@ -410,6 +416,70 @@ async function rejectRefreshBody(request: IncomingMessage, response: ServerRespo
   }
   sendError(response, 400, "VALIDATION_ERROR", "This endpoint takes no request body.", [{ path: "body", message: "Unexpected request body." }])
   return true
+}
+
+interface IntegrationTarget {
+  readonly rawId: string
+  readonly action: "catalog" | "test"
+}
+
+function integrationTarget(pathname: string): IntegrationTarget | undefined {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length)
+  for (const action of ["catalog", "test"] as const) {
+    const suffix = `/integrations/${action}`
+    if (!rest.endsWith(suffix)) continue
+    const rawId = rest.slice(0, -suffix.length)
+    if (rawId.length > 0 && !rawId.includes("/")) return { rawId, action }
+  }
+  return undefined
+}
+
+/** `GET /api/projects/{projectId}/integrations/catalog` and `POST /api/projects/{projectId}/integrations/test`. */
+async function handleIntegrationApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const target = integrationTarget(pathname)
+  if (!target) return false
+  const allow = target.action === "catalog" ? "GET" : "POST"
+  if (method !== allow) {
+    methodNotAllowed(response, allow)
+    return true
+  }
+  const id = decodedProjectId(target.rawId, response)
+  if (id === undefined) return true
+  if (rejectUnsupportedQuery(request, response)) return true
+  if (target.action === "catalog") {
+    const outcome = await context.integrations.catalog(id)
+    switch (outcome.kind) {
+      case "catalog":
+        sendJson(response, 200, IntegrationCatalogSchema.parse(outcome.catalog))
+        return true
+      case "unknown-project":
+        throw notFoundError("Project not found.")
+      case "project-unavailable":
+        throw notFoundError("Project is not available.")
+    }
+  }
+  const body = await readBody(request, response, ConnectionTestRequestSchema)
+  if (!body) return true
+  const outcome = await context.integrations.testConnection(id, body, context.host)
+  switch (outcome.kind) {
+    case "result":
+      sendJson(response, 200, ConnectionTestResultSchema.parse(outcome.result))
+      return true
+    case "request-invalid":
+      throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+    case "unknown-project":
+      throw notFoundError("Project not found.")
+    case "project-unavailable":
+      throw notFoundError("Project is not available.")
+  }
 }
 
 /** `GET /api/projects/{projectId}/discovery` and `POST /api/projects/{projectId}/discovery/refresh`. */

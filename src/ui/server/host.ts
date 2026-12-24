@@ -66,6 +66,8 @@ export interface UiHost {
   listSkills?(): Promise<readonly HostSkill[]>
   /** Providers and their offered models, without settings or credentials. */
   listProviders?(): Promise<readonly HostProvider[]>
+  /** Calls one read-only MCP tool for a safe connection test; absent when the host cannot call tools. */
+  callMcpTool?(server: string, tool: string, args: unknown): Promise<unknown>
   /** Optional host availability for the post-save doctor report. */
   readonly doctor?: UiDoctorContext
 }
