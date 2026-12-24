@@ -896,6 +896,119 @@ describe("ConfigEditService save", () => {
     assert.deepEqual(parsed.release.options.tags, ["alpha", "gamma"])
   })
 
+  it("materialises arrays from the candidate effective configuration when the adapter and arrays come from the local layer", async () => {
+    const ws = workspace("single", JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+    }))
+    mkdirSync(path.dirname(ws.localFile), { recursive: true })
+    writeFileSync(ws.localFile, JSON.stringify({
+      tracker: {
+        adapter: "github-issues",
+        options: {
+          owner: "acme",
+          repo: "app",
+          server: "github",
+          capture: { fields: [{ key: "assignee", prompt: "Assignee" }] },
+        },
+      },
+      ci: { adapter: "jenkins", options: { pipelines: ["Platform/{repo}"] } },
+      release: { adapter: "tagged", options: { tags: ["local-a", "local-b"] } },
+    }, null, 2))
+    ws.write(".dev-rover/adapters/tagged/preset.jsonc", {
+      port: "release",
+      extends: "command",
+      options: { publish: "echo publish", tags: ["alpha", "beta"] },
+    })
+    const service = singleService(ws)
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "tracker.options.capture.fields.0.prompt", value: "Owner" },
+      { kind: "set", layer: "project", path: "ci.options.operations.find.steps.0.tool", value: "get_item" },
+      { kind: "set", layer: "project", path: "release.options.tags.1", value: "gamma" },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    assert.equal(preview.response.valid, true, JSON.stringify(preview.response.issues))
+    const saved = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions))
+    assert.equal(saved.kind, "response")
+    if (saved.kind !== "response") return
+    assert.equal(saved.response.status, "saved")
+    const parsed = parse(readFileSync(ws.projectFile, "utf8")) as {
+      tracker: { options: { capture: { fields: unknown } } }
+      ci: { options: { operations: { find: { steps: Array<{ tool?: string; args?: unknown; as?: string }> } } } }
+      release: { options: { tags: unknown } }
+    }
+    assert.equal(Array.isArray(parsed.tracker.options.capture.fields), true, JSON.stringify(parsed.tracker.options.capture))
+    assert.deepEqual(parsed.tracker.options.capture.fields, [{ key: "assignee", prompt: "Owner" }])
+    const steps = parsed.ci.options.operations.find.steps
+    assert.equal(Array.isArray(steps), true, JSON.stringify(parsed.ci.options.operations.find))
+    assert.equal(steps[0]?.tool, "get_item")
+    assert.equal(steps[0]?.as, "build", "preset step defaults survive materialisation")
+    assert.equal(typeof steps[0]?.args, "object")
+    assert.equal(steps[1]?.tool, "get_build_console_output")
+    assert.equal(Array.isArray(parsed.release.options.tags), true, JSON.stringify(parsed.release.options))
+    assert.deepEqual(parsed.release.options.tags, ["local-a", "gamma"])
+  })
+
+  it("materialises arrays from the candidate effective configuration when the adapter and array come from the user layer", async () => {
+    const ws = workspace("single", JSON.stringify({ run: { reviewers: ["code"] } }))
+    mkdirSync(path.dirname(ws.userFile), { recursive: true })
+    const userConfig = JSON.stringify({
+      tracker: {
+        adapter: "github-issues",
+        options: {
+          owner: "acme",
+          repo: "app",
+          server: "github",
+          capture: { fields: [{ key: "assignee", prompt: "User assignee" }] },
+        },
+      },
+    }, null, 2)
+    writeFileSync(ws.userFile, userConfig)
+    const service = singleService(ws)
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "tracker.options.capture.fields.0.prompt", value: "Owner" },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    assert.equal(preview.response.valid, true, JSON.stringify(preview.response.issues))
+    const saved = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions))
+    assert.equal(saved.kind, "response")
+    if (saved.kind !== "response") return
+    assert.equal(saved.response.status, "saved")
+    const parsed = parse(readFileSync(ws.projectFile, "utf8")) as {
+      tracker: { options: { capture: { fields: unknown } } }
+    }
+    assert.equal(Array.isArray(parsed.tracker.options.capture.fields), true, JSON.stringify(parsed.tracker.options.capture))
+    assert.deepEqual(parsed.tracker.options.capture.fields, [{ key: "assignee", prompt: "Owner" }])
+    assert.equal(readFileSync(ws.userFile, "utf8"), userConfig, "user layer stays untouched")
+  })
+
+  it("returns a structured result for an inherited prototype key segment in an options edit path", async () => {
+    const ws = workspace("single", JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "tasks" } },
+    }))
+    const service = singleService(ws)
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "tracker.options.toString.0.bar", value: "value" },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    assert.equal(Array.isArray(preview.response.issues), true)
+    assert.equal(typeof preview.response.valid, "boolean")
+    const saved = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions))
+    assert.equal(saved.kind, "response")
+    if (saved.kind !== "response") return
+    assert.equal(saved.response.status, "saved")
+    const parsed = parse(readFileSync(ws.projectFile, "utf8")) as {
+      tracker: { options: Record<string, unknown> }
+    }
+    assert.equal(Object.hasOwn(parsed.tracker.options, "toString"), true)
+    assert.deepEqual(parsed.tracker.options.toString, { "0": { bar: "value" } })
+  })
+
   it("rejects gitignore edits and client-supplied paths through the contracts", async () => {
     const ws = workspace("single", JSON.stringify({ tracker: { adapter: "local-md" } }))
     const service = singleService(ws)
