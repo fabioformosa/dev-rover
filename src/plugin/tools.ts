@@ -4,7 +4,7 @@ import type { ToolCaller } from "../adapters/invokers.ts"
 type Context = Pick<Plugin.Context, "tool">
 type Tool = Awaited<ReturnType<Plugin.Context["tool"]["list"]>>[number]
 
-export const GITHUB_ISSUES_MCP_SETUP = 'Enable the `issues` toolset and the `issue_dependencies` feature. For a remote GitHub MCP server, add `"X-MCP-Features": "issue_dependencies"` to its `headers` in `opencode.json(c)`; if that header already exists, append `issue_dependencies` to its comma-separated list. For a local server, set `GITHUB_FEATURES=issue_dependencies` (or add the feature to the existing list).'
+export { GITHUB_ISSUES_MCP_SETUP } from "../adapters/github-issues.ts"
 
 /**
  * How long an MCP tool may take before dev-rover gives up on it. An MCP server can hang for its own

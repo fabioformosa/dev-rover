@@ -10,9 +10,11 @@ import {
   addProject,
   browseFolders,
   fetchConfig,
+  fetchDiscovery,
   fetchProjects,
   inspectProject,
   previewConfig,
+  refreshDiscovery,
   removeProject,
   saveConfig,
   selectActiveProject,
@@ -29,6 +31,7 @@ export const queryKeys = {
   configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
+  discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -144,4 +147,22 @@ export function usePostSaveDoctor(projectId: string | null, repo: string | undef
       client.setQueryData(key, null)
     },
   }
+}
+
+export function useDiscovery(projectId: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.discovery(projectId),
+    queryFn: () => fetchDiscovery(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useRefreshDiscovery(fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (projectId: string) => refreshDiscovery(projectId, fetchImpl),
+    onSuccess: (snapshot, projectId) => {
+      client.setQueryData(queryKeys.discovery(projectId), snapshot)
+    },
+  })
 }

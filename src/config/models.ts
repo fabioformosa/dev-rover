@@ -1,4 +1,4 @@
-import type { Drive, DriveLayer, DriveModeConfig } from "./types.ts"
+import type { DevRoverConfig, Drive, DriveLayer, DriveModeConfig } from "./types.ts"
 
 export interface ModelRef {
   providerID: string
@@ -47,4 +47,12 @@ export function allowedLayers(modes: DriveModeConfig, drive: Drive = modes.defau
 export function driveModeProblem(modes: DriveModeConfig, drive: Drive = modes.default): string | undefined {
   if (drive === "manual" || modes[drive]) return undefined
   return `drive mode "${drive}" has no model: map drive_mode.${drive} to "provider/model#effort" (/dev-rover setup suggests one), or run with --drive-mode=manual`
+}
+
+/** The router's model: `router.model`, else the model of the lowest layer mapped; "inherit" is the main session's. */
+export function routerModel(config: DevRoverConfig): ModelRef | "inherit" {
+  const reference: ModelRef | "inherit" | undefined = config.router.model
+    ? parseModelRef(config.router.model)
+    : DRIVE_LAYERS.map((layer) => layerModel(config.drive_mode, layer)).find((model) => model !== undefined)
+  return reference ?? "inherit"
 }

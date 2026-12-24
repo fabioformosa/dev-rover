@@ -8,7 +8,15 @@ export {
   type BrowseRootInput,
 } from "./folders.ts"
 export { CONTENT_SECURITY_POLICY, createUiHttpServer } from "./http.ts"
-export type { UiDoctorContext, UiHost } from "./host.ts"
+export type {
+  HostMcpServer,
+  HostMcpStatus,
+  HostModel,
+  HostProvider,
+  HostSkill,
+  UiDoctorContext,
+  UiHost,
+} from "./host.ts"
 export {
   expandUserPath,
   FolderInspectionError,

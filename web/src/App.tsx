@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import type { ActiveProjectState, ProjectsResponse, StatusResponse } from "../../src/ui/contracts/index.ts"
 import { ApiError, bootstrapSession, type FetchLike } from "./api.ts"
+import { ConnectView } from "./components/ConnectView.tsx"
 import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
@@ -270,6 +271,15 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
   if (activeId === "settings") {
     return (
       <SettingsView
+        fetchImpl={fetchImpl}
+        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+      />
+    )
+  }
+  if (activeId === "connect") {
+    return (
+      <ConnectView
         fetchImpl={fetchImpl}
         activeProjectId={active?.state === "usable" ? active.project.id : null}
         unavailableMessage={settingsUnavailableMessage(active, projectsPending)}

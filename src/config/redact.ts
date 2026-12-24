@@ -19,6 +19,48 @@ export function redactCredentialFields(at: string, value: unknown): string {
     : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
+const SENSITIVE_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token)\s*:\s*[^\r\n,;}]+/gi
+const COOKIE_HEADER = /\b(cookie|set-cookie)\s*:\s*[^\r\n]*/gi
+const BEARER = /\b(Bearer|Basic)\s+[\w.~+/=-]{4,}/gi
+const URL_USERINFO = /(\/\/)[^/\s:@]+(?::[^/\s@]*)?@/g
+const SENSITIVE_QUERY = /([?&](?:token|access_token|refresh_token|id_token|api[_-]?key|apikey|key|secret|password|auth|authorization)=)[^&#\s]*/gi
+const ABSOLUTE_URL = /\bhttps?:\/\/[^\s"'<>)]+/gi
+
+const KNOWN_TOKEN_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9]{8,}\b/g,
+  /\bgithub_pat_\w{8,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g,
+  /\bAKIA[0-9A-Z]{8,}\b/g,
+  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+  /\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{8,}\b/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+]
+
+const CREDENTIAL_WORDS = [
+  "password", "passwd", "secret", "token", "api[\\s_-]?key", "authorization", "credential",
+  "access[\\s_-]?token", "refresh[\\s_-]?token", "client[\\s_-]?secret", "private[\\s_-]?key",
+].join("|")
+const QUOTED_FIELD = new RegExp(`(${CREDENTIAL_WORDS})(["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*')`, "gi")
+const BARE_FIELD = new RegExp(`(${CREDENTIAL_WORDS})(["']?\\s*[:=]\\s*)[^\\s,;}]+`, "gi")
+
+/**
+ * Free text safe to return in a discovery snapshot: resolved substitution values, credential-like
+ * tokens, headers, query parameters, URLs and credential fields are replaced by a marker. Used for
+ * host error text and configuration failures, where the original value must never cross the API.
+ */
+export function redactSensitiveText(text: string, substitutions: Iterable<string> = []): string {
+  let redacted = redactSubstitutions(text, substitutions)
+    .replace(SENSITIVE_HEADER, (_match, name: string) => `${name}: [redacted]`)
+    .replace(COOKIE_HEADER, (_match, name: string) => `${name}: [redacted]`)
+    .replace(BEARER, (_match, scheme: string) => `${scheme} [redacted]`)
+    .replace(URL_USERINFO, "$1[redacted]@")
+    .replace(SENSITIVE_QUERY, "$1[redacted]")
+  for (const pattern of KNOWN_TOKEN_PATTERNS) redacted = redacted.replace(pattern, "[redacted]")
+  redacted = redacted.replace(QUOTED_FIELD, "$1$2[redacted]").replace(BARE_FIELD, "$1$2[redacted]")
+  return redacted.replace(ABSOLUTE_URL, "[redacted-url]")
+}
+
 /**
  * A copy of a configured value with credentials and resolved substitutions redacted, recursively.
  * Non-string leaves are kept as they are so the help can still render them.

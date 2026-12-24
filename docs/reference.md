@@ -201,9 +201,10 @@ a model turn.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
-  Repos, All settings and Doctor; Projects opens the Projects home, All settings opens the
-  configuration editor with live draft preview, and the other sections open placeholders that say the
-  feature arrives in a later slice. Sessions and Inbox are visible but
+  Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the Discovered in
+  OpenCode panel, All settings opens the configuration editor with live draft preview, and the other
+  sections open placeholders that say the feature arrives in a later slice. Sessions and Inbox are
+  visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
   follow the system preference by default, can be toggled, and persist the choice locally. The
@@ -290,9 +291,50 @@ a model turn.
   `repos.resolve`, describes dynamic maps and known adapter fields, flags command-influencing
   properties, and is enforced by an automated coverage test; the frontend embeds no defaults or
   schema rules.
+- **Environment discovery (Connect).** The Connect section opens the **Discovered in OpenCode**
+  panel, a read-only snapshot of what the coding-agent host really provides before anyone edits an
+  integration. `GET /api/projects/<projectId>/discovery` builds a fresh snapshot on every call (no
+  persistent cross-request cache) and `POST /api/projects/<projectId>/discovery/refresh` explicitly
+  re-queries the host, returning the same shape with a new `generatedAt`; concurrent in-flight calls
+  for one project are coalesced into one host query run and the next call after settlement starts a
+  new run. Both endpoints require the session cookie, Host/Origin checks and registry project-id
+  resolution; only an unknown project (`404`) or malformed request (`400`) uses the structured error
+  envelope. The snapshot has four strict sections: `mcp` lists MCP servers with a neutral connection
+  status (`connected`, `pending`, `auth_required`, `failed`, `disabled` or `unknown`, exposing auth
+  status and redacted error text only when the host reports it), their tool names and which
+  configured tracker/CI/forge/release adapter requires each server; `skills` lists installed skills
+  with `required`/`requiredBy` flags and required-but-missing ids with `installed: false`; `models`
+  lists providers and offered models plus configured default/drive-mode/router references marked
+  `offered` or not; `prerequisites` lists structured items (`id`, `port`, optional repository `scope`,
+  `status`, `message`, optional `action`) for adapter resolution, MCP server status and
+  required-versus-offered tools, required and release skills, drive-mode/router models and failed
+  env/file substitutions. The shared prerequisite evaluator in `src/application/prerequisites.ts`
+  is used by both discovery and `/dev-rover doctor`, so the panel and doctor agree; doctor maps the
+  same items back to its existing report text, severities and findings, while capture fields,
+  repositories, checks and hooks, workflows, gate permissions and the `gh auth status` probe stay in
+  doctor. Discovery never runs a subprocess or network probe (`gh auth status` remains only in
+  doctor), and `ctx.mcp.list`, `ctx.tool.list`, `ctx.skill.list`, `ctx.model.list` and
+  `ctx.provider.list` are mapped by the OpenCode host through optional host-port capabilities; a
+  missing method makes that section `unavailable` and a throwing call makes it `failed`, while the
+  other sections stay `ok`. A configuration load failure still returns the environment sections
+  without config-derived annotations and marks `prerequisites` `failed` with the redacted error and
+  actionable guidance. Contract schemas are strict and minimal: host configuration (commands, URLs,
+  headers, environments, OAuth settings, tokens), skill content or filesystem paths and provider
+  settings/credentials/cost metadata never cross the API; all errors, details, guidance and host
+  free text are redacted with resolved substitution values and credential-like text. The panel shows
+  loading and request-level error states with retry, per-section unavailable/failed notices with
+  guidance, MCP servers/status/auth/tools/required-by/guidance, skills with missing-install
+  guidance, providers/models with missing-reference guidance, the missing-prerequisite list with
+  actions, the last-refreshed time and a Refresh button disabled while its POST is in flight. Mockup
+  controls outside this slice (integration tabs/editing, connection tests, provider/credential
+  management and server sign-in) are hidden and explained by the panel note; sign-in and connection
+  status stay in OpenCode's `/mcps`. The frontend imports only shared contracts and never the
+  OpenCode SDK.
 - **Host seam and packaging.** The server depends on a small host port supplying project name and
-  directory, package version, browser-open action, static asset root and disposal registration.
-  The OpenCode plugin implements it; tests use a fake host, and a future standalone host can reuse
+  directory, package version, browser-open action, static asset root and disposal registration,
+  plus optional host-neutral environment capabilities for MCP servers, MCP tools grouped by server,
+  installed skills and providers/models (never configuration, content or settings). The OpenCode
+  plugin implements it; tests use a fake host, and a future standalone host can reuse
   the server and frontend unchanged. `scripts/build.ts` builds the web bundle through
   `vite.web.config.ts` after the TypeScript and TUI builds, outputs `dist/ui`, and verifies
   `dist/ui/index.html`, every referenced local asset (including CSS assets) and the compiled

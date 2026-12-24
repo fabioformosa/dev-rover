@@ -2,7 +2,15 @@ import { spawn } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
-import { UiRuntime, type UiHost, type UiRuntimeOptions } from "../ui/server/index.ts"
+import {
+  UiRuntime,
+  type HostMcpServer,
+  type HostMcpStatus,
+  type HostProvider,
+  type HostSkill,
+  type UiHost,
+  type UiRuntimeOptions,
+} from "../ui/server/index.ts"
 import { packageRoot, readPackageVersion } from "./bot.ts"
 import { UI_REPLY_KEY } from "./prompts.ts"
 
@@ -43,10 +51,145 @@ export function openDefaultBrowser(url: string): Promise<void> {
   })
 }
 
+type OpenCodeEnvironmentContext = Partial<Pick<Plugin.Context, "mcp" | "tool" | "skill" | "model" | "provider">>
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function hostMcpStatus(raw: unknown): HostMcpStatus {
+  switch (raw) {
+    case "connected": return "connected"
+    case "pending": return "pending"
+    case "disabled": return "disabled"
+    case "failed": return "failed"
+    case "needs_auth": return "auth_required"
+    case "auth_required": return "auth_required"
+    default: return "unknown"
+  }
+}
+
+function rawMcpError(server: Record<string, unknown>, rawStatus: unknown): string | undefined {
+  if (isRecord(rawStatus) && typeof rawStatus.error === "string") return rawStatus.error
+  return typeof server.error === "string" ? server.error : undefined
+}
+
+function mapMcpServer(server: unknown): HostMcpServer | undefined {
+  if (!isRecord(server)) return undefined
+  const name = typeof server.name === "string" ? server.name : ""
+  if (!name) return undefined
+  const rawStatus = server.status
+  const status = isRecord(rawStatus) ? rawStatus.status : rawStatus
+  const errorValue = rawMcpError(server, rawStatus)
+  const title = typeof server.title === "string" && server.title.length > 0 ? server.title : undefined
+  return {
+    name,
+    ...(title ? { title } : {}),
+    status: hostMcpStatus(status),
+    ...(errorValue && errorValue.length > 0 ? { error: errorValue } : {}),
+  }
+}
+
+function mcpEnvironment(ctx: OpenCodeEnvironmentContext, location: { directory: string }): Pick<UiHost, "listMcpServers"> {
+  const mcp = ctx.mcp
+  if (typeof mcp?.list !== "function") return {}
+  return {
+    listMcpServers: async () => {
+      const result = await mcp.list({ location })
+      return (result.data ?? []).map(mapMcpServer).filter((server): server is HostMcpServer => server !== undefined)
+    },
+  }
+}
+
+function toolEnvironment(ctx: OpenCodeEnvironmentContext): Pick<UiHost, "listMcpTools"> {
+  const tool = ctx.tool
+  if (typeof tool?.list !== "function") return {}
+  return {
+    listMcpTools: async () => {
+      const list = await tool.list()
+      const grouped: Record<string, string[]> = {}
+      for (const entry of list) {
+        const namespace = entry.options?.namespace
+        if (typeof namespace !== "string" || namespace.length === 0) continue
+        const name = typeof entry.name === "string" ? entry.name : String(entry.name ?? "")
+        if (!name) continue
+        const tools = grouped[namespace] ?? []
+        if (!tools.includes(name)) tools.push(name)
+        grouped[namespace] = tools
+      }
+      return grouped
+    },
+  }
+}
+
+function skillEnvironment(ctx: OpenCodeEnvironmentContext, location: { directory: string }): Pick<UiHost, "listSkills"> {
+  const skill = ctx.skill
+  if (typeof skill?.list !== "function") return {}
+  return {
+    listSkills: async (): Promise<HostSkill[]> => {
+      const result = await skill.list({ location })
+      return (result.data ?? []).map((entry) => ({
+        id: String(entry.id),
+        name: String(entry.name),
+        ...(typeof entry.description === "string" && entry.description.length > 0 ? { description: entry.description } : {}),
+      }))
+    },
+  }
+}
+
+type ProviderGroup = { providerID: string; name?: string; models: Array<{ id: string; name?: string }> }
+
+function providerNames(providers: ReadonlyArray<{ readonly id: unknown; readonly name?: unknown }>): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const provider of providers) {
+    const id = String(provider.id)
+    if (typeof provider.name === "string" && provider.name.length > 0) names.set(id, provider.name)
+  }
+  return names
+}
+
+function addProviderModel(grouped: Map<string, ProviderGroup>, entry: { providerID: unknown; id: unknown; name?: unknown }, names: Map<string, string>): void {
+  const providerID = String(entry.providerID)
+  let group = grouped.get(providerID)
+  if (!group) {
+    const name = names.get(providerID)
+    group = { providerID, ...(name ? { name } : {}), models: [] }
+    grouped.set(providerID, group)
+  }
+  const id = String(entry.id)
+  const name = typeof entry.name === "string" && entry.name.length > 0 ? entry.name : undefined
+  group.models.push({ id, ...(name ? { name } : {}) })
+}
+
+function providerEnvironment(ctx: OpenCodeEnvironmentContext, location: { directory: string }): Pick<UiHost, "listProviders"> {
+  const model = ctx.model
+  if (typeof model?.list !== "function") return {}
+  return {
+    listProviders: async (): Promise<HostProvider[]> => {
+      const [models, providers] = await Promise.all([
+        model.list({ location }),
+        typeof ctx.provider?.list === "function" ? ctx.provider.list({ location }) : Promise.resolve({ data: [] }),
+      ])
+      const names = providerNames(providers.data ?? [])
+      const grouped = new Map<string, ProviderGroup>()
+      for (const entry of models.data ?? []) addProviderModel(grouped, entry, names)
+      return [...grouped.values()]
+    },
+  }
+}
+
 /** Implements the host port from the running OpenCode plugin context. */
-export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location" | "model" | "skill">): UiHost {
+export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location"> & OpenCodeEnvironmentContext): UiHost {
   const directory = ctx.location.project.directory
+  const location = { directory }
   const cleanup = new Set<() => void | Promise<void>>()
+  const environment = {
+    ...mcpEnvironment(ctx, location),
+    ...toolEnvironment(ctx),
+    ...skillEnvironment(ctx, location),
+    ...providerEnvironment(ctx, location),
+  }
+
   return {
     project: {
       directory,
@@ -59,9 +202,14 @@ export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location" | "mod
       cleanup.add(dispose)
       return () => cleanup.delete(dispose)
     },
+    ...environment,
     doctor: {
-      models: async () => (await ctx.model.list({ location: { directory } })).data.map((model) => `${model.providerID}/${model.id}`),
-      skills: async () => (await ctx.skill.list({ location: { directory } })).data.map((skill) => String(skill.id)),
+      ...(ctx.model
+        ? { models: async () => (await ctx.model!.list({ location: { directory } })).data.map((model) => `${model.providerID}/${model.id}`) }
+        : {}),
+      ...(ctx.skill
+        ? { skills: async () => (await ctx.skill!.list({ location: { directory } })).data.map((skill) => String(skill.id)) }
+        : {}),
     },
   }
 }
@@ -119,7 +267,7 @@ export function registerDevRoverUi(
 }
 
 /** Creates the OpenCode-hosted UI command and its cleanup. */
-export function createDevRoverUi(ctx: Pick<Plugin.Context, "session" | "location" | "model" | "skill">): DevRoverUi {
+export function createDevRoverUi(ctx: Pick<Plugin.Context, "session" | "location"> & OpenCodeEnvironmentContext): DevRoverUi {
   const host = createOpenCodeUiHost(ctx)
   return registerDevRoverUi(ctx, host)
 }

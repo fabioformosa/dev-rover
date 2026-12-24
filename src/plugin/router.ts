@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { DRIVE_LAYERS, layerModel, parseModelRef, type DevRoverConfig, type Drive, type ModelRef } from "../config/index.ts"
+import type { Drive, ModelRef } from "../config/index.ts"
 import type { RouteDecision, RouteRequest, RouterPort } from "../engine/types.ts"
 import { placeChild } from "./child-session.ts"
 import { extractReport, playbook } from "./prompts.ts"
@@ -77,16 +77,7 @@ export class ModelRouter implements RouterPort {
   }
 }
 
-/** The router's model: `router.model`, else the model of the lowest layer mapped; "inherit" is the main session's. */
-// eslint-disable-next-line sonarjs/function-return-type -- "inherit" deliberately selects the session model.
-export function routerModel(config: DevRoverConfig): ModelRef | "inherit" {
-  if (config.router.model) return parseModelRef(config.router.model)
-  for (const layer of DRIVE_LAYERS) {
-    const model = layerModel(config.drive_mode, layer)
-    if (model) return model
-  }
-  return "inherit"
-}
+export { routerModel } from "../config/models.ts"
 
 export function routerPrompt(request: RouteRequest): string {
   const { brief } = request

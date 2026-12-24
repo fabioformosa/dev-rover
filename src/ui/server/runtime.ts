@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net"
 import { homedir } from "node:os"
 import { ConfigEditService } from "../../application/config-edit-service.ts"
 import { ConfigReadService } from "../../application/config-service.ts"
+import { DiscoveryService } from "../../application/discovery.ts"
 import { AuthStore } from "./auth.ts"
 import { FolderBrowser, type BrowseRootInput } from "./folders.ts"
 import { createUiHttpServer } from "./http.ts"
@@ -150,6 +151,12 @@ export class UiRuntime {
       ...(this.options.replaceConfigFile ? { replaceFile: this.options.replaceConfigFile } : {}),
       ...(this.host.doctor ? { doctor: this.host.doctor } : {}),
     })
+    const discoveries = new DiscoveryService({
+      registryPath,
+      env,
+      home,
+      ...(this.options.now ? { now: this.options.now } : {}),
+    })
     let port: number | undefined
     const authority = (): string | undefined => (port === undefined ? undefined : `127.0.0.1:${port}`)
     const origin = (): string | undefined => (port === undefined ? undefined : `http://127.0.0.1:${port}`)
@@ -161,6 +168,7 @@ export class UiRuntime {
       folders,
       configs,
       configEdits,
+      discoveries,
       authority,
       origin,
     })

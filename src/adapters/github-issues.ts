@@ -52,6 +52,9 @@ function milestoneNumbers(value: unknown): Record<string, number> {
 /** Required MCP tools, checked by doctor without calling GitHub. */
 export const GITHUB_ISSUES_TOOLS = ["issue_read", "issue_write", "add_issue_comment", "issue_dependency_read", "issue_dependency_write"] as const
 
+/** How to enable the issue-dependency tools the official GitHub MCP server hides by default. */
+export const GITHUB_ISSUES_MCP_SETUP = 'Enable the `issues` toolset and the `issue_dependencies` feature. For a remote GitHub MCP server, add `"X-MCP-Features": "issue_dependencies"` to its `headers` in `opencode.json(c)`; if that header already exists, append `issue_dependencies` to its comma-separated list. For a local server, set `GITHUB_FEATURES=issue_dependencies` (or add the feature to the existing list).'
+
 /** The capture fields this adapter consumes: any other key would be asked and then dropped. */
 export const GITHUB_ISSUES_CAPTURE_FIELDS = ["assignee", "milestone"] as const
 

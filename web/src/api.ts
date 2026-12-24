@@ -6,6 +6,7 @@ import {
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveResponseSchema,
+  DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
   FOLDERS_BROWSE_PATH,
   FOLDERS_SUGGESTIONS_PATH,
@@ -23,6 +24,8 @@ import {
   projectConfigPath,
   projectConfigPreviewPath,
   projectConfigSavePath,
+  projectDiscoveryPath,
+  projectDiscoveryRefreshPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
@@ -31,6 +34,7 @@ import {
   type ConfigResponse,
   type ConfigSaveRequest,
   type ConfigSaveResponse,
+  type DiscoverySnapshot,
   type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
@@ -300,4 +304,14 @@ export function saveConfig(
 export function conflictFilesOf(error: unknown): string[] {
   if (!(error instanceof ApiError) || error.status !== 409) return []
   return [...new Set(error.details.map((detail) => detail.path))]
+}
+
+/** Reads a fresh environment discovery snapshot for a registry project. */
+export function fetchDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
+  return requestJson(fetchImpl, projectDiscoveryPath(projectId), { method: "GET" }, DiscoverySnapshotSchema)
+}
+
+/** Explicitly refreshes environment discovery: re-queries the host and returns a new snapshot. */
+export function refreshDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
+  return requestJson(fetchImpl, projectDiscoveryRefreshPath(projectId), { method: "POST" }, DiscoverySnapshotSchema)
 }
