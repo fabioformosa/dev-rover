@@ -51,6 +51,12 @@ export class UiRuntime {
     return this.running?.origin
   }
 
+  /** Actual local address the listening socket is bound to, for tests and diagnostics. */
+  get boundAddress(): string | undefined {
+    const address = this.running?.server.address()
+    return address && typeof address !== "string" ? address.address : undefined
+  }
+
   /** Lazily starts the server once, mints a fresh token, attempts to open the browser and returns the URL. */
   async open(): Promise<UiOpenResult> {
     if (this.disposed) throw new Error("dev-rover UI is not running")

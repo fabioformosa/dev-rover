@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import net from "node:net"
 import { describe, it } from "node:test"
+import { inspect } from "node:util"
 import { CONTENT_SECURITY_POLICY, UiRuntime } from "../../src/ui/server/index.ts"
 import { createUiFixture, exchangeToken, fakeHost, portOf, request, tokenOf } from "./helpers.ts"
 
@@ -32,6 +33,7 @@ describe("UI runtime lifecycle", () => {
       assert.equal(secondPort, firstPort, "concurrent calls share one server")
       assert.equal(portOf(third.url), firstPort, "later calls reuse the same server")
       assert.equal(runtime.address, `http://127.0.0.1:${firstPort}`)
+      assert.equal(runtime.boundAddress, "127.0.0.1", "the socket is bound only to the IPv4 loopback address")
       assert.match(first.url, /^http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+$/)
       assert.notEqual(tokenOf(first.url), tokenOf(second.url), "every call mints its own token")
       assert.notEqual(tokenOf(first.url), tokenOf(third.url))
@@ -209,6 +211,41 @@ describe("UI authentication and sessions", () => {
       assert.equal(unknownToken.status, 401)
     } finally {
       await runtime.dispose()
+    }
+  })
+
+  it("never writes bootstrap tokens, bootstrap URLs or session cookies to logs", async () => {
+    const logged: string[] = []
+    const methods = ["log", "info", "warn", "error"] as const
+    const originals = methods.map((method) => console[method])
+    for (const method of methods) {
+      console[method] = (...args: unknown[]) => {
+        logged.push(args.map((arg) => inspect(arg, { depth: 4 })).join(" "))
+      }
+    }
+    try {
+      const runtime = new UiRuntime(fakeHost())
+      try {
+        const opened = await runtime.open()
+        const token = tokenOf(opened.url)
+        const exchanged = await exchangeToken(opened.url)
+        assert.equal(exchanged.status, 200)
+        const cookieValue = exchanged.cookie.slice(exchanged.cookie.indexOf("=") + 1)
+        assert.ok(cookieValue.length > 0)
+        const port = portOf(opened.url)
+        assert.equal((await request({ port, method: "POST", path: "/api/session", body: { token } })).status, 401)
+        await runtime.dispose()
+        const output = logged.join("\n")
+        for (const secret of [token, opened.url, cookieValue, exchanged.cookie]) {
+          assert.ok(!output.includes(secret), "credentials leaked to logs")
+        }
+      } finally {
+        await runtime.dispose()
+      }
+    } finally {
+      methods.forEach((method, index) => {
+        console[method] = originals[index]!
+      })
     }
   })
 

@@ -109,6 +109,12 @@ test("smoke journey: launch, auth, reload, status, navigation, keyboard, theme a
   await page.keyboard.press("Tab")
   const skipLink = page.getByRole("link", { name: "Skip to main content" })
   await expect(skipLink).toBeFocused()
+  const focusRing = await skipLink.evaluate((element) => {
+    const style = getComputedStyle(element)
+    return { outlineStyle: style.outlineStyle, outlineWidth: Number.parseFloat(style.outlineWidth) }
+  })
+  expect(focusRing.outlineStyle).toBe("solid")
+  expect(focusRing.outlineWidth).toBeGreaterThanOrEqual(2)
   await page.keyboard.press("Enter")
   await expect(page.getByRole("main")).toBeFocused()
 

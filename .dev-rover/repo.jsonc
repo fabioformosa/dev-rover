@@ -6,10 +6,11 @@
 // Separate checks, not one `npm run check`: a red then names the step that failed, and the
 // check-fixer re-runs only that step — the lint in seconds, instead of the whole suite.
 //
-// The test check is the three shards CI runs (`.github/workflows/ci.yml`), with the same
-// `node scripts/test-shard.ts <shard>` command: a red names the shard, and the local gate covers
-// what CI covers. CI sets `DEV_ROVER_COVERAGE=1`; the gate does not (a check command has no
-// portable way to prefix an environment variable), so coverage stays a CI-only difference.
+// The test checks are the three Node shards (`.github/workflows/ci.yml`), with the same
+// `node scripts/test-shard.ts <shard>` command, plus the frontend unit tests and the Playwright
+// smoke suite. A red names the shard or suite that failed. CI sets `DEV_ROVER_COVERAGE=1`; the
+// gate does not (a check command has no portable way to prefix an environment variable), so
+// coverage stays a CI-only difference.
 //
 // The declared runs do not match the derived ones (`npm run build`, `npm run typecheck`,
 // `npm run lint`, `npm test`), so the set is CUSTOM and not STALE: a subset of the derived set
@@ -21,7 +22,9 @@
     { "id": "lint", "run": "npm run lint", "timeout": "20m" },
     { "id": "test-plugin", "run": "node scripts/test-shard.ts plugin", "timeout": "30m" },
     { "id": "test-contract", "run": "node scripts/test-shard.ts contract", "timeout": "20m" },
-    { "id": "test-rest", "run": "node scripts/test-shard.ts rest", "timeout": "30m" }
+    { "id": "test-rest", "run": "node scripts/test-shard.ts rest", "timeout": "30m" },
+    { "id": "test-web", "run": "npm run test:web", "timeout": "10m" },
+    { "id": "test-e2e-web", "run": "npm run test:e2e:web", "timeout": "30m" }
   ],
   "worktree": {
     "run": "node .dev-rover/worktree-setup.mjs",
