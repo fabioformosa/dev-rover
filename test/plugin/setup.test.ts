@@ -346,7 +346,10 @@ it("migrates project checks: drops the ones the build files state, moves the oth
   assert.doesNotMatch(readFileSync(fx.override, "utf8"), /"checks"/)
   assert.match(readFileSync(repo, "utf8"), /repo\.schema\.json/)
   const { config, sources } = fx.resolve()
-  assert.deepEqual(config.checks, [{ id: "sonar", run: "./gradlew sonar" }])
+  assert.deepEqual(config.checks, [
+    { id: "test", run: "npm test" },
+    { id: "sonar", run: "./gradlew sonar" },
+  ])
   assert.equal(sources.checks, ".dev-rover/repo.jsonc")
   assert.equal(config.run.max_dev_turns, 2)
 })
