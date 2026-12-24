@@ -170,7 +170,7 @@ describe("diagnostics endpoints", () => {
 
   it("returns the same findings as /dev-rover doctor with the same discovery inputs and counts them", async () => {
     const environment = hostEnvironment()
-    const fixture = makeConfiguredProject()
+    const fixture = makeConfiguredProject(baseConfig({ repos: { catalog: {} } }))
     const runtime = runtimeFor({ environment }, fixture)
     const runtimeEnv = { XDG_CONFIG_HOME: fixture.xdg }
     try {
@@ -193,6 +193,11 @@ describe("diagnostics endpoints", () => {
       })
       assert.ok(report.findings.length > 0)
       assert.equal(report.discovery.sections.mcp.status, "ok")
+      const deprecated = report.findings.find((finding) => finding.message.includes("repos.catalog"))
+      assert.ok(deprecated, "the fixture includes a targeted finding")
+      assert.deepEqual(deprecated.target, { screen: "settings", section: "repos", property: "repos.catalog" })
+      const sharedDeprecated = shared.findings.find((finding) => finding.message.includes("repos.catalog"))
+      assert.deepEqual(sharedDeprecated?.target, deprecated.target)
       const skillsFinding = report.findings.find((finding) => finding.area === "skills")
       assert.ok(skillsFinding?.message)
       assert.equal(skillsFinding.target, undefined)

@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { exec } from "../adapters/exec.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
-import { resolveAdapter, type ResolvedAdapter } from "../adapters/registry.ts"
+import { AdapterError, resolveAdapter, type ResolvedAdapter } from "../adapters/registry.ts"
 import { hasBoardSprintResolution } from "../adapters/sprint-resolution.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
@@ -126,12 +126,30 @@ async function remoteDefaultBranch(dir: string): Promise<string | undefined> {
   return head.code === 0 ? /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] : undefined
 }
 
+/**
+ * Where a template problem can be fixed in configuration, if anywhere: the setting that holds the
+ * broken reference, never a configuration link for a template whose content is the problem.
+ */
+function templateTarget(problem: TemplateProblem): DiagnosticTarget | undefined {
+  if (problem.reason.startsWith("needs a required section")) return undefined
+  if (problem.key === "explore.templates.container" || problem.key === "explore.templates.item") {
+    return configTarget("work-items", problem.key)
+  }
+  return problem.key === "plan.templates" || problem.key.startsWith("plan.templates.")
+    ? configTarget("work-items", "plan.templates")
+    : undefined
+}
+
 /** The report of a doctor that could not check the project; unresolved template references are named one by one. */
 export function doctorFailure(detail: string, action: string, problems: TemplateProblem[] = []): DoctorReport {
   const checks = problems.length > 0
-    ? problems.map(({ file, key, reason }) => issue("error", "config", `config        ${file} · ${key}: ${reason}`,
-      `**Fix \`${key}\` in \`${file}\`.** ${sentence(reason)} Choose a built-in template name (\`builtin:<name>\`) or a Markdown file under \`.dev-rover/\`, then run \`/dev-rover doctor\` again.`,
-      { target: configTarget("work-items", "plan.templates") }))
+    ? problems.map((problem) => {
+      const target = templateTarget(problem)
+      const { file, key, reason } = problem
+      return issue("error", "config", `config        ${file} · ${key}: ${reason}`,
+        `**Fix \`${key}\` in \`${file}\`.** ${sentence(reason)} Choose a built-in template name (\`builtin:<name>\`) or a Markdown file under \`.dev-rover/\`, then run \`/dev-rover doctor\` again.`,
+        target ? { target } : {})
+    })
     : [issue("error", "config", `doctor        ${detail}`, action)]
   return { lines: checks.map(({ line }) => line), findings: checks.flatMap(({ finding }) => finding ? [finding] : []) }
 }
@@ -414,9 +432,9 @@ async function describeWorkflows(project: DoctorProject, repos: string[]): Promi
       results.push(...await describeWorkflow(project, repo, label, effective))
     } catch (error) {
       const problem = errorText(error)
-      const authentication = /gh auth|GitHub CLI|authenticate/i.test(problem)
+      const target = error instanceof AdapterError ? configTarget("workflow", "forge.adapter", repo) : undefined
       results.push(issue("error", "repository", `${label}: ${problem}`, `**${label} needs attention.** ${problem}.`,
-        authentication ? {} : { target: configTarget("workflow", "forge.adapter", repo) }))
+        target ? { target } : {}))
     }
   }
   return results

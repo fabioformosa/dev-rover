@@ -133,4 +133,85 @@ describe("shared doctor findings", () => {
     assert.equal(report.findings[0]?.target, undefined)
     assert.match(report.findings[0]!.action, /\/dev-rover setup/)
   })
+
+  it("derives each unresolved template target from its own setting", () => {
+    const dir = tempDir("dev-rover-doctor-explore-templates-")
+    mkdirSync(path.join(dir, ".dev-rover"))
+    writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      plan: { templates: { "*": "builtin:work-item" } },
+      explore: { templates: { container: "builtin:no-container", item: "templates/missing.md" } },
+    }))
+    const options = { userConfigPath: path.join(dir, "no-user-config.jsonc") }
+    let failure: unknown
+    try {
+      openProject(dir, options)
+    } catch (error) {
+      failure = error
+    }
+    const report = applicationDoctor.projectFailure(dir, failure, options)
+    assert.equal(report.findings.length, 2)
+    const container = report.findings.find((finding) => finding.message.includes("explore.templates.container"))
+    assert.deepEqual(container?.target, {
+      screen: "work-items",
+      section: "plan-explore",
+      property: "explore.templates.container",
+    })
+    const item = report.findings.find((finding) => finding.message.includes("explore.templates.item"))
+    assert.deepEqual(item?.target, {
+      screen: "work-items",
+      section: "plan-explore",
+      property: "explore.templates.item",
+    })
+    assertValidTargets(report.findings)
+  })
+
+  it("omits the target for a template whose content lacks the required acceptance criteria", () => {
+    const dir = tempDir("dev-rover-doctor-template-content-")
+    mkdirSync(path.join(dir, ".dev-rover", "templates"), { recursive: true })
+    writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      plan: { templates: { "*": "templates/story.md" } },
+    }))
+    writeFileSync(path.join(dir, ".dev-rover", "templates", "story.md"), "## Goal\n\n## Notes\n")
+    const options = { userConfigPath: path.join(dir, "no-user-config.jsonc") }
+    let failure: unknown
+    try {
+      openProject(dir, options)
+    } catch (error) {
+      failure = error
+    }
+    const report = applicationDoctor.projectFailure(dir, failure, options)
+    assert.equal(report.findings.length, 1)
+    assert.match(report.findings[0]!.message, /acceptance-criteria/)
+    assert.equal(report.findings[0]!.target, undefined)
+    assert.match(report.findings[0]!.action, /Fix `plan\.templates\.\*`/)
+    assertValidTargets(report.findings)
+  })
+
+  it("omits the workflow target when a non-GitHub origin fails in a pull-request project", async () => {
+    const p = project({ reviewers: [] }, {
+      vcs: { merge: { mode: "pull-request" } },
+      forge: { adapter: "github" },
+    })
+    const report = await applicationDoctor.doctor({ project: p, models: [], skills: [], tools: async () => [] })
+    const workflow = report.findings.find((finding) => finding.area === "repository" && finding.message.includes("GitHub.com origin"))
+    assert.ok(workflow, "the non-GitHub origin workflow finding exists")
+    assert.equal(workflow.target, undefined)
+    assertValidTargets(report.findings)
+  })
+
+  it("keeps the forge.adapter target when the forge adapter itself fails to resolve", async () => {
+    const p = project({ reviewers: [] }, {
+      vcs: { merge: { mode: "pull-request" } },
+      forge: { adapter: "missing-preset" },
+    })
+    const report = await applicationDoctor.doctor({ project: p, models: [], skills: [], tools: async () => [] })
+    const workflow = report.findings.find((finding) => finding.area === "repository" && finding.message.includes('forge adapter "missing-preset" not found'))
+    assert.ok(workflow, "the forge resolution workflow finding exists")
+    assert.equal(workflow.target?.screen, "workflow")
+    assert.equal(workflow.target?.section, "forge")
+    assert.equal(workflow.target?.property, "forge.adapter")
+    assertValidTargets(report.findings)
+  })
 })
