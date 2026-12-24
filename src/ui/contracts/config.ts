@@ -201,9 +201,13 @@ export const ConfigPropertyEditSchema = z.discriminatedUnion("kind", [
 ])
 export type ConfigPropertyEdit = z.infer<typeof ConfigPropertyEditSchema>
 
+export const CreationShapeIdSchema = z.enum(["local-branch", "pushed-branch", "pull-request", "defaults", "blank"])
+export type CreationShapeId = z.infer<typeof CreationShapeIdSchema>
+
 export const ConfigPreviewRequestSchema = z.object({
   edits: z.array(ConfigPropertyEditSchema).max(500),
   createInitial: z.boolean().optional(),
+  creationShape: CreationShapeIdSchema.optional(),
 }).strict()
 export type ConfigPreviewRequest = z.infer<typeof ConfigPreviewRequestSchema>
 
@@ -261,6 +265,7 @@ export type ExpectedRevisions = z.infer<typeof ExpectedRevisionsSchema>
 export const ConfigSaveRequestSchema = z.object({
   edits: z.array(ConfigPropertyEditSchema).max(500),
   createInitial: z.boolean().optional(),
+  creationShape: CreationShapeIdSchema.optional(),
   expectedRevisions: ExpectedRevisionsSchema,
 }).strict()
 export type ConfigSaveRequest = z.infer<typeof ConfigSaveRequestSchema>

@@ -45,6 +45,38 @@ release replaces the marker with its version and date.
   them. The top bar also renders an unsaved-changes indicator hook for upcoming configuration
   editing and a neutral health-badge placeholder.
 
+- **Workflow designer driven by the real configuration.** The local UI's Workflow screen reads
+  `GET /api/projects/<projectId>/workflow` and `POST /api/projects/<projectId>/workflow/preview`
+  (optional `?repo=<name>`) and draws the current draft across five tabs - Run, PR review, Plan,
+  Capture and Explore - with lanes, ordered and conditional/off steps, feedback loops, real
+  retry/budget values and validation messages from the existing loader. Selecting a step opens
+  metadata-driven controls for real configuration keys (`vcs.*`, `checks`, worktree hooks,
+  `run.*`, `release.*`, `ci.*`, `forge.*`, `plan.*`, `explore.*`, `tracker.states`,
+  `tracker.language`, `tracker.options.capture.fields`, `drive_mode.*`, `router.model`,
+  `escalation.*`), writing into the shared draft so side-panel and All settings edits, undo and redo
+  redraw immediately without saving; controls without a real key are read-only explained, and
+  unsupported mockup controls are absent or disabled with an explanation. Run shows branch/worktree
+  setup, development, local checks, independent reviewers, push, branch CI, the human checkpoint,
+  merge or pull request, target push, target CI, release and cleanup, with loops for failed local
+  checks, reviewer findings, branch CI failures and target CI recovery. The human checkpoint adds,
+  removes and moves `run.human_review_point` (`never`, `before-push`, `before-merge`) only among
+  valid positions - before-push requires local merge mode - highlights valid slots, rejects invalid
+  drops with the real reason and shows the multi-leg `run.legs` rules (`halt` gates every leg at
+  before-merge even when `never`; `nonstop` lets the first leg's answer cover the route). A
+  provenance lens distinguishes explicit, inherited, detected and default values from server
+  metadata and resetting removes the project override. Unconfigured projects start from local
+  branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed branch
+  (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
+  (`vcs.merge.mode: "pull-request"`, `vcs.push_branch: true`, `forge.adapter: "github"`), start from
+  defaults (only `$schema`, no project overrides, blocked until `tracker.adapter` is set) or blank
+  workflow (only `$schema`, blocked until `tracker.adapter` is set), all through draft preview and
+  save, including when a creation draft started in Workflow is completed from All settings; invalid
+  workflow combinations such as pull request without publishing or a PR-capable forge, or branch CI
+  without publishing, are explained and cannot be saved. Workflow responses keep credentials and
+  resolved substitutions `[redacted]` in capture fields, provenance and model summaries. Tabs,
+  steps and checkpoint moves are keyboard accessible with live announcements and reduced-motion
+  styling.
+
 ### Changed
 
 - **Repository checks merge by id across detected, hub and repository layers** instead of a non-empty repository `checks` array replacing every detected check. A matching id replaces that whole entry in place, a new id appends while unmentioned detected checks remain, an absent `checks` key inherits lower layers, and explicit `checks: []` still disables all checks. Each effective check exposes its own source while aggregate `sources.checks` stays compatible for doctor and CLI consumers.

@@ -14,9 +14,11 @@ import {
   fetchDiscovery,
   fetchProjects,
   fetchRepositories,
+  fetchWorkflow,
   inspectProject,
   previewConfig,
   previewRepositories,
+  previewWorkflow,
   refreshDiagnostics,
   refreshDiscovery,
   removeProject,
@@ -39,6 +41,9 @@ export const queryKeys = {
   repositories: (projectId: string | null, repo?: string) => ["repositories", projectId ?? "", repo ?? ""] as const,
   repositoriesPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["repositories-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  workflow: (projectId: string | null, repo?: string) => ["workflow", projectId ?? "", repo ?? ""] as const,
+  workflowPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["workflow-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
   diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
   diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
@@ -139,6 +144,14 @@ export function useRepositories(projectId: string | null, repo: string | undefin
   })
 }
 
+export function useWorkflow(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.workflow(projectId, repo),
+    queryFn: () => fetchWorkflow(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
 export function useRepositoriesPreview(
   projectId: string | null,
   repo: string | undefined,
@@ -150,6 +163,21 @@ export function useRepositoriesPreview(
   return useQuery({
     queryKey: queryKeys.repositoriesPreview(projectId, repo, baseKey, requestKey),
     queryFn: () => previewRepositories(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useWorkflowPreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.workflowPreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewWorkflow(projectId!, repo, request!, fetchImpl),
     enabled: Boolean(projectId && request),
   })
 }
