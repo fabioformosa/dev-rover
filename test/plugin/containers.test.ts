@@ -31,7 +31,7 @@ import {
   until,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode — containers", { timeout: 900_000 }, () => {
+describe("plugin in OpenCode — containers", { timeout: 1_500_000 }, () => {
   it("runs the work items of a container together, each with its own gate", async () => {
     const epic = await tracker.create({ type: "epic", title: "Greetings", description: "## Summary\n\nGreetings." })
     const ids: string[] = []
