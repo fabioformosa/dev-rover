@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { App } from "./App.tsx"
@@ -192,8 +192,10 @@ describe("themes", () => {
     expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeInTheDocument()
 
     media.setDark(false)
-    await screen.findByRole("button", { name: "Switch to dark theme" })
-    expect(document.documentElement.dataset.theme).toBe("light")
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe("light")
+    })
+    expect(screen.getByRole("button", { name: "Switch to dark theme" })).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Switch to dark theme" }))
     expect(document.documentElement.dataset.theme).toBe("dark")
