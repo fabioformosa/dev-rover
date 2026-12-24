@@ -8,6 +8,7 @@ import {
   BrowseResponseSchema,
   CONFIG_INVALID_STATUS,
   ConfigResponseSchema,
+  DiscoverySnapshotSchema,
   ERROR_CODES,
   ErrorDetailSchema,
   ErrorEnvelopeSchema,
@@ -33,6 +34,7 @@ import {
   type ErrorDetail,
 } from "../contracts/index.ts"
 import type { ConfigReadService } from "../../application/config-service.ts"
+import type { DiscoveryService } from "../../application/discovery.ts"
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
 import type { FolderBrowser } from "./folders.ts"
@@ -64,6 +66,7 @@ export interface HttpServerContext {
   readonly projects: ProjectService
   readonly folders: FolderBrowser
   readonly configs: ConfigReadService
+  readonly discoveries: DiscoveryService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
   readonly origin: () => string | undefined
@@ -199,6 +202,7 @@ async function handleAuthenticatedApi(
     return
   }
   if (await handleConfigApi(context, request, response, method, pathname)) return
+  if (await handleDiscoveryApi(context, request, response, method, pathname)) return
   if (await handleProjectsApi(context, request, response, method, pathname)) return
   if (await handleFoldersApi(context, request, response, method, pathname)) return
   sendError(response, 404, "NOT_FOUND", "Not found.")
@@ -267,6 +271,95 @@ async function handleConfigApi(
     case "unknown-repository":
       throw notFoundError("Repository not found.")
   }
+}
+
+interface DiscoveryTarget {
+  readonly rawId: string
+  readonly refresh: boolean
+}
+
+function discoveryTarget(pathname: string): DiscoveryTarget | undefined {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length)
+  const refresh = rest.endsWith("/discovery/refresh")
+  const suffix = refresh ? "/discovery/refresh" : "/discovery"
+  if (!refresh && !rest.endsWith("/discovery")) return undefined
+  const rawId = rest.slice(0, -suffix.length)
+  if (rawId.length === 0 || rawId.includes("/")) return undefined
+  return { rawId, refresh }
+}
+
+function decodedProjectId(rawId: string, response: ServerResponse): string | undefined {
+  let id: string
+  try {
+    id = decodeURIComponent(rawId)
+  } catch {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return undefined
+  }
+  if (!ProjectIdSchema.safeParse(id).success) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return undefined
+  }
+  return id
+}
+
+function rejectUnsupportedQuery(request: IncomingMessage, response: ServerResponse): boolean {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1")
+  const keys = [...new Set(url.searchParams.keys())]
+  if (keys.length === 0) return false
+  const key = keys[0]!
+  sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
+  return true
+}
+
+async function rejectRefreshBody(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  if (!hasRequestBody(request)) return false
+  const raw = await readJsonBody(request)
+  if (!raw.ok) {
+    sendError(response, 400, "VALIDATION_ERROR", raw.message, raw.details)
+    return true
+  }
+  sendError(response, 400, "VALIDATION_ERROR", "This endpoint takes no request body.", [{ path: "body", message: "Unexpected request body." }])
+  return true
+}
+
+/** `GET /api/projects/{projectId}/discovery` and `POST /api/projects/{projectId}/discovery/refresh`. */
+async function handleDiscoveryApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const target = discoveryTarget(pathname)
+  if (!target) return false
+  const allow = target.refresh ? "POST" : "GET"
+  if (method !== allow) {
+    methodNotAllowed(response, allow)
+    return true
+  }
+  const id = decodedProjectId(target.rawId, response)
+  if (id === undefined) return true
+  if (rejectUnsupportedQuery(request, response)) return true
+  if (target.refresh && await rejectRefreshBody(request, response)) return true
+  const outcome = await context.discoveries.discover(id, context.host)
+  switch (outcome.kind) {
+    case "snapshot":
+      sendJson(response, 200, DiscoverySnapshotSchema.parse(outcome.snapshot))
+      return true
+    case "unknown-project":
+      throw notFoundError("Project not found.")
+    case "project-unavailable":
+      throw notFoundError("Project is not available.")
+  }
+}
+
+function hasRequestBody(request: IncomingMessage): boolean {
+  const length = request.headers["content-length"]
+  if (typeof length === "string" && length.trim() !== "" && length.trim() !== "0") return true
+  return request.headers["transfer-encoding"] !== undefined
 }
 
 async function handleProjectsApi(

@@ -1,29 +1,28 @@
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { exec } from "../adapters/exec.ts"
-import { absentActions, bitbucketOrigin, capabilityTools, forgeActions, forgeCapabilities } from "../adapters/forge-ops.ts"
-import { gitlabOrigin } from "../adapters/gitlab-forge.ts"
-import { GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
-import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
+import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
+import { resolveAdapter, type ResolvedAdapter } from "../adapters/registry.ts"
 import { hasBoardSprintResolution } from "../adapters/sprint-resolution.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
+import { ConfigError, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
 import { resolveEffectiveConfig } from "../application/config-provenance.ts"
+import {
+  adaptersOf,
+  errorText,
+  evaluatePrerequisites,
+  projectRepos,
+  type PrerequisiteItem,
+} from "../application/prerequisites.ts"
 import { workflowProblem } from "../config/workflow.ts"
-import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
-import { originOf } from "../repos/index.ts"
+import { configSourceLabel } from "../config/load.ts"
 import { templateProblems, type TemplateProblem } from "../template/index.ts"
 import { githubRepository } from "../../presets/github/forge.ts"
-import { configSourceLabel, hubRepoFile } from "../config/load.ts"
 import { actionsBlock, type Action } from "./presentation.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import type { Project } from "./project.ts"
-import { routerModel } from "./router.ts"
-import { requiredSkills } from "./skills.ts"
-import { GITHUB_ISSUES_MCP_SETUP } from "./tools.ts"
 
 export interface DoctorInput {
   project: Project
@@ -48,8 +47,6 @@ interface DoctorCheck {
   finding?: DoctorFinding
 }
 
-type AdapterPort = "tracker" | "ci" | "release"
-
 export interface DoctorReport {
   lines: string[]
   findings: DoctorFinding[]
@@ -65,12 +62,6 @@ function issue(severity: DoctorFinding["severity"], area: string, line: string, 
 
 function sentence(text: string): string {
   return text.endsWith(".") ? text : `${text}.`
-}
-
-/** A failure as the report says it, naming the configuration problems whose text carries the cause. */
-function errorText(error: unknown): string {
-  if (error instanceof ConfigError) return `dev-rover configuration problems:\n${error.message}`
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** What `origin`'s HEAD names: the target branch of a repository whose configuration leaves it open. */
@@ -132,60 +123,6 @@ function areaLabel(area: string): string {
   return `${area.charAt(0).toUpperCase()}${area.slice(1)}`
 }
 
-/** Whether a script tracker is the GitHub Issues adapter, whose tools come through an MCP server. */
-function isGithubIssues(port: AdapterPort, resolved: ResolvedAdapter): boolean {
-  return port === "tracker" && resolved.base === "script"
-    && sameModule(resolved.options.module, fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url)))
-}
-
-/** The line that names an adapter: where it comes from, and the preset it resolves through. */
-function adapterHead(label: string, resolved: ResolvedAdapter): string {
-  const origin = resolved.source === "built-in" ? "" : ` (preset ${resolved.source})`
-  const base = resolved.base !== resolved.name ? ` → ${resolved.base}` : ""
-  return `${label.padEnd(13)} ${resolved.name}${base}${origin}`
-}
-
-/** The hint that names the header a remote GitHub MCP server needs for its Actions tools. */
-function actionsHint(port: AdapterPort, resolved: ResolvedAdapter, server: string): string {
-  if (port !== "ci" || resolved.name !== "github-actions") return ""
-  return `For the remote GitHub MCP, add \`"X-MCP-Toolsets": "context,issues,pull_requests,repos,users,actions"\` under \`mcp.servers.${server}.headers\` in the \`opencode.json(c)\` that defines it (in the project root, under \`.opencode/\`, or under \`~/.config/opencode/\`). If you already set that header, append \`actions\` to the existing list. Then run doctor again.`
-}
-
-/** What to do about the tools a GitHub Issues server lacks, from the ones that are missing. */
-function githubIssuesFix(missing: string[], retry: string): string {
-  const missingFeature = missing.includes("issue_dependency_read") && missing.includes("issue_dependency_write")
-  const writesMissing = missing.some((tool) => tool === "issue_write" || tool === "issue_dependency_write" || tool === "add_issue_comment")
-  const feature = missingFeature ? GITHUB_ISSUES_MCP_SETUP : "Check that the `issues` toolset is enabled."
-  const readonly = writesMissing ? "Make sure the server isn't in read-only mode." : ""
-  return [feature, "Make sure the missing tools aren't filtered out.", readonly, retry].filter(Boolean).join(" ")
-}
-
-/** One line per port: the adapter, where it comes from, and for MCP the tools it needs. */
-async function describeAdapter(port: AdapterPort, label: string, resolved: ResolvedAdapter, tools?: DoctorInput["tools"]): Promise<DoctorCheck> {
-  const githubIssues = isGithubIssues(port, resolved)
-  const head = adapterHead(label, resolved)
-  if (resolved.base !== "mcp" && !githubIssues) return ok(head)
-  const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
-  if (!tools) return ok(`${head} · MCP server ${server}`)
-  const offered = await tools(server)
-  const hint = actionsHint(port, resolved, server)
-  const retryIssues = "Then run `/reload` and `/dev-rover doctor` again."
-  if (offered.length === 0) {
-    const actions = hint ? ` If Actions tools are still missing: ${hint}` : ""
-    const issues = githubIssues ? ` If GitHub Issues tools are still missing: ${GITHUB_ISSUES_MCP_SETUP} ${retryIssues}` : ""
-    return issue("error", port, `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
-      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in, or check the server name in \`/dev-rover setup\`.${actions}${issues}`)
-  }
-  const needed = githubIssues ? GITHUB_ISSUES_TOOLS : toolsOf(resolved)
-  const missing = needed.filter((tool) => !offered.includes(tool))
-  if (missing.length === 0) return ok(`${head} · MCP server ${server}: ${needed.length} tools found`)
-  const fix = githubIssues
-    ? githubIssuesFix(missing, retryIssues)
-    : hint || "Enable the required tools listed above in OpenCode's server configuration, then run doctor again."
-  return issue("error", port, `${head} · MCP server "${server}" lacks: ${missing.join(", ")}`,
-    `**MCP server \`${server}\` is missing tools.** ${fix}`)
-}
-
 /** Every OpenCode configuration that can carry permission rules: the project's and the global one. */
 function permissionFiles(projectDir: string, env: Record<string, string | undefined>): string[] {
   const base = env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config")
@@ -218,49 +155,74 @@ function describeGatePermissions(projectDir: string, env: Record<string, string 
     "**The dev-rover gates are not configured.** A run then merges and pushes without asking. Add `\"permissions\"` with an `ask` rule for the gates you want to confirm — in the project's `opencode.json(c)` (the root or `.opencode/`) or the global one (`~/.config/opencode/`): the `ask` rules in `docs/getting-started.md` reproduce the previous behaviour, and `docs/reference.md` lists every action and its resource. Then run `/dev-rover doctor` again.")
 }
 
+/** Renders one shared prerequisite item back into doctor's exact line and finding. */
+function doctorCheck(item: PrerequisiteItem): DoctorCheck {
+  if (item.status === "error" || item.status === "warning") {
+    return issue(item.status, item.doctorArea, item.doctorLine, item.action ?? "**Fix the problem shown above.** Then run `/dev-rover doctor` again.")
+  }
+  return ok(item.doctorLine)
+}
+
 /** What would stop a run, checked before a run finds it. */
 export async function doctor({ project, models, skills, tools, env = process.env }: DoctorInput): Promise<DoctorReport> {
   const { config } = project
+  const items = await evaluatePrerequisites(project, {
+    models,
+    skills,
+    ...(tools
+      ? { toolsFor: async (server: string) => ({ status: "ok" as const, tools: await tools(server) }) }
+      : { toolsFor: () => ({ status: "unavailable" as const }) }),
+  })
+  const of = (port: PrerequisiteItem["port"]): DoctorCheck[] => items.filter((item) => item.port === port).map(doctorCheck)
   const results = [ok(`config        ${path.join(project.dir, ".dev-rover", "config.jsonc")}`)]
-  for (const warning of project.warnings) results.push(issue("warning", "config", `config        ${warning}`,
-    "**A configuration value could not be loaded.** Set the missing environment variable or restore the referenced file listed above."))
+  results.push(...of("config"))
   const templates = Object.entries(config.plan.templates).map(([type, ref]) => `${type === "*" ? "any" : type}: ${ref}`)
   results.push(ok(`work item templates: ${templates.join(" · ")}`))
   results.push(describeGatePermissions(project.dir, env))
 
-  const tracker = resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters })
-  results.push(...await describeTracker(project, tracker, tools), describeCaptureFields(tracker))
+  let tracker: ResolvedAdapter | undefined
+  try {
+    tracker = resolveAdapter("tracker", config.tracker, { projectDir: project.dir, packages: config.adapters })
+  } catch {
+    tracker = undefined
+  }
+  const trackerItem = items.find((item) => item.id === "tracker.adapter")
+  results.push(describeTracker(project, trackerItem, tracker))
+  if (tracker) results.push(describeCaptureFields(tracker))
 
   if (config.repos?.catalog || config.repos?.resolve) {
     results.push(issue("warning", "config", "config        repos.catalog / repos.resolve are ignored: repository paths come from discovery",
       "**`repos.catalog` and `repos.resolve` are no longer used.** Remove them: dev-rover finds the repositories under `repos.discovery.roots` and names them by their `origin`, so a path is never committed."))
   }
   const roots = config.repos?.discovery?.roots ?? ["."]
-  const configured = project.discovered.filter((hit) => existsSync(path.join(hit.path, ".dev-rover", "repo.jsonc")) || existsSync(hubRepoFile(project.dir, hit.name)))
-  const repos = [DEFAULT_REPO, ...configured.map((hit) => hit.name)]
+  const repos = projectRepos(project)
   results.push(
-    describeDiscovery(project, roots, configured.length),
+    describeDiscovery(project, roots, repos.length - 1),
     ...await describeRepositories(project, repos),
-    ...await describeCis(project, repos, tools),
+    ...of("ci"),
     ...await describeWorkflows(project, repos),
-    ...await describeForges(project, repos, tools),
-    ...await describeReleases(project, repos, tools),
+    ...of("forge"),
+    ...of("release"),
     ok(`worktrees     ${path.resolve(project.dir, config.vcs.worktrees)}`),
-    describeModels(config, models),
-    describeRouter(config, models),
-    ...describeSkillChecks(project, repos, skills),
+    ...of("models"),
+    ...of("skills"),
   )
   return { lines: results.map(({ line }) => line), findings: results.flatMap(({ finding }) => finding ? [finding] : []) }
 }
 
-/** The tracker line, or the folder a local tracker still lacks. */
-async function describeTracker(project: Project, tracker: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
-  if (tracker.base !== "local-md") return [await describeAdapter("tracker", "tracker", tracker, tools)]
+/** The tracker line, or the folder a local tracker still lacks; other adapters come from the shared rules. */
+function describeTracker(project: Project, trackerItem: PrerequisiteItem | undefined, tracker: ResolvedAdapter | undefined): DoctorCheck {
+  if (tracker?.base !== "local-md") {
+    return trackerItem
+      ? doctorCheck(trackerItem)
+      : issue("error", "tracker", "tracker       could not resolve the tracker adapter",
+        "**The tracker settings need attention.** Fix `tracker.adapter` and its options in `/dev-rover setup` → Task Tracker.")
+  }
   const dir = typeof tracker.options.dir === "string" ? tracker.options.dir : "tasks"
-  const line = `tracker       local-md in ${dir}`
-  if (existsSync(path.resolve(project.dir, dir))) return [ok(line)]
-  return [issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
-    `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Task Tracker at their folder.`)]
+  const line = trackerItem?.doctorLine ?? `tracker       local-md in ${dir}`
+  if (existsSync(path.resolve(project.dir, dir))) return ok(line)
+  return issue("warning", "tracker", `${line}: the folder does not exist yet (explore creates it)`,
+    `**The work item folder \`${dir}\` doesn't exist yet.** That's normal for a new project: \`/dev-rover explore new <idea>\` creates it. If you already have tasks, point Setup → Task Tracker at their folder.`)
 }
 
 /** The repositories discovery found, and how many carry settings of their own. */
@@ -348,31 +310,6 @@ async function describePrePushHook(label: string, dir: string, checks: CheckConf
   return [ok(`${label.padEnd(13)} pre-push hook ${hook.file}: repeats no check${only}`)]
 }
 
-/** The repositories with an adapter of their own: the project alone, or the children of a hub. */
-function adaptersOf(repos: string[]): string[] {
-  return repos.length === 1 ? repos : repos.slice(1)
-}
-
-/** Where to fix a CI adapter of a repository: Setup for the project, its repo.jsonc for a child. */
-function ciFix(repo: string): string {
-  return repo === DEFAULT_REPO ? "Open `/dev-rover setup` → CI" : `Edit the CI options in the \`${repo}\` repository's \`repo.jsonc\``
-}
-
-/** The CI adapter of every repository, checked against the tools its MCP server offers. */
-async function describeCis(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
-  const results: DoctorCheck[] = []
-  for (const repo of adaptersOf(repos)) {
-    const label = repo === DEFAULT_REPO ? "ci" : `ci (${repo})`
-    try {
-      results.push(await describeAdapter("ci", label, resolveAdapter("ci", project.repoConfig(repo).ci, { projectDir: project.dir, packages: project.config.adapters }), tools))
-    } catch (error) {
-      results.push(issue("error", "ci", `${label.padEnd(13)} ${errorText(error)}`,
-        `**${label} isn't configured correctly.** ${ciFix(repo)} and fill in the missing settings shown above.`))
-    }
-  }
-  return results
-}
-
 /** The workflows of every repository, as the merge and CI expectations they set. */
 async function describeWorkflows(project: Project, repos: string[]): Promise<DoctorCheck[]> {
   const results: DoctorCheck[] = []
@@ -412,164 +349,6 @@ async function describeWorkflow(project: Project, repo: string, label: string, e
     results.push(ok(`${label}: branch CI expects push runs matching vcs.branch "${effective.vcs.branch}" (pipeline trigger not verified)`))
   }
   return results
-}
-
-/**
- * The forge of every repository: the MCP server it uses, the origin it derives its workspace from and
- * the actions its mapped operations declare. An operation left out is named here as the capability it
- * does not offer; a mapped one whose tool the server lacks is an error before a run reaches it.
- */
-async function describeForges(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
-  const results: DoctorCheck[] = []
-  for (const repo of adaptersOf(repos)) {
-    const label = repo === DEFAULT_REPO ? "forge" : `forge (${repo})`
-    try {
-      const resolved = resolveAdapter("forge", project.repoConfig(repo).forge, { projectDir: project.dir, packages: project.config.adapters })
-      if (resolved.base !== "mcp") continue
-      results.push(await describeMcpForge(project, repo, label, resolved, tools))
-    } catch (error) {
-      results.push(issue("error", "forge", `${label.padEnd(13)} ${errorText(error)}`,
-        "**The forge settings need attention.** Fix `forge.adapter` and its options in the project configuration or that repository's `repo.jsonc`."))
-    }
-  }
-  return results
-}
-
-/** One forge over MCP: server, origin kind, declared actions, and the capabilities the server provides. */
-async function describeMcpForge(project: Project, repo: string, label: string, resolved: ResolvedAdapter, tools: DoctorInput["tools"]): Promise<DoctorCheck> {
-  const head = adapterHead(label, resolved)
-  const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
-  const site = typeof resolved.options.cloudId === "string" && resolved.options.cloudId ? resolved.options.cloudId : undefined
-  const kind = resolved.name === "gitlab" ? "gitlab" : "bitbucket"
-  const actions = forgeActions(resolved.options.operations)
-  // A server without the operation at all (the official Bitbucket server has no revoke) is named as
-  // such; a capability an operator left out of the map is named as unmapped.
-  const unavailable = Array.isArray(resolved.options.not_offered) ? resolved.options.not_offered.map(String) : []
-  const declaredActions = actions.join(", ") || "none"
-  const notOffered = notOfferedList(resolved.options.operations, unavailable)
-  const declared = notOffered.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
-  const metas = [...new Set(toolsOf(resolved))].filter((tool) => tool.startsWith("execute"))
-  let origin: string
-  try {
-    origin = forgeOrigin(kind, project.repoDir(repo))
-    // The port validates its operation map and origin when it is built: doctor names a missing read
-    // operation or a host the preset refuses before a run reaches the command that would fail on it.
-    project.forgeFor(repo)
-  } catch (error) {
-    const where = kind === "gitlab"
-      ? "Point `origin` at a GitLab.com repository (gitlab.com) and complete `forge.options.operations`"
-      : "Point `origin` at a Bitbucket Cloud repository (bitbucket.org) and complete `forge.options.operations`"
-    return issue("error", "forge", `${head} · ${errorText(error)}`, `**The forge cannot serve this repository.** ${where}, then run doctor again.`)
-  }
-  const siteLine = site ? ` · site ${site}` : ""
-  const metaLine = metas.length > 0 ? ` · meta-tools ${metas.join(", ")}` : ""
-  const line = `${head} · MCP server ${server}${siteLine} · ${origin} · ${declared}${metaLine}`
-  if (!tools) return ok(line)
-  return forgeToolCheck({ head, line, server, kind, resolved, tools })
-}
-
-/** The tools the configured server offers, checked against the ones the preset needs. */
-async function forgeToolCheck(input: {
-  head: string
-  line: string
-  server: string
-  kind: "gitlab" | "bitbucket"
-  resolved: ResolvedAdapter
-  tools: (server: string) => Promise<string[]>
-}): Promise<DoctorCheck> {
-  const { head, line, server, kind, resolved, tools } = input
-  const retry = "Then run `/reload` and `/dev-rover doctor` again."
-  const offered = await tools(server)
-  if (offered.length === 0) {
-    return issue("error", "forge", `${head} · MCP server "${server}" offers no tools: configure it in OpenCode and sign in (/mcps)`,
-      `**MCP server \`${server}\` is unavailable.** Open \`/mcps\` in OpenCode and connect or sign in for the ${kind === "gitlab" ? "GitLab" : "Bitbucket"} server, or check its name in \`/dev-rover setup\`. ${retry}`)
-  }
-  const capabilitiesOfTool = new Map<string, string[]>()
-  for (const { capability, tools: names } of capabilityTools(resolved.options.operations)) {
-    for (const name of names) capabilitiesOfTool.set(name, [...(capabilitiesOfTool.get(name) ?? []), capability])
-  }
-  const needed = toolsOf(resolved)
-  const missing = needed.filter((tool) => !offered.includes(tool))
-  if (missing.length === 0) return ok(`${line} · ${needed.length} tools found`)
-  const named = missing.map((tool) => {
-    const capabilities = capabilitiesOfTool.get(tool)
-    return capabilities !== undefined && capabilities.length > 0 ? `${capabilities.join(" & ")} (${tool})` : tool
-  })
-  const toolset = kind === "gitlab"
-    ? " On the GitLab MCP server enable the `merge_requests` and `core` toolsets (`GITLAB_TOOLSETS=merge_requests,core`) and check that `forge.options.server` names it."
-    : ""
-  return issue("error", "forge", `${head} · MCP server "${server}" lacks: ${named.join(", ")}`,
-    `**MCP server \`${server}\` is missing tools.** Enable the tools listed above, or remove from \`forge.options.operations\` the operation that needs one, so that capability is not offered.${toolset} ${retry}`)
-}
-
-/** The capabilities absent from the menu: unmapped, or declared as not offered by the server itself. */
-function notOfferedList(operations: unknown, unavailable: string[]): string {
-  const mapped = forgeCapabilities(operations)
-  const entries = [
-    ...absentActions(operations).map(({ action, capability }) => `${action} (options.operations.${capability} is not mapped)`),
-    ...unavailable
-      .filter((capability) => !mapped.some((one) => one === capability))
-      .map((capability) => `${capability} (not offered by the server)`),
-  ]
-  return entries.join(", ")
-}
-
-/** The origin line doctor prints: the project a GitLab.com origin names, or the Bitbucket Cloud one. */
-function forgeOrigin(kind: "gitlab" | "bitbucket", dir: string): string {
-  if (kind === "gitlab") return `GitLab.com ${gitlabOrigin(originOf(dir)).project}`
-  return `Bitbucket Cloud ${bitbucketOrigin(originOf(dir)).name}`
-}
-
-/** The release adapter of every repository, checked against what it needs. */async function describeReleases(project: Project, repos: string[], tools: DoctorInput["tools"]): Promise<DoctorCheck[]> {
-  const results: DoctorCheck[] = []
-  for (const repo of repos) {
-    try {
-      const release = project.repoConfig(repo).release
-      if (release.adapter === "none" || release.adapter === "skill") continue
-      const label = repo === DEFAULT_REPO ? "release" : `release (${repo})`
-      results.push(await describeAdapter("release", label, resolveAdapter("release", release, { projectDir: project.dir, packages: project.config.adapters }), tools))
-    } catch (error) {
-      results.push(describeReleaseFailure(repo, error))
-    }
-  }
-  return results
-}
-
-/** The error line of a release adapter that does not resolve, pointing at where its settings live. */
-function describeReleaseFailure(repo: string, error: unknown): DoctorCheck {
-  const name = repo === DEFAULT_REPO ? "" : `${repo}: `
-  const forRepo = repo === DEFAULT_REPO ? "" : ` for \`${repo}\``
-  const where = repo === DEFAULT_REPO ? " in `/dev-rover setup` → Release" : " in that repository's `repo.jsonc`"
-  return issue("error", "release", `release       ${name}${errorText(error)}`,
-    `**Release settings${forRepo} need attention.** Fix the adapter or options shown above${where}.`)
-}
-
-/** The skills the run needs, and the release skills that are not installed. */
-function describeSkillChecks(project: Project, repos: string[], skills: string[]): DoctorCheck[] {
-  const results: DoctorCheck[] = []
-  const wanted = requiredSkills(project.config)
-  const absent = wanted.filter((id) => !skills.includes(id))
-  results.push(absent.length === 0
-    ? ok(`skills        ${wanted.join(", ")}`)
-    : issue("warning", "skills", `skills        missing: ${absent.join(", ")} — the sessions run without them; install with: npx skills add addyosmani/agent-skills`,
-      "**Recommended skills are missing.** Runs can continue without them. To install them, run `npx skills add addyosmani/agent-skills`."))
-  for (const repo of repos) {
-    try {
-      const release = project.repoConfig(repo).release
-      if (release.adapter !== "skill") continue
-      results.push(describeReleaseSkill(repo, String(release.options.skill), skills))
-    } catch {
-      // reported with the repository above
-    }
-  }
-  return results
-}
-
-function describeReleaseSkill(repo: string, id: string, skills: string[]): DoctorCheck {
-  const where = repo === DEFAULT_REPO ? "" : ` of ${repo}`
-  if (skills.includes(id)) return ok(`release       skill ${id}${where}`)
-  return issue("error", "release", `release       skill ${id}${where} not found: the [release] legs would fail`,
-    `**Release skill \`${id}\`${where} isn't installed.** Install it in OpenCode or choose an available skill or a different release adapter.`)
 }
 
 /** The capture fields `capture` will ask, and for an operation adapter the ones no argument writes. */
@@ -623,38 +402,4 @@ function citesField(operations: unknown, key: string, command: boolean): boolean
     if (command && step.stdin === undefined) return true
   }
   return found
-}
-
-/** The models of every layer mapped, checked against what OpenCode offers, and the default drive mode. */
-function describeModels(config: DevRoverConfig, models: string[]): DoctorCheck {
-  const modes = config.drive_mode
-  const problem = driveModeProblem(modes)
-  if (problem) return issue("error", "models", `models        default ${problem}`,
-    `**No model is set for the default drive mode \`${modes.default}\`.** Open \`/dev-rover setup\` → AI Models and map that tier, or select \`manual\` to use the session model.`)
-  const mapped = DRIVE_LAYERS.filter((layer) => modes[layer])
-  const missing = mapped.flatMap((layer) => {
-    const model = layerModel(modes, layer)!
-    return models.includes(`${model.providerID}/${model.id}`) ? [] : [`${layer} ${model.providerID}/${model.id}`]
-  })
-  if (missing.length > 0) return issue("error", "models", `models        not offered by OpenCode: ${missing.join(", ")}`,
-    "**One or more configured models are unavailable.** Open `/dev-rover setup` → AI Models and replace the mappings listed above with models available in OpenCode.")
-  const listed = mapped.map((layer) => `${layer} ${modes[layer]}`).join(", ")
-  if (modes.default === "manual") {
-    const mappedNote = listed ? ` (mapped: ${listed})` : ""
-    return ok(`models        default drive mode "manual": every role uses the model of the session${mappedNote}`)
-  }
-  const layers = allowedLayers(modes).map((layer) => `${layer} ${modes[layer]}`).join(", ")
-  return ok(`models        default drive mode "${modes.default}": at most ${layers}`)
-}
-
-function describeRouter(config: DevRoverConfig, models: string[]): DoctorCheck {
-  const modes = config.drive_mode
-  if (modes.default === "manual") return ok(`router        off: drive mode "manual" gives every role the model of the session`)
-  const offered = allowedLayers(modes)
-  if (offered.length < 2) return ok(`router        not needed: drive mode "${modes.default}" allows one model`)
-  const model = routerModel(config)
-  const name = formatModelRef(model)
-  if (model !== "inherit" && !models.includes(`${model.providerID}/${model.id}`)) return issue("error", "models", `router        ${name} is not offered by OpenCode: set router.model`,
-    "**The model that picks a tier is unavailable.** In Setup → AI Models, set Router model to an available model or `inherit` to use the session model.")
-  return ok(`router        ${name} picks among ${offered.join(", ")} for each assignment`)
 }

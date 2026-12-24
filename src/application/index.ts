@@ -33,6 +33,37 @@ export {
   type ConfigReadServiceOptions,
 } from "./config-service.ts"
 export {
+  buildDiscoverySnapshot,
+  DiscoveryService,
+  PREREQUISITE_CAPABILITIES,
+  type BuildSnapshotOptions,
+  type DiscoveryOutcome,
+} from "./discovery.ts"
+export { openPrerequisiteProject, type PrerequisiteLoadOptions } from "./environment-project.ts"
+export {
+  adaptersOf,
+  errorText,
+  evaluatePrerequisites,
+  PREREQUISITE_PORTS,
+  projectRepos,
+  requiredSkillCatalog,
+  type PrerequisiteCapabilityProbe,
+  type PrerequisiteCapabilityStatus,
+  type PrerequisiteItem,
+  type PrerequisiteOptions,
+  type PrerequisitePort,
+  type PrerequisiteProject,
+  type PrerequisiteStatus,
+  type ServerProbe,
+  type ToolProbeResult,
+} from "./prerequisites.ts"
+export {
+  PHASE_SKILLS,
+  ROLE_SKILLS,
+  requiredSkillReasons,
+  requiredSkills,
+} from "./skill-requirements.ts"
+export {
   SAFE_REPOSITORY_NAME,
   closestRepos,
   discoverRepositories,

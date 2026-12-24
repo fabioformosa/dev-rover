@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import path from "node:path"
-import type { UiHost } from "../../src/ui/server/index.ts"
+import type { HostMcpServer, HostProvider, HostSkill, UiHost } from "../../src/ui/server/index.ts"
 import { tempDir } from "../support/temp.ts"
 
 export interface UiFixture {
@@ -30,10 +30,25 @@ export function createUiFixture(): UiFixture {
   return { root, assetRoot }
 }
 
+export type FakeEnvironmentCapability = "mcpServers" | "mcpTools" | "skills" | "providers"
+
+/** Mutable environment data a test can change before an explicit refresh. */
+export interface FakeHostEnvironment {
+  mcpServers?: HostMcpServer[]
+  mcpTools?: Record<string, string[]>
+  skills?: HostSkill[]
+  providers?: HostProvider[]
+  /** Capabilities omitted from the host port entirely. */
+  missing?: FakeEnvironmentCapability[]
+  /** Capabilities whose host call throws the given raw error text. */
+  fail?: Partial<Record<FakeEnvironmentCapability, string | Error>>
+}
+
 export interface FakeHost extends UiHost {
   readonly browserUrls: string[]
   readonly disposals: Set<() => void | Promise<void>>
   readonly disposalRegistrations: () => number
+  readonly environment?: FakeHostEnvironment
   hostDispose(): Promise<void>
 }
 
@@ -42,6 +57,7 @@ export interface FakeHostOptions {
   readonly project?: { readonly name: string; readonly directory: string }
   readonly version?: string
   readonly openBrowser?: (url: string) => void | Promise<void>
+  readonly environment?: FakeHostEnvironment
 }
 
 export function fakeHost(options: FakeHostOptions = {}): FakeHost {
@@ -50,12 +66,36 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
   const disposals = new Set<() => void | Promise<void>>()
   const browserUrls: string[] = []
   let registrations = 0
+  const environment = options.environment
+  const capabilities: Partial<UiHost> = {}
+  if (environment) {
+    const read = <K extends FakeEnvironmentCapability>(key: K, value: () => unknown) => {
+      if (environment.missing?.includes(key)) return
+      const failure = environment.fail?.[key]
+      if (failure !== undefined) {
+        Object.assign(capabilities, {
+          [capabilityMethod(key)]: async () => { throw failure instanceof Error ? failure : new Error(failure) },
+        })
+        return
+      }
+      if (environment[key] !== undefined) {
+        Object.assign(capabilities, {
+          [capabilityMethod(key)]: async () => structuredClone(value()),
+        })
+      }
+    }
+    read("mcpServers", () => environment.mcpServers ?? [])
+    read("mcpTools", () => environment.mcpTools ?? {})
+    read("skills", () => environment.skills ?? [])
+    read("providers", () => environment.providers ?? [])
+  }
   const host: FakeHost = {
     project,
     version: options.version ?? "9.9.9-test",
     assetRoot: fixture.assetRoot,
     browserUrls,
     disposals,
+    ...(environment ? { environment } : {}),
     disposalRegistrations: () => registrations,
     openBrowser(url: string) {
       browserUrls.push(url)
@@ -72,8 +112,18 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
         await cleanup()
       }
     },
+    ...capabilities,
   }
   return host
+}
+
+function capabilityMethod(key: FakeEnvironmentCapability): "listMcpServers" | "listMcpTools" | "listSkills" | "listProviders" {
+  switch (key) {
+    case "mcpServers": return "listMcpServers"
+    case "mcpTools": return "listMcpTools"
+    case "skills": return "listSkills"
+    case "providers": return "listProviders"
+  }
 }
 
 export interface RequestOptions {
