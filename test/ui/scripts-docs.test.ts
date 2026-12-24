@@ -1,0 +1,48 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { describe, it } from "node:test"
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+
+function read(relative: string): string {
+  return readFileSync(path.join(ROOT, relative), "utf8")
+}
+
+describe("UI scripts and documentation", () => {
+  it("defines the web scripts and includes frontend checks in typecheck and check", () => {
+    const pkg = JSON.parse(read("package.json")) as { scripts?: Record<string, string> }
+    const scripts = pkg.scripts ?? {}
+    assert.equal(scripts["build:web"], "vite build --config vite.web.config.ts")
+    assert.equal(scripts["dev:web"], "vite --config vite.web.config.ts")
+    assert.equal(scripts["test:web"], "vitest run --config vitest.web.config.ts")
+    assert.equal(scripts["test:e2e:web"], "npm run build && playwright test --config playwright.config.ts")
+    assert.match(scripts.typecheck ?? "", /web\/tsconfig\.json/)
+    assert.match(scripts.check ?? "", /npm run test:web/)
+    assert.match(scripts.build ?? "", /scripts\/build\.ts/)
+  })
+
+  it("documents /dev-rover-ui and the UI in README, reference and the NEXT-VERSION changelog", () => {
+    const readme = read("README.md")
+    const reference = read("docs/reference.md")
+    const changelog = read("CHANGELOG.md")
+
+    assert.match(readme, /\/dev-rover-ui/)
+    assert.match(readme, /docs\/reference\.md#local-ui/)
+    assert.match(reference, /## Local UI/)
+    assert.match(reference, /\/dev-rover-ui/)
+    assert.match(reference, /loopback-only/)
+    assert.match(reference, /HttpOnly/)
+    assert.match(reference, /Content-Security-Policy/)
+
+    const nextStart = changelog.indexOf("## [NEXT-VERSION]")
+    assert.notEqual(nextStart, -1)
+    const nextEnd = changelog.indexOf("\n## [", nextStart + 1)
+    const nextSection = nextEnd === -1 ? changelog.slice(nextStart) : changelog.slice(nextStart, nextEnd)
+    assert.match(nextSection, /### Added/)
+    assert.match(nextSection, /\/dev-rover-ui/)
+    assert.match(nextSection, /embedded local UI/i)
+    assert.match(nextSection, /loopback-only/)
+  })
+})
