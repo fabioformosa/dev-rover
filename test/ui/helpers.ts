@@ -162,7 +162,23 @@ export function request(options: RequestOptions): Promise<ResponseResult> {
     headers["Content-Type"] ??= "application/json"
     headers["Content-Length"] = String(Buffer.byteLength(body))
   }
+  return sendRequest(options, method, headers, body, 0)
+}
+
+/**
+ * Sends one HTTP request. On Windows a loopback client can be assigned the just-freed port of a
+ * stopped server as its own source port, connecting to itself and parsing its request bytes as an
+ * invalid HTTP response; that self-connection is retried once with a fresh ephemeral port.
+ */
+function sendRequest(
+  options: RequestOptions,
+  method: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+  attempt: number,
+): Promise<ResponseResult> {
   return new Promise((resolve, reject) => {
+    let localPort: number | undefined
     const req = http.request({
       host: "127.0.0.1",
       port: options.port,
@@ -186,7 +202,14 @@ export function request(options: RequestOptions): Promise<ResponseResult> {
       })
       res.on("error", reject)
     })
-    req.on("error", reject)
+    req.once("socket", (socket) => {
+      socket.once("connect", () => { localPort = socket.localPort })
+    })
+    req.on("error", (error) => {
+      const selfConnected = attempt === 0 && localPort === options.port && (error as NodeJS.ErrnoException).code === "HPE_INVALID_CONSTANT"
+      if (selfConnected) resolve(sendRequest(options, method, headers, body, attempt + 1))
+      else reject(error)
+    })
     if (body !== undefined) req.write(body)
     req.end()
   })
