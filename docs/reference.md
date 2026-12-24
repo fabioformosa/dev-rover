@@ -209,13 +209,48 @@ a model turn.
   failure and reload/review guidance. Initial configuration reuses `projectScaffold` and
   `projectConfigText`, lists `.dev-rover/config.jsonc` and, only when needed, `.gitignore` (which is
   never editable through draft edits) and keeps user and local layers untouched.
+- **Workflow designer.** `GET /api/projects/<projectId>/workflow` (optional `?repo=<name>`) and
+  `POST /api/projects/<projectId>/workflow/preview` (same body as the configuration preview, plus
+  optional `createInitial` and `creationShape`) return `{ model, preview }`. The server-side model
+  derives the five tabs from the effective draft configuration and the real loader through
+  `buildWorkflowModel`: Run (lane steps for branch/worktree, development, local checks,
+  independent reviewers, push, branch CI, human checkpoint, merge or pull request, target push,
+  target CI, release and cleanup, plus feedback loops and real retry/budget values), PR review,
+  Plan, Capture and Explore. Steps carry state (`on`, `off` or `conditional`) with real reasons,
+  configured keys and read-only explanations only for fixed agent phases. Provenance entries
+  classify each property as explicit, inherited, detected or default from the configuration
+  service metadata and name the writable layer; the model reports lens counts and unsupported
+  mockup controls with explanations. The human checkpoint edits `run.human_review_point`
+  (`never`, `before-push`, `before-merge`): before-push is valid only in `local-merge` mode, the
+  before-merge label and explanation reflect pull-request mode, branch publishing, branch CI and
+  reviewers, and multi-leg `run.legs` rules are represented explicitly (with `halt` every leg gets
+  a gate at before-merge even when `human_review_point` is `never`; with `nonstop` only the first
+  leg has the configured gate and its answer covers the route). Invalid drops are rejected by the
+  UI with the slot reason. Unconfigured projects also receive five creation shapes with their exact
+  real key edits: local branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed
+  branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
+  (`vcs.merge.mode: "pull-request"`, `vcs.push_branch: true`, `forge.adapter: "github"`), start
+  from defaults (no project overrides; the required base tracker adapter is kept) and blank
+  workflow (only `$schema`, no materialised defaults; save is blocked until `tracker.adapter` is
+  configured). All shapes go through the existing draft preview and save, write through
+  `jsonc-parser` and are validated by the real loader; workflow constraints from
+  `src/config/workflow.ts` (pull request without publishing or PR-capable forge, branch CI without
+  publishing) are reported as validation issues and block saving. `POST /api/projects/<projectId>/config/preview`
+  and `/config/save` accept an optional `creationShape` with `createInitial` so shapes write their
+  exact base content and key edits. The view shares the configuration draft store with All
+  settings, so side-panel edits, All settings edits, undo and redo update the diagram live without
+  writing; review and save reuse the same confirmation dialog, conflict handling and post-save
+  diagnostics invalidation. Tabs and step/checkpoint controls are keyboard accessible with ARIA
+  names, live announcements and reduced-motion styling; valid checkpoint slots are highlighted and
+  drag alternatives are regular buttons.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
   Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the Discovered in
-  OpenCode panel, All settings opens the configuration editor with live draft preview, Doctor opens
-  the Doctor view with blocking errors, warnings, suggested actions and separate discovery panels,
-  and the other sections open placeholders that say the feature arrives in a later slice. Sessions
+  OpenCode panel, All settings opens the configuration editor with live draft preview, Workflow
+  opens the configuration-driven five-tab workflow designer, Doctor opens the Doctor view with
+  blocking errors, warnings, suggested actions and separate discovery panels, and Work items and
+  Repos open placeholders that say the feature arrives in a later slice. Sessions
   and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes

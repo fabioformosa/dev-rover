@@ -7,7 +7,7 @@ export interface NavSection {
 /** The active sections of the shell. Every one opens a placeholder until its slice lands. */
 export const SECTIONS: readonly NavSection[] = [
   { id: "projects", label: "Projects", description: "The project registry, folder picker and project switching arrive in a later slice." },
-  { id: "workflow", label: "Workflow", description: "The workflow designer arrives in a later slice." },
+  { id: "workflow", label: "Workflow", description: "The five-tab workflow designer derived from the effective configuration." },
   { id: "work-items", label: "Work items", description: "Work-item templates and inspection arrive in a later slice." },
   { id: "connect", label: "Connect", description: "Discover the MCP servers, skills, models and missing prerequisites OpenCode reports." },
   { id: "repos", label: "Repos", description: "Repository configuration arrives in a later slice." },

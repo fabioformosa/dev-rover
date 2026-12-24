@@ -22,6 +22,7 @@ import {
   SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
+  WorkflowResponseSchema,
   projectConfigPath,
   projectConfigPreviewPath,
   projectConfigSavePath,
@@ -29,6 +30,8 @@ import {
   projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
+  projectWorkflowPath,
+  projectWorkflowPreviewPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
@@ -46,6 +49,7 @@ import {
   type RemoveProjectResponse,
   type StatusResponse,
   type SuggestionsResponse,
+  type WorkflowResponse,
 } from "../../src/ui/contracts/index.ts"
 
 /** A structured error returned by the local server. */
@@ -285,6 +289,28 @@ export function previewConfig(
     `${projectConfigPreviewPath(projectId)}${query}`,
     { method: "POST", body: JSON.stringify(request) },
     ConfigPreviewResponseSchema,
+  )
+}
+
+/** Reads the workflow model and preview for the current effective configuration. */
+export function fetchWorkflow(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<WorkflowResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectWorkflowPath(projectId)}${query}`, { method: "GET" }, WorkflowResponseSchema)
+}
+
+/** Previews the workflow model from the draft edits; never writes anything. */
+export function previewWorkflow(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<WorkflowResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkflowPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    WorkflowResponseSchema,
   )
 }
 

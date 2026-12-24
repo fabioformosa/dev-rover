@@ -9,6 +9,7 @@ import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
+import { WorkflowView } from "./components/WorkflowView.tsx"
 import { useConfigurationRevision } from "./configuration-revision.ts"
 import { resolveDiagnosticTarget, type DiagnosticFocus, type ShellRouteState } from "./diagnostics-navigation.ts"
 import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
@@ -175,6 +176,10 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
     return () => clearTimeout(timer)
   }, [toast])
 
+  useEffect(() => () => {
+    useConfigDraftStore.getState().reset()
+  }, [])
+
   const notify = (message: string) => {
     setToast(message)
     setActionError(null)
@@ -296,6 +301,15 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
         onRetry={onRetry}
         onOpenPicker={onOpenPicker}
         onNotify={onNotify}
+      />
+    )
+  }
+  if (activeId === "workflow") {
+    return (
+      <WorkflowView
+        fetchImpl={fetchImpl}
+        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
       />
     )
   }

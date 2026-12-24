@@ -517,10 +517,10 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
   const [reloading, setReloading] = useState(false)
 
   useEffect(() => {
-    useConfigDraftStore.getState().resetForProject(activeProjectId ?? "")
-    return () => {
-      useConfigDraftStore.getState().reset()
-    }
+    const store = useConfigDraftStore.getState()
+    store.resetForProject(activeProjectId ?? "")
+    store.setActiveTab("project")
+    store.setSearch("")
   }, [activeProjectId])
 
   useEffect(() => {

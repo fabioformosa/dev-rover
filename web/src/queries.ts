@@ -13,8 +13,10 @@ import {
   fetchDiagnostics,
   fetchDiscovery,
   fetchProjects,
+  fetchWorkflow,
   inspectProject,
   previewConfig,
+  previewWorkflow,
   refreshDiagnostics,
   refreshDiscovery,
   removeProject,
@@ -34,6 +36,9 @@ export const queryKeys = {
   configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
+  workflow: (projectId: string | null, repo?: string) => ["workflow", projectId ?? "", repo ?? ""] as const,
+  workflowPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["workflow-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
   diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
   diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
@@ -122,6 +127,29 @@ export function useConfigPreview(
   return useQuery({
     queryKey: queryKeys.configPreview(projectId, repo, baseKey, requestKey),
     queryFn: () => previewConfig(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useWorkflow(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.workflow(projectId, repo),
+    queryFn: () => fetchWorkflow(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useWorkflowPreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.workflowPreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewWorkflow(projectId!, repo, request!, fetchImpl),
     enabled: Boolean(projectId && request),
   })
 }
