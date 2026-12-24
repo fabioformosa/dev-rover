@@ -3,6 +3,7 @@ import path from "node:path"
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
+import { defaults } from "../../src/config/defaults.ts"
 import type {
   ConfigProperty,
   ConfigResponse,
@@ -164,6 +165,67 @@ async function openSettings(fetchImpl: ReturnType<typeof baseFetch>) {
   return user
 }
 
+function settingCell(row: HTMLElement, label: "Effective" | "Default" | "Source" | "Constraints"): HTMLElement {
+  const cell = within(row).getByText(label, { selector: "small" }).closest<HTMLElement>(".setting-cell")
+  if (!cell) throw new Error(`missing ${label} cell`)
+  return cell
+}
+
+function scalarDefaults(value: unknown, prefix = ""): Array<[string, string | number | boolean]> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      return [[prefix, value]]
+    }
+    return []
+  }
+  return Object.entries(value).flatMap(([key, child]) => scalarDefaults(child, prefix ? `${prefix}.${key}` : key))
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function defaultLiteralPattern(value: string | number | boolean): string {
+  if (typeof value === "string") return `["']${escapeRegExp(value)}["']`
+  const literal = escapeRegExp(String(value))
+  return `(?<![\\w.])${literal}(?![\\w.])`
+}
+
+function nameVariants(pathName: string): string[] {
+  const leaf = pathName.split(".").at(-1) ?? pathName
+  const words = (text: string) => text.split(/[^A-Za-z0-9]+/).filter(Boolean)
+  const pascal = (text: string) => words(text).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join("")
+  const camel = (text: string) => {
+    const joined = pascal(text)
+    return joined.charAt(0).toLowerCase() + joined.slice(1)
+  }
+  const snake = (text: string) => words(text).join("_").toUpperCase()
+  return [...new Set([
+    snake(pathName),
+    snake(leaf),
+    camel(pathName),
+    camel(leaf),
+    pascal(pathName),
+    pascal(leaf),
+    `DEFAULT_${snake(leaf)}`,
+    `default${pascal(leaf)}`,
+    `FALLBACK_${snake(leaf)}`,
+  ])]
+}
+
+function embeddedDefaultPatterns(): RegExp[] {
+  const patterns: RegExp[] = [/must-fix.*local-merge/]
+  for (const [pathName, value] of scalarDefaults(defaults())) {
+    const leaf = pathName.split(".").at(-1) ?? pathName
+    const literal = defaultLiteralPattern(value)
+    patterns.push(new RegExp(`["']?(?:[\\w-]+\\.)*${escapeRegExp(leaf)}["']?\\s*[:=]\\s*${literal}`))
+    for (const name of nameVariants(pathName)) {
+      patterns.push(new RegExp(`\\b${escapeRegExp(name)}\\b\\s*=\\s*${literal}`))
+    }
+  }
+  return patterns
+}
+
 describe("All settings view", () => {
   it("renders tabs, inventory and provenance values from API data only and changes when mocked defaults change", async () => {
     const fetchImpl = baseFetch(SINGLE_PROJECT, () => response(configResponse()))
@@ -175,8 +237,11 @@ describe("All settings view", () => {
     expect(screen.getByRole("tabpanel")).toBeInTheDocument()
 
     const row = screen.getByRole("article", { name: "Max development turns" })
-    expect(within(row).getByText("5")).toBeInTheDocument()
-    expect(within(row).getAllByText("3").length).toBeGreaterThan(0)
+    const effectiveCell = settingCell(row, "Effective")
+    const defaultCell = settingCell(row, "Default")
+    expect(within(effectiveCell).getByText("5")).toBeInTheDocument()
+    expect(within(defaultCell).getByText("3")).toBeInTheDocument()
+    expect(within(defaultCell).queryByText("7")).not.toBeInTheDocument()
     expect(within(row).getByText(".dev-rover/config.jsonc")).toBeInTheDocument()
     expect(within(row).getByText(/type: integer · min: 1 · max: 20/)).toBeInTheDocument()
     expect(within(row).getByText("Set in this layer")).toBeInTheDocument()
@@ -202,8 +267,12 @@ describe("All settings view", () => {
     })
     const secondFetch = baseFetch(SINGLE_PROJECT, () => response(changed))
     await openSettings(secondFetch)
-    expect(await screen.findByRole("article", { name: "Max development turns" })).toHaveTextContent("7")
-    const changedRow = screen.getByRole("article", { name: "Max development turns" })
+    const changedRow = await screen.findByRole("article", { name: "Max development turns" })
+    expect(within(settingCell(changedRow, "Effective")).getByText("7")).toBeInTheDocument()
+    const changedDefaultCell = settingCell(changedRow, "Default")
+    expect(within(changedDefaultCell).getByText("7")).toBeInTheDocument()
+    expect(within(changedDefaultCell).queryByText("3")).not.toBeInTheDocument()
+    expect(changedDefaultCell).not.toHaveTextContent("3")
     expect(within(changedRow).getByText(/type: integer · allowed: 7, 8 · min: 2 · max: 30/)).toBeInTheDocument()
   })
 
@@ -473,10 +542,19 @@ describe("All settings view", () => {
       }
     }
     walk(root)
+    const embeddedDefaults = embeddedDefaultPatterns()
     for (const file of files) {
       const text = readFileSync(file, "utf8")
-      expect(text, `${path.relative(root, file)} must not import server defaults or schemas`).not.toMatch(/config\/defaults|config\.schema\.json|repo\.schema\.json/)
-      expect(text, `${path.relative(root, file)} must not embed a default value table`).not.toMatch(/must-fix.*local-merge|max_dev_turns\s*:\s*3/)
+      const relative = path.relative(root, file)
+      expect(text, `${relative} must not import server defaults or schemas`).not.toMatch(/config\/defaults|config\.schema\.json|repo\.schema\.json/)
+      for (const pattern of embeddedDefaults) {
+        expect(text, `${relative} must not embed a default value table (matched ${pattern})`).not.toMatch(pattern)
+      }
     }
+    const settingRow = readFileSync(path.join(root, "components", "SettingRow.tsx"), "utf8")
+    expect(settingRow).toContain("property.defaultValue")
+    expect(settingRow, "SettingRow.tsx must render defaults from API data, not a literal ternary fallback").not.toMatch(
+      /(?:hasDefault|defaultValue)\s*\?\s*(?:\d|["']|true\b|false\b)/,
+    )
   })
 })
