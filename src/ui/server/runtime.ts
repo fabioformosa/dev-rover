@@ -1,0 +1,187 @@
+import type { Server } from "node:http"
+import type { AddressInfo } from "node:net"
+import { AuthStore } from "./auth.ts"
+import { createUiHttpServer } from "./http.ts"
+import type { UiHost } from "./host.ts"
+
+export interface UiRuntimeOptions {
+  readonly tokenTtlMs?: number
+  readonly sessionTtlMs?: number
+  readonly now?: () => number
+  readonly secret?: Buffer
+}
+
+export interface UiOpenResult {
+  /** Complete bootstrap URL; the single-use token lives only in the fragment. */
+  readonly url: string
+  readonly port: number
+}
+
+interface RunningServer {
+  readonly server: Server
+  readonly auth: AuthStore
+  readonly port: number
+  readonly origin: string
+}
+
+/**
+ * Owns one loopback-only UI server for one plugin instance.
+ *
+ * Starting is lazy and single-flight: every concurrent or later call awaits the same initialisation
+ * promise and reuses the same listening server. Every call still mints its own bootstrap token and
+ * returns its own complete URL. Disposal is idempotent: it stops accepting connections, closes
+ * active ones, clears all tokens, sessions and the instance secret.
+ */
+export class UiRuntime {
+  private readonly host: UiHost
+  private readonly options: UiRuntimeOptions
+  private initialisation: Promise<RunningServer> | undefined
+  private running: RunningServer | undefined
+  private unregisterDisposal: (() => void) | undefined
+  private disposed = false
+  private disposal: Promise<void> | undefined
+
+  constructor(host: UiHost, options: UiRuntimeOptions = {}) {
+    this.host = host
+    this.options = options
+  }
+
+  /** Address of the listening server, for tests and diagnostics. */
+  get address(): string | undefined {
+    return this.running?.origin
+  }
+
+  /** Lazily starts the server once, mints a fresh token, attempts to open the browser and returns the URL. */
+  async open(): Promise<UiOpenResult> {
+    if (this.disposed) throw new Error("dev-rover UI is not running")
+    const running = await this.ensureStarted()
+    if (this.disposed) throw new Error("dev-rover UI is not running")
+    const token = running.auth.mintToken()
+    const url = `${running.origin}/#token=${token}`
+    this.openBrowserBestEffort(url)
+    return { url, port: running.port }
+  }
+
+  /** Stops the server and clears all credentials. Safe to call repeatedly. */
+  dispose(): Promise<void> {
+    if (this.disposal) return this.disposal
+    this.disposed = true
+    this.disposal = this.shutdown()
+    return this.disposal
+  }
+
+  private async shutdown(): Promise<void> {
+    this.unregisterDisposal?.()
+    this.unregisterDisposal = undefined
+    const pending = this.initialisation
+    let running = this.running
+    if (!running && pending) {
+      try {
+        running = await pending
+      } catch {
+        running = this.running
+      }
+    }
+    if (running) {
+      running.auth.dispose()
+      await closeServer(running.server)
+    }
+    this.running = undefined
+    this.initialisation = undefined
+  }
+
+  private ensureStarted(): Promise<RunningServer> {
+    if (!this.initialisation) {
+      this.initialisation = this.start()
+    }
+    return this.initialisation
+  }
+
+  private async start(): Promise<RunningServer> {
+    if (this.disposed) throw new Error("dev-rover UI is not running")
+    const auth = new AuthStore({
+      ...(this.options.tokenTtlMs !== undefined ? { tokenTtlMs: this.options.tokenTtlMs } : {}),
+      ...(this.options.sessionTtlMs !== undefined ? { sessionTtlMs: this.options.sessionTtlMs } : {}),
+      ...(this.options.now !== undefined ? { now: this.options.now } : {}),
+      ...(this.options.secret !== undefined ? { secret: this.options.secret } : {}),
+    })
+    let port: number | undefined
+    const authority = (): string | undefined => (port === undefined ? undefined : `127.0.0.1:${port}`)
+    const origin = (): string | undefined => (port === undefined ? undefined : `http://127.0.0.1:${port}`)
+    const server = createUiHttpServer({
+      host: this.host,
+      auth,
+      assetRoot: this.host.assetRoot,
+      authority,
+      origin,
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => {
+          server.off("listening", onListening)
+          reject(error)
+        }
+        const onListening = () => {
+          server.off("error", onError)
+          const address = server.address() as AddressInfo | string | null
+          if (!address || typeof address === "string") {
+            reject(new Error("dev-rover UI could not determine its loopback port"))
+            return
+          }
+          port = address.port
+          resolve()
+        }
+        server.once("error", onError)
+        server.once("listening", onListening)
+        server.listen({ host: "127.0.0.1", port: 0 })
+      })
+    } catch (error) {
+      auth.dispose()
+      await closeServer(server)
+      throw error
+    }
+    if (port === undefined) {
+      auth.dispose()
+      await closeServer(server)
+      throw new Error("dev-rover UI could not determine its loopback port")
+    }
+    if (this.disposed) {
+      auth.dispose()
+      await closeServer(server)
+      throw new Error("dev-rover UI is not running")
+    }
+    const running: RunningServer = {
+      server,
+      auth,
+      port,
+      origin: `http://127.0.0.1:${port}`,
+    }
+    this.running = running
+    this.unregisterDisposal = this.host.registerDisposal(() => this.dispose())
+    if (this.disposed) throw new Error("dev-rover UI is not running")
+    return running
+  }
+
+  private openBrowserBestEffort(url: string): void {
+    try {
+      const result = this.host.openBrowser(url)
+      if (result && typeof (result as Promise<unknown>).then === "function") {
+        void (result as Promise<unknown>).catch(() => {})
+      }
+    } catch {
+      // Browser opening is best-effort: the printed URL remains usable.
+    }
+  }
+}
+
+async function closeServer(server: Server): Promise<void> {
+  server.closeIdleConnections?.()
+  server.closeAllConnections?.()
+  await new Promise<void>((resolve) => {
+    try {
+      server.close(() => resolve())
+    } catch {
+      resolve()
+    }
+  })
+}

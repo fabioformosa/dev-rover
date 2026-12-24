@@ -7,6 +7,22 @@ release replaces the marker with its version and date.
 
 ## [NEXT-VERSION]
 
+### Added
+
+- **`/dev-rover-ui` opens an embedded local UI on a loopback-only server.** Run it in any session
+  with no arguments or flags: the first call lazily starts one HTTP server bound to `127.0.0.1` on
+  an OS-assigned port, prints a complete one-time sign-in URL with a short-lived fragment token and
+  opens your default browser best-effort, without starting a model turn. The authenticated browser
+  shell ships inside the package, removes the fragment before exchanging it for an `HttpOnly`,
+  `SameSite=Strict` session cookie, and shows the active project and server version alongside the
+  navigation rail: Projects, Workflow, Work items, Connect, Repos, All settings and Doctor open
+  placeholders that arrive in later slices, Sessions and Inbox are disabled future entries, and
+  Docs/GitHub open externally. Light and dark themes follow the system preference and persist a
+  local toggle; the shell includes a skip link, landmarks, visible focus, `aria-current` and
+  keyboard navigation. Requests are protected by exact Host/Origin checks, a self-only CSP, frame
+  denial and safe static serving from the packaged `dist/ui`; plugin disposal closes the server and
+  invalidates tokens and sessions. No configuration is needed to open the shell.
+
 ### Changed
 
 - **`run.max_dev_turns` now accepts up to 20** instead of 10, so long review-driven rework cycles can

@@ -107,8 +107,81 @@ before sending the report to the model.
 | `/dev-rover config [<key>]` | Shows effective settings and where they came from. |
 | [`/dev-rover bot`](#bot) | Chats about the workflow and what is new in the installed version, reading only the shipped package. |
 | `/dev-rover help [<topic>]` | Shows command help. |
+| [`/dev-rover-ui`](#local-ui) | Opens the embedded local UI on a loopback-only server, printing a one-time sign-in URL without starting a model turn. |
 
-See also: [Workflow configuration](#workflow-configuration) · [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
+See also: [Local UI](#local-ui) · [Workflow configuration](#workflow-configuration) · [Integration presets](#integration-presets) · [Writing an extension](#writing-an-extension).
+
+## Local UI
+
+`/dev-rover-ui` is a separate command alongside `/dev-rover`. It takes no arguments or flags:
+extra input is rejected deterministically with a short usage message, without starting a server or
+a model turn.
+
+- **Lazy loopback server.** The first `/dev-rover-ui` call in a plugin instance starts one
+  in-process HTTP server bound only to `127.0.0.1` on an OS-assigned port (`port 0`), never a fixed
+  port or `0.0.0.0`. Repeated and concurrent calls await the same initialisation promise and reuse
+  that server; separate plugin instances own independent servers and ports. On plugin unload, reload
+  or disposal the server stops accepting connections, active connections close, all tokens, sessions
+  and the instance secret are cleared, and old URLs and cookies stop working.
+- **One-time URL and browser.** Every invocation mints a fresh cryptographically random bootstrap
+  token valid for 60 seconds, prints the complete URL
+  `http://127.0.0.1:<port>/#token=<bootstrap-token>` as deterministic command output, and attempts
+  to open the default browser. Browser-launch failures are swallowed: the printed URL remains
+  usable. The reply never starts a model turn, and the bootstrap URL and token are filtered out of
+  every later model request context.
+- **Fragment-to-session authentication.** The token lives only in the URL fragment, so it never
+  reaches the server in a request line. On load the React app reads the fragment, removes it with
+  `history.replaceState` before exchanging it, and posts it in the JSON body of
+  `POST /api/session`. A successful exchange sets an `HttpOnly`, `SameSite=Strict`, `Path=/` cookie
+  over the loopback HTTP origin bound to an independent server-side session with an 8-hour absolute
+  expiry. Multiple sessions stay valid independently across later `/dev-rover-ui` invocations until
+  they expire; reused or expired tokens and missing or expired sessions return `401`. Credentials
+  never appear in query parameters, browser storage, logs, telemetry or model prompts; the only
+  browser-storage value is the non-sensitive theme preference.
+- **HTTP protections.** Every request requires the exact loopback `Host` header
+  (`127.0.0.1:<port>`); state-changing requests additionally require the exact same-origin `Origin`
+  (`http://127.0.0.1:<port>`), and invalid or missing values return `403`. Responses send no CORS
+  headers and preflight is rejected without permissive headers. The Content-Security-Policy is
+  self-only (`default-src`, `script-src`, `style-src`, `font-src`, `img-src` and `connect-src` set
+  to `'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`, `frame-ancestors
+  'none'`), framing is denied with `X-Frame-Options: DENY`, and the app uses no inline scripts or
+  styles. Static files come only from the packaged `dist/ui` directory resolved relative to the
+  installed plugin module; traversal is rejected, directories are never listed, MIME types are set
+  by extension, and non-API GET routes fall back to `index.html` only when no existing asset is
+  targeted.
+- **Contracts and API.** Shared zod schemas and inferred DTOs in `src/ui/contracts/` validate
+  requests and shape responses. Errors use one envelope,
+  `{ error: { code, message, details?: [{ path, message }] } }`, with `400` validation, `401`
+  unauthenticated, `403` Host/Origin, `404` unknown, `405` method, and `500` generic failure
+  without stack traces, filesystem paths or internal details. All API routes except the token
+  exchange require a valid session cookie; unknown API routes return structured `404` and
+  unsupported methods `405`. The only domain endpoint is authenticated `GET /api/status`, returning
+  `{ project: { name, directory }, server: { version } }` resolved by the host from the running
+  plugin's project context and installed package. Request data never chooses a project path.
+- **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
+  exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
+  session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
+  Repos, All settings and Doctor, each opening a placeholder that says the feature arrives in a
+  later slice. Sessions and Inbox are visible but disabled (`aria-disabled`, skipped by keyboard
+  activation) and labelled as future features. Docs and GitHub open externally in a new tab with
+  `rel="noopener noreferrer"`. Light and dark themes follow the system preference by default, can be
+  toggled, and persist the choice locally. The shell provides a skip link, semantic `nav` and `main`
+  landmarks, headings, visible focus styles, `aria-current` for the active view, and full keyboard
+  navigation without traps. The frontend has no OpenCode SDK dependency or direct OpenCode API
+  calls, enforced by an automated check over `web/` sources and configs.
+- **Host seam and packaging.** The server depends on a small host port supplying project name and
+  directory, package version, browser-open action, static asset root and disposal registration.
+  The OpenCode plugin implements it; tests use a fake host, and a future standalone host can reuse
+  the server and frontend unchanged. `scripts/build.ts` builds the web bundle through
+  `vite.web.config.ts` after the TypeScript and TUI builds, outputs `dist/ui`, and verifies
+  `dist/ui/index.html`, every referenced local asset (including CSS assets) and the compiled
+  server entry, failing the build if any is missing. The npm package ships `dist` (including
+  `dist/ui`) and excludes web sources, tests, dev files and mockup HTML.
+- **Developer scripts.** `npm run build:web` builds the app, `npm run dev:web` runs Vite HMR with a
+  development-only mock API (never used in production), `npm run test:web` runs Vitest and React
+  Testing Library tests, and `npm run test:e2e:web` builds and runs the Playwright smoke journey
+  against the built server. `npm run typecheck` and `npm run lint` cover `web/`, and `npm run check`
+  includes the frontend unit tests.
 
 ### Contextual help in OpenCode Desktop
 

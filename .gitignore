@@ -1,6 +1,8 @@
 node_modules/
 coverage/
 dist/
+playwright-report/
+test-results/
 .dev-rover/config.local.jsonc
 /.idea/
 docs/local/

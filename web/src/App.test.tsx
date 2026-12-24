@@ -1,0 +1,221 @@
+import { render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { App } from "./App.tsx"
+import { THEME_STORAGE_KEY } from "./theme.ts"
+
+const STATUS = {
+  project: { name: "demo-project", directory: "C:\\work\\demo-project" },
+  server: { version: "1.2.3" },
+}
+
+function response(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response
+}
+
+function readyFetch() {
+  return vi.fn(async (url: string) => {
+    if (url === "/api/session") return response({ authenticated: true })
+    return response(STATUS)
+  })
+}
+
+function mockMatchMedia(dark: boolean) {
+  const listeners = new Set<() => void>()
+  const media = {
+    matches: dark,
+    media: "(prefers-color-scheme: dark)",
+    addEventListener: (_event: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_event: string, listener: () => void) => listeners.delete(listener),
+  }
+  window.matchMedia = vi.fn().mockImplementation(() => media) as unknown as typeof window.matchMedia
+  return { setDark(value: boolean) { media.matches = value; for (const listener of listeners) listener() } }
+}
+
+beforeEach(() => {
+  mockMatchMedia(false)
+})
+
+describe("authenticated shell", () => {
+  it("exchanges the fragment token, removes the fragment and renders project and server identity", async () => {
+    window.history.replaceState(null, "", "/#token=fresh-token")
+    const replaceSpy = vi.spyOn(window.history, "replaceState")
+    const calls: Array<{ url: string; init?: RequestInit; hash: string }> = []
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init, hash: window.location.hash })
+      if (url === "/api/session") return response({ authenticated: true })
+      return response(STATUS)
+    })
+
+    render(<App fetchImpl={fetchImpl} />)
+
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    expect(screen.getByText("C:\\work\\demo-project")).toBeInTheDocument()
+    expect(screen.getByText("Server v1.2.3")).toBeInTheDocument()
+    expect(calls[0]!.url).toBe("/api/session")
+    expect(calls[0]!.hash).toBe("")
+    expect(replaceSpy).toHaveBeenCalled()
+    expect(window.location.hash).toBe("")
+    expect(Object.keys(window.localStorage)).not.toContain("token")
+    const stored = Object.values(window.localStorage)
+    expect(stored.join("\n")).not.toContain("fresh-token")
+  })
+
+  it("shows a recoverable session-expired state for a 401 and recovers on retry", async () => {
+    window.history.replaceState(null, "", "/#token=reused")
+    let attempts = 0
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url === "/api/session") {
+        attempts++
+        if (attempts === 1) return response({ error: { code: "UNAUTHENTICATED", message: "Invalid or expired session token." } }, 401)
+        return response({ authenticated: true })
+      }
+      return response(STATUS)
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={fetchImpl} />)
+
+    expect(await screen.findByRole("heading", { name: "Session expired" })).toBeInTheDocument()
+    expect(screen.getByText(/\/dev-rover-ui/)).toBeInTheDocument()
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument()
+    expect(window.location.hash).toBe("")
+
+    await user.click(screen.getByRole("button", { name: "Try again" }))
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+  })
+
+  it("shows a recoverable error state when the network fails and retries", async () => {
+    let attempts = 0
+    const fetchImpl = vi.fn(async () => {
+      attempts++
+      if (attempts === 1) throw new TypeError("fetch failed")
+      return response(STATUS)
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={fetchImpl} />)
+
+    expect(await screen.findByRole("heading", { name: "Could not load the UI" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+  })
+})
+
+describe("navigation and accessibility", () => {
+  it("renders landmarks, headings, skip link and the seven active sections with placeholders", async () => {
+    const user = userEvent.setup()
+    render(<App fetchImpl={readyFetch()} />)
+
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    const nav = screen.getByRole("navigation", { name: "Main navigation" })
+    const main = screen.getByRole("main")
+    expect(main).toHaveAttribute("id", "main-content")
+    expect(main).toHaveAttribute("tabindex", "-1")
+    expect(screen.getByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument()
+    expect(screen.getByText(/arrives in a later slice/i)).toBeInTheDocument()
+
+    const skip = screen.getByRole("link", { name: "Skip to main content" })
+    expect(skip).toHaveAttribute("href", "#main-content")
+    skip.focus()
+    await user.keyboard("{Enter}")
+    expect(main).toHaveFocus()
+
+    const labels = ["Projects", "Workflow", "Work items", "Connect", "Repos", "All settings", "Doctor"]
+    for (const label of labels) {
+      expect(within(nav).getByRole("button", { name: label })).toBeInTheDocument()
+    }
+    expect(within(nav).getByRole("button", { name: "Projects" })).toHaveAttribute("aria-current", "page")
+    expect(within(nav).getByRole("button", { name: "Doctor" })).not.toHaveAttribute("aria-current")
+
+    await user.click(within(nav).getByRole("button", { name: "Doctor" }))
+    expect(screen.getByRole("heading", { level: 1, name: "Doctor" })).toBeInTheDocument()
+    expect(within(nav).getByRole("button", { name: "Doctor" })).toHaveAttribute("aria-current", "page")
+    expect(within(nav).getByRole("button", { name: "Projects" })).not.toHaveAttribute("aria-current")
+    expect(screen.getByText(/Environment discovery and diagnostics arrive in a later slice/)).toBeInTheDocument()
+  })
+
+  it("supports keyboard activation and skips disabled Sessions and Inbox entries", async () => {
+    const user = userEvent.setup()
+    render(<App fetchImpl={readyFetch()} />)
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    const nav = screen.getByRole("navigation", { name: "Main navigation" })
+
+    for (const label of ["Sessions", "Inbox"]) {
+      const button = within(nav).getByRole("button", { name: new RegExp(`${label} — future feature`) })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute("aria-disabled", "true")
+      expect(button).toHaveAttribute("tabindex", "-1")
+      expect(within(button).getByText("Future")).toBeInTheDocument()
+    }
+
+    const workflow = within(nav).getByRole("button", { name: "Workflow" })
+    workflow.focus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByRole("heading", { level: 1, name: "Workflow" })).toBeInTheDocument()
+
+    const items = within(nav).getByRole("button", { name: "Work items" })
+    items.focus()
+    await user.keyboard(" ")
+    expect(screen.getByRole("heading", { level: 1, name: "Work items" })).toBeInTheDocument()
+
+    const doctor = within(nav).getByRole("button", { name: "Doctor" })
+    doctor.focus()
+    await user.tab()
+    expect(within(nav).getByRole("link", { name: /Docs/ })).toHaveFocus()
+  })
+
+  it("renders external Docs and GitHub links opening in a new tab safely", async () => {
+    render(<App fetchImpl={readyFetch()} />)
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    const nav = screen.getByRole("navigation", { name: "Main navigation" })
+    const docs = within(nav).getByRole("link", { name: /Docs/ })
+    expect(docs).toHaveAttribute("href", "https://github.com/fabioformosa/dev-rover/blob/main/docs/reference.md")
+    expect(docs).toHaveAttribute("target", "_blank")
+    expect(docs).toHaveAttribute("rel", "noopener noreferrer")
+    const github = within(nav).getByRole("link", { name: /GitHub/ })
+    expect(github).toHaveAttribute("href", "https://github.com/fabioformosa/dev-rover")
+    expect(github).toHaveAttribute("target", "_blank")
+    expect(github).toHaveAttribute("rel", "noopener noreferrer")
+  })
+})
+
+describe("themes", () => {
+  it("follows the system preference by default and toggles to a persisted light/dark choice", async () => {
+    const media = mockMatchMedia(true)
+    const user = userEvent.setup()
+    const first = render(<App fetchImpl={readyFetch()} />)
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    expect(document.documentElement.dataset.theme).toBe("dark")
+    expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeInTheDocument()
+
+    media.setDark(false)
+    await screen.findByRole("button", { name: "Switch to dark theme" })
+    expect(document.documentElement.dataset.theme).toBe("light")
+
+    await user.click(screen.getByRole("button", { name: "Switch to dark theme" }))
+    expect(document.documentElement.dataset.theme).toBe("dark")
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark")
+    expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Switch to light theme" }))
+    expect(document.documentElement.dataset.theme).toBe("light")
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light")
+
+    first.unmount()
+    mockMatchMedia(true)
+    render(<App fetchImpl={readyFetch()} />)
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    expect(document.documentElement.dataset.theme).toBe("light")
+    expect(Object.keys(window.localStorage)).toEqual([THEME_STORAGE_KEY])
+  })
+
+  it("starts light when the system preference is light", async () => {
+    render(<App fetchImpl={readyFetch()} />)
+    expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    expect(document.documentElement.dataset.theme).toBe("light")
+    expect(screen.getByRole("button", { name: "Switch to dark theme" })).toBeInTheDocument()
+  })
+})

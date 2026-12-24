@@ -1,0 +1,35 @@
+export interface NavSection {
+  readonly id: string
+  readonly label: string
+  readonly description: string
+}
+
+/** The active sections of the shell. Every one opens a placeholder until its slice lands. */
+export const SECTIONS: readonly NavSection[] = [
+  { id: "projects", label: "Projects", description: "The project registry, folder picker and project switching arrive in a later slice." },
+  { id: "workflow", label: "Workflow", description: "The workflow designer arrives in a later slice." },
+  { id: "work-items", label: "Work items", description: "Work-item templates and inspection arrive in a later slice." },
+  { id: "connect", label: "Connect", description: "Tracker, forge and CI integrations arrive in a later slice." },
+  { id: "repos", label: "Repos", description: "Repository configuration arrives in a later slice." },
+  { id: "settings", label: "All settings", description: "Configuration reading and editing arrive in a later slice." },
+  { id: "doctor", label: "Doctor", description: "Environment discovery and diagnostics arrive in a later slice." },
+]
+
+/** Navigation entries shown disabled until their slices exist. */
+export const FUTURE_SECTIONS = [
+  { id: "sessions", label: "Sessions" },
+  { id: "inbox", label: "Inbox" },
+] as const
+
+export const EXTERNAL_LINKS = [
+  {
+    id: "docs",
+    label: "Docs",
+    href: "https://github.com/fabioformosa/dev-rover/blob/main/docs/reference.md",
+  },
+  {
+    id: "github",
+    label: "GitHub",
+    href: "https://github.com/fabioformosa/dev-rover",
+  },
+] as const

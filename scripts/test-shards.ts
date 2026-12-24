@@ -20,6 +20,7 @@ export const SHARDS = {
     "test/release/*.test.ts",
     "test/gui/*.test.ts",
     "test/support/*.test.ts",
+    "test/ui/*.test.ts",
   ],
 } as const
 

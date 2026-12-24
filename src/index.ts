@@ -1,7 +1,8 @@
 import { Plugin } from "@opencode/plugin"
 import { registerComms } from "./comms/index.ts"
 import { DOCUMENTS } from "./plugin/bot.ts"
-import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, AUTO_PLAN_TRANSCRIPT_KEY, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrActionsRequest, isPrExplainRequest, PR_ACTIONS_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullActions, withoutPullActionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
+import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL, AUTO_PLAN_TRANSCRIPT_KEY, BACKGROUND_NOTICE_KEY, CAPTURE_PROMPT_PREFIX, COMMAND_REPORT_KEY, DIRECTIONS_KEY, DISPLAY_NOTICE_KEY, UI_REPLY_KEY, commandReplyInstructions, directionsTools, isDirectionsRequest, isPrActionsRequest, isPrExplainRequest, PR_ACTIONS_KEY, PR_DECISION_KEY, PR_EXPLAIN_KEY, PR_TOOL, prDecisionInstructions, prExplainTools, RUN_REQUEST_KEY, RUN_TOOL, runRequestInstructions, withoutDirections, withoutDirectionsMessages, withoutPullActions, withoutPullActionsMessages, withoutPullExplain, withoutPullExplainMessages, type PrDecision } from "./plugin/prompts.ts"
+import { createDevRoverUi } from "./plugin/ui.ts"
 import { REPLAY_TOOL } from "./plugin/check-replay.ts"
 import { WORKTREE_HOOK_FAILURE_TOOL } from "./adapters/worktree-hook.ts"
 import { DevRover } from "./plugin/runtime.ts"
@@ -355,7 +356,9 @@ async function withoutAutoPlanModelMessages<M extends { role: string; metadata?:
   cache: Map<string, boolean>,
 ): Promise<M[]> {
   const visible = messages.filter((message) =>
-    message.metadata?.[DISPLAY_NOTICE_KEY] !== true && message.metadata?.[AUTO_PLAN_TRANSCRIPT_KEY] !== true)
+    message.metadata?.[DISPLAY_NOTICE_KEY] !== true &&
+    message.metadata?.[AUTO_PLAN_TRANSCRIPT_KEY] !== true &&
+    message.metadata?.[UI_REPLY_KEY] !== true)
   return withoutAutoPlanReports(ctx, visible, cache)
 }
 
@@ -401,6 +404,7 @@ export default Plugin.define({
     const registration = await ctx.rpc.register(RunStatusRpc, { snapshot: ({ sessionID }) => Promise.resolve(statuses.snapshot(sessionID)) })
     await ctx.rpc.register(HelpRpc, helpRpcHandlers)
     const rover = new DevRover(ctx, undefined, statuses)
+    const ui = createDevRoverUi(ctx)
     const autoPlanHelperRoles = new Map<string, boolean>()
 
     await ctx.session.hook("generate", async (event) => {
@@ -517,6 +521,7 @@ export default Plugin.define({
         description: "capture · explore · plan · directions · run · resume · status · stop · pr · setup · init · doctor · config · bot · help",
         execute: ({ sessionID, prompt, delivery }) => rover.command(sessionID, prompt.text, delivery),
       })
+      editor.add(ui.command)
     })
 
     await ctx.tool.transform((editor) => {
@@ -652,6 +657,7 @@ export default Plugin.define({
     return async () => {
       prompts.abort()
       await comms()
+      await ui.dispose()
       rover.dispose()
     }
   },

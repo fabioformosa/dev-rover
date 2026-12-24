@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process"
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { verifyBuildOutput } from "./build-verify.ts"
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const OUT = path.join(ROOT, "dist")
@@ -26,7 +27,9 @@ const ASSETS = ["templates", "skills", "presets", "schema"]
 /** What the built plugin reads at runtime; a missing one is a broken build, not a warning. */
 const REQUIRED = [
   "src/index.js",
+  "src/ui/server/index.js",
   "tui.js",
+  "ui/index.html",
   "src/comms/rules.md",
   "templates/work-item.md",
   "templates/draft.md",
@@ -54,6 +57,10 @@ const tui = spawnSync(process.execPath, [VITE, "build", "--config", "vite.tui.co
 if (tui.error) fail(`cannot build TUI: ${tui.error.message}`)
 if (tui.status !== 0) fail(`TUI build exited with status ${tui.status}`)
 
+const web = spawnSync(process.execPath, [VITE, "build", "--config", "vite.web.config.ts"], { cwd: ROOT, stdio: "inherit" })
+if (web.error) fail(`cannot build web UI: ${web.error.message}`)
+if (web.status !== 0) fail(`web UI build exited with status ${web.status}`)
+
 for (const asset of ASSETS) {
   cpSync(path.join(ROOT, asset), path.join(OUT, asset), {
     recursive: true,
@@ -76,5 +83,11 @@ for (const file of readdirSync(presets, { recursive: true, withFileTypes: true }
 const missing = REQUIRED.filter((file) => !existsSync(path.join(OUT, file)))
 if (missing.length > 0) fail(`dist is incomplete, missing: ${missing.join(", ")}`)
 
-console.log(`build: dist/ ready · ${REQUIRED.length} required files, entry dist/src/index.js`)
+try {
+  verifyBuildOutput(OUT)
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error))
+}
+
+console.log(`build: dist/ ready · ${REQUIRED.length} required files, entry dist/src/index.js and dist/ui/index.html`)
 console.log("build: the running plugin keeps the previous build until the next /reload")
