@@ -45,6 +45,7 @@ async function openRepositories(browser: Browser): Promise<Fixture> {
     "// project header: keep this comment",
     "{",
     "  \"tracker\": { \"adapter\": \"local-md\" },",
+    "  \"chat\": { \"language\": \"{env:DEV_ROVER_LANG}\" },",
     "  \"run\": { \"review_gate\": \"all\" },",
     "  \"repos\": { \"discovery\": { \"roots\": [\"repos\"] } }",
     "}",
@@ -86,7 +87,7 @@ async function openRepositories(browser: Browser): Promise<Fixture> {
     doctor: { models: () => ["test/model"], skills: () => [] },
   }
   const runtime = new built.UiRuntime(host, {
-    env: { XDG_CONFIG_HOME: xdg },
+    env: { XDG_CONFIG_HOME: xdg, DEV_ROVER_LANG: "it" },
     home,
     registryPath: path.join(xdg, "dev-rover", "projects.json"),
     browseRoots: [{ label: "Home", kind: "home", path: home }],
@@ -185,6 +186,7 @@ test("Repositories journey: discovery, checks, hook, hub override, conflict and 
     expect(savedProject).toContain("// external edit during review")
     expect(savedProject).toContain('"portal": "web"')
     expect(savedProject).toContain('"review_gate": "all"')
+    expect(savedProject).toContain('"{env:DEV_ROVER_LANG}"')
     const savedRepo = readFileSync(path.join(fx.projectDir, "repos/web/.dev-rover/repo.jsonc"), "utf8")
     expect(savedRepo).toContain("// web repository comment")
     expect(savedRepo).toContain('"main_branch": "release"')
