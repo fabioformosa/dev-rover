@@ -1,4 +1,4 @@
-import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type {
@@ -571,6 +571,65 @@ describe("configuration editing UI", () => {
     })
   })
 
+  it("keeps review and save disabled when the draft restores the stored value and the preview has no affected files", async () => {
+    const server = makeServer(configResponse())
+    server.state.preview = (request, base) => ({
+      ...applyPreview(base, request),
+      valid: true,
+      issues: [],
+      affectedFiles: [],
+    })
+    const user = await openSettings(server.fetchImpl)
+    const input = within(await screen.findByRole("article", { name: "Max development turns" })).getByLabelText("Max development turns value")
+    await user.clear(input)
+    await user.type(input, "7")
+    await waitFor(() => expect(server.state.previewRequests.length).toBeGreaterThan(0))
+    await user.clear(input)
+    await user.type(input, "5")
+    await waitFor(() => {
+      expect(server.state.previewRequests.at(-1)?.edits).toContainEqual({ kind: "set", layer: "project", path: "run.max_dev_turns", value: 5 })
+    })
+    await waitFor(() => expect(screen.getByText("0 affected files")).toBeInTheDocument())
+    const review = screen.getByRole("button", { name: "Review and save" })
+    expect(review).toBeDisabled()
+    await user.click(review)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(server.state.saveRequests).toHaveLength(0)
+
+    act(() => { useConfigDraftStore.getState().openReview() })
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeDisabled()
+    expect(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ })).toBeDisabled()
+    expect(server.state.saveRequests).toHaveLength(0)
+  })
+
+  it("clears the draft and redo history after a successful save", async () => {
+    const server = makeServer(configResponse())
+    const user = await openSettings(server.fetchImpl)
+    const turns = await screen.findByRole("article", { name: "Max development turns" })
+    await user.clear(within(turns).getByLabelText("Max development turns value"))
+    await user.type(within(turns).getByLabelText("Max development turns value"), "7")
+    const gate = screen.getByRole("article", { name: "Automated review gate" })
+    await user.selectOptions(within(gate).getByLabelText("Automated review gate value"), "all")
+    await waitFor(() => expect(screen.getByText("2 pending edits")).toBeInTheDocument())
+
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(screen.getByText("1 pending edit")).toBeInTheDocument())
+    expect(useConfigDraftStore.getState().redoStack).toHaveLength(1)
+    const review = screen.getByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText("0 pending edits")).toBeInTheDocument())
+    expect(server.state.saveRequests).toHaveLength(1)
+    expect(useConfigDraftStore.getState().redoStack).toEqual([])
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Redo" })).toBeDisabled()
+  })
+
   it("keeps the draft on a 409 conflict, names changed files, reloads latest files and requires confirmation again", async () => {
     const server = makeServer(configResponse())
     const externalConfig = configResponse({
@@ -654,9 +713,9 @@ describe("configuration editing UI", () => {
             status: "partial",
             files: [
               { layer: "project", source: ".dev-rover/config.jsonc", status: "replaced", editable: true, previousRevision: base.revisions.project, revision: NEW_REVISION },
-              { layer: "repo", source: ".dev-rover/repo.jsonc", status: "untouched", editable: true, previousRevision: null, revision: null, error: "simulated failure" },
+              { layer: "repo", source: ".dev-rover/repo.jsonc", status: "untouched", editable: true, previousRevision: "2".repeat(64), revision: "3".repeat(64), error: "simulated failure" },
             ],
-            revisions: { project: NEW_REVISION, hub: null, repo: null, gitignore: null },
+            revisions: { project: NEW_REVISION, hub: null, repo: "3".repeat(64), gitignore: null },
             guidance: "Some files were written and others were not. Reload the latest files, review the remaining changes and save again after confirming.",
           } satisfies ConfigSaveResponse,
         }
@@ -687,6 +746,7 @@ describe("configuration editing UI", () => {
     expect(within(partial).getByText("replaced")).toBeInTheDocument()
     expect(within(partial).getByText(/\.dev-rover\/repo\.jsonc/)).toBeInTheDocument()
     expect(within(partial).getByText("untouched")).toBeInTheDocument()
+    expect(partial.textContent).toContain(`revision ${"3".repeat(64)}`)
     expect(within(partial).getByText(/simulated failure/)).toBeInTheDocument()
     expect(within(partial).getByText(/Reload the latest files/)).toBeInTheDocument()
     expect(screen.getByText("1 pending edit")).toBeInTheDocument()

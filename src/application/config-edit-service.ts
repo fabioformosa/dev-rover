@@ -42,6 +42,8 @@ export interface ConfigEditServiceOptions {
   readonly userConfigPath?: string
   /** Test seam for failure injection: replaces the temporary file rename. */
   readonly replaceFile?: (temp: string, target: string) => Promise<void>
+  /** Test seam: runs after candidate validation and before the immediate pre-write revision recheck. */
+  readonly beforeRevisionRecheck?: () => void | Promise<void>
   readonly doctor?: ConfigDoctorContext
 }
 
@@ -131,6 +133,7 @@ export class ConfigEditService {
   private readonly home: string | undefined
   private readonly userConfigPath: string | undefined
   private readonly replaceFile: (temp: string, target: string) => Promise<void>
+  private readonly beforeRevisionRecheck: (() => void | Promise<void>) | undefined
   private readonly doctorContext: ConfigDoctorContext | undefined
   private tail: Promise<void> = Promise.resolve()
 
@@ -140,6 +143,7 @@ export class ConfigEditService {
     this.home = options.home
     this.userConfigPath = options.userConfigPath
     this.replaceFile = options.replaceFile ?? ((temp, target) => rename(temp, target))
+    this.beforeRevisionRecheck = options.beforeRevisionRecheck
     this.doctorContext = options.doctor
   }
 
@@ -177,6 +181,7 @@ export class ConfigEditService {
     if (prepared.kind === "outcome") return prepared.outcome
     const resolution = this.resolveCandidate(scope, prepared.fileContents)
     if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
+    if (this.beforeRevisionRecheck) await this.beforeRevisionRecheck()
     const current = this.revisionsOf(scope)
     const changedSinceRead = prepared.changes.filter((change) => current[change.file.id] !== change.previousRevision)
     if (changedSinceRead.length > 0) return this.conflictOutcome(changedSinceRead.map((change) => change.file.source))
@@ -227,8 +232,15 @@ export class ConfigEditService {
       const expected = request.expectedRevisions[change.file.id]
       return expected === undefined || expected !== change.previousRevision
     })
-    if (stale.length > 0) {
-      return { kind: "outcome", outcome: this.conflictOutcome(stale.map((change) => change.file.source)) }
+    const conflictFiles = stale.map((change) => change.file.source)
+    if (request.createInitial === true && !built.changes.some((change) => change.file.id === "project")) {
+      const project = built.files.find((file) => file.id === "project")
+      if (project && project.original !== undefined && request.expectedRevisions.project !== project.baseRevision) {
+        conflictFiles.push(project.source)
+      }
+    }
+    if (conflictFiles.length > 0) {
+      return { kind: "outcome", outcome: this.conflictOutcome(conflictFiles) }
     }
     return { kind: "ready", changes: built.changes, fileContents: built.fileContents }
   }
@@ -371,7 +383,7 @@ export class ConfigEditService {
   private buildCandidate(scope: EditScope, files: FileState[], edits: readonly ConfigPropertyEdit[], createInitial: boolean): CandidateBuild {
     const project = files.find((file) => file.id === "project")!
     const gitignore = files.find((file) => file.id === "gitignore")!
-    if (createInitial) this.applyInitialCandidate(scope, project, gitignore)
+    if (createInitial) this.applyInitialCandidate(scope, project, gitignore, edits)
     for (const edit of edits) this.applyEditToFiles(files, edit)
     const changes = collectChanges(files)
     const fileContents = new Map<string, string>()
@@ -381,14 +393,18 @@ export class ConfigEditService {
     return { files, changes, fileContents }
   }
 
-  private applyInitialCandidate(scope: EditScope, project: FileState, gitignore: FileState): void {
+  private applyInitialCandidate(scope: EditScope, project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[]): void {
     const scaffold = projectConfigText(projectScaffold(scope.projectDir))
     const ignored = gitignore.original ?? ""
     const updated = ignoreLocalConfig(ignored)
     if (project.original !== undefined) {
-      // A partial initial save may already have written the scaffold: replay leaves it as a no-op
-      // and completes only the still-missing .gitignore line.
-      if (project.original !== scaffold || updated === ignored) {
+      // A partial initial save may already have written the scaffold plus draft edits: replay
+      // leaves it as a no-op and completes only the still-missing .gitignore line.
+      if (updated === ignored) {
+        throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
+      }
+      const expected = initialProjectText(scaffold, edits)
+      if (project.original !== expected) {
         throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
       }
       gitignore.candidate = updated
@@ -531,6 +547,8 @@ function previewStatus(scope: EditScope, resolution: ConfigReadResolution): Conf
 }
 
 function previewFileChange(change: CandidateChange): ConfigFileChange {
+  const before = change.file.original === undefined ? undefined : redactJsoncCredentials(change.file.original)
+  const after = change.file.candidate === undefined ? undefined : redactJsoncCredentials(change.file.candidate)
   return {
     layer: change.file.id,
     source: change.file.source,
@@ -538,8 +556,17 @@ function previewFileChange(change: CandidateChange): ConfigFileChange {
     editable: change.file.editable,
     previousRevision: change.previousRevision,
     revision: change.revision,
-    diff: redactDiff(textDiff(change.file.source, change.file.original, change.file.candidate)),
+    diff: textDiff(change.file.source, before, after),
   }
+}
+
+function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit[]): string {
+  let text = scaffold
+  for (const edit of edits) {
+    if (edit.layer !== "project") continue
+    text = applyPropertyEdit(text, edit)
+  }
+  return text
 }
 
 function errorMessage(error: unknown): string {
@@ -809,17 +836,47 @@ function fallbackMetadata(editPath: string): { label: string; consequences: stri
   return { label: metadata.label, consequences: metadata.consequences }
 }
 
-function redactDiff(diff: string): string {
-  return diff.replace(
-    /("(?:[^"\\\n]|\\.)*")(\s*:\s*)("(?:[^"\\\n]|\\.)*"|[^,\s}\]]+)/g,
-    (match, keyText: string, separator: string) => {
-      let key: string
-      try {
-        key = JSON.parse(keyText) as string
-      } catch {
-        return match
-      }
-      return isCredentialPath(key) ? `${keyText}${separator}"[redacted]"` : match
-    },
-  )
+interface CredentialRange {
+  readonly offset: number
+  readonly length: number
+  readonly content: string
+}
+
+/**
+ * Replaces every credential value in JSONC text with "[redacted]" using the parsed tree, so whole
+ * objects and arrays are covered and comments between a key and its value cannot hide it.
+ */
+function redactJsoncCredentials(text: string): string {
+  const errors: ParseError[] = []
+  const tree = parseTree(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (!tree || errors.length > 0) return text
+  const ranges: CredentialRange[] = []
+  collectCredentialRanges(tree, "", ranges)
+  if (ranges.length === 0) return text
+  return applyEdits(text, ranges.map((range) => ({ ...range })))
+}
+
+function collectCredentialRanges(node: Node, at: string, ranges: CredentialRange[]): void {
+  if (node.type === "array") {
+    for (const [index, item] of (node.children ?? []).entries()) {
+      collectCredentialRanges(item, `${at}.${index}`, ranges)
+    }
+    return
+  }
+  if (node.type !== "object") return
+  for (const property of node.children ?? []) {
+    collectCredentialProperty(property, at, ranges)
+  }
+}
+
+function collectCredentialProperty(property: Node, at: string, ranges: CredentialRange[]): void {
+  const [keyNode, valueNode] = property.children ?? []
+  if (!keyNode || !valueNode) return
+  const key = String(keyNode.value)
+  const propertyPath = at ? `${at}.${key}` : key
+  if (isCredentialPath(propertyPath)) {
+    ranges.push({ offset: valueNode.offset, length: valueNode.length, content: "\"[redacted]\"" })
+    return
+  }
+  collectCredentialRanges(valueNode, propertyPath, ranges)
 }

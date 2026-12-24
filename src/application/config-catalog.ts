@@ -241,7 +241,7 @@ const PRESENTATION_ROWS: Record<string, Payload> = {
   "router": objectMeta("Router", "The classifier that picks the model of each assignment when the drive mode is not manual.", "Changes which model handles each coding or review assignment.", { workflow: ["Develop", "Review"] }),
   "router.model": textMeta("Router model", "The classifier's model: provider/model, inherit or absent for the lowest mapped layer.", "Changes which model chooses the tier of each assignment.", { examples: ["inherit"], conditional: whenNotManual, workflow: ["Develop", "Review"] }),
   "limits": mapMeta("Team limits", "Project-only: allowed values for run and other keys, by dotted path, as allowlists or duration/number bounds.", "A value outside its limit is refused, never clamped, regardless of which layer set it.", { collection: { kind: "map", dynamic: true }, workflow: ["Run", "Merge"] }),
-  "adapters": listMeta("Adapter locations", "Extra adapter or preset locations: relative directories or npm packages.", "Lets dev-rover resolve adapters defined in those directories or packages."),
+  "adapters": listMeta("Adapter locations", "Extra adapter or preset locations: relative directories or npm packages.", "Lets dev-rover resolve adapters defined in those directories or packages.", { commandInfluencing: true }),
 }
 
 export const PRESENTATION: Record<string, PresentationMetadata> = attachGroup(PRESENTATION_ROWS)

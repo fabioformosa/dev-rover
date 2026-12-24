@@ -183,6 +183,55 @@ describe("ConfigEditService preview", () => {
     if (again.kind === "response") assert.deepEqual(again.response.affectedFiles, [])
   })
 
+  it("redacts credential objects, arrays and commented values across the whole diff before diffing", async () => {
+    const ws = workspace("single", [
+      "{",
+      "  \"tracker\": { \"adapter\": \"local-md\", \"options\": {",
+      "    \"token\": { \"nested\": \"object-secret-value\", \"password\": \"nested-secret-value\" },",
+      "    \"api_keys\": [\"first-array-secret\", \"second-array-secret\"],",
+      "    \"secret\": /* keep the comment */ \"comment-secret-value\",",
+      "    \"auth\": { \"credential\": \"nested-credential-value\" },",
+      "    \"note\": \"visible-note\"",
+      "  } },",
+      "  \"run\": { \"review_gate\": \"all\" }",
+      "}",
+    ].join("\n"))
+    const service = singleService(ws)
+    const outcome = await service.preview("p_project", undefined, previewRequest([
+      { kind: "set", layer: "project", path: "run.review_gate", value: "none" },
+    ]))
+    assert.equal(outcome.kind, "response")
+    if (outcome.kind !== "response") return
+    const preview = outcome.response
+    const serialized = JSON.stringify(preview)
+    for (const secret of [
+      "object-secret-value",
+      "nested-secret-value",
+      "first-array-secret",
+      "second-array-secret",
+      "comment-secret-value",
+      "nested-credential-value",
+    ]) {
+      assert.equal(serialized.includes(secret), false, `${secret} must not leak in the preview`)
+    }
+    const diff = preview.affectedFiles[0]!.diff
+    assert.match(diff, /\[redacted\]/)
+    assert.match(diff, /"visible-note"|"note": "visible-note"/)
+  })
+
+  it("flags an adapters edit as command-influencing in preview sensitive changes", async () => {
+    const ws = workspace("single", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    const service = singleService(ws)
+    const outcome = await service.preview("p_project", undefined, previewRequest([
+      { kind: "set", layer: "project", path: "adapters", value: ["./presets"] },
+    ]))
+    assert.equal(outcome.kind, "response")
+    if (outcome.kind !== "response") return
+    const change = outcome.response.sensitiveChanges.find((entry) => entry.path === "adapters")
+    assert.ok(change, "an adapters edit must carry a command-influencing warning")
+    assert.match(change.warning, /influences commands dev-rover runs/)
+  })
+
   it("never leaks plain credentials or resolved substitutions in values, provenance, issues or diffs", async () => {
     const ws = workspace("single", [
       "{",
@@ -378,6 +427,77 @@ describe("ConfigEditService save", () => {
     assert.deepEqual(tail, [], "atomic replacement leaves no temporary files")
   })
 
+  it("preserves CRLF line endings and 4-space indentation when inserting a new property", async () => {
+    const ws = workspace("single", CRLF_CONFIG)
+    const service = singleService(ws)
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "release.options.publish", value: "npm run release" },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    const saved = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions))
+    assert.equal(saved.kind, "response")
+    if (saved.kind !== "response") return
+    assert.equal(saved.response.status, "saved")
+    const text = readFileSync(ws.projectFile, "utf8")
+    assert.equal(/(^|[^\r])\n/.test(text), false, "newly inserted lines stay CRLF")
+    const lines = text.split("\r\n")
+    assert.ok(lines.includes("    \"release\": {"), `top-level insertion keeps 4-space indentation:\n${text}`)
+    assert.ok(lines.includes("        \"options\": {"), `nested object keeps 8-space indentation:\n${text}`)
+    assert.ok(lines.includes("            \"publish\": \"npm run release\""), `nested value keeps 12-space indentation:\n${text}`)
+    assert.match(text, /^\/\/ project header: keep this comment\r$/m)
+    assert.match(text, /"language": "\{env:DEV_ROVER_LANG\}"/)
+  })
+
+  it("redacts resolved substitutions from post-save doctor lines and findings", async () => {
+    const ws = workspace("single", JSON.stringify({
+      tracker: { adapter: "local-md", options: { dir: "{env:DEV_ROVER_DOCTOR_DIR}" } },
+      run: { review_gate: "all" },
+    }))
+    ws.env.DEV_ROVER_DOCTOR_DIR = "doctor-resolved-secret-dir"
+    const service = singleService(ws)
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "run.review_gate", value: "none" },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    const saved = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions))
+    assert.equal(saved.kind, "response")
+    if (saved.kind !== "response") return
+    assert.equal(saved.response.status, "saved")
+    if (saved.response.status !== "saved") return
+    const serialized = JSON.stringify(saved.response)
+    assert.equal(serialized.includes("doctor-resolved-secret-dir"), false, "resolved substitution never appears in the save response")
+    assert.match(serialized, /\[redacted\]/)
+    assert.ok(saved.response.doctor.lines.some((line) => /tracker\s+local-md in \[redacted\]/.test(line)), saved.response.doctor.lines.join("\n"))
+    assert.ok(saved.response.doctor.findings.some((finding) => finding.area === "tracker" && /\[redacted\]/.test(finding.action)))
+  })
+
+  it("rechecks revisions immediately before writing and returns a conflict when a file changes after validation", async () => {
+    const ws = workspace("single", JSON.stringify({ tracker: { adapter: "local-md" }, run: { review_gate: "all" } }))
+    const original = readFileSync(ws.projectFile, "utf8")
+    const external = original.replace("\"all\"", "\"none\"")
+    let mutated = false
+    const service = singleService(ws, {
+      beforeRevisionRecheck: () => {
+        if (mutated) return
+        mutated = true
+        writeFileSync(ws.projectFile, external)
+      },
+    })
+    const outcome = await service.save("p_project", undefined, saveRequest([
+      { kind: "set", layer: "project", path: "run.max_dev_turns", value: 7 },
+    ], { project: contentHash(original), hub: null, repo: null, gitignore: null }))
+    assert.equal(outcome.kind, "conflict")
+    if (outcome.kind === "conflict") {
+      assert.deepEqual(outcome.files, [".dev-rover/config.jsonc"])
+      assert.match(outcome.message, /\.dev-rover\/config\.jsonc/)
+    }
+    assert.equal(readFileSync(ws.projectFile, "utf8"), external, "external edit is preserved and nothing is overwritten")
+  })
+
   it("returns a 409-style conflict naming changed files when revisions are stale or missing, writing nothing", async () => {
     const ws = workspace("single", JSON.stringify({ tracker: { adapter: "local-md" }, run: { review_gate: "all" } }))
     const service = singleService(ws)
@@ -559,7 +679,14 @@ describe("ConfigEditService save", () => {
     assert.equal(partial.response.status, "partial")
     if (partial.response.status !== "partial") return
     assert.equal(partial.response.files.find((file) => file.layer === "project")?.status, "replaced")
-    assert.equal(partial.response.files.find((file) => file.layer === "gitignore")?.status, "untouched")
+    const ignoreFile = partial.response.files.find((file) => file.layer === "gitignore")
+    assert.equal(ignoreFile?.status, "untouched")
+    const ignoreRevision = contentHash("node_modules\n")
+    assert.equal(ignoreFile?.revision, ignoreRevision, "untouched existing file reports its current revision")
+    assert.equal(partial.response.revisions.gitignore, ignoreRevision)
+    const projectRevision = contentHash(readFileSync(ws.projectFile, "utf8"))
+    assert.equal(partial.response.files.find((file) => file.layer === "project")?.revision, projectRevision)
+    assert.equal(partial.response.revisions.project, projectRevision)
     assert.equal(readFileSync(ws.projectFile, "utf8"), projectConfigText(projectScaffold(ws.projectDir)))
     assert.equal(readFileSync(ws.ignoreFile, "utf8"), "node_modules\n")
 
@@ -574,6 +701,57 @@ describe("ConfigEditService save", () => {
     if (retry.kind === "response") assert.equal(retry.response.status, "saved")
     assert.equal(readFileSync(ws.ignoreFile, "utf8"), "node_modules\n.dev-rover/config.local.jsonc\n")
     assert.equal(readFileSync(ws.projectFile, "utf8"), projectConfigText(projectScaffold(ws.projectDir)))
+  })
+
+  it("recovers a partial initial creation whose project write already includes draft edits, replaying only .gitignore", async () => {
+    const ws = workspace("single")
+    writeFileSync(ws.ignoreFile, "node_modules\n")
+    ws.registry([{ id: "p_project", name: "project", path: ws.projectDir, kind: "single" }])
+    let failIgnore = true
+    const service = ws.service({
+      replaceFile: async (temp, target) => {
+        if (failIgnore && target.endsWith(`${path.sep}.gitignore`)) {
+          failIgnore = false
+          throw new Error("simulated gitignore failure")
+        }
+        const { rename } = await import("node:fs/promises")
+        await rename(temp, target)
+      },
+    })
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "run.max_dev_turns", value: 6 },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits, true))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    assert.deepEqual(preview.response.affectedFiles.map((file) => file.layer), ["project", "gitignore"])
+    const partial = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions, true))
+    assert.equal(partial.kind, "response")
+    if (partial.kind !== "response") return
+    assert.equal(partial.response.status, "partial")
+    if (partial.response.status !== "partial") return
+    assert.equal(partial.response.files.find((file) => file.layer === "project")?.status, "replaced")
+    assert.equal(partial.response.files.find((file) => file.layer === "gitignore")?.status, "untouched")
+    const written = readFileSync(ws.projectFile, "utf8")
+    assert.match(written, /"max_dev_turns": 6/)
+    assert.equal(readFileSync(ws.ignoreFile, "utf8"), "node_modules\n")
+
+    const staleReplay = await service.save("p_project", undefined, saveRequest(edits, { project: null, hub: null, repo: null, gitignore: contentHash("node_modules\n") }, true))
+    assert.equal(staleReplay.kind, "conflict", "an existing project is never treated as newly created without its revision")
+    if (staleReplay.kind === "conflict") assert.deepEqual(staleReplay.files, [".dev-rover/config.jsonc"])
+    assert.equal(readFileSync(ws.projectFile, "utf8"), written)
+
+    const replay = await service.preview("p_project", undefined, previewRequest(edits, true))
+    assert.equal(replay.kind, "response")
+    if (replay.kind !== "response") return
+    assert.equal(replay.response.valid, true)
+    assert.deepEqual(replay.response.affectedFiles.map((file) => file.layer), ["gitignore"])
+    assert.equal(replay.response.revisions.project, contentHash(written))
+    const retry = await service.save("p_project", undefined, saveRequest(edits, replay.response.revisions, true))
+    assert.equal(retry.kind, "response")
+    if (retry.kind === "response") assert.equal(retry.response.status, "saved")
+    assert.equal(readFileSync(ws.ignoreFile, "utf8"), "node_modules\n.dev-rover/config.local.jsonc\n")
+    assert.equal(readFileSync(ws.projectFile, "utf8"), written, "project file with draft edits stays as written")
   })
 
   it("rejects gitignore edits and client-supplied paths through the contracts", async () => {

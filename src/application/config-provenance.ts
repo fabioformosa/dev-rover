@@ -179,7 +179,7 @@ export function readConfigProvenance(input: ConfigReadInput): ConfigReadResoluti
 }
 
 /** Keeps an issue actionable while removing substituted and credential-path values from its text. */
-function redactIssueMessage(issue: ConfigIssue, substitutions: string[]): string {
+export function redactIssueMessage(issue: ConfigIssue, substitutions: Iterable<string>): string {
   const redacted = redactSubstitutions(issue.message, substitutions)
   if (!issue.path || !isCredentialPath(issue.path)) return redacted
   const length = leadingJsonValueLength(redacted)
