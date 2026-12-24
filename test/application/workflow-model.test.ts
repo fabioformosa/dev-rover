@@ -207,6 +207,7 @@ describe("workflow model from effective configuration", () => {
     const captureFieldsProperty = response.preview.properties.find((property) => property.path === "tracker.options.capture.fields")!
     assert.equal(captureFieldsProperty.label, "Capture fields")
     assert.equal(captureFieldsProperty.control, "list")
+    assert.equal(captureFieldsProperty.redacted, false, "ordinary capture fields stay editable")
   })
 
   it("reflects merge, CI, release, cleanup and review changes in nodes, off states, loops and constraint messages", async () => {
@@ -550,6 +551,7 @@ describe("workflow model from effective configuration", () => {
         { key: "sprint", prompt: "Which sprint is [redacted]?", token: "[redacted]" },
         { key: "[redacted]", prompt: "Who owns it?" },
       ])
+      assert.equal(captureFields.redacted, true, "redacted capture fields cannot be edited in the browser")
       assert.equal(JSON.stringify(captureFields.provenance).includes(plainCredential), false)
       assert.match(step(response, "run", "branch").summary, /\[redacted\]/)
       assert.match(step(response, "review", "pr-reply").summary, /\[redacted\]/)
@@ -559,6 +561,24 @@ describe("workflow model from effective configuration", () => {
       assert.match(step(response, "capture", "cp-mark").summary, /\[redacted\]/)
       assert.match(step(response, "explore", "ex-split").summary, /\[redacted\]/)
     }
+  })
+
+  it("keeps non-redacted capture fields editable when another tracker option is redacted", async () => {
+    const ws = workspace({
+      tracker: {
+        adapter: "local-md",
+        options: {
+          token: "plain-tracker-token-63",
+          capture: { fields: [{ key: "sprint", prompt: "Which sprint?" }] },
+        },
+      },
+    })
+    const response = await responseOf(ws.service())
+    const serialized = JSON.stringify(response)
+    assert.equal(serialized.includes("plain-tracker-token-63"), false)
+    const captureFields = response.preview.properties.find((property) => property.path === "tracker.options.capture.fields")!
+    assert.deepEqual(captureFields.value, [{ key: "sprint", prompt: "Which sprint?" }])
+    assert.equal(captureFields.redacted, false)
   })
 
   it("offers five creation shapes that write only their real keys, defaults leaves values inherited and blank blocks save until tracker.adapter is set", async () => {

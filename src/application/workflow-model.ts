@@ -93,6 +93,7 @@ export function augmentWorkflowProperties(properties: ConfigProperty[], effectiv
     ? valueAt(mapValue(base.value), "capture.fields")
     : redactConfiguredValue(valueAt(effective, "tracker.options.capture.fields"), "tracker.options.capture.fields", substitutions)
   const valuePresent = Array.isArray(redactedFields)
+  const redacted = valuePresent && JSON.stringify(redactedFields).includes("[redacted]")
   const provenance = base?.provenance.map((entry) => ({
     ...entry,
     value: valuePresent ? redactedFields : entry.value,
@@ -121,7 +122,7 @@ export function augmentWorkflowProperties(properties: ConfigProperty[], effectiv
     conditional: { visible: true },
     workflow: { elements: ["Capture"] },
     dynamic: false,
-    redacted: false,
+    redacted,
     commandInfluencing: false,
   }
   return [...properties, synthetic]
