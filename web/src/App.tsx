@@ -7,6 +7,7 @@ import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
+import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
 import { errorMessage, staleReasonMessage } from "./errors.ts"
 import { SECTIONS } from "./navigation.ts"
 import { useProjects, useSelectActiveProject } from "./queries.ts"
@@ -143,6 +144,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
   const mainRef = useRef<HTMLElement>(null)
   const projectsQuery = useProjects(fetchImpl)
   const selectActive = useSelectActiveProject(fetchImpl)
+  const draftDirty = useConfigDraftStore((state) => draftHasPendingChanges(state))
   const projects = projectsQuery.data?.projects ?? []
   const active = projectsQuery.data?.active
   const section = SECTIONS.find((entry) => entry.id === activeId) ?? SECTIONS[0]!
@@ -198,7 +200,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
             projects={projects}
             active={active}
             theme={theme}
-            dirty={dirty}
+            dirty={dirty || draftDirty}
             onToggleTheme={onToggleTheme}
             onSelectProject={(id) => { void selectProject(id) }}
             onAddProject={() => setPickerOpen(true)}

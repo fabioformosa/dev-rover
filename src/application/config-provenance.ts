@@ -59,27 +59,30 @@ export function layerDescriptors(input: ConfigReadInput): ConfigLayerDescriptor[
   const hubFile = input.repoName && SAFE_REPOSITORY_NAME.test(input.repoName) ? hubRepoFile(projectDir, input.repoName) : undefined
   const repoFile = input.repoDir ? path.join(input.repoDir, ".dev-rover", "repo.jsonc") : undefined
   const derived = input.repoDir ? deriveChecks(input.repoDir) : { checks: [], from: [] }
+  const present = (file: string) => existsSync(file) || input.fileContents?.has(file) === true
+  const projectFile = path.join(projectDir, ".dev-rover", "config.jsonc")
+  const localFile = path.join(projectDir, ".dev-rover", "config.local.jsonc")
   return [
     {
       id: "user",
       label: "Global",
       source: configSourceLabel(userPath, projectDir),
       kind: "config",
-      present: existsSync(userPath),
+      present: present(userPath),
     },
     {
       id: "project",
       label: "Project",
-      source: configSourceLabel(path.join(projectDir, ".dev-rover", "config.jsonc"), projectDir),
+      source: configSourceLabel(projectFile, projectDir),
       kind: "config",
-      present: existsSync(path.join(projectDir, ".dev-rover", "config.jsonc")),
+      present: present(projectFile),
     },
     {
       id: "local",
       label: "Local",
-      source: configSourceLabel(path.join(projectDir, ".dev-rover", "config.local.jsonc"), projectDir),
+      source: configSourceLabel(localFile, projectDir),
       kind: "config",
-      present: existsSync(path.join(projectDir, ".dev-rover", "config.local.jsonc")),
+      present: present(localFile),
     },
     {
       id: "detected",
@@ -93,14 +96,14 @@ export function layerDescriptors(input: ConfigReadInput): ConfigLayerDescriptor[
       label: "Repository override",
       source: hubFile ? configSourceLabel(hubFile, projectDir) : ".dev-rover/repos/<repository>.jsonc",
       kind: "repo",
-      present: hubFile !== undefined && existsSync(hubFile),
+      present: hubFile !== undefined && present(hubFile),
     },
     {
       id: "repo",
       label: "Repository",
       source: repoFile ? configSourceLabel(repoFile, projectDir) : ".dev-rover/repo.jsonc",
       kind: "repo",
-      present: repoFile !== undefined && existsSync(repoFile),
+      present: repoFile !== undefined && present(repoFile),
     },
   ]
 }
@@ -123,7 +126,7 @@ export function resolveEffectiveConfig(options: LoadOptions): ResolvedConfig {
 export function readConfigProvenance(input: ConfigReadInput): ConfigReadResolution {
   const projectFile = path.join(input.projectDir, ".dev-rover", "config.jsonc")
   const layers = layerDescriptors(input)
-  if (!existsSync(projectFile)) {
+  if (!existsSync(projectFile) && !input.fileContents?.has(projectFile)) {
     const base = structuredClone(defaults())
     return {
       kind: "unconfigured",

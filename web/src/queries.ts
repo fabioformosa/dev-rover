@@ -1,12 +1,20 @@
+import { useEffect, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import type { FolderTargetRequest } from "../../src/ui/contracts/index.ts"
+import type {
+  ConfigDoctorReport,
+  ConfigPreviewRequest,
+  ConfigSaveRequest,
+  FolderTargetRequest,
+} from "../../src/ui/contracts/index.ts"
 import {
   addProject,
   browseFolders,
   fetchConfig,
   fetchProjects,
   inspectProject,
+  previewConfig,
   removeProject,
+  saveConfig,
   selectActiveProject,
   suggestFolders,
   type FetchLike,
@@ -18,6 +26,9 @@ export const queryKeys = {
   inspect: (folderId: string | null) => ["folders", "inspect", folderId ?? ""] as const,
   suggestions: (path: string | null) => ["folders", "suggestions", path ?? ""] as const,
   config: (projectId: string | null, repo?: string) => ["config", projectId ?? "", repo ?? ""] as const,
+  configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -80,4 +91,57 @@ export function useConfig(projectId: string | null, repo: string | undefined, fe
     queryFn: () => fetchConfig(projectId!, repo, fetchImpl),
     enabled: Boolean(projectId),
   })
+}
+
+/** Debounces a value; the caller uses the debounced key so stale preview responses are never displayed. */
+export function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delayMs)
+    return () => clearTimeout(timer)
+  }, [value, delayMs])
+  return debounced
+}
+
+export function useConfigPreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.configPreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewConfig(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useSaveConfig(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useMutation({
+    mutationFn: (request: ConfigSaveRequest) => saveConfig(projectId!, repo, request, fetchImpl),
+  })
+}
+
+/** Stores and reads the post-save doctor report through the TanStack Query cache. */
+export function usePostSaveDoctor(projectId: string | null, repo: string | undefined) {
+  const client = useQueryClient()
+  const key = queryKeys.configDoctor(projectId, repo)
+  const query = useQuery<ConfigDoctorReport | null>({
+    queryKey: key,
+    queryFn: () => client.getQueryData<ConfigDoctorReport>(key) ?? null,
+    enabled: false,
+    initialData: null,
+    staleTime: Infinity,
+  })
+  return {
+    report: query.data ?? null,
+    store(report: ConfigDoctorReport) {
+      client.setQueryData(key, report)
+    },
+    clear() {
+      client.setQueryData(key, null)
+    },
+  }
 }

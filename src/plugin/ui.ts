@@ -44,7 +44,7 @@ export function openDefaultBrowser(url: string): Promise<void> {
 }
 
 /** Implements the host port from the running OpenCode plugin context. */
-export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location">): UiHost {
+export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location" | "model" | "skill">): UiHost {
   const directory = ctx.location.project.directory
   const cleanup = new Set<() => void | Promise<void>>()
   return {
@@ -58,6 +58,10 @@ export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location">): UiH
     registerDisposal(dispose) {
       cleanup.add(dispose)
       return () => cleanup.delete(dispose)
+    },
+    doctor: {
+      models: async () => (await ctx.model.list({ location: { directory } })).data.map((model) => `${model.providerID}/${model.id}`),
+      skills: async () => (await ctx.skill.list({ location: { directory } })).data.map((skill) => String(skill.id)),
     },
   }
 }
@@ -115,7 +119,7 @@ export function registerDevRoverUi(
 }
 
 /** Creates the OpenCode-hosted UI command and its cleanup. */
-export function createDevRoverUi(ctx: Pick<Plugin.Context, "session" | "location">): DevRoverUi {
+export function createDevRoverUi(ctx: Pick<Plugin.Context, "session" | "location" | "model" | "skill">): DevRoverUi {
   const host = createOpenCodeUiHost(ctx)
   return registerDevRoverUi(ctx, host)
 }

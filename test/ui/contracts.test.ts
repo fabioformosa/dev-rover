@@ -1,6 +1,10 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
+  ConfigPreviewRequestSchema,
+  ConfigPropertyEditSchema,
+  ConfigRevisionsSchema,
+  ConfigSaveRequestSchema,
   ERROR_CODES,
   ErrorEnvelopeSchema,
   StatusResponseSchema,
@@ -30,6 +34,29 @@ describe("UI transport contracts", () => {
     assert.equal(StatusResponseSchema.safeParse({ project: { name: "demo" }, server: { version: "1" } }).success, false)
     assert.equal(StatusResponseSchema.safeParse({ ...status, extra: true }).success, true)
     assert.equal(StatusResponseSchema.safeParse({ project: { name: "", directory: "/x" }, server: { version: "1" } }).success, false)
+  })
+
+  it("validates draft edits, preview requests, expected revisions and save requests strictly", () => {
+    const hash = "a".repeat(64)
+    assert.deepEqual(ConfigPropertyEditSchema.parse({ kind: "set", layer: "project", path: "run.max_dev_turns", value: 7 }), {
+      kind: "set",
+      layer: "project",
+      path: "run.max_dev_turns",
+      value: 7,
+    })
+    assert.equal(ConfigPropertyEditSchema.safeParse({ kind: "set", layer: "local", path: "run.max_dev_turns", value: 7 }).success, false)
+    assert.equal(ConfigPropertyEditSchema.safeParse({ kind: "set", layer: "gitignore", path: "run.max_dev_turns", value: 7 }).success, false)
+    assert.equal(ConfigPropertyEditSchema.safeParse({ kind: "set", layer: "project", path: "__proto__.polluted", value: 7 }).success, false)
+    assert.equal(ConfigPropertyEditSchema.safeParse({ kind: "set", layer: "project", path: "a..b", value: 7 }).success, false)
+    assert.equal(ConfigPropertyEditSchema.safeParse({ kind: "set", layer: "project", path: "run.max_dev_turns", value: undefined }).success, false)
+    assert.equal(ConfigPropertyEditSchema.safeParse({ kind: "set", layer: "project", path: "run.max_dev_turns", value: 7, filePath: "/etc/passwd" }).success, false)
+    assert.equal(ConfigPreviewRequestSchema.safeParse({ edits: [], createInitial: true }).success, true)
+    assert.equal(ConfigPreviewRequestSchema.safeParse({ edits: [], extra: true }).success, false)
+    assert.deepEqual(ConfigRevisionsSchema.parse({ project: hash, hub: null, repo: null, gitignore: null }), { project: hash, hub: null, repo: null, gitignore: null })
+    assert.equal(ConfigRevisionsSchema.safeParse({ project: "not-a-hash", hub: null, repo: null, gitignore: null }).success, false)
+    assert.equal(ConfigSaveRequestSchema.safeParse({ edits: [], expectedRevisions: { project: null } }).success, true)
+    assert.equal(ConfigSaveRequestSchema.safeParse({ edits: [], expectedRevisions: { project: "bad" } }).success, false)
+    assert.equal(ConfigSaveRequestSchema.safeParse({ edits: [] }).success, false)
   })
 
   it("shapes the structured error envelope and maps codes to the required statuses", () => {

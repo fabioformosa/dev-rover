@@ -1,0 +1,825 @@
+import { randomBytes } from "node:crypto"
+import { existsSync, realpathSync, statSync } from "node:fs"
+import { chmod, mkdir, open, rename, rm } from "node:fs/promises"
+import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { applyEdits, findNodeAtLocation, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
+import { defaultUserConfigPath, hubRepoFile } from "../config/load.ts"
+import { isPlainObject } from "../config/jsonc.ts"
+import { getPath } from "../config/merge.ts"
+import { pinRepoSettings } from "../config/pin.ts"
+import { isCredentialPath } from "../config/redact.ts"
+import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
+import { ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
+import type {
+  ConfigContext,
+  ConfigFileChange,
+  ConfigFileId,
+  ConfigPreviewRequest,
+  ConfigPreviewResponse,
+  ConfigProperty,
+  ConfigPropertyEdit,
+  ConfigRevisions,
+  ConfigSaveFileResult,
+  ConfigSaveRequest,
+  ConfigSaveResponse,
+  ConfigSensitiveChange,
+  ConfigStatus,
+  ConfigValidationIssue,
+} from "../ui/contracts/index.ts"
+import { ProjectsRegistryStore } from "../ui/server/registry.ts"
+import { PRESENTATION } from "./config-catalog.ts"
+import { readConfigProvenance, type ConfigReadInput, type ConfigReadResolution } from "./config-provenance.ts"
+import { buildConfigProperties, unconfiguredGuidance } from "./config-service.ts"
+import { runConfigDoctor, type ConfigDoctorContext } from "./config-doctor.ts"
+import { readTextIfExists, revisionOfFile, revisionOfText, textDiff } from "./config-files.ts"
+import { discoverRepositories, resolveRepositorySelector, safeRepositorySelector, SAFE_REPOSITORY_NAME, type ResolvedRepository } from "./project-context.ts"
+
+export interface ConfigEditServiceOptions {
+  readonly registryPath: string
+  readonly env?: Record<string, string | undefined>
+  readonly home?: string
+  readonly userConfigPath?: string
+  /** Test seam for failure injection: replaces the temporary file rename. */
+  readonly replaceFile?: (temp: string, target: string) => Promise<void>
+  readonly doctor?: ConfigDoctorContext
+}
+
+export type ConfigScopeError =
+  | { kind: "unknown-project" }
+  | { kind: "project-unavailable" }
+  | { kind: "unsafe-repository"; message: string }
+  | { kind: "unknown-repository" }
+
+export type ConfigPreviewOutcome =
+  | { kind: "response"; response: ConfigPreviewResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type ConfigSaveOutcome =
+  | { kind: "response"; response: ConfigSaveResponse }
+  | ConfigScopeError
+  | { kind: "conflict"; files: string[]; message: string }
+  | { kind: "invalid"; issues: ConfigIssue[] }
+  | { kind: "unchanged" }
+  | { kind: "request-invalid"; message: string; path: string }
+
+interface ProjectEntryLike {
+  id: string
+  name: string
+  path: string
+  kind: "single" | "hub"
+}
+
+interface EditScope {
+  readonly projectDir: string
+  readonly kind: "single" | "hub"
+  readonly context: ConfigContext
+  readonly repoDir?: string
+  readonly repoName?: string
+}
+
+type ScopeOutcome = { kind: "scope"; scope: EditScope } | ConfigScopeError
+
+interface FileState {
+  readonly id: ConfigFileId
+  readonly path: string
+  readonly source: string
+  readonly editable: boolean
+  readonly original: string | undefined
+  candidate: string | undefined
+  readonly baseRevision: string | null
+}
+
+interface CandidateChange {
+  readonly file: FileState
+  readonly operation: "create" | "update"
+  readonly previousRevision: string | null
+  readonly revision: string
+}
+
+interface CandidateBuild {
+  readonly files: FileState[]
+  readonly changes: CandidateChange[]
+  readonly fileContents: Map<string, string>
+}
+
+class EditRequestError extends Error {
+  readonly path: string
+  readonly code: string | undefined
+
+  constructor(message: string, field: string, code?: string) {
+    super(message)
+    this.name = "EditRequestError"
+    this.path = field
+    this.code = code
+  }
+}
+
+const PARTIAL_FAILURE_GUIDANCE =
+  "Some files were written and others were not. Nothing was rolled back: reload the latest files, review the remaining changes and save again after confirming. Already-written edits become no-ops on reload."
+
+/**
+ * Configuration preview and save service for the embedded UI. Clients submit property edits
+ * targeting logical layers only; the server resolves the selected project, repository and file
+ * paths, validates all candidates together through the real loader, and atomically writes only
+ * after every revision check passes.
+ */
+export class ConfigEditService {
+  private readonly store: ProjectsRegistryStore
+  private readonly env: Record<string, string | undefined>
+  private readonly home: string | undefined
+  private readonly userConfigPath: string | undefined
+  private readonly replaceFile: (temp: string, target: string) => Promise<void>
+  private readonly doctorContext: ConfigDoctorContext | undefined
+  private tail: Promise<void> = Promise.resolve()
+
+  constructor(options: ConfigEditServiceOptions) {
+    this.store = new ProjectsRegistryStore({ filePath: options.registryPath })
+    this.env = options.env ?? process.env
+    this.home = options.home
+    this.userConfigPath = options.userConfigPath
+    this.replaceFile = options.replaceFile ?? ((temp, target) => rename(temp, target))
+    this.doctorContext = options.doctor
+  }
+
+  /** Builds a candidate preview; never writes, never executes commands, hooks or adapters. */
+  async preview(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<ConfigPreviewOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const files = this.readFiles(scope)
+      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
+      const resolution = this.resolveCandidate(scope, built.fileContents)
+      return { kind: "response", response: this.previewResponse(scope, built, resolution, request.edits) }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Saves through one serial queue: validates every candidate before any write and rechecks revisions twice. */
+  save(projectId: string, selector: string | undefined, request: ConfigSaveRequest): Promise<ConfigSaveOutcome> {
+    const run = this.tail.then(
+      () => this.saveNow(projectId, selector, request),
+      () => this.saveNow(projectId, selector, request),
+    )
+    this.tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private async saveNow(projectId: string, selector: string | undefined, request: ConfigSaveRequest): Promise<ConfigSaveOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    const prepared = this.prepareSave(scope, request)
+    if (prepared.kind === "outcome") return prepared.outcome
+    const resolution = this.resolveCandidate(scope, prepared.fileContents)
+    if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
+    const current = this.revisionsOf(scope)
+    const changedSinceRead = prepared.changes.filter((change) => current[change.file.id] !== change.previousRevision)
+    if (changedSinceRead.length > 0) return this.conflictOutcome(changedSinceRead.map((change) => change.file.source))
+    const written = await this.writeChanges(prepared.changes)
+    const after = this.revisionsOf(scope)
+    if (written.firstFailure !== undefined) {
+      const response: ConfigSaveResponse = {
+        status: "partial",
+        files: written.results,
+        revisions: after,
+        guidance: PARTIAL_FAILURE_GUIDANCE,
+      }
+      return { kind: "response", response }
+    }
+    const doctor = await runConfigDoctor({
+      projectDir: scope.projectDir,
+      env: this.env,
+      userConfigPath: this.userConfigPath ?? defaultUserConfigPath(this.env, this.home),
+      ...(this.doctorContext ? { context: this.doctorContext } : {}),
+    })
+    const response: ConfigSaveResponse = {
+      status: "saved",
+      files: written.results,
+      revisions: after,
+      doctor,
+    }
+    return { kind: "response", response }
+  }
+
+  private prepareSave(scope: EditScope, request: ConfigSaveRequest):
+    | { kind: "ready"; changes: CandidateChange[]; fileContents: ReadonlyMap<string, string> }
+    | { kind: "outcome"; outcome: ConfigSaveOutcome } {
+    let files: FileState[] = []
+    let built: CandidateBuild
+    try {
+      files = this.readFiles(scope)
+      built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
+    } catch (error) {
+      if (!(error instanceof EditRequestError)) throw error
+      if (error.code === "initial-exists" && request.expectedRevisions.project === null) {
+        const source = files.find((file) => file.id === "project")?.source ?? ".dev-rover/config.jsonc"
+        return { kind: "outcome", outcome: this.conflictOutcome([source], "Project configuration already exists.") }
+      }
+      return { kind: "outcome", outcome: { kind: "request-invalid", message: error.message, path: error.path } }
+    }
+    if (built.changes.length === 0) return { kind: "outcome", outcome: { kind: "unchanged" } }
+    const stale = built.changes.filter((change) => {
+      const expected = request.expectedRevisions[change.file.id]
+      return expected === undefined || expected !== change.previousRevision
+    })
+    if (stale.length > 0) {
+      return { kind: "outcome", outcome: this.conflictOutcome(stale.map((change) => change.file.source)) }
+    }
+    return { kind: "ready", changes: built.changes, fileContents: built.fileContents }
+  }
+
+  private async writeChanges(changes: readonly CandidateChange[]): Promise<{ results: ConfigSaveFileResult[]; firstFailure: string | undefined }> {
+    const results: ConfigSaveFileResult[] = []
+    let firstFailure: string | undefined
+    for (const change of changes) {
+      if (firstFailure !== undefined) {
+        results.push(this.fileResult(change.file, "untouched", revisionOfFile(change.file.path), "Not attempted because an earlier replacement failed."))
+        continue
+      }
+      try {
+        await this.replaceAtomic(change.file, change.file.candidate ?? "")
+        results.push(this.fileResult(change.file, "replaced", revisionOfText(change.file.candidate), undefined))
+      } catch (error) {
+        firstFailure = errorMessage(error)
+        results.push(this.fileResult(change.file, "untouched", revisionOfFile(change.file.path), firstFailure))
+      }
+    }
+    return { results, firstFailure }
+  }
+
+  private async resolveScope(projectId: string, selector?: string): Promise<ScopeOutcome> {
+    const registry = await this.store.read()
+    const project = registry.projects.find((entry) => entry.id === projectId) as ProjectEntryLike | undefined
+    if (!project) return { kind: "unknown-project" }
+    if (!this.usableDirectory(project.path)) return { kind: "project-unavailable" }
+    if (selector !== undefined && selector !== "" && !safeRepositorySelector(selector)) {
+      return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
+    }
+    const projectDir = project.path
+    const discovery = this.discoveryFor(projectDir)
+    if (project.kind === "single") {
+      const repository = singleRepository(projectDir, discovery)
+      if (selector !== undefined && selector !== "") {
+        const chosen = resolveRepositorySelector([{ name: repository.name, names: repository.names, path: repository.path }], selector, discovery.aliases)
+        if (!chosen) return { kind: "unknown-repository" }
+      }
+      const context: ConfigContext = {
+        kind: "single",
+        repository: { name: repository.name, selected: true },
+        repositories: [{ name: repository.name }],
+        repositoryPending: false,
+      }
+      return { kind: "scope", scope: { projectDir, kind: "single", context, repoDir: projectDir } }
+    }
+    const discovered = discoverRepositories(projectDir, discovery)
+    const repositories = discovered.map((hit) => ({ name: hit.name })).sort((left, right) => left.name.localeCompare(right.name))
+    if (!selector) {
+      const context: ConfigContext = {
+        kind: "hub",
+        repository: null,
+        repositories,
+        repositoryPending: true,
+        repositoryPrompt: "Select a repository to inspect its configuration and repository-scoped layers. dev-rover never guesses a repository in a hub.",
+      }
+      return { kind: "scope", scope: { projectDir, kind: "hub", context } }
+    }
+    const resolved = resolvedHubRepository(discovered, selector, discovery)
+    if (!resolved) return { kind: "unknown-repository" }
+    if (!safeRepositorySelector(resolved.name)) return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
+    const context: ConfigContext = {
+      kind: "hub",
+      repository: { name: resolved.name, selected: true },
+      repositories,
+      repositoryPending: false,
+    }
+    return { kind: "scope", scope: { projectDir, kind: "hub", context, repoDir: resolved.path, repoName: resolved.name } }
+  }
+
+  private usableDirectory(dir: string): boolean {
+    try {
+      return existsSync(dir) && statSync(dir).isDirectory()
+    } catch {
+      return false
+    }
+  }
+
+  private discoveryFor(projectDir: string): DiscoveryConfig {
+    const base: ConfigReadInput = {
+      projectDir,
+      env: this.env,
+      userConfigPath: this.userConfigPath ?? defaultUserConfigPath(this.env, this.home),
+    }
+    const preliminary = readConfigProvenance(base)
+    if (preliminary.kind !== "invalid") {
+      const repos = propertyValue(preliminary.effective, "repos")
+      const discovery = isPlainObject(repos) ? repos.discovery : undefined
+      return isPlainObject(discovery) ? discovery as DiscoveryConfig : {}
+    }
+    const text = readTextIfExists(path.join(projectDir, ".dev-rover", "config.jsonc"))
+    if (text === undefined) return {}
+    const parsed = parse(text, [], { allowTrailingComma: true, disallowComments: false })
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.repos) || !isPlainObject(parsed.repos.discovery)) return {}
+    return parsed.repos.discovery as DiscoveryConfig
+  }
+
+  private readFiles(scope: EditScope): FileState[] {
+    const projectRoot = path.resolve(scope.projectDir)
+    const states: FileState[] = []
+    states.push(this.fileState("project", projectRoot, [".dev-rover", "config.jsonc"], projectRoot, true, "project"))
+    if (scope.repoName) {
+      if (!SAFE_REPOSITORY_NAME.test(scope.repoName) || !safeRepositorySelector(scope.repoName)) {
+        throw new EditRequestError("Invalid repository selector. Use a repository name, never a path.", "repo")
+      }
+      states.push(this.fileState("hub", projectRoot, [".dev-rover", "repos", `${scope.repoName}.jsonc`], projectRoot, true, "hub", hubRepoFile(projectRoot, scope.repoName)))
+    }
+    if (scope.repoDir) {
+      const repoRoot = path.resolve(scope.repoDir)
+      states.push(this.fileState("repo", repoRoot, [".dev-rover", "repo.jsonc"], projectRoot, true, "repo"))
+    }
+    states.push(this.fileState("gitignore", projectRoot, [".gitignore"], projectRoot, false, "gitignore"))
+    return states
+  }
+
+  private fileState(
+    id: ConfigFileId,
+    rootDir: string,
+    segments: string[],
+    projectRoot: string,
+    editable: boolean,
+    field: string,
+    explicitPath?: string,
+  ): FileState {
+    const logical = explicitPath ?? path.join(rootDir, ...segments)
+    assertContained(rootDir, logical, field)
+    const original = readTextIfExists(logical)
+    return {
+      id,
+      path: logical,
+      source: configSourceLabel(logical, projectRoot),
+      editable,
+      original,
+      candidate: original,
+      baseRevision: revisionOfText(original),
+    }
+  }
+
+  private buildCandidate(scope: EditScope, files: FileState[], edits: readonly ConfigPropertyEdit[], createInitial: boolean): CandidateBuild {
+    const project = files.find((file) => file.id === "project")!
+    const gitignore = files.find((file) => file.id === "gitignore")!
+    if (createInitial) this.applyInitialCandidate(scope, project, gitignore)
+    for (const edit of edits) this.applyEditToFiles(files, edit)
+    const changes = collectChanges(files)
+    const fileContents = new Map<string, string>()
+    for (const change of changes) {
+      if (change.file.candidate !== undefined) fileContents.set(change.file.path, change.file.candidate)
+    }
+    return { files, changes, fileContents }
+  }
+
+  private applyInitialCandidate(scope: EditScope, project: FileState, gitignore: FileState): void {
+    const scaffold = projectConfigText(projectScaffold(scope.projectDir))
+    const ignored = gitignore.original ?? ""
+    const updated = ignoreLocalConfig(ignored)
+    if (project.original !== undefined) {
+      // A partial initial save may already have written the scaffold: replay leaves it as a no-op
+      // and completes only the still-missing .gitignore line.
+      if (project.original !== scaffold || updated === ignored) {
+        throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
+      }
+      gitignore.candidate = updated
+      return
+    }
+    project.candidate = scaffold
+    if (updated !== ignored) gitignore.candidate = updated
+  }
+
+  private applyEditToFiles(files: readonly FileState[], edit: ConfigPropertyEdit): void {
+    const target = files.find((file) => file.id === edit.layer)
+    if (!target || !target.editable) throw new EditRequestError(`Layer ${edit.layer} is not writable.`, edit.layer)
+    if (edit.layer === "project" && target.candidate === undefined) {
+      throw new EditRequestError("Project configuration does not exist yet; create the initial configuration first.", "project")
+    }
+    if (edit.kind === "remove" && target.candidate === undefined) return
+    const text = target.candidate ?? starterText(edit.layer)
+    target.candidate = applyPropertyEdit(text, edit)
+  }
+
+  private resolveCandidate(scope: EditScope, fileContents: ReadonlyMap<string, string>): ConfigReadResolution {
+    const input: ConfigReadInput = {
+      projectDir: scope.projectDir,
+      ...(scope.repoDir ? { repoDir: scope.repoDir } : {}),
+      ...(scope.repoName ? { repoName: scope.repoName } : {}),
+      env: this.env,
+      userConfigPath: this.userConfigPath ?? defaultUserConfigPath(this.env, this.home),
+      fileContents,
+    }
+    return readConfigProvenance(input)
+  }
+
+  private previewResponse(scope: EditScope, built: CandidateBuild, resolution: ConfigReadResolution, edits: readonly ConfigPropertyEdit[]): ConfigPreviewResponse {
+    const valid = resolution.kind !== "invalid"
+    const issues = validationIssuesOf(resolution)
+    const properties = resolution.kind === "invalid" ? [] : buildConfigProperties(resolution)
+    const status = previewStatus(scope, resolution)
+    const affectedFiles = built.changes.map((change) => previewFileChange(change))
+    return {
+      status,
+      context: scope.context,
+      layers: resolution.layers.map((layer) => ({ ...layer })),
+      properties,
+      warnings: [...resolution.warnings],
+      valid,
+      issues,
+      revisions: revisionsOfFiles(built.files),
+      affectedFiles,
+      sensitiveChanges: sensitiveChangesFor(edits, properties),
+      ...(status === "unconfigured" ? { guidance: unconfiguredGuidance() } : {}),
+    }
+  }
+
+  private revisionsOf(scope: EditScope): ConfigRevisions {
+    try {
+      const files = this.readFiles(scope)
+      return revisionsOfFiles(files)
+    } catch {
+      return { project: revisionOfFile(path.join(scope.projectDir, ".dev-rover", "config.jsonc")), hub: null, repo: null, gitignore: revisionOfFile(path.join(scope.projectDir, ".gitignore")) }
+    }
+  }
+
+  private fileResult(file: FileState, status: "replaced" | "untouched", revision: string | null, error: string | undefined): ConfigSaveFileResult {
+    return {
+      layer: file.id,
+      source: file.source,
+      status,
+      editable: file.editable,
+      previousRevision: file.baseRevision,
+      revision,
+      ...(error !== undefined ? { error } : {}),
+    }
+  }
+
+  private conflictOutcome(files: string[], detail?: string): ConfigSaveOutcome {
+    const unique = [...new Set(files)]
+    const named = unique.join(", ")
+    const message = detail
+      ? `${detail} Reload the latest files, review the updated changes and confirm saving again: ${named}.`
+      : `Configuration changed on disk for ${named}. Reload the latest files, review the updated changes and confirm saving again.`
+    return { kind: "conflict", files: unique, message }
+  }
+
+  private async replaceAtomic(file: FileState, content: string): Promise<void> {
+    const directory = path.dirname(file.path)
+    await mkdir(directory, { recursive: true })
+    const temp = path.join(directory, `.${path.basename(file.path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`)
+    let mode: number | undefined
+    if (file.original !== undefined) {
+      try {
+        mode = statSync(file.path).mode & 0o777
+      } catch {
+        mode = undefined
+      }
+    }
+    let handle: Awaited<ReturnType<typeof open>> | undefined
+    try {
+      handle = await open(temp, "w", mode ?? 0o644)
+      await handle.writeFile(content, "utf8")
+      await handle.sync()
+      await handle.close()
+      handle = undefined
+      if (mode !== undefined) await chmod(temp, mode).catch(() => undefined)
+      await this.replaceFile(temp, file.path)
+    } catch (error) {
+      if (handle) await handle.close().catch(() => undefined)
+      await rm(temp, { force: true }).catch(() => undefined)
+      throw error
+    }
+  }
+}
+
+function collectChanges(files: readonly FileState[]): CandidateChange[] {
+  const changes: CandidateChange[] = []
+  for (const file of files) {
+    if (file.candidate === file.original || file.candidate === undefined) continue
+    changes.push({
+      file,
+      operation: file.original === undefined ? "create" : "update",
+      previousRevision: file.baseRevision,
+      revision: revisionOfText(file.candidate)!,
+    })
+  }
+  return changes
+}
+
+function validationIssuesOf(resolution: ConfigReadResolution): ConfigValidationIssue[] {
+  if (resolution.kind !== "invalid") return []
+  return resolution.issues.map((issue) => ({
+    source: issue.source,
+    ...(issue.path !== undefined ? { path: issue.path } : {}),
+    message: issue.message,
+  }))
+}
+
+function previewStatus(scope: EditScope, resolution: ConfigReadResolution): ConfigStatus {
+  if (resolution.kind === "unconfigured") return "unconfigured"
+  if (scope.context.repositoryPending) return "repository-pending"
+  return "ok"
+}
+
+function previewFileChange(change: CandidateChange): ConfigFileChange {
+  return {
+    layer: change.file.id,
+    source: change.file.source,
+    operation: change.operation,
+    editable: change.file.editable,
+    previousRevision: change.previousRevision,
+    revision: change.revision,
+    diff: redactDiff(textDiff(change.file.source, change.file.original, change.file.candidate)),
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function singleRepository(projectDir: string, discovery: DiscoveryConfig): ResolvedRepository {
+  const hits = discoverRepositories(projectDir, discovery)
+  const root = hits.find((hit) => hit.root === true || path.resolve(hit.path) === path.resolve(projectDir))
+  if (root) return { name: root.name, path: root.path, names: root.names }
+  const name = path.basename(path.resolve(projectDir)) || "repository"
+  return { name, path: path.resolve(projectDir), names: [name] }
+}
+
+function resolvedHubRepository(discovered: ReturnType<typeof discoverRepositories>, selector: string, discovery: DiscoveryConfig): ResolvedRepository | undefined {
+  if (!SAFE_REPOSITORY_NAME.test(selector)) return undefined
+  return resolveRepositorySelector(discovered, selector, discovery.aliases)
+}
+
+function propertyValue(target: Record<string, unknown>, dotted: string): unknown {
+  let current: unknown = target
+  for (const part of dotted.split(".")) {
+    if (!isPlainObject(current)) return undefined
+    current = current[part]
+  }
+  return current
+}
+
+function configSourceLabel(file: string, projectDir: string): string {
+  const relative = path.relative(projectDir, file)
+  if (!relative.startsWith("..") && !path.isAbsolute(relative)) return relative.split(path.sep).join("/")
+  return file
+}
+
+function isInside(root: string, candidate: string): boolean {
+  const normalize = (value: string) => process.platform === "win32" ? value.toLowerCase() : value
+  const relative = path.relative(normalize(root), normalize(candidate))
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+}
+
+function assertContained(rootDir: string, target: string, field: string): void {
+  let rootReal: string
+  try {
+    rootReal = realpathSync(rootDir)
+  } catch {
+    throw new EditRequestError("Project or repository directory is not accessible.", field)
+  }
+  let existing = target
+  while (!existsSync(existing)) {
+    const parent = path.dirname(existing)
+    if (parent === existing) throw new EditRequestError("Target path is not accessible.", field)
+    existing = parent
+  }
+  let realExisting: string
+  try {
+    realExisting = realpathSync(existing)
+  } catch {
+    throw new EditRequestError("Target path is not accessible.", field)
+  }
+  if (!isInside(rootReal, realExisting)) {
+    throw new EditRequestError("Path escapes the allowed project directory.", field)
+  }
+  if (existsSync(target)) {
+    let realTarget: string
+    try {
+      realTarget = realpathSync(target)
+    } catch {
+      throw new EditRequestError("Target path is not accessible.", field)
+    }
+    if (!isInside(rootReal, realTarget)) {
+      throw new EditRequestError("Path escapes the allowed project directory.", field)
+    }
+    if (!statSync(realTarget).isFile()) throw new EditRequestError("Target is not a file.", field)
+  } else if (!statSync(realExisting).isDirectory()) {
+    throw new EditRequestError("Parent path is not a directory.", field)
+  }
+}
+
+function starterText(layer: "project" | "hub" | "repo"): string {
+  return layer === "project" ? projectConfigText(projectScaffold("")) : pinRepoSettings(undefined, {})
+}
+
+function formattingOptionsOf(text: string): { insertSpaces: boolean; tabSize: number; eol: string } {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n"
+  for (const line of text.split(/\r\n|\n|\r/)) {
+    const match = /^([ \t]+)\S/.exec(line)
+    if (!match) continue
+    const indent = match[1]!
+    return indent.startsWith("\t")
+      ? { insertSpaces: false, tabSize: 1, eol }
+      : { insertSpaces: true, tabSize: indent.length, eol }
+  }
+  return { insertSpaces: true, tabSize: 2, eol }
+}
+
+function applyPropertyEdit(text: string, edit: ConfigPropertyEdit): string {
+  const parsed = parse(text, [], { allowTrailingComma: true, disallowComments: false })
+  const current = isPlainObject(parsed) ? getPath(parsed, edit.path) : undefined
+  if (edit.kind === "set" && isDeepStrictEqual(current, edit.value)) return text
+  if (edit.kind === "remove" && current === undefined) return text
+  const segments = edit.path.split(".")
+  const formattingOptions = formattingOptionsOf(text)
+  if (edit.kind === "set" && current === undefined) {
+    const inserted = insertProperty(text, segments, edit.value, formattingOptions)
+    if (inserted !== undefined) return inserted
+  }
+  const edits = modify(text, segments, edit.kind === "set" ? edit.value : undefined, {
+    formattingOptions,
+  })
+  const result = applyEdits(text, edits)
+  if (edit.kind === "set" && result === text) {
+    throw new EditRequestError(`Could not apply the edit to ${edit.path}.`, edit.path)
+  }
+  return result
+}
+
+interface Formatting {
+  readonly insertSpaces: boolean
+  readonly tabSize: number
+  readonly eol: string
+}
+
+interface InsertLocation {
+  readonly parent: Node
+  readonly remaining: string[]
+}
+
+function insertionLocation(tree: Node, segments: readonly string[]): InsertLocation | undefined {
+  let prefixLength = segments.length - 1
+  let parent: Node | undefined = prefixLength === 0 ? tree : findNodeAtLocation(tree, segments.slice(0, prefixLength))
+  while ((!parent || parent.type !== "object") && prefixLength > 0) {
+    prefixLength--
+    parent = prefixLength === 0 ? tree : findNodeAtLocation(tree, segments.slice(0, prefixLength))
+  }
+  if (!parent || parent.type !== "object") return undefined
+  const remaining = segments.slice(prefixLength)
+  if (remaining.length === 0) return undefined
+  return { parent, remaining }
+}
+
+function nestedValue(value: unknown, segments: readonly string[]): unknown {
+  let nested: unknown = value
+  for (let index = segments.length - 1; index >= 1; index--) nested = { [segments[index]!]: nested }
+  return nested
+}
+
+function insertProperty(text: string, segments: readonly string[], value: unknown, formatting: Formatting): string | undefined {
+  if (value === undefined) return undefined
+  const errors: ParseError[] = []
+  const tree = parseTree(text, errors, { allowTrailingComma: true })
+  if (!tree || errors.length > 0) return undefined
+  const location = insertionLocation(tree, segments)
+  if (!location) return undefined
+  const key = location.remaining[0]!
+  const nested = nestedValue(value, location.remaining)
+  const unit = formatting.insertSpaces ? " ".repeat(formatting.tabSize) : "\t"
+  const parentIndent = leadingIndent(text, location.parent.offset)
+  const indent = `${parentIndent}${unit}`
+  const rendered = renderJsonLikeFile(nested, indent, unit, formatting.eol)
+  if (rendered === undefined) return undefined
+  const children = location.parent.children ?? []
+  if (children.length > 0) return insertAfterLastChild(text, children.at(-1)!, key, rendered, formatting)
+  const close = location.parent.offset + location.parent.length - 1
+  const interior = text.slice(location.parent.offset + 1, close)
+  if (interior.trim().length > 0) return undefined
+  return applyEdits(text, [{
+    offset: location.parent.offset + 1,
+    length: interior.length,
+    content: `${formatting.eol}${indent}${JSON.stringify(key)}: ${rendered}${formatting.eol}${parentIndent}`,
+  }])
+}
+
+function insertAfterLastChild(text: string, last: Node, key: string, rendered: string, formatting: Formatting): string | undefined {
+  const memberIndent = ownLineIndent(text, last.offset)
+  if (memberIndent === undefined) return undefined
+  const propertyEnd = last.offset + last.length
+  const lineEnd = text.indexOf("\n", propertyEnd)
+  const between = text.slice(propertyEnd, lineEnd === -1 ? text.length : lineEnd).replace(/\r$/, "")
+  if (/\/\/|\/\*/.test(between)) return undefined
+  const trimmed = between.trim()
+  if (trimmed === "") {
+    return applyEdits(text, [{
+      offset: propertyEnd,
+      length: 0,
+      content: `,${formatting.eol}${memberIndent}${JSON.stringify(key)}: ${rendered}`,
+    }])
+  }
+  if (trimmed.startsWith(",")) {
+    const commaOffset = propertyEnd + between.indexOf(",")
+    return applyEdits(text, [{
+      offset: commaOffset + 1,
+      length: 0,
+      content: `${formatting.eol}${memberIndent}${JSON.stringify(key)}: ${rendered},`,
+    }])
+  }
+  return undefined
+}
+
+function renderJsonLikeFile(value: unknown, indent: string, unit: string, eol: string): string | undefined {
+  let json: unknown
+  try {
+    json = JSON.stringify(value, null, unit)
+  } catch {
+    return undefined
+  }
+  if (typeof json !== "string") return undefined
+  return json.replace(/\n/g, `${eol}${indent}`)
+}
+
+function leadingIndent(text: string, offset: number): string {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1
+  const lineEnd = text.indexOf("\n", lineStart)
+  const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd)
+  return /^[ \t]*/.exec(line)?.[0] ?? ""
+}
+
+/** Indentation when the token starts on a line that holds nothing else before it. */
+function ownLineIndent(text: string, offset: number): string | undefined {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1
+  const before = text.slice(lineStart, offset)
+  return /^[ \t]*$/.test(before) ? before : undefined
+}
+
+function revisionsOfFiles(files: readonly FileState[]): ConfigRevisions {
+  const byId = new Map(files.map((file) => [file.id, file.baseRevision]))
+  return {
+    project: byId.get("project") ?? null,
+    hub: byId.get("hub") ?? null,
+    repo: byId.get("repo") ?? null,
+    gitignore: byId.get("gitignore") ?? null,
+  }
+}
+
+function pathsOverlap(left: string, right: string): boolean {
+  return left === right || left.startsWith(`${right}.`) || right.startsWith(`${left}.`)
+}
+
+function sensitiveChangesFor(edits: readonly ConfigPropertyEdit[], properties: readonly ConfigProperty[]): ConfigSensitiveChange[] {
+  const changes: ConfigSensitiveChange[] = []
+  const seen = new Set<string>()
+  for (const edit of edits) {
+    const key = `${edit.layer}|${edit.path}|${edit.kind}`
+    if (seen.has(key)) continue
+    const row = properties.find((property) => property.commandInfluencing && pathsOverlap(edit.path, property.path))
+    const metadata = row ? { label: row.label, consequences: row.consequences } : fallbackMetadata(edit.path)
+    if (!metadata) continue
+    seen.add(key)
+    changes.push({
+      layer: edit.layer,
+      path: edit.path,
+      label: metadata.label,
+      operation: edit.kind,
+      warning: `${metadata.label} (${edit.path}) influences commands dev-rover runs: ${metadata.consequences}`,
+    })
+  }
+  return changes
+}
+
+function fallbackMetadata(editPath: string): { label: string; consequences: string } | undefined {
+  const candidates = Object.keys(PRESENTATION)
+    .filter((key) => PRESENTATION[key]?.commandInfluencing === true)
+    .filter((key) => pathsOverlap(editPath, key))
+    .sort((left, right) => right.length - left.length)
+  const key = candidates[0]
+  if (!key) return undefined
+  const metadata = PRESENTATION[key]!
+  return { label: metadata.label, consequences: metadata.consequences }
+}
+
+function redactDiff(diff: string): string {
+  return diff.replace(
+    /("(?:[^"\\\n]|\\.)*")(\s*:\s*)("(?:[^"\\\n]|\\.)*"|[^,\s}\]]+)/g,
+    (match, keyText: string, separator: string) => {
+      let key: string
+      try {
+        key = JSON.parse(keyText) as string
+      } catch {
+        return match
+      }
+      return isCredentialPath(key) ? `${keyText}${separator}"[redacted]"` : match
+    },
+  )
+}

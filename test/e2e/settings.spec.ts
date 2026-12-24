@@ -93,7 +93,7 @@ test("All settings journey: layer tabs, hub repository selection and an unconfig
     const rail = page.getByRole("navigation", { name: "Main navigation" })
     await rail.getByRole("button", { name: "All settings" }).click()
     await expect(page.getByRole("heading", { level: 1, name: "All settings" })).toBeVisible()
-    await expect(page.getByRole("note")).toContainText("Read-only view")
+    await expect(page.getByRole("note").first()).toContainText("Editing the project configuration")
     for (const label of ["Global", "Project", "Local", "Repo"]) {
       await expect(page.getByRole("tab", { name: label })).toBeVisible()
     }
@@ -115,7 +115,9 @@ test("All settings journey: layer tabs, hub repository selection and an unconfig
     await page.getByRole("tab", { name: "Local" }).click()
     await expect(turns).toContainText("Set in this layer")
     await expect(page.getByRole("article", { name: "Automated review gate" })).toBeVisible()
-    await expect(page.getByRole("button", { name: /save/i })).toHaveCount(0)
+    await expect(page.getByRole("note")).toContainText("Read-only view")
+    await expect(page.getByRole("button", { name: "Review and save" })).toBeDisabled()
+    await expect(page.getByLabel("Max development turns value")).toHaveCount(0)
 
     await page.getByRole("tab", { name: "Repo" }).click()
     await expect(page.getByText("Repository required")).toBeVisible()

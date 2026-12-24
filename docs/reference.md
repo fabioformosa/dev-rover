@@ -169,19 +169,41 @@ a model turn.
   properties with effective value, default baseline, exact source, allowed values, constraints,
   description, consequences, conditional visibility, adapter/collection metadata, complete ordered
   provenance for every layer that explicitly set it, `explicitlyConfigured` and
-  `explicitlySetToDefault`, and redacts credentials and substituted secrets in values, provenance and
-  errors. Valid configured projects return `200` with `status: "ok"`, projects without
+  `explicitlySetToDefault`, `commandInfluencing`, SHA-256 `revisions` of the exact UTF-8 writable
+  files (`null` when absent), and redacts credentials and substituted secrets in values, provenance
+  and errors. Valid configured projects return `200` with `status: "ok"`, projects without
   `.dev-rover/config.jsonc` return `200` with `status: "unconfigured"` and the defaults inventory,
   hubs without a selected repository return `200` with `status: "repository-pending"` and a prompt to
   select one, invalid existing files return `422` with `CONFIG_INVALID` and redacted
   property-level issues, unknown projects or repositories return `404`, unsafe or malformed
   selectors return `400`, and non-GET methods return `405` with `Allow: GET`.
+  `POST /api/projects/<projectId>/config/preview` (optional `?repo=<name>`) accepts an ordered
+  list of property edits targeting a writable logical layer (`project`, `hub` or `repo`; never a
+  path) plus an optional `createInitial` flag. It applies them with `jsonc-parser` to the original
+  file texts in memory, validates every candidate together through the real loader with in-memory
+  `fileContents` (schema, migration and cross-file semantic rules), and returns effective-from-draft
+  properties and provenance, validation issues, warnings, base revisions, exact editable diffs and
+  command-influencing sensitive-change warnings from shared metadata; it never writes or executes
+  commands, hooks or adapters and keeps credentials and resolved substitutions redacted.
+  `POST /api/projects/<projectId>/config/save` accepts the same edits plus `expectedRevisions` for
+  every affected file. Saves run through one per-plugin-instance queue: the server re-reads files,
+  validates all candidates through the loader before any write, rechecks revisions immediately before
+  persistence, then replaces each file atomically through a sibling temporary file and rename while
+  preserving mode where supported. Stale or missing revisions return `409` with `CONFIG_CONFLICT`
+  naming every changed file and writing nothing; invalid candidates return `422` with
+  `CONFIG_INVALID` and write nothing; unchanged drafts return `400`. A successful save returns
+  `status: "saved"`, per-file replacements, new revisions and the existing doctor report. If a later
+  replacement fails after an earlier file was written, there is no automatic rollback: the response
+  has `status: "partial"` and lists every replaced and untouched file with its current revision, the
+  failure and reload/review guidance. Initial configuration reuses `projectScaffold` and
+  `projectConfigText`, lists `.dev-rover/config.jsonc` and, only when needed, `.gitignore` (which is
+  never editable through draft edits) and keeps user and local layers untouched.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
   Repos, All settings and Doctor; Projects opens the Projects home, All settings opens the
-  read-only configuration view, and the other sections open placeholders that say the feature arrives
-  in a later slice. Sessions and Inbox are visible but
+  configuration editor with live draft preview, and the other sections open placeholders that say the
+  feature arrives in a later slice. Sessions and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
   follow the system preference by default, can be toggled, and persist the choice locally. The
@@ -234,24 +256,39 @@ a model turn.
   picker's current directory or from the parent of a typed path through the same inspection and are
   hidden when unavailable. Removing a project changes only the registry and never deletes, moves
   or modifies files on disk.
-- **All settings (read-only).** The All settings screen renders four layer tabs — Global (the user
-  file), Project (`.dev-rover/config.jsonc`), Local (`.dev-rover/config.local.jsonc`) and Repo (the
-  ordered stack of auto-detected repository checks < hub override `.dev-rover/repos/<name>.jsonc` <
-  the selected repository's `.dev-rover/repo.jsonc`) — each as a provenance lens over the full
-  grouped inventory rather than a filter. Properties explicitly set in the active layer are
-  highlighted, and every row shows its effective value, default baseline, exact source, type,
-  allowed values, constraints and override indicator, distinguishing an explicitly configured value
-  equal to its default from an inherited default. Search filters the active tab inventory; rows
-  expand to show consequences, examples, workflow relationships, adapter or collection metadata and
-  the ordered provenance chain with the explanation of which higher-priority layer overrode which
-  lower value. Conditional visibility is evaluated server-side; secrets are redacted with a marker;
-  hubs show a repository selector and the Repo tab prompts for an explicit selection without
-  guessing. Loading, unconfigured (defaults inventory plus setup guidance), pending-repository and
-  redacted error states are handled without crashing. The screen is read-only: no editing, reset or
-  save controls are present or active until the config-edit slice. Server-owned presentation
-  metadata in `src/application/` covers every static config and repository schema property except
-  `$schema`, marks deprecated `repos.catalog` and `repos.resolve`, describes dynamic maps and known
-  adapter fields, and is enforced by an automated coverage test; the frontend embeds no defaults or
+- **All settings: editing, preview and save.** The All settings screen renders four layer tabs —
+  Global (the user file), Project (`.dev-rover/config.jsonc`), Local
+  (`.dev-rover/config.local.jsonc`) and Repo (the ordered stack of auto-detected repository checks <
+  hub override `.dev-rover/repos/<name>.jsonc` < the selected repository's `.dev-rover/repo.jsonc`)
+  — each as a provenance lens over the full grouped inventory rather than a filter. Properties
+  explicitly set in the active layer are highlighted, and every row shows its effective value,
+  default baseline, exact source, type, allowed values, constraints and override indicator,
+  distinguishing an explicitly configured value equal to its default from an inherited default.
+  Search filters the active tab inventory; rows expand to show consequences, examples, workflow
+  relationships, adapter or collection metadata and the ordered provenance chain with the
+  explanation of which higher-priority layer overrode which lower value. Conditional visibility is
+  evaluated server-side; secrets are redacted with a marker; hubs show a repository selector and the
+  Repo tab prompts for an explicit selection without guessing. On the Project and Repo tabs,
+  metadata-driven controls edit the writable project, selected repository or hub override file
+  inside a local Zustand draft (ordered property edits with undo, redo and discard) while the user
+  and local tabs stay read-only provenance sources. Each draft change requests a debounced preview;
+  out-of-order responses are ignored so the displayed effective-from-draft values, provenance,
+  validation issues and command-influencing warnings match the latest draft. Higher-priority
+  overrides are explained, defaults are never materialised, redacted values stay read-only, and
+  reset appends an explicit property removal instead of copying an inherited value. Review and save
+  opens a modal listing every affected file, base/new revisions, exact diffs and command-influencing
+  warnings; saving stays disabled for invalid or unchanged drafts and until the user explicitly
+  confirms. On success TanStack Query reloads the configuration, the draft and history clear and the
+  existing doctor findings are shown. A `409` keeps the draft, names the changed files and offers
+  reloading latest files before a fresh preview and explicit re-confirmation; a partial multi-file
+  failure keeps the draft and shows per-file replaced/untouched outcomes and revisions without
+  automatic retry. An unconfigured project offers an explicit Create initial configuration flow
+  previewing `.dev-rover/config.jsonc` and, only when needed, `.gitignore`. Loading, unconfigured
+  (defaults inventory plus setup guidance), pending-repository and redacted error states are handled
+  without crashing. Server-owned presentation metadata in `src/application/` covers every static
+  config and repository schema property except `$schema`, marks deprecated `repos.catalog` and
+  `repos.resolve`, describes dynamic maps and known adapter fields, flags command-influencing
+  properties, and is enforced by an automated coverage test; the frontend embeds no defaults or
   schema rules.
 - **Host seam and packaging.** The server depends on a small host port supplying project name and
   directory, package version, browser-open action, static asset root and disposal registration.
@@ -263,9 +300,10 @@ a model turn.
   `dist/ui`) and excludes web sources, tests, dev files and mockup HTML.
 - **Developer scripts.** `npm run build:web` builds the app, `npm run dev:web` runs Vite HMR with a
   development-only mock API (never used in production), `npm run test:web` runs Vitest and React
-  Testing Library tests, and `npm run test:e2e:web` builds and runs the Playwright smoke journey
-  against the built server. `npm run typecheck` and `npm run lint` cover `web/`, and `npm run check`
-  includes the frontend unit tests.
+  Testing Library tests, and `npm run test:e2e:web` builds and runs the Playwright journeys
+  (shell/settings, configuration edit/review/save, external-modification conflict and initial
+  configuration) against the built server. `npm run typecheck` and `npm run lint` cover `web/`, and
+  `npm run check` includes the frontend unit tests.
 
 ### Contextual help in OpenCode Desktop
 

@@ -29,9 +29,30 @@ export {
   CONFIG_TABS,
   ConfigReadService,
   buildConfigProperties,
+  unconfiguredGuidance,
   type ConfigReadOutcome,
   type ConfigReadServiceOptions,
 } from "./config-service.ts"
+export {
+  ConfigEditService,
+  type ConfigEditServiceOptions,
+  type ConfigPreviewOutcome,
+  type ConfigSaveOutcome,
+  type ConfigScopeError,
+} from "./config-edit-service.ts"
+export {
+  runConfigDoctor,
+  type ConfigDoctorContext,
+  type ConfigDoctorInput,
+} from "./config-doctor.ts"
+export {
+  contentHash,
+  revisionOfFile,
+  revisionOfText,
+  revisionsFor,
+  writableFilePaths,
+  type WritableFilePaths,
+} from "./config-files.ts"
 export {
   SAFE_REPOSITORY_NAME,
   closestRepos,
