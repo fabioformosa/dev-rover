@@ -90,8 +90,11 @@ export function resolveRepositoryTarget(targets: readonly RepositoryTarget[], se
   const wanted = new Set([key, ...(canonical ? [normalize(canonical)] : [])])
   // Discovered children always win over the synthetic root so the root selector cannot shadow them.
   const ordered = [...targets.filter((target) => target.kind !== "root"), ...targets.filter((target) => target.kind === "root")]
+  // Exact server-shaped ids win across all targets before alternative names and aliases.
   for (const target of ordered) {
-    if (target.id.toLowerCase() === key) return target
+    if (target.id.toLowerCase() === key || normalize(target.id) === key) return target
+  }
+  for (const target of ordered) {
     const names = new Set([target.id, target.name, ...target.names].map(normalize))
     if ([...wanted].some((name) => names.has(name))) return target
   }
@@ -105,11 +108,18 @@ function safeNameOrFallback(name: string, fallback: string): string {
 }
 
 function uniqueId(base: string, existing: readonly RepositoryTarget[]): string {
-  const ids = new Set(existing.map((target) => target.id.toLowerCase()))
-  if (!ids.has(base.toLowerCase())) return base
+  const taken = new Set<string>()
+  for (const target of existing) {
+    for (const name of [target.id, target.name, ...target.names]) {
+      taken.add(name.toLowerCase())
+      taken.add(normalize(name))
+    }
+  }
+  const isFree = (candidate: string) => !taken.has(candidate.toLowerCase()) && !taken.has(normalize(candidate))
+  if (isFree(base)) return base
   for (let suffix = 2; suffix < 1000; suffix++) {
     const candidate = `${base}-${suffix}`
-    if (!ids.has(candidate.toLowerCase())) return candidate
+    if (isFree(candidate)) return candidate
   }
   return `${base}-${existing.length}`
 }

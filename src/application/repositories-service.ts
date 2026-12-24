@@ -1,10 +1,12 @@
 import { existsSync, statSync } from "node:fs"
 import path from "node:path"
+import { parse, type ParseError } from "jsonc-parser"
 import { detectLocalMainBranch, type DetectedBranch } from "../config/branch.ts"
 import { deriveChecks, derivedSource } from "../config/derive.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { defaultUserConfigPath, sourceOf, type ConfigIssue, type ConfigProvenanceEntry, type DiscoveryConfig } from "../config/index.ts"
-import { redactConfiguredValue, redactSubstitutions } from "../config/redact.ts"
+import { getPath } from "../config/merge.ts"
+import { isCredentialPath, redactSubstitutions } from "../config/redact.ts"
 import type { CheckConfig } from "../config/types.ts"
 import type {
   ConfigContext,
@@ -24,7 +26,7 @@ import type {
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
 import { isRepositorySchemaPath, repositorySchemaPaths } from "./config-catalog.ts"
 import { ConfigEditService } from "./config-edit-service.ts"
-import { revisionOfFile } from "./config-files.ts"
+import { readTextIfExists, revisionOfFile } from "./config-files.ts"
 import { readConfigProvenance, type ConfigLayerDescriptor, type ConfigReadInput, type ConfigReadResolution, type ConfigReadSuccess } from "./config-provenance.ts"
 import { buildConfigProperties } from "./config-service.ts"
 import { SAFE_REPOSITORY_NAME, repositoryTargets, resolveRepositoryTarget, safeRepositorySelector, type RepositoryTarget } from "./repository-targets.ts"
@@ -171,8 +173,9 @@ export class RepositoriesService {
       ...(target.kind === "child" ? { repoName: target.name } : {}),
     })
     const files = repositoryFiles(project.path, target)
+    const rawLayers = rawOverlayLayers(project.path, target, base.fileContents)
     if (resolution.kind === "invalid") return this.invalidRepository(target, detected, resolution, files)
-    return this.validRepository(target, detected, resolution, files)
+    return this.validRepository(target, detected, resolution, files, rawLayers)
   }
 
   private invalidRepository(
@@ -257,6 +260,7 @@ export class RepositoriesService {
     detected: DetectedBranch,
     resolution: ConfigReadSuccess,
     files: Repository["files"],
+    rawLayers: RawOverlayLayers,
   ): Repository {
     const properties = buildConfigProperties(resolution)
     const propByPath = new Map(properties.map((property) => [property.path, property]))
@@ -276,7 +280,7 @@ export class RepositoriesService {
       checksCleared: checksClearedOf(resolution),
       worktree: worktreeOf(resolution, propByPath),
       settings: repositorySettingsOf(resolution, propByPath),
-      overrides: buildOverrides(resolution),
+      overrides: buildOverrides(resolution, rawLayers),
       files,
       problems: [],
     }
@@ -430,7 +434,41 @@ function checkDto(check: CheckConfig, flags: Pick<RepositoryCheck, "detected" | 
   }
 }
 
-function buildOverrides(resolution: ConfigReadSuccess): RepositoryOverride[] {
+interface RawOverlayLayers {
+  readonly hub?: Record<string, unknown>
+  readonly repo?: Record<string, unknown>
+}
+
+function rawOverlayLayers(projectDir: string, target: RepositoryTarget, fileContents?: ReadonlyMap<string, string>): RawOverlayLayers {
+  const hubFile = target.kind === "child" && SAFE_REPOSITORY_NAME.test(target.name) && !target.name.includes("..")
+    ? path.join(projectDir, ".dev-rover", "repos", `${target.name}.jsonc`)
+    : undefined
+  const repoFile = path.join(target.path, ".dev-rover", "repo.jsonc")
+  return {
+    ...(hubFile ? { hub: parseRawLayer(hubFile, fileContents) } : {}),
+    repo: parseRawLayer(repoFile, fileContents),
+  }
+}
+
+function parseRawLayer(file: string, fileContents?: ReadonlyMap<string, string>): Record<string, unknown> | undefined {
+  const text = fileContents?.get(file) ?? readTextIfExists(file)
+  if (text === undefined) return undefined
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (errors.length > 0 || !isPlainObject(parsed)) return undefined
+  return parsed
+}
+
+function rawOverrideValue(entry: ConfigProvenanceEntry, rawLayers: RawOverlayLayers): unknown {
+  let rawLayer: Record<string, unknown> | undefined
+  if (entry.layer === "hub") rawLayer = rawLayers.hub
+  else if (entry.layer === "repo") rawLayer = rawLayers.repo
+  if (rawLayer === undefined) return entry.value
+  const raw = getPath(rawLayer, entry.path)
+  return raw === undefined ? entry.value : raw
+}
+
+function buildOverrides(resolution: ConfigReadSuccess, rawLayers: RawOverlayLayers): RepositoryOverride[] {
   const overrides: RepositoryOverride[] = []
   for (const entries of Object.values(resolution.provenance)) {
     const last = entries.at(-1)
@@ -440,7 +478,7 @@ function buildOverrides(resolution: ConfigReadSuccess): RepositoryOverride[] {
       overrides.push({
         layer: entry.layer,
         path: entry.path,
-        value: redactConfiguredValue(entry.value, entry.path, resolution.substitutions),
+        value: redactRawConfiguredValue(rawOverrideValue(entry, rawLayers), entry.path, resolution.substitutions),
         source: entry.source,
         owningFile: entry.source,
         effective: entry === effectiveEntry,
@@ -448,6 +486,33 @@ function buildOverrides(resolution: ConfigReadSuccess): RepositoryOverride[] {
     }
   }
   return overrides
+}
+
+const SUBSTITUTION_PLACEHOLDER = /\{(?:env|file):[^}]+\}/g
+
+/** Editable layer values keep their raw {env:...}/{file:...} placeholders while literal secret values and credential fields stay hidden. */
+function redactRawConfiguredValue(value: unknown, at: string, substitutions: readonly string[]): unknown {
+  if (isCredentialPath(at)) return "[redacted]"
+  if (typeof value === "string") return redactOutsidePlaceholders(value, substitutions)
+  if (Array.isArray(value)) return value.map((item, index) => redactRawConfiguredValue(item, `${at}.${index}`, substitutions))
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactRawConfiguredValue(item, at ? `${at}.${key}` : key, substitutions)]))
+  }
+  return value
+}
+
+function redactOutsidePlaceholders(text: string, substitutions: readonly string[]): string {
+  if (substitutions.length === 0) return text
+  let result = ""
+  let last = 0
+  for (const match of text.matchAll(SUBSTITUTION_PLACEHOLDER)) {
+    const index = match.index ?? 0
+    result += redactSubstitutions(text.slice(last, index), substitutions)
+    result += match[0]
+    last = index + match[0].length
+  }
+  result += redactSubstitutions(text.slice(last), substitutions)
+  return result
 }
 
 function repositoryFiles(projectDir: string, target: RepositoryTarget): Repository["files"] {

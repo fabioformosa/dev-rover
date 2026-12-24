@@ -99,9 +99,41 @@ function selectedIdOf(displayed: RepositoriesResponse, selectedRepo: string | un
 }
 
 function selectedRepositoryOf(displayed: RepositoriesResponse, selectedId: string | undefined): Repository | undefined {
-  const found = displayed.repositories.find((repository) => repository.id === selectedId)
-  if (found) return found
-  return displayed.repositories[0]
+  if (!selectedId) return undefined
+  return displayed.repositories.find((repository) => repository.id === selectedId)
+}
+
+function effectiveSelectorOf(isHub: boolean, requested: string | undefined, vanished: string | undefined): string | undefined {
+  if (!isHub) return undefined
+  if (requested && vanished === requested) return undefined
+  return requested
+}
+
+function useVanishedSelectorEffects(input: {
+  readonly activeProjectId: string | null
+  readonly requested: string | undefined
+  readonly vanished: string | undefined
+  readonly selector: string | undefined
+  readonly previewRequest: ConfigPreviewRequest | null
+  readonly candidate: RepositoriesResponse | undefined
+  readonly setVanished: (value: string | undefined) => void
+}): void {
+  const { activeProjectId, requested, vanished, selector, previewRequest, candidate, setVanished } = input
+  useEffect(() => {
+    setVanished(undefined)
+  }, [activeProjectId, setVanished])
+  useEffect(() => {
+    if (!requested || !candidate || selector !== requested) return
+    if (candidate.selectedRepository === null) setVanished(requested)
+  }, [requested, selector, candidate, setVanished])
+  useEffect(() => {
+    if (!vanished) return
+    if (requested !== vanished || !previewRequest) {
+      setVanished(undefined)
+      return
+    }
+    if (candidate?.repositories.some((repository) => repository.id === vanished)) setVanished(undefined)
+  }, [vanished, requested, previewRequest, candidate, setVanished])
 }
 
 function readRepositoryOf(readData: RepositoriesResponse, selected: Repository | undefined): Repository | undefined {
@@ -356,25 +388,37 @@ export function useRepositoriesController(activeProjectId: string | null, fetchI
   const repositoriesQuery = useRepositories(activeProjectId, undefined, fetchImpl)
   const readData = repositoriesQuery.data
   const isHub = readData?.project.kind === "hub"
-  const repoSelector = isHub ? draft.selectedRepo : undefined
-  const configQuery = useConfig(activeProjectId, repoSelector, fetchImpl)
-  const saveMutation = useSaveConfig(activeProjectId, repoSelector, fetchImpl)
-  const postSaveDoctor = usePostSaveDoctor(activeProjectId, repoSelector)
-  useDefaultHubRepository(readData)
+  const requestedSelector = isHub ? draft.selectedRepo : undefined
+  const [vanishedSelector, setVanishedSelector] = useState<string | undefined>(undefined)
+  const repoSelector = effectiveSelectorOf(isHub, requestedSelector, vanishedSelector)
 
   const previewRequest = useMemo(() => previewRequestOf(activeProjectId, draft.edits), [activeProjectId, draft.edits])
   const requestKey = requestKeyOf(previewRequest)
   const debouncedRequest = useDebouncedValue(previewRequest, 120)
   const debouncedRequestKey = requestKeyOf(debouncedRequest)
-  const configBaseKey = revisionsKeyOf(configQuery.data?.revisions)
   const activeRequest = activeRequestOf(debouncedRequest, debouncedRequestKey, requestKey)
-  const configPreviewQuery = useConfigPreview(activeProjectId, repoSelector, activeRequest, debouncedRequestKey, configBaseKey, fetchImpl)
-  const previewCurrent = currentPreviewOf(configPreviewQuery, activeRequest, debouncedRequestKey, requestKey, Boolean(configQuery.data))
   const repositoriesBaseKey = revisionsKeyOf(readData?.revisions)
   const repositoriesPreviewQuery = useRepositoriesPreview(activeProjectId, repoSelector, activeRequest, debouncedRequestKey, repositoriesBaseKey, fetchImpl)
   const candidateCurrent = candidatePreviewOf(repositoriesPreviewQuery, activeRequest, debouncedRequestKey, requestKey)
   const candidateErrorActive = candidateErrorActiveOf(repositoriesPreviewQuery, activeRequest, debouncedRequestKey, requestKey)
   const candidateErrorIssues = candidateErrorIssuesOf(candidateErrorActive, repositoriesPreviewQuery.error)
+  useVanishedSelectorEffects({
+    activeProjectId,
+    requested: requestedSelector,
+    vanished: vanishedSelector,
+    selector: repoSelector,
+    previewRequest,
+    candidate: candidateCurrent,
+    setVanished: setVanishedSelector,
+  })
+
+  const configQuery = useConfig(activeProjectId, repoSelector, fetchImpl)
+  const saveMutation = useSaveConfig(activeProjectId, repoSelector, fetchImpl)
+  const postSaveDoctor = usePostSaveDoctor(activeProjectId, repoSelector)
+  useDefaultHubRepository(readData)
+  const configBaseKey = revisionsKeyOf(configQuery.data?.revisions)
+  const configPreviewQuery = useConfigPreview(activeProjectId, repoSelector, activeRequest, debouncedRequestKey, configBaseKey, fetchImpl)
+  const previewCurrent = currentPreviewOf(configPreviewQuery, activeRequest, debouncedRequestKey, requestKey, Boolean(configQuery.data))
 
   const displayed = readData ? displayedOf(candidateCurrent, readData) : undefined
   const selectedId = displayed ? selectedIdOf(displayed, draft.selectedRepo) : undefined

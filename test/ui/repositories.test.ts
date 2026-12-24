@@ -282,12 +282,22 @@ describe("Repositories HTTP API", () => {
     }
   })
 
-  it("redacts resolved substitution secrets in repositories reads and candidate previews", async () => {
+  it("redacts resolved substitution secrets in repositories reads and previews while preserving editable check placeholders on save", async () => {
     const ws = makeWorkspace()
     ws.env.DEV_ROVER_SECRET = "super-secret-value"
+    ws.env.DEV_ROVER_DISCOVERY_SECRET = "discovery-secret-value"
     const dir = path.join(ws.work, "app")
     mkdirSync(path.join(dir, ".git"), { recursive: true })
-    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({
+      tracker: { adapter: "local-md" },
+      repos: {
+        discovery: {
+          roots: ["."],
+          exclude: ["{env:DEV_ROVER_DISCOVERY_SECRET}"],
+          aliases: { hidden: "{env:DEV_ROVER_DISCOVERY_SECRET}" },
+        },
+      },
+    }))
     writeFile(dir, ".dev-rover/repo.jsonc", JSON.stringify({
       checks: [{ id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" }],
       worktree: { run: "install {env:DEV_ROVER_SECRET}", watch: ["{env:DEV_ROVER_SECRET}"] },
@@ -300,12 +310,18 @@ describe("Repositories HTTP API", () => {
       assert.equal(read.status, 200)
       const readText = JSON.stringify(read.json())
       assert.equal(readText.includes("super-secret-value"), false)
+      assert.equal(readText.includes("discovery-secret-value"), false)
       assert.match(readText, /\[redacted\]/)
       const body = RepositoriesResponseSchema.parse(read.json())
+      assert.deepEqual(body.discovery.values.exclude, ["[redacted]"])
+      assert.equal(body.discovery.values.aliases.hidden, "[redacted]")
       const repo = body.repositories[0]!
       assert.equal(repo.checks[0]?.run, "echo [redacted]")
       assert.equal(repo.worktree.effective.run, "install [redacted]")
       assert.equal(JSON.stringify(repo.overrides).includes("super-secret-value"), false)
+      assert.deepEqual(repo.overrides.find((entry) => entry.path === "checks")?.value, [
+        { id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" },
+      ])
 
       const preview = await api.post("/api/projects/p_app/repositories/preview", cookie, {
         edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
@@ -313,7 +329,45 @@ describe("Repositories HTTP API", () => {
       assert.equal(preview.status, 200)
       const previewText = JSON.stringify(preview.json())
       assert.equal(previewText.includes("super-secret-value"), false)
+      assert.equal(previewText.includes("discovery-secret-value"), false)
       assert.match(previewText, /\[redacted\]/)
+      const previewBody = RepositoriesResponseSchema.parse(preview.json())
+      assert.deepEqual(previewBody.repositories[0]!.overrides.find((entry) => entry.path === "checks")?.value, [
+        { id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" },
+      ])
+
+      const edits = [{
+        kind: "set" as const,
+        layer: "repo" as const,
+        path: "checks",
+        value: [{ id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" }, { id: "extra", run: "true" }],
+      }]
+      const configPreview = await api.post("/api/projects/p_app/config/preview", cookie, { edits })
+      assert.equal(configPreview.status, 200, configPreview.body)
+      const configPreviewBody = ConfigPreviewResponseSchema.parse(configPreview.json())
+      assert.equal(configPreviewBody.valid, true)
+      const saved = await api.post("/api/projects/p_app/config/save", cookie, {
+        edits,
+        expectedRevisions: configPreviewBody.revisions,
+      })
+      assert.equal(saved.status, 200, saved.body)
+      assert.equal(ConfigSaveResponseSchema.parse(saved.json()).status, "saved")
+      const repoText = readFileSync(path.join(dir, ".dev-rover/repo.jsonc"), "utf8")
+      assert.match(repoText, /\{env:DEV_ROVER_SECRET\}/)
+      assert.match(repoText, /"extra"/)
+      assert.equal(repoText.includes("[redacted]"), false)
+
+      const reloaded = await api.get("/api/projects/p_app/repositories", cookie)
+      assert.equal(reloaded.status, 200)
+      const reloadedText = JSON.stringify(reloaded.json())
+      assert.equal(reloadedText.includes("super-secret-value"), false)
+      assert.equal(reloadedText.includes("discovery-secret-value"), false)
+      const reloadedRepo = RepositoriesResponseSchema.parse(reloaded.json()).repositories[0]!
+      assert.equal(reloadedRepo.checks.find((check) => check.id === "leaky")?.run, "echo [redacted]")
+      assert.deepEqual(reloadedRepo.overrides.find((entry) => entry.path === "checks")?.value, [
+        { id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" },
+        { id: "extra", run: "true" },
+      ])
     } finally {
       await runtime.dispose()
     }

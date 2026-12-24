@@ -312,7 +312,8 @@ interface FakeServer {
     configGets: string[]
     previewRequests: ConfigPreviewRequest[]
     repoPreviewRequests: ConfigPreviewRequest[]
-    saveRequests: Array<{ request: ConfigSaveRequest; repo: string }>
+    saveRequests: Array<{ request: ConfigSaveRequest; repo: string; selector: string }>
+    selectors: string[]
   }
   fetchImpl: ReturnType<typeof vi.fn>
 }
@@ -373,7 +374,7 @@ function makeServer(options: {
         doctor: { lines: ["ok"], findings: [] },
       } satisfies ConfigSaveResponse,
     }),
-    configGets: [], previewRequests: [], repoPreviewRequests: [], saveRequests: [],
+    configGets: [], previewRequests: [], repoPreviewRequests: [], saveRequests: [], selectors: [],
   }
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/session") return response({ authenticated: true })
@@ -382,25 +383,33 @@ function makeServer(options: {
     if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     const parsed = new URL(url, "http://127.0.0.1")
     const base = `/api/projects/${project.id}`
-    const repo = parsed.searchParams.get("repo") ?? defaultConfig
+    const selector = parsed.searchParams.get("repo") ?? ""
+    const repo = selector || defaultConfig
     if (parsed.pathname === `${base}/repositories/preview`) {
       const request = JSON.parse(String(init?.body)) as ConfigPreviewRequest
+      state.selectors.push(selector)
       state.repoPreviewRequests.push(request)
       return response((options.repositoriesPreview ?? defaultRepoPreview)(request, state.repositories))
     }
-    if (parsed.pathname === `${base}/repositories`) return response(state.repositories)
+    if (parsed.pathname === `${base}/repositories`) {
+      state.selectors.push(selector)
+      return response(state.repositories)
+    }
     if (parsed.pathname === `${base}/config/preview`) {
       const request = JSON.parse(String(init?.body)) as ConfigPreviewRequest
+      state.selectors.push(selector)
       state.previewRequests.push(request)
       return response(state.preview(request, state.configs[repo] ?? state.configs[defaultConfig]!))
     }
     if (parsed.pathname === `${base}/config/save`) {
       const request = JSON.parse(String(init?.body)) as ConfigSaveRequest
-      state.saveRequests.push({ request, repo })
+      state.selectors.push(selector)
+      state.saveRequests.push({ request, repo, selector })
       const result = state.save(request, state.configs[repo] ?? state.configs[defaultConfig]!)
       return response(result.body, result.status)
     }
     if (parsed.pathname === `${base}/config`) {
+      state.selectors.push(selector)
       state.configGets.push(repo)
       return response(state.configs[repo] ?? state.configs[defaultConfig]!)
     }
@@ -615,7 +624,8 @@ describe("Repositories view", () => {
     const excludeField = within(await screen.findByRole("article", { name: "Excluded repository globs" })).getByLabelText("Excluded repository globs JSON value")
     fireEvent.change(excludeField, { target: { value: '["repos/alpha"]' } })
     await waitFor(() => expect(screen.queryByRole("button", { name: "Select repository alpha" })).not.toBeInTheDocument())
-    await waitFor(() => expect(screen.getByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "true"))
+    expect(await screen.findByText("Select a repository to inspect its settings.")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "false")
 
     const review = await screen.findByRole("button", { name: "Review and save" })
     await waitFor(() => expect(review).toBeEnabled())
@@ -625,7 +635,66 @@ describe("Repositories view", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
     await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
     expect(server.state.saveRequests[0]!.request.edits).toEqual([{ kind: "set", layer: "project", path: "repos.discovery.exclude", value: ["repos/alpha"] }])
+    expect(server.state.saveRequests[0]!.selector).not.toBe("alpha")
     await waitFor(() => expect(edits()).toHaveLength(0))
+  })
+
+  it("blocks repository edits and targets the displayed repository after a discovery edit removes the selected child", async () => {
+    const root = makeRepo({ id: "hub", origin: null })
+    const alpha = makeRepo({
+      id: "alpha", kind: "child", path: "repos/alpha", hasHubLayer: true,
+      files: { project: ".dev-rover/config.jsonc", hub: ".dev-rover/repos/alpha.jsonc", repo: "repos/alpha/.dev-rover/repo.jsonc" },
+    })
+    const base = repositoryResponse({ kind: "hub", repositories: [root, alpha], roots: ["repos"], selectedRepository: "alpha" })
+    const config = configResponse("hub")
+    const server = makeServer({
+      project: HUB,
+      repositories: base,
+      configs: { "": config, alpha: config, hub: config },
+      defaultConfig: "",
+      repositoriesPreview: (request, current) => {
+        const next = defaultRepoPreview(request, current)
+        if (next.discovery.values.exclude.includes("repos/alpha")) {
+          next.repositories = next.repositories.filter((repo) => repo.id !== "alpha")
+          next.selectedRepository = null
+        }
+        return next
+      },
+    })
+    const user = await openRepos(server.fetchImpl)
+    expect(await screen.findByRole("button", { name: "Select repository alpha" })).toHaveAttribute("aria-pressed", "true")
+
+    const excludeField = within(await screen.findByRole("article", { name: "Excluded repository globs" })).getByLabelText("Excluded repository globs JSON value")
+    fireEvent.change(excludeField, { target: { value: '["repos/alpha"]' } })
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Select repository alpha" })).not.toBeInTheDocument())
+    expect(await screen.findByText("Select a repository to inspect its settings.")).toBeInTheDocument()
+    expect(screen.queryByRole("article", { name: "Main branch" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Add check" })).not.toBeInTheDocument()
+
+    server.state.selectors.length = 0
+    const depthField = screen.getByRole("article", { name: "Discovery depth" })
+    fireEvent.change(within(depthField).getByLabelText("Discovery depth value"), { target: { value: "4" } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "project", path: "repos.discovery.depth", value: 4 }))
+    await waitFor(() => expect(server.state.selectors.length).toBeGreaterThan(0))
+    expect(server.state.selectors).not.toContain("alpha")
+    expect(server.state.selectors.every((selector) => selector === "")).toBe(true)
+
+    await user.click(screen.getByRole("button", { name: "Select repository hub" }))
+    expect(await screen.findByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "true")
+    const mainField = await screen.findByRole("article", { name: "Main branch" })
+    fireEvent.change(within(mainField).getByLabelText("Main branch value"), { target: { value: "trunk" } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }))
+    const review = await screen.findByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]!.selector).toBe("hub")
+    expect(server.state.saveRequests[0]!.request.edits).toContainEqual({ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" })
+    expect(server.state.selectors).not.toContain("alpha")
+    expect(server.state.selectors).toContain("hub")
   })
 
   it("adds, edits, resets and disables checks with explicit overrides only and immediate provenance", async () => {
@@ -664,6 +733,55 @@ describe("Repositories view", () => {
     await user.click(screen.getByRole("button", { name: "Remove explicit empty checks key" }))
     expect(edits().at(-1)).toEqual({ kind: "remove", layer: "repo", path: "checks" })
     expect(within(screen.getByRole("list", { name: "Effective checks" })).getAllByRole("listitem")).toHaveLength(2)
+  })
+
+  it("keeps raw check substitution placeholders when adding, editing and resetting checks", async () => {
+    const rawRun = "echo {env:DEV_ROVER_SECRET}"
+    const repo = makeRepo({
+      id: "app",
+      checks: [
+        check("test", "npm test"),
+        check("secret", rawRun, {
+          detected: false, configured: true, source: ".dev-rover/repo.jsonc", layer: "repo",
+          owningFile: ".dev-rover/repo.jsonc", overridden: false,
+        }),
+      ],
+      detectedChecks: [check("test", "npm test")],
+      overrides: [{
+        layer: "repo", path: "checks", value: [{ id: "secret", run: rawRun }],
+        source: ".dev-rover/repo.jsonc", owningFile: ".dev-rover/repo.jsonc", effective: true,
+      }],
+    })
+    const server = makeServer({
+      project: SINGLE,
+      repositories: repositoryResponse({ kind: "single", repositories: [repo] }),
+      configs: { "": configResponse("single", { checks: [] }) },
+    })
+    const user = await openRepos(server.fetchImpl)
+
+    const list = await screen.findByRole("list", { name: "Effective checks" })
+    expect(list).toHaveTextContent(rawRun)
+    await user.click(screen.getByRole("button", { name: "Edit check secret" }))
+    const editForm = screen.getByRole("form", { name: "Edit check secret" })
+    expect(within(editForm).getByLabelText("Check command")).toHaveValue(rawRun)
+    await user.click(within(editForm).getByRole("button", { name: "Cancel" }))
+
+    await user.click(screen.getByRole("button", { name: "Add check" }))
+    const form = screen.getByRole("form", { name: "Add check" })
+    fireEvent.change(within(form).getByLabelText("Check id"), { target: { value: "custom" } })
+    fireEvent.change(within(form).getByLabelText("Check command"), { target: { value: "echo custom" } })
+    await user.click(within(form).getByRole("button", { name: "Save check" }))
+    expect(edits().at(-1)).toEqual({
+      kind: "set", layer: "repo", path: "checks",
+      value: [{ id: "secret", run: rawRun }, { id: "custom", run: "echo custom" }],
+    })
+    expect(JSON.stringify(edits())).not.toContain("[redacted]")
+
+    await user.click(screen.getByRole("button", { name: "Remove check custom" }))
+    expect(edits().at(-1)).toEqual({ kind: "set", layer: "repo", path: "checks", value: [{ id: "secret", run: rawRun }] })
+    await user.click(screen.getByRole("button", { name: "Remove check secret" }))
+    expect(edits().at(-1)).toEqual({ kind: "remove", layer: "repo", path: "checks" })
+    expect(JSON.stringify(edits())).not.toContain("[redacted]")
   })
 
   it("edits repository settings by default, switches to explicit hub override mode and resets with lower-layer source", async () => {

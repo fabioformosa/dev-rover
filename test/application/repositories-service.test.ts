@@ -402,6 +402,70 @@ describe("RepositoriesService candidate preview", () => {
     assert.equal(previewRoot.targetBranch.effective, "main")
   })
 
+  it("resolves the root selector to the root when its id is also a child alternative name", async () => {
+    const ws = workspace("hub", "app")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, repos: { discovery: { roots: ["repos"] } } }))
+    ws.git("repos/app", {
+      HEAD: "ref: refs/heads/main\n",
+      config: '[remote "origin"]\n\turl = https://github.com/acme/web.git\n',
+    })
+    ws.registry("hub", "app")
+    const service = ws.service()
+
+    const listed = responseOf(await service.list("p_project"))
+    const root = listed.repositories.find((repo) => repo.kind === "root")!
+    const child = listed.repositories.find((repo) => repo.kind === "child")!
+    assert.equal(child.id, "web")
+    assert.ok(child.names.includes("app"))
+    assert.notEqual(root.id, "app")
+
+    const selected = responseOf(await service.list("p_project", root.id))
+    assert.equal(selected.selectedRepository, root.id)
+    assert.equal(selected.context.repository?.name, root.name)
+    assert.equal(selected.repositories.find((repo) => repo.id === selected.selectedRepository)?.kind, "root")
+
+    const preview = responseOf(await service.preview("p_project", root.id, {
+      edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+    }))
+    const previewRoot = preview.repositories.find((repo) => repo.kind === "root")!
+    const previewChild = preview.repositories.find((repo) => repo.kind === "child")!
+    assert.equal(previewRoot.targetBranch.effective, "trunk")
+    assert.equal(previewRoot.targetBranch.source, ".dev-rover/repo.jsonc")
+    assert.equal(previewChild.targetBranch.effective, "main")
+  })
+
+  it("resolves the root selector to the root when a child folder name matches the root's generated id", async () => {
+    const ws = workspace("hub", "api")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, repos: { discovery: { roots: ["repos"] } } }))
+    ws.git("repos/api-2", {
+      HEAD: "ref: refs/heads/main\n",
+      config: '[remote "origin"]\n\turl = https://github.com/acme/api.git\n',
+    })
+    ws.registry("hub", "api")
+    const service = ws.service()
+
+    const listed = responseOf(await service.list("p_project"))
+    const root = listed.repositories.find((repo) => repo.kind === "root")!
+    const child = listed.repositories.find((repo) => repo.kind === "child")!
+    assert.equal(child.id, "api")
+    assert.ok(child.names.includes("api-2"))
+    assert.notEqual(root.id, "api")
+    assert.notEqual(root.id, "api-2")
+
+    const selected = responseOf(await service.list("p_project", root.id))
+    assert.equal(selected.selectedRepository, root.id)
+    assert.equal(selected.repositories.find((repo) => repo.id === selected.selectedRepository)?.kind, "root")
+
+    const preview = responseOf(await service.preview("p_project", root.id, {
+      edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+    }))
+    const previewRoot = preview.repositories.find((repo) => repo.kind === "root")!
+    const previewChild = preview.repositories.find((repo) => repo.kind === "child")!
+    assert.equal(previewRoot.targetBranch.effective, "trunk")
+    assert.equal(previewRoot.targetBranch.source, ".dev-rover/repo.jsonc")
+    assert.equal(previewChild.targetBranch.effective, "main")
+  })
+
   it("rejects a hub-layer merge-mode loosening and a repo loosening a hub pull-request at vcs.merge.mode", async () => {
     const hubLoosening = workspace("hub")
     hubLoosening.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, vcs: { merge: { mode: "pull-request" } } }))
@@ -464,11 +528,17 @@ describe("RepositoriesService candidate preview", () => {
 })
 
 describe("RepositoriesService redaction", () => {
-  it("redacts resolved substitution secrets from checks, hooks, overrides and discovery values", async () => {
+  it("redacts resolved substitution secrets from checks, hooks, overrides and discovery values while keeping editable placeholders", async () => {
     const ws = workspace("single")
     ws.write(".dev-rover/config.jsonc", JSON.stringify({
       ...minimal,
-      repos: { discovery: { roots: ["."], aliases: { portal: "{env:DEV_ROVER_ALIAS}" } } },
+      repos: {
+        discovery: {
+          roots: ["."],
+          skip: ["{env:DEV_ROVER_DISCOVERY_SECRET}"],
+          aliases: { portal: "{env:DEV_ROVER_ALIAS}", hidden: "{env:DEV_ROVER_DISCOVERY_SECRET}" },
+        },
+      },
     }))
     ws.write(".dev-rover/repo.jsonc", JSON.stringify({
       checks: [{ id: "secret-check", run: "echo {env:DEV_ROVER_SECRET}" }],
@@ -477,18 +547,27 @@ describe("RepositoriesService redaction", () => {
     ws.registry("single")
     const service = new RepositoriesService({
       registryPath: ws.registryPath,
-      env: { ...ws.env, DEV_ROVER_SECRET: "super-secret-value", DEV_ROVER_ALIAS: "app" },
+      env: {
+        ...ws.env,
+        DEV_ROVER_SECRET: "super-secret-value",
+        DEV_ROVER_ALIAS: "app",
+        DEV_ROVER_DISCOVERY_SECRET: "discovery-secret-value",
+      },
       home: ws.home,
     })
     const body = responseOf(await service.list("p_project"))
     const serialized = JSON.stringify(body)
     assert.equal(serialized.includes("super-secret-value"), false)
+    assert.equal(serialized.includes("discovery-secret-value"), false)
     assert.match(serialized, /\[redacted\]/)
+    assert.deepEqual(body.discovery.values.skip, ["[redacted]"])
+    assert.equal(body.discovery.values.aliases.hidden, "[redacted]")
     const repo = body.repositories[0]!
     assert.equal(repo.checks[0]?.run, "echo [redacted]")
     assert.equal(repo.worktree.effective.run, "install [redacted]")
     assert.deepEqual(repo.worktree.effective.watch, ["[redacted]"])
     const override = repo.overrides.find((entry) => entry.path === "checks")
     assert.equal(JSON.stringify(override).includes("super-secret-value"), false)
+    assert.deepEqual(override?.value, [{ id: "secret-check", run: "echo {env:DEV_ROVER_SECRET}" }])
   })
 })

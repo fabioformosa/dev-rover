@@ -62,7 +62,10 @@ async function openRepositories(browser: Browser): Promise<Fixture> {
   writeFile(projectDir, "repos/web/.dev-rover/repo.jsonc", [
     "// web repository comment",
     "{",
-    "  \"checks\": [{ \"id\": \"test\", \"run\": \"node --test\" }]",
+    "  \"checks\": [",
+    "    { \"id\": \"test\", \"run\": \"node --test\" },",
+    "    { \"id\": \"secret\", \"run\": \"echo {env:DEV_ROVER_SECRET}\" }",
+    "  ]",
     "}",
     "",
   ].join("\n"))
@@ -87,7 +90,7 @@ async function openRepositories(browser: Browser): Promise<Fixture> {
     doctor: { models: () => ["test/model"], skills: () => [] },
   }
   const runtime = new built.UiRuntime(host, {
-    env: { XDG_CONFIG_HOME: xdg, DEV_ROVER_LANG: "it" },
+    env: { XDG_CONFIG_HOME: xdg, DEV_ROVER_LANG: "it", DEV_ROVER_SECRET: "super-secret-value" },
     home,
     registryPath: path.join(xdg, "dev-rover", "projects.json"),
     browseRoots: [{ label: "Home", kind: "home", path: home }],
@@ -130,6 +133,8 @@ test("Repositories journey: discovery, checks, hook, hub override, conflict and 
     await expect(page.getByText("Effective target branch:").first()).toContainText("trunk")
     await expect(page.getByText("Detected: trunk (origin-head)")).toBeVisible()
     await expect(page.getByText("https://github.com/acme/web.git").first()).toBeVisible()
+    await expect(page.getByRole("list", { name: "Effective checks" })).toContainText("echo {env:DEV_ROVER_SECRET}")
+    await expect(page.getByRole("list", { name: "Effective checks" })).not.toContainText("[redacted]")
 
     const aliases = page.getByRole("article", { name: "Repository aliases" })
     await aliases.getByLabel("Repository aliases JSON value").fill('{"portal": "web"}')
@@ -192,6 +197,8 @@ test("Repositories journey: discovery, checks, hook, hub override, conflict and 
     expect(savedRepo).toContain('"main_branch": "release"')
     expect(savedRepo).toContain('"id": "custom"')
     expect(savedRepo).toContain('"id": "test"')
+    expect(savedRepo).toContain('"run": "echo {env:DEV_ROVER_SECRET}"')
+    expect(savedRepo).not.toContain("[redacted]")
     const savedHub = readFileSync(path.join(fx.projectDir, ".dev-rover/repos/web.jsonc"), "utf8")
     expect(savedHub).toContain('"run": "npm ci"')
 
