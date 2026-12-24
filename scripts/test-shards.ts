@@ -13,6 +13,7 @@ export const SHARDS = {
   plugin: ["test/plugin/*.test.ts"],
   contract: ["test/adapters/*.test.ts", "test/repos/*.test.ts"],
   rest: [
+    "test/application/*.test.ts",
     "test/command/*.test.ts",
     "test/config/*.test.ts",
     "test/engine/*.test.ts",
