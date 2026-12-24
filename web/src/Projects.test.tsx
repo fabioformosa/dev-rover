@@ -375,6 +375,34 @@ describe("Projects home", () => {
     expect(server.state.active.state).toBe("none")
   })
 
+  it("switches the active project by id when a project row is clicked", async () => {
+    const alpha = entry("p_alpha", "alpha")
+    const hub = entry("p_hub", "hub", "hub")
+    const server = createFakeServer({
+      projects: [alpha, hub],
+      active: { state: "usable", project: alpha },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await waitFor(() => expect(listRow("/home/u/dev/hub")).not.toBeNull())
+    expect(within(listRow("/home/u/dev/alpha")!).getByText("Active")).toBeInTheDocument()
+    expect(within(listRow("/home/u/dev/hub")!).queryByText("Active")).not.toBeInTheDocument()
+
+    const hubRow = listRow("/home/u/dev/hub")!
+    const openButton = hubRow.querySelector<HTMLButtonElement>("button.prow-open")
+    expect(openButton).not.toBeNull()
+    await user.click(openButton!)
+
+    await waitFor(() => {
+      expect(within(listRow("/home/u/dev/hub")!).getByText("Active")).toBeInTheDocument()
+    })
+    expect(within(listRow("/home/u/dev/alpha")!).queryByText("Active")).not.toBeInTheDocument()
+    expect(server.state.calls.some((call) => call.method === "PUT" && call.url === "/api/projects/active" && JSON.stringify(call.body) === JSON.stringify({ id: "p_hub" }))).toBe(true)
+    await waitFor(() => {
+      expect(within(topbarElement()).getByRole("button", { name: /hub/ })).toBeInTheDocument()
+    })
+  })
+
   it("keeps the entry and shows the server error when removal fails", async () => {
     const project = entry("p_1", "alpha")
     const server = createFakeServer({
