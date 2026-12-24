@@ -281,7 +281,7 @@ function DiscoverySections({ snapshot }: { readonly snapshot: DiscoverySnapshot 
 /** Connect's read-only "Discovered in OpenCode" panel: environment snapshot and explicit refresh. */
 export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage }: ConnectViewProps) {
   const discovery = useDiscovery(activeProjectId, fetchImpl)
-  const refresh = useRefreshDiscovery(activeProjectId, fetchImpl)
+  const refresh = useRefreshDiscovery(fetchImpl)
 
   if (!activeProjectId) {
     return (
@@ -293,10 +293,13 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage }: 
     )
   }
 
+  const refreshForProject = refresh.variables === activeProjectId
+  const refreshing = refresh.isPending && refreshForProject
+  const refreshError = refreshForProject ? refresh.error : undefined
   const data = discovery.data
-  const error = discovery.error ?? refresh.error
+  const error = discovery.error ?? refreshError
   const retry = () => {
-    if (refresh.error) refresh.mutate()
+    if (refreshError) refresh.mutate(activeProjectId)
     else void discovery.refetch()
   }
 
@@ -316,11 +319,11 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage }: 
               <button
                 type="button"
                 className="btn sm"
-                disabled={refresh.isPending}
-                aria-busy={refresh.isPending}
-                onClick={() => refresh.mutate()}
+                disabled={refreshing}
+                aria-busy={refreshing}
+                onClick={() => refresh.mutate(activeProjectId)}
               >
-                {refresh.isPending ? "Refreshing…" : "Refresh"}
+                {refreshing ? "Refreshing…" : "Refresh"}
               </button>
             </div>
           ) : null}

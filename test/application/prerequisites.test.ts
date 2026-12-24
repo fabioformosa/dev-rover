@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { evaluatePrerequisites } from "../../src/application/prerequisites.ts"
+import { evaluatePrerequisites, type PrerequisiteStatus, type ServerProbe } from "../../src/application/prerequisites.ts"
 import { openPrerequisiteProject } from "../../src/application/environment-project.ts"
 import { makeProject, discoveryConfig } from "../support/discovery.ts"
 import { tempDir } from "../support/temp.ts"
@@ -205,6 +205,89 @@ describe("shared prerequisite evaluator", () => {
     assert.equal(byId(oneLayerItems, "models.router").status, "ok")
     assert.match(byId(oneLayerItems, "models.router").message, /not needed/)
     assert.equal(byId(oneLayerItems, "models.drive-mode").status, "ok")
+  })
+
+  it("reports a missing {file:...} substitution as a config warning prerequisite with guidance", async () => {
+    const base = discoveryConfig()
+    const trackerOptions = (base.tracker as { options: Record<string, unknown> }).options
+    const { project } = makeProject({
+      config: {
+        ...base,
+        tracker: { adapter: "mcp", options: { ...trackerOptions, note: "{file:./missing-tracker-token.txt}" } },
+      },
+    })
+    const items = await evaluatePrerequisites(project, {
+      models: ["fake/fast", "fake/alternate"],
+      skills: ["test-driven-development"],
+      toolsFor: () => ({ status: "ok", tools: ["get_issue", "move_issue", "comment_issue", "list_comments", "list_runs", "get_pull", "get_commits", "get_diff", "get_comments", "publish_release"] }),
+    })
+    const warning = byId(items, "config.warning.1")
+    assert.equal(warning.port, "config")
+    assert.equal(warning.status, "warning")
+    assert.match(warning.message, /file \.\/missing-tracker-token\.txt does not exist/)
+    assert.match(warning.action ?? "", /restore the referenced file/)
+  })
+
+  it("presents every non-connected MCP server status for tracker, CI, forge and release", async () => {
+    const { project } = makeProject()
+    const cases: Array<{
+      probe: Exclude<ServerProbe, { status: "connected" }>
+      status: PrerequisiteStatus
+      message: (server: string) => string
+      action: (server: string) => string
+    }> = [
+      {
+        probe: { status: "failed", error: "connection refused" },
+        status: "error",
+        message: (server) => `MCP server "${server}" failed: connection refused`,
+        action: (server) => `**MCP server \`${server}\` failed.** Check the server in OpenCode (\`/mcps\`) and refresh discovery.`,
+      },
+      {
+        probe: { status: "disabled" },
+        status: "error",
+        message: (server) => `MCP server "${server}" is disabled`,
+        action: (server) => `**MCP server \`${server}\` is disabled.** Enable it in OpenCode and refresh discovery.`,
+      },
+      {
+        probe: { status: "pending" },
+        status: "warning",
+        message: (server) => `MCP server "${server}" is still starting`,
+        action: (server) => `**MCP server \`${server}\` is still starting.** Wait for it to connect in OpenCode, then refresh discovery.`,
+      },
+      {
+        probe: { status: "unknown" },
+        status: "unknown",
+        message: (server) => `MCP server "${server}" status could not be inspected.`,
+        action: (server) => `**MCP server \`${server}\` status is unavailable.** Check it in OpenCode (\`/mcps\`), then refresh discovery.`,
+      },
+      {
+        probe: { status: "auth_required", error: "401 Unauthorized" },
+        status: "error",
+        message: (server) => `MCP server "${server}" requires sign-in: 401 Unauthorized`,
+        action: (server) => `**MCP server \`${server}\` needs sign-in.** Open \`/mcps\` in OpenCode and sign in for this server, or check its name in \`/dev-rover setup\`.`,
+      },
+    ]
+    const ports = [
+      { id: "tracker.adapter", port: "tracker", server: "tracker-mcp" },
+      { id: "ci.adapter", port: "ci", server: "ci-mcp" },
+      { id: "forge.adapter", port: "forge", server: "forge-mcp" },
+      { id: "release.adapter", port: "release", server: "release-mcp" },
+    ] as const
+    for (const entry of cases) {
+      const items = await evaluatePrerequisites(project, {
+        models: [],
+        skills: [],
+        serverFor: () => entry.probe,
+      })
+      for (const expected of ports) {
+        const found = byId(items, expected.id)
+        assert.equal(found.port, expected.port)
+        assert.equal(found.server, expected.server)
+        assert.equal(found.status, entry.status, `${expected.port} status for ${entry.probe.status}`)
+        assert.equal(found.message, entry.message(expected.server), `${expected.port} message for ${entry.probe.status}`)
+        assert.equal(found.action, entry.action(expected.server), `${expected.port} action for ${entry.probe.status}`)
+      }
+    }
   })
 
   it("covers missing default drive mode model and unavailable host capabilities as unknown items", async () => {

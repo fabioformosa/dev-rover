@@ -93,11 +93,11 @@ export function useDiscovery(projectId: string | null, fetchImpl?: FetchLike) {
   })
 }
 
-export function useRefreshDiscovery(projectId: string | null, fetchImpl?: FetchLike) {
+export function useRefreshDiscovery(fetchImpl?: FetchLike) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: () => refreshDiscovery(projectId!, fetchImpl),
-    onSuccess: (snapshot) => {
+    mutationFn: (projectId: string) => refreshDiscovery(projectId, fetchImpl),
+    onSuccess: (snapshot, projectId) => {
       client.setQueryData(queryKeys.discovery(projectId), snapshot)
     },
   })

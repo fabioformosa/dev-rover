@@ -133,7 +133,19 @@ describe("DiscoveryService snapshots", () => {
           name: "tracker-mcp",
           title: "Tracker",
           status: "failed",
-          error: `connection failed Bearer ${DISCOVERY_SECRET} token=abc123 https://user:pass@internal.example/mcp?token=secret`,
+          error: [
+            `connection failed Bearer ${DISCOVERY_SECRET}`,
+            "token=abc123",
+            "https://user:pass@internal.example/mcp?token=secret",
+            "glpat-AbCdEfGhIjKlMnOpQrSt",
+            "gldt-AbCdEfGhIjKlMnOpQrSu",
+            "glrt-AbCdEfGhIjKlMnOpQrSv",
+            "glptt-AbCdEfGhIjKlMnOpQrSw",
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDPEMSECRETBODY\n-----END PRIVATE KEY-----",
+            "api key: spaced-api-secret-12345",
+            "private key: spaced-private-secret-67890",
+            "Cookie: session=cookie-session-secret-999",
+          ].join(" "),
           command: ["npx", "secret-mcp-command"],
           url: "https://internal.example/mcp",
           headers: { Authorization: "Bearer secret-header" },
@@ -165,11 +177,21 @@ describe("DiscoveryService snapshots", () => {
       DISCOVERY_SECRET, "credential-token-12345", "abc123", "secret-header", "secret-env",
       "secret-mcp-command", "internal.example", "SECRET-SKILL-CONTENT", "secret-path",
       "provider-secret-key", "provider.internal", "provider-token", "cost",
+      "glpat-AbCdEfGhIjKlMnOpQrSt", "gldt-AbCdEfGhIjKlMnOpQrSu", "glrt-AbCdEfGhIjKlMnOpQrSv",
+      "glptt-AbCdEfGhIjKlMnOpQrSw", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDPEMSECRETBODY",
+      "BEGIN PRIVATE KEY", "spaced-api-secret-12345", "spaced-private-secret-67890", "cookie-session-secret-999",
     ]) {
       assert.equal(text.includes(secret), false, `snapshot must not leak ${secret}`)
     }
     assert.equal(text.includes("https://user:pass"), false)
-    assert.equal(snapshot.sections.mcp.items[0]!.error?.includes("[redacted]"), true)
+    const mcpError = snapshot.sections.mcp.items[0]!.error ?? ""
+    assert.equal(mcpError.includes("[redacted]"), true)
+    assert.match(mcpError, /api key: \[redacted\]/)
+    assert.match(mcpError, /private key: \[redacted\]/)
+    assert.match(mcpError, /Cookie: \[redacted\]/)
+    const trackerPrereq = snapshot.sections.prerequisites.items.find((item) => item.id === "tracker.adapter")!
+    assert.equal(trackerPrereq.status, "error")
+    assert.equal(trackerPrereq.message.includes("[redacted]"), true)
     assert.equal("command" in snapshot.sections.mcp.items[0]!, false)
     assert.equal("content" in snapshot.sections.skills.items[0]!, false)
     assert.equal("path" in snapshot.sections.skills.items[0]!, false)

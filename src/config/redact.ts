@@ -19,7 +19,7 @@ export function redactCredentialFields(at: string, value: unknown): string {
     : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
-const SENSITIVE_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token)\s*:\s*[^\r\n,;}]+/gi
+const SENSITIVE_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token|cookie|set-cookie)\s*:\s*[^\r\n,;}]+/gi
 const BEARER = /\b(Bearer|Basic)\s+[\w.~+/=-]{4,}/gi
 const URL_USERINFO = /(\/\/)[^/\s:@]+(?::[^/\s@]*)?@/g
 const SENSITIVE_QUERY = /([?&](?:token|access_token|refresh_token|id_token|api[_-]?key|apikey|key|secret|password|auth|authorization)=)[^&#\s]*/gi
@@ -32,11 +32,13 @@ const KNOWN_TOKEN_PATTERNS = [
   /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g,
   /\bAKIA[0-9A-Z]{8,}\b/g,
   /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+  /\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{8,}\b/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
 ]
 
 const CREDENTIAL_WORDS = [
-  "password", "passwd", "secret", "token", "api[_-]?key", "authorization", "credential",
-  "access[_-]?token", "refresh[_-]?token", "client[_-]?secret", "private[_-]?key",
+  "password", "passwd", "secret", "token", "api[\\s_-]?key", "authorization", "credential",
+  "access[\\s_-]?token", "refresh[\\s_-]?token", "client[\\s_-]?secret", "private[\\s_-]?key",
 ].join("|")
 const QUOTED_FIELD = new RegExp(`(${CREDENTIAL_WORDS})(["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*')`, "gi")
 const BARE_FIELD = new RegExp(`(${CREDENTIAL_WORDS})(["']?\\s*[:=]\\s*)[^\\s,;}]+`, "gi")

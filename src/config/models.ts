@@ -50,12 +50,9 @@ export function driveModeProblem(modes: DriveModeConfig, drive: Drive = modes.de
 }
 
 /** The router's model: `router.model`, else the model of the lowest layer mapped; "inherit" is the main session's. */
-// eslint-disable-next-line sonarjs/function-return-type -- "inherit" deliberately selects the session model.
 export function routerModel(config: DevRoverConfig): ModelRef | "inherit" {
-  if (config.router.model) return parseModelRef(config.router.model)
-  for (const layer of DRIVE_LAYERS) {
-    const model = layerModel(config.drive_mode, layer)
-    if (model) return model
-  }
-  return "inherit"
+  const reference: ModelRef | "inherit" | undefined = config.router.model
+    ? parseModelRef(config.router.model)
+    : DRIVE_LAYERS.map((layer) => layerModel(config.drive_mode, layer)).find((model) => model !== undefined)
+  return reference ?? "inherit"
 }

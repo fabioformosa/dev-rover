@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import type { DiscoverySnapshot, ProjectEntry } from "../../src/ui/contracts/index.ts"
+import type { ActiveProjectState, DiscoverySnapshot, ProjectEntry } from "../../src/ui/contracts/index.ts"
 import { App } from "./App.tsx"
 
 const STATUS = {
@@ -104,6 +104,64 @@ async function openConnect(fetchImpl: ReturnType<typeof baseFetch>) {
   const nav = await screen.findByRole("navigation", { name: "Main navigation" })
   await user.click(within(nav).getByRole("button", { name: "Connect" }))
   return user
+}
+
+const OTHER_PROJECT: ProjectEntry = {
+  id: "p_other",
+  name: "other-project",
+  path: "/home/u/other-project",
+  kind: "single",
+  metadata: { repositoryCount: 1, maxDepth: 0, hasConfig: true },
+}
+
+function projectSnapshot(serverName: string, serverTitle: string, generatedAt = "2026-12-24T10:00:00.000Z"): DiscoverySnapshot {
+  return snapshot({
+    generatedAt,
+    sections: {
+      ...snapshot().sections,
+      mcp: {
+        status: "ok",
+        items: [{ name: serverName, title: serverTitle, status: "connected", tools: [`${serverName}_tool`], requiredBy: [{ port: "tracker", server: serverName }] }],
+      },
+    },
+  })
+}
+
+function twoProjectFetch(handleRefresh: (url: string, init?: RequestInit) => Promise<Response> | Response) {
+  let active: ActiveProjectState = { state: "usable", project: PROJECT }
+  const selectActive = (body: unknown): Response => {
+    const id = (JSON.parse(String(body)) as { id: string }).id
+    active = { state: "usable", project: id === OTHER_PROJECT.id ? OTHER_PROJECT : PROJECT }
+    return response({ active })
+  }
+  const handleRefreshUrl = (url: string, init?: RequestInit): Response | Promise<Response> | undefined => {
+    if (url === "/api/projects/p_single/discovery/refresh") return handleRefresh(url, init)
+    if (url === "/api/projects/p_other/discovery/refresh") {
+      return response(projectSnapshot("beta-mcp", "Beta server refreshed", "2026-12-24T10:20:00.000Z"))
+    }
+    return undefined
+  }
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    const method = (init?.method ?? "GET").toUpperCase()
+    if (url === "/api/session") return response({ authenticated: true })
+    if (url === "/api/status") return response(STATUS)
+    if (url === "/api/projects" && method === "GET") return response({ projects: [PROJECT, OTHER_PROJECT], active })
+    if (url === "/api/projects/active" && method === "PUT") return selectActive(init?.body)
+    if (url === "/api/projects/p_single/discovery" && method === "GET") return response(projectSnapshot("alpha-mcp", "Alpha server"))
+    if (url === "/api/projects/p_other/discovery" && method === "GET") return response(projectSnapshot("beta-mcp", "Beta server"))
+    if (method === "POST") {
+      const handled = handleRefreshUrl(url, init)
+      if (handled) return handled
+    }
+    return response({ error: { code: "NOT_FOUND", message: "Not found." } }, 404)
+  })
+}
+
+async function switchProject(user: ReturnType<typeof userEvent.setup>, from: RegExp, to: RegExp) {
+  const topbar = document.querySelector<HTMLElement>(".topbar")
+  if (!topbar) throw new Error("topbar not rendered")
+  await user.click(within(topbar).getByRole("button", { name: from }))
+  await user.click(screen.getByRole("menuitemradio", { name: to }))
 }
 
 describe("Connect: Discovered in OpenCode panel", () => {
@@ -273,5 +331,48 @@ describe("Connect: Discovered in OpenCode panel", () => {
     expect(await screen.findByText("Tracker server refresh")).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
     expect(screen.getByText("2026-12-24T10:10:00.000Z")).toBeInTheDocument()
+  })
+
+  it("keeps a pending refresh scoped to its project when the active project changes", async () => {
+    let resolveRefresh!: (result: Response) => void
+    const pendingRefresh = new Promise<Response>((done) => { resolveRefresh = done })
+    const fetchImpl = twoProjectFetch(() => pendingRefresh)
+    const user = await openConnect(fetchImpl)
+    expect(await screen.findByText("Alpha server")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: /Refreshing/ })).toBeDisabled())
+
+    await switchProject(user, /configured/, /other-project/)
+    expect(await screen.findByText("Beta server")).toBeInTheDocument()
+    expect(screen.queryByText("Alpha server")).not.toBeInTheDocument()
+    const refreshButton = screen.getByRole("button", { name: "Refresh" })
+    expect(refreshButton).toBeEnabled()
+    expect(refreshButton).not.toHaveAttribute("aria-busy", "true")
+
+    resolveRefresh(response(projectSnapshot("alpha-mcp", "Alpha server refreshed", "2026-12-24T10:05:00.000Z")))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.getByText("Beta server")).toBeInTheDocument()
+    expect(screen.queryByText("Alpha server refreshed")).not.toBeInTheDocument()
+    expect(screen.queryByText("2026-12-24T10:05:00.000Z")).not.toBeInTheDocument()
+    expect(screen.getByText("2026-12-24T10:00:00.000Z")).toHaveAttribute("datetime", "2026-12-24T10:00:00.000Z")
+  })
+
+  it("keeps a failed refresh scoped to its project when the active project changes while pending", async () => {
+    let failRefresh!: (result: Response) => void
+    const pendingRefresh = new Promise<Response>((done) => { failRefresh = done })
+    const fetchImpl = twoProjectFetch(() => pendingRefresh)
+    const user = await openConnect(fetchImpl)
+    expect(await screen.findByText("Alpha server")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: /Refreshing/ })).toBeDisabled())
+
+    await switchProject(user, /configured/, /other-project/)
+    expect(await screen.findByText("Beta server")).toBeInTheDocument()
+    failRefresh(response({ error: { code: "INTERNAL_ERROR", message: "Alpha refresh failed." } }, 500))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Alpha refresh failed/)).not.toBeInTheDocument()
+    expect(screen.getByText("Beta server")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled()
   })
 })

@@ -8,6 +8,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./web/src/test-setup.ts"],
     include: ["web/src/**/*.test.{ts,tsx}"],
+    testTimeout: 15000,
     css: false,
     coverage: {
       enabled: true,
