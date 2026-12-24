@@ -5,6 +5,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the 
 [Semantic Versioning](https://semver.org/). Unreleased work sits under `NEXT-VERSION` until the
 release replaces the marker with its version and date.
 
+## [NEXT-VERSION]
+
+### Changed
+
+- **`run.max_dev_turns` now accepts up to 20** instead of 10, so long review-driven rework cycles can
+  be configured without a project limit.
+
 ## [0.13.0] - 2026-12-22
 
 ### Added
