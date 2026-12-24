@@ -64,8 +64,11 @@ function candidateErrorActiveOf(query: ReturnType<typeof useRepositoriesPreview>
 }
 
 function candidateErrorIssuesOf(active: boolean, error: unknown): ConfigValidationIssue[] {
-  if (!active || !(error instanceof ApiError) || error.status !== 422) return []
-  return error.details.map((detail) => ({ source: "", path: detail.path, message: detail.message }))
+  if (!active || !error) return []
+  if (error instanceof ApiError && error.status === 422) {
+    return error.details.map((detail) => ({ source: "", path: detail.path, message: detail.message }))
+  }
+  return [{ source: "", message: errorMessage(error, "The candidate repository list could not be computed.") }]
 }
 
 function repositoriesErrorOf(query: ReturnType<typeof useRepositories>): unknown {

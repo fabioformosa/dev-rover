@@ -124,7 +124,14 @@ describe("RepositoriesService single repository", () => {
     assert.equal(repo.worktree.owningFile, ".dev-rover/repo.jsonc")
     assert.equal(repo.worktree.source, ".dev-rover/repo.jsonc")
     assert.equal(repo.worktree.run.provenance.at(-1)?.layer, "repo")
-    assert.ok(repo.overrides.some((entry) => entry.path === "worktree.run" && entry.layer === "repo"))
+    assert.deepEqual(repo.overrides.map((entry) => [entry.layer, entry.path]), [
+      ["repo", "checks"],
+      ["repo", "vcs.main_branch"],
+      ["repo", "worktree.run"],
+      ["repo", "worktree.watch"],
+      ["repo", "worktree.timeout"],
+    ])
+    assert.equal(repo.overrides.some((entry) => ["vcs", "vcs.merge", "worktree", "forge", "ci", "release"].includes(entry.path)), false)
     const mainSetting = repo.settings.find((setting) => setting.path === "vcs.main_branch")
     assert.equal(mainSetting?.value, "release")
     assert.equal(mainSetting?.owningFile, ".dev-rover/repo.jsonc")
@@ -207,7 +214,11 @@ describe("RepositoriesService hub repositories and problems", () => {
     assert.equal(push.owningFile, ".dev-rover/repos/web.jsonc")
     assert.equal(push.layer, "hub")
     assert.equal(push.provenance[0]?.layer, "hub")
-    assert.ok(web.overrides.some((entry) => entry.layer === "hub" && entry.path === "vcs.push_branch"))
+    assert.deepEqual(web.overrides.map((entry) => [entry.layer, entry.path]), [
+      ["hub", "checks"],
+      ["repo", "checks"],
+      ["hub", "vcs.push_branch"],
+    ])
 
     const api = body.repositories.find((repo) => repo.id === "api")!
     assert.equal(api.valid, false)
@@ -339,5 +350,145 @@ describe("RepositoriesService candidate preview", () => {
     assert.equal(alpha.problems[0]?.layer, "hub")
     assert.equal(alpha.problems[0]?.editable, true)
     assert.equal(beta.valid, true)
+  })
+
+  it("keeps previewing when a candidate discovery edit removes the selected repository", async () => {
+    const ws = workspace("hub")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, repos: { discovery: { roots: ["repos"] } } }))
+    ws.git("repos/alpha", { HEAD: "ref: refs/heads/main\n" })
+    ws.git("repos/beta", { HEAD: "ref: refs/heads/main\n" })
+    ws.registry("hub")
+    const service = ws.service()
+    const outcome = await service.preview("p_project", "alpha", {
+      edits: [{ kind: "set", layer: "project", path: "repos.discovery.exclude", value: ["repos/alpha"] }],
+    })
+    const body = responseOf(outcome)
+    assert.deepEqual(body.repositories.map((repo) => repo.id), ["hub", "beta"])
+    assert.equal(body.selectedRepository, null)
+    assert.equal(body.context.repositoryPending, true)
+    assert.equal(body.context.repository, null)
+  })
+
+  it("does not let the synthetic root selector shadow a discovered child with the same canonical name", async () => {
+    const ws = workspace("hub", "api")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, repos: { discovery: { roots: ["repos"] } } }))
+    ws.git("repos/api", {
+      HEAD: "ref: refs/heads/main\n",
+      config: '[remote "origin"]\n\turl = https://github.com/acme/api.git\n',
+    })
+    ws.registry("hub")
+    const service = ws.service()
+
+    const listed = responseOf(await service.list("p_project"))
+    const root = listed.repositories.find((repo) => repo.kind === "root")!
+    const child = listed.repositories.find((repo) => repo.kind === "child")!
+    assert.notEqual(root.id, "api")
+    assert.equal(child.id, "api")
+    assert.equal(child.path, "repos/api")
+
+    const selected = responseOf(await service.list("p_project", "api"))
+    assert.equal(selected.selectedRepository, "api")
+    assert.deepEqual(selected.context.repository?.name, "api")
+    const selectedRepo = selected.repositories.find((repo) => repo.id === "api")!
+    assert.equal(selectedRepo.kind, "child")
+
+    const preview = responseOf(await service.preview("p_project", "api", {
+      edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+    }))
+    const previewChild = preview.repositories.find((repo) => repo.id === "api")!
+    const previewRoot = preview.repositories.find((repo) => repo.kind === "root")!
+    assert.equal(previewChild.targetBranch.effective, "trunk")
+    assert.equal(previewChild.targetBranch.source, "repos/api/.dev-rover/repo.jsonc")
+    assert.equal(previewRoot.targetBranch.effective, "main")
+  })
+
+  it("rejects a hub-layer merge-mode loosening and a repo loosening a hub pull-request at vcs.merge.mode", async () => {
+    const hubLoosening = workspace("hub")
+    hubLoosening.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, vcs: { merge: { mode: "pull-request" } } }))
+    hubLoosening.git("repos/web", { HEAD: "ref: refs/heads/main\n" })
+    hubLoosening.registry("hub")
+    const hubBody = responseOf(await hubLoosening.service().preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "hub", path: "vcs.merge.mode", value: "local-merge" }],
+    }))
+    const hubWeb = hubBody.repositories.find((repo) => repo.id === "web")!
+    assert.equal(hubWeb.valid, false)
+    const hubProblem = hubWeb.problems.find((problem) => problem.path === "vcs.merge.mode")
+    assert.ok(hubProblem, JSON.stringify(hubWeb.problems))
+    assert.equal(hubProblem.source, ".dev-rover/repos/web.jsonc")
+    assert.equal(hubProblem.layer, "hub")
+    assert.equal(hubProblem.editable, true)
+
+    const repoLoosening = workspace("hub")
+    repoLoosening.write(".dev-rover/config.jsonc", JSON.stringify(minimal))
+    repoLoosening.git("repos/web", { HEAD: "ref: refs/heads/main\n" })
+    repoLoosening.write(".dev-rover/repos/web.jsonc", JSON.stringify({ vcs: { merge: { mode: "pull-request" } } }))
+    repoLoosening.registry("hub")
+    const repoBody = responseOf(await repoLoosening.service().preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "repo", path: "vcs.merge.mode", value: "local-merge" }],
+    }))
+    const repoWeb = repoBody.repositories.find((repo) => repo.id === "web")!
+    assert.equal(repoWeb.valid, false)
+    const repoProblem = repoWeb.problems.find((problem) => problem.path === "vcs.merge.mode")
+    assert.ok(repoProblem, JSON.stringify(repoWeb.problems))
+    assert.equal(repoProblem.source, "repos/web/.dev-rover/repo.jsonc")
+    assert.equal(repoProblem.layer, "repo")
+  })
+
+  it("rescans candidate discovery depth, skip and exclude changes in memory", async () => {
+    const ws = workspace("hub")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, repos: { discovery: { roots: ["."], depth: 3 } } }))
+    ws.git("repos/alpha", { HEAD: "ref: refs/heads/main\n" })
+    ws.git("repos/beta", { HEAD: "ref: refs/heads/main\n" })
+    ws.registry("hub")
+    const service = ws.service()
+
+    const excluded = responseOf(await service.preview("p_project", undefined, {
+      edits: [{ kind: "set", layer: "project", path: "repos.discovery.exclude", value: ["repos/alpha"] }],
+    }))
+    assert.deepEqual(excluded.repositories.map((repo) => repo.id), ["hub", "beta"])
+
+    const skipped = responseOf(await service.preview("p_project", undefined, {
+      edits: [{ kind: "set", layer: "project", path: "repos.discovery.skip", value: ["beta"] }],
+    }))
+    assert.deepEqual(skipped.repositories.map((repo) => repo.id), ["hub", "alpha"])
+
+    const shallow = responseOf(await service.preview("p_project", undefined, {
+      edits: [{ kind: "set", layer: "project", path: "repos.discovery.depth", value: 1 }],
+    }))
+    assert.deepEqual(shallow.repositories.map((repo) => repo.id), ["hub"])
+    const deeper = responseOf(await service.preview("p_project", undefined, {
+      edits: [{ kind: "set", layer: "project", path: "repos.discovery.depth", value: 2 }],
+    }))
+    assert.deepEqual(deeper.repositories.map((repo) => repo.id), ["hub", "alpha", "beta"])
+  })
+})
+
+describe("RepositoriesService redaction", () => {
+  it("redacts resolved substitution secrets from checks, hooks, overrides and discovery values", async () => {
+    const ws = workspace("single")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({
+      ...minimal,
+      repos: { discovery: { roots: ["."], aliases: { portal: "{env:DEV_ROVER_ALIAS}" } } },
+    }))
+    ws.write(".dev-rover/repo.jsonc", JSON.stringify({
+      checks: [{ id: "secret-check", run: "echo {env:DEV_ROVER_SECRET}" }],
+      worktree: { run: "install {env:DEV_ROVER_SECRET}", watch: ["{env:DEV_ROVER_SECRET}"], timeout: "10m" },
+    }))
+    ws.registry("single")
+    const service = new RepositoriesService({
+      registryPath: ws.registryPath,
+      env: { ...ws.env, DEV_ROVER_SECRET: "super-secret-value", DEV_ROVER_ALIAS: "app" },
+      home: ws.home,
+    })
+    const body = responseOf(await service.list("p_project"))
+    const serialized = JSON.stringify(body)
+    assert.equal(serialized.includes("super-secret-value"), false)
+    assert.match(serialized, /\[redacted\]/)
+    const repo = body.repositories[0]!
+    assert.equal(repo.checks[0]?.run, "echo [redacted]")
+    assert.equal(repo.worktree.effective.run, "install [redacted]")
+    assert.deepEqual(repo.worktree.effective.watch, ["[redacted]"])
+    const override = repo.overrides.find((entry) => entry.path === "checks")
+    assert.equal(JSON.stringify(override).includes("super-secret-value"), false)
   })
 })

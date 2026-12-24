@@ -364,7 +364,7 @@ export class ConfigEditService {
     explicitPath?: string,
   ): FileState {
     const logical = explicitPath ?? path.join(rootDir, ...segments)
-    assertContained(rootDir, logical, field)
+    assertContained(projectRoot, logical, field)
     const original = readTextIfExists(logical)
     return {
       id,
@@ -603,11 +603,8 @@ function hubScope(projectDir: string, selector: string | undefined, discovery: D
     return { kind: "scope", scope: { projectDir, kind: "hub", context } }
   }
   const selectedTarget = resolveRepositoryTarget(targets, selector, discovery.aliases)
-  if (selectedTarget) return selectedTargetScope(projectDir, selectedTarget, repositories)
-  const resolved = resolvedHubRepository(discoverRepositories(projectDir, discovery), selector, discovery)
-  if (!resolved) return { kind: "unknown-repository" }
-  if (!safeRepositorySelector(resolved.name)) return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
-  return hubContextScope(projectDir, resolved.name, resolved.path, resolved.name, repositories)
+  if (!selectedTarget) return { kind: "unknown-repository" }
+  return selectedTargetScope(projectDir, selectedTarget, repositories)
 }
 
 function selectedTargetScope(projectDir: string, target: ReturnType<typeof repositoryTargets>[number], repositories: ConfigContext["repositories"]): ScopeOutcome {
@@ -627,16 +624,12 @@ function hubContextScope(projectDir: string, name: string, repoDir: string, repo
 }
 
 function singleRepository(projectDir: string, discovery: DiscoveryConfig): ResolvedRepository {
+  const resolvedDir = path.resolve(projectDir)
   const hits = discoverRepositories(projectDir, discovery)
-  const root = hits.find((hit) => hit.root === true || path.resolve(hit.path) === path.resolve(projectDir))
-  if (root) return { name: root.name, path: root.path, names: root.names }
-  const name = path.basename(path.resolve(projectDir)) || "repository"
-  return { name, path: path.resolve(projectDir), names: [name] }
-}
-
-function resolvedHubRepository(discovered: ReturnType<typeof discoverRepositories>, selector: string, discovery: DiscoveryConfig): ResolvedRepository | undefined {
-  if (!SAFE_REPOSITORY_NAME.test(selector)) return undefined
-  return resolveRepositorySelector(discovered, selector, discovery.aliases)
+  const root = hits.find((hit) => path.resolve(hit.path) === resolvedDir)
+  if (root) return { name: root.name, path: resolvedDir, names: root.names }
+  const name = path.basename(resolvedDir) || "repository"
+  return { name, path: resolvedDir, names: [name] }
 }
 
 function propertyValue(target: Record<string, unknown>, dotted: string): unknown {

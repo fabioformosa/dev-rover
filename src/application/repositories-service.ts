@@ -4,6 +4,7 @@ import { detectLocalMainBranch, type DetectedBranch } from "../config/branch.ts"
 import { deriveChecks, derivedSource } from "../config/derive.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { defaultUserConfigPath, sourceOf, type ConfigIssue, type ConfigProvenanceEntry, type DiscoveryConfig } from "../config/index.ts"
+import { redactConfiguredValue, redactSubstitutions } from "../config/redact.ts"
 import type { CheckConfig } from "../config/types.ts"
 import type {
   ConfigContext,
@@ -124,8 +125,11 @@ export class RepositoriesService {
     const discovery = discoveryOf(preliminary)
     const aliases = discovery.aliases ?? {}
     const targets = repositoryTargets(project.path, project.kind, discovery)
-    const selectedTarget = selector && selector.length > 0 ? resolveRepositoryTarget(targets, selector, aliases) : undefined
-    if (selector && selector.length > 0 && !selectedTarget) return { kind: "unknown-repository" }
+    const requested = selector && selector.length > 0 ? selector : undefined
+    const selectedTarget = requested ? resolveRepositoryTarget(targets, requested, aliases) : undefined
+    // A candidate discovery edit may legitimately remove the previously selected repository:
+    // preview still returns the rescan without failing on the vanished selector.
+    if (requested && !selectedTarget && !fileContents) return { kind: "unknown-repository" }
     const effectiveSelected = selectedTarget ?? (project.kind === "single" ? targets[0] : undefined)
     const repositories = targets.map((target) => this.repositoryModel(project, target, base))
     const warnings = uniqueStrings(preliminary.warnings)
@@ -145,7 +149,7 @@ export class RepositoriesService {
       discovery: {
         owningFile: ".dev-rover/config.jsonc",
         editable: status !== "unconfigured",
-        values: discoveryValues(discovery),
+        values: discoveryValues(discovery, preliminary.substitutions),
         properties: discoveryProperties,
       },
       repositories,
@@ -272,7 +276,7 @@ export class RepositoriesService {
       checksCleared: checksClearedOf(resolution),
       worktree: worktreeOf(resolution, propByPath),
       settings: repositorySettingsOf(resolution, propByPath),
-      overrides: buildOverrides(properties, resolution.provenance.checks ?? []),
+      overrides: buildOverrides(resolution),
       files,
       problems: [],
     }
@@ -356,7 +360,8 @@ function effectiveChecksOf(resolution: ConfigReadSuccess, detectedChecks: readon
     const layer = checkLayerOf(resolution, source)
     const isDetected = detectedChecks.some((candidate) => candidate.id === check.id)
     const configured = layer !== "detected"
-    return checkDto(check, {
+    const redacted = redactSubstitutedValues(check, resolution.substitutions) as CheckConfig
+    return checkDto(redacted, {
       detected: isDetected,
       configured,
       source,
@@ -384,7 +389,9 @@ function worktreeOf(resolution: ConfigReadSuccess, propByPath: ReadonlyMap<strin
   const run = settingOfProperty(resolution, propByPath.get("worktree.run"), "worktree.run")
   const watch = settingOfProperty(resolution, propByPath.get("worktree.watch"), "worktree.watch", [])
   const timeout = settingOfProperty(resolution, propByPath.get("worktree.timeout"), "worktree.timeout")
-  const value = isPlainObject(resolution.effective.worktree) ? resolution.effective.worktree : {}
+  const value = isPlainObject(resolution.effective.worktree)
+    ? redactSubstitutedValues(resolution.effective.worktree, resolution.substitutions) as Record<string, unknown>
+    : {}
   const hookSources = [run, watch, timeout].filter((setting) => setting.explicitlyConfigured).reverse()
   const owner = hookSources.find((setting) => setting.layer === "repo") ?? hookSources.find((setting) => setting.layer === "hub")
   return {
@@ -423,42 +430,22 @@ function checkDto(check: CheckConfig, flags: Pick<RepositoryCheck, "detected" | 
   }
 }
 
-type PropertyProvenanceEntry = ConfigProperty["provenance"][number]
-
-function overrideEntry(pathName: string, entry: { layer: string; source: string; value: unknown; removed: boolean; isEffective: boolean }): RepositoryOverride | undefined {
-  if ((entry.layer !== "hub" && entry.layer !== "repo") || entry.removed) return undefined
-  return {
-    layer: entry.layer,
-    path: pathName,
-    value: entry.value,
-    source: entry.source,
-    owningFile: entry.source,
-    effective: entry.isEffective,
-  }
-}
-
-function overrideOfProperty(property: ConfigProperty, seenChecksLayers: Set<string>): RepositoryOverride[] {
-  const result: RepositoryOverride[] = []
-  for (const entry of property.provenance as readonly PropertyProvenanceEntry[]) {
-    if (property.path === "checks" && (entry.layer === "hub" || entry.layer === "repo")) {
-      if (seenChecksLayers.has(entry.layer)) continue
-      if (!entry.removed) seenChecksLayers.add(entry.layer)
-    }
-    const override = overrideEntry(property.path, entry)
-    if (override) result.push(override)
-  }
-  return result
-}
-
-function buildOverrides(properties: readonly ConfigProperty[], checksProvenance: readonly ConfigProvenanceEntry[]): RepositoryOverride[] {
+function buildOverrides(resolution: ConfigReadSuccess): RepositoryOverride[] {
   const overrides: RepositoryOverride[] = []
-  const seenChecksLayers = new Set<string>()
-  for (const property of properties) overrides.push(...overrideOfProperty(property, seenChecksLayers))
-  const effectiveChecksEntry = [...checksProvenance].reverse().find((entry) => (entry.layer === "hub" || entry.layer === "repo") && !entry.removed)
-  for (const entry of checksProvenance) {
-    if (seenChecksLayers.has(entry.layer)) continue
-    const override = overrideEntry("checks", { ...entry, isEffective: entry === effectiveChecksEntry })
-    if (override) overrides.push(override)
+  for (const entries of Object.values(resolution.provenance)) {
+    const last = entries.at(-1)
+    const effectiveEntry = last !== undefined && !last.removed ? last : undefined
+    for (const entry of entries as readonly ConfigProvenanceEntry[]) {
+      if ((entry.layer !== "hub" && entry.layer !== "repo") || entry.removed) continue
+      overrides.push({
+        layer: entry.layer,
+        path: entry.path,
+        value: redactConfiguredValue(entry.value, entry.path, resolution.substitutions),
+        source: entry.source,
+        owningFile: entry.source,
+        effective: entry === effectiveEntry,
+      })
+    }
   }
   return overrides
 }
@@ -481,15 +468,26 @@ function discoveryOf(resolution: ConfigReadResolution): DiscoveryConfig {
   return isPlainObject(discovery) ? discovery as DiscoveryConfig : {}
 }
 
-function discoveryValues(discovery: DiscoveryConfig): DiscoveryValues {
+function redactSubstitutedValues(value: unknown, substitutions: readonly string[]): unknown {
+  if (substitutions.length === 0) return value
+  if (typeof value === "string") return redactSubstitutions(value, substitutions)
+  if (Array.isArray(value)) return value.map((item) => redactSubstitutedValues(item, substitutions))
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactSubstitutedValues(item, substitutions)]))
+  }
+  return value
+}
+
+function discoveryValues(discovery: DiscoveryConfig, substitutions: readonly string[]): DiscoveryValues {
+  const redacted = redactSubstitutedValues(discovery, substitutions) as DiscoveryConfig
   return {
-    roots: Array.isArray(discovery.roots) ? discovery.roots.filter((root): root is string => typeof root === "string") : ["."],
-    depth: typeof discovery.depth === "number" ? discovery.depth : 8,
-    skip: Array.isArray(discovery.skip) ? discovery.skip.filter((item): item is string => typeof item === "string") : [],
-    exclude: Array.isArray(discovery.exclude) ? discovery.exclude.filter((item): item is string => typeof item === "string") : [],
-    descend_into_repos: discovery.descend_into_repos === true,
-    aliases: isPlainObject(discovery.aliases)
-      ? Object.fromEntries(Object.entries(discovery.aliases).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    roots: Array.isArray(redacted.roots) ? redacted.roots.filter((root): root is string => typeof root === "string") : ["."],
+    depth: typeof redacted.depth === "number" ? redacted.depth : 8,
+    skip: Array.isArray(redacted.skip) ? redacted.skip.filter((item): item is string => typeof item === "string") : [],
+    exclude: Array.isArray(redacted.exclude) ? redacted.exclude.filter((item): item is string => typeof item === "string") : [],
+    descend_into_repos: redacted.descend_into_repos === true,
+    aliases: isPlainObject(redacted.aliases)
+      ? Object.fromEntries(Object.entries(redacted.aliases).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
       : {},
   }
 }

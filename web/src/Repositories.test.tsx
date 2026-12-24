@@ -317,16 +317,36 @@ interface FakeServer {
   fetchImpl: ReturnType<typeof vi.fn>
 }
 
+function stringItems(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.filter((item): item is string => typeof item === "string")
+}
+
+function applyDiscoveryEdit(values: RepositoriesResponse["discovery"]["values"], edit: ConfigPreviewRequest["edits"][number]): void {
+  if (edit.kind !== "set") return
+  if (edit.path === "repos.discovery.depth" && typeof edit.value === "number") {
+    values.depth = edit.value
+    return
+  }
+  if (edit.path === "repos.discovery.descend_into_repos" && typeof edit.value === "boolean") {
+    values.descend_into_repos = edit.value
+    return
+  }
+  if (edit.path === "repos.discovery.aliases" && typeof edit.value === "object" && edit.value !== null && !Array.isArray(edit.value)) {
+    values.aliases = Object.fromEntries(Object.entries(edit.value as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    return
+  }
+  const items = stringItems(edit.value)
+  if (!items) return
+  if (edit.path === "repos.discovery.roots") values.roots = items
+  else if (edit.path === "repos.discovery.skip") values.skip = items
+  else if (edit.path === "repos.discovery.exclude") values.exclude = items
+}
+
 function defaultRepoPreview(request: ConfigPreviewRequest, base: RepositoriesResponse): RepositoriesResponse {
   const next: RepositoriesResponse = { ...base, discovery: { ...base.discovery, values: { ...base.discovery.values } } }
   for (const edit of request.edits) {
-    if (edit.layer !== "project") continue
-    if (edit.path === "repos.discovery.roots" && edit.kind === "set" && Array.isArray(edit.value)) {
-      next.discovery.values.roots = edit.value.filter((item): item is string => typeof item === "string")
-    }
-    if (edit.path === "repos.discovery.aliases" && edit.kind === "set" && typeof edit.value === "object" && edit.value !== null && !Array.isArray(edit.value)) {
-      next.discovery.values.aliases = Object.fromEntries(Object.entries(edit.value as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
-    }
+    if (edit.layer === "project") applyDiscoveryEdit(next.discovery.values, edit)
   }
   return next
 }
@@ -531,6 +551,80 @@ describe("Repositories view", () => {
     await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
     expect(server.state.saveRequests[0]!.request.edits.every((edit) => edit.layer === "project")).toBe(true)
     expect(server.state.saveRequests[0]!.request.expectedRevisions.project).toBe(R1)
+    await waitFor(() => expect(edits()).toHaveLength(0))
+  })
+
+  it("edits discovery depth, skip, exclude and descend_into_repos and refreshes the candidate list", async () => {
+    const root = makeRepo({ id: "hub", origin: null })
+    const alpha = makeRepo({ id: "alpha", kind: "child", path: "repos/alpha", hasHubLayer: true, files: { project: ".dev-rover/config.jsonc", hub: ".dev-rover/repos/alpha.jsonc", repo: "repos/alpha/.dev-rover/repo.jsonc" } })
+    const beta = makeRepo({ id: "beta", kind: "child", path: "repos/beta", hasHubLayer: true, files: { project: ".dev-rover/config.jsonc", hub: ".dev-rover/repos/beta.jsonc", repo: "repos/beta/.dev-rover/repo.jsonc" } })
+    const base = repositoryResponse({ kind: "hub", repositories: [root, alpha, beta], roots: ["repos"], selectedRepository: "alpha" })
+    const config = configResponse("hub")
+    const server = makeServer({
+      project: HUB, repositories: base, configs: { alpha: config, "": config }, defaultConfig: "alpha",
+      repositoriesPreview: (request, current) => {
+        const next = defaultRepoPreview(request, current)
+        const values = next.discovery.values
+        if (values.exclude.includes("repos/beta") || values.skip.includes("beta") || values.depth < 2) {
+
+          next.repositories = next.repositories.filter((repo) => repo.id !== "beta")
+        }
+        return next
+      },
+    })
+    await openRepos(server.fetchImpl)
+
+    const depthField = await screen.findByRole("article", { name: "Discovery depth" })
+    fireEvent.change(within(depthField).getByLabelText("Discovery depth value"), { target: { value: "3" } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "project", path: "repos.discovery.depth", value: 3 }))
+
+    const skipField = screen.getByRole("article", { name: "Skipped directories" })
+    fireEvent.change(within(skipField).getByLabelText("Skipped directories JSON value"), { target: { value: '["node_modules", "generated"]' } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "project", path: "repos.discovery.skip", value: ["node_modules", "generated"] }))
+
+    const descendField = screen.getByRole("article", { name: "Descend into repositories" })
+    fireEvent.click(within(descendField).getByLabelText("Descend into repositories value"))
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "project", path: "repos.discovery.descend_into_repos", value: true }))
+
+    const excludeField = screen.getByRole("article", { name: "Excluded repository globs" })
+    fireEvent.change(within(excludeField).getByLabelText("Excluded repository globs JSON value"), { target: { value: '["repos/beta"]' } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "project", path: "repos.discovery.exclude", value: ["repos/beta"] }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Select repository beta" })).not.toBeInTheDocument())
+    expect(screen.getByText("repos/beta", { selector: "code" })).toBeInTheDocument()
+  })
+
+  it("allows review and save when a discovery edit removes the selected child repository", async () => {
+    const root = makeRepo({ id: "hub", origin: null })
+    const alpha = makeRepo({ id: "alpha", kind: "child", path: "repos/alpha", hasHubLayer: true, files: { project: ".dev-rover/config.jsonc", hub: ".dev-rover/repos/alpha.jsonc", repo: "repos/alpha/.dev-rover/repo.jsonc" } })
+    const base = repositoryResponse({ kind: "hub", repositories: [root, alpha], roots: ["repos"], selectedRepository: "alpha" })
+    const config = configResponse("hub")
+    const server = makeServer({
+      project: HUB, repositories: base, configs: { alpha: config, "": config }, defaultConfig: "alpha",
+      repositoriesPreview: (request, current) => {
+        const next = defaultRepoPreview(request, current)
+        if (next.discovery.values.exclude.includes("repos/alpha")) {
+          next.repositories = next.repositories.filter((repo) => repo.id !== "alpha")
+          next.selectedRepository = null
+        }
+        return next
+      },
+    })
+    const user = await openRepos(server.fetchImpl)
+    expect(await screen.findByRole("button", { name: "Select repository alpha" })).toHaveAttribute("aria-pressed", "true")
+
+    const excludeField = within(await screen.findByRole("article", { name: "Excluded repository globs" })).getByLabelText("Excluded repository globs JSON value")
+    fireEvent.change(excludeField, { target: { value: '["repos/alpha"]' } })
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Select repository alpha" })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "true"))
+
+    const review = await screen.findByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]!.request.edits).toEqual([{ kind: "set", layer: "project", path: "repos.discovery.exclude", value: ["repos/alpha"] }])
     await waitFor(() => expect(edits()).toHaveLength(0))
   })
 

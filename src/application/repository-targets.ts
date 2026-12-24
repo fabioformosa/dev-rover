@@ -40,31 +40,32 @@ export function safeRepositorySelector(selector: string): boolean {
 export function repositoryTargets(projectDir: string, projectKind: "single" | "hub", discovery: DiscoveryConfig = {}): RepositoryTarget[] {
   const root = path.resolve(projectDir)
   const hits = scanRepos(root, discovery)
-  const rootHit = hits.find((hit) => hit.root === true || samePath(hit.path, root))
+  const rootHit = hits.find((hit) => samePath(hit.path, root))
   const rootFallback = rootHit ?? {
     name: path.basename(root) || "repository",
     names: [path.basename(root) || "repository"],
     path: root,
   }
-  const rootTarget: RepositoryTarget = {
-    id: safeNameOrFallback(rootFallback.name, "root"),
+  const rootBase = safeNameOrFallback(rootFallback.name, "root")
+  const singleRoot = (id: string): RepositoryTarget => ({
+    id,
     name: rootFallback.name,
     names: rootFallback.names,
     ...(rootFallback.origin ? { origin: rootFallback.origin } : {}),
-    path: rootFallback.path,
+    path: root,
     kind: "root",
     hasHubLayer: false,
     relativePath: ".",
-  }
-  if (projectKind === "single") return [rootTarget]
+  })
+  if (projectKind === "single") return [singleRoot(rootBase)]
   const projectReal = realpathIfExists(root)
   const children: RepositoryTarget[] = []
   for (const hit of hits) {
-    if (hit === rootHit || samePath(hit.path, root)) continue
+    if (samePath(hit.path, root)) continue
     if (!projectReal) continue
     const hitReal = realpathIfExists(hit.path)
     if (!hitReal || !isInside(projectReal, hitReal)) continue
-    const id = uniqueId(safeNameOrFallback(hit.name, "repository"), [rootTarget, ...children])
+    const id = uniqueId(safeNameOrFallback(hit.name, "repository"), children)
     children.push({
       id,
       name: hit.name,
@@ -77,6 +78,8 @@ export function repositoryTargets(projectDir: string, projectKind: "single" | "h
     })
   }
   children.sort((left, right) => left.id.localeCompare(right.id))
+  // Children keep their canonical selectors; the root is only assigned a non-colliding one.
+  const rootTarget = singleRoot(uniqueId(rootBase, children))
   return [rootTarget, ...children]
 }
 
@@ -85,7 +88,9 @@ export function resolveRepositoryTarget(targets: readonly RepositoryTarget[], se
   const key = normalize(selector)
   const canonical = aliases[selector] ?? aliases[key]
   const wanted = new Set([key, ...(canonical ? [normalize(canonical)] : [])])
-  for (const target of targets) {
+  // Discovered children always win over the synthetic root so the root selector cannot shadow them.
+  const ordered = [...targets.filter((target) => target.kind !== "root"), ...targets.filter((target) => target.kind === "root")]
+  for (const target of ordered) {
     if (target.id.toLowerCase() === key) return target
     const names = new Set([target.id, target.name, ...target.names].map(normalize))
     if ([...wanted].some((name) => names.has(name))) return target

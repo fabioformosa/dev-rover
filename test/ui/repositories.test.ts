@@ -10,7 +10,7 @@ import {
 } from "../../src/ui/contracts/index.ts"
 import { UiRuntime } from "../../src/ui/server/index.ts"
 import { exchangeToken, fakeHost, portOf, request, type ResponseResult } from "./helpers.ts"
-import { makeWorkspace, type WorkspaceFixture } from "./project-fixtures.ts"
+import { makeDirLink, makeWorkspace, type WorkspaceFixture } from "./project-fixtures.ts"
 
 interface Api {
   get(path: string, cookie?: string, method?: string, extraHeaders?: Record<string, string>): Promise<ResponseResult>
@@ -160,6 +160,28 @@ describe("Repositories HTTP API", () => {
       assert.ok(body.repositories.some((repo) => repo.id === "alpha"))
       assert.equal(readFileSync(projectFile, "utf8"), original, "preview never writes")
 
+      const excluded = await api.post("/api/projects/p_hub/repositories/preview", cookie, {
+        edits: [{ kind: "set", layer: "project", path: "repos.discovery.exclude", value: ["repos/api"] }],
+      })
+      assert.equal(excluded.status, 200)
+      assert.deepEqual(RepositoriesResponseSchema.parse(excluded.json()).repositories.map((repo) => repo.id), ["hub", "web"])
+
+      const skipped = await api.post("/api/projects/p_hub/repositories/preview", cookie, {
+        edits: [{ kind: "set", layer: "project", path: "repos.discovery.skip", value: ["api"] }],
+      })
+      assert.equal(skipped.status, 200)
+      assert.deepEqual(RepositoriesResponseSchema.parse(skipped.json()).repositories.map((repo) => repo.id), ["hub", "web"])
+
+      const shallow = await api.post("/api/projects/p_hub/repositories/preview", cookie, {
+        edits: [
+          { kind: "set", layer: "project", path: "repos.discovery.roots", value: ["."] },
+          { kind: "set", layer: "project", path: "repos.discovery.depth", value: 1 },
+        ],
+      })
+      assert.equal(shallow.status, 200)
+      assert.deepEqual(RepositoriesResponseSchema.parse(shallow.json()).repositories.map((repo) => repo.id), ["hub"])
+      assert.equal(readFileSync(projectFile, "utf8"), original, "candidate previews never write")
+
       const escape = await api.post("/api/projects/p_hub/repositories/preview", cookie, {
         edits: [{ kind: "set", layer: "project", path: "repos.discovery.roots", value: ["../outside"] }],
       })
@@ -240,7 +262,6 @@ describe("Repositories HTTP API", () => {
     writeFile(dir, "repos/alpha/.git/HEAD", "ref: refs/heads/main\n")
     const outside = path.join(ws.root, "outside")
     writeFile(outside, "alpha.jsonc", JSON.stringify({ vcs: { push_branch: false } }))
-    const { makeDirLink } = await import("./project-fixtures.ts")
     makeDirLink(outside, path.join(dir, ".dev-rover/repos"))
     writeRegistry(ws, [{ id: "p_hub", name: "hub", path: dir, kind: "hub" }])
     const runtime = runtimeFor(ws)
@@ -258,6 +279,136 @@ describe("Repositories HTTP API", () => {
       }
     } finally {
       await runtime.dispose()
+    }
+  })
+
+  it("redacts resolved substitution secrets in repositories reads and candidate previews", async () => {
+    const ws = makeWorkspace()
+    ws.env.DEV_ROVER_SECRET = "super-secret-value"
+    const dir = path.join(ws.work, "app")
+    mkdirSync(path.join(dir, ".git"), { recursive: true })
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    writeFile(dir, ".dev-rover/repo.jsonc", JSON.stringify({
+      checks: [{ id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" }],
+      worktree: { run: "install {env:DEV_ROVER_SECRET}", watch: ["{env:DEV_ROVER_SECRET}"] },
+    }))
+    writeRegistry(ws, [{ id: "p_app", name: "app", path: dir, kind: "single" }])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const read = await api.get("/api/projects/p_app/repositories", cookie)
+      assert.equal(read.status, 200)
+      const readText = JSON.stringify(read.json())
+      assert.equal(readText.includes("super-secret-value"), false)
+      assert.match(readText, /\[redacted\]/)
+      const body = RepositoriesResponseSchema.parse(read.json())
+      const repo = body.repositories[0]!
+      assert.equal(repo.checks[0]?.run, "echo [redacted]")
+      assert.equal(repo.worktree.effective.run, "install [redacted]")
+      assert.equal(JSON.stringify(repo.overrides).includes("super-secret-value"), false)
+
+      const preview = await api.post("/api/projects/p_app/repositories/preview", cookie, {
+        edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+      })
+      assert.equal(preview.status, 200)
+      const previewText = JSON.stringify(preview.json())
+      assert.equal(previewText.includes("super-secret-value"), false)
+      assert.match(previewText, /\[redacted\]/)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("keeps previewing and saving when a discovery edit removes the selected child repository", async () => {
+    const ws = makeWorkspace()
+    const dir = hubFixture(ws)
+    const projectFile = path.join(dir, ".dev-rover", "config.jsonc")
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const edits = [{ kind: "set" as const, layer: "project" as const, path: "repos.discovery.exclude", value: ["repos/web"] }]
+      const candidate = await api.post("/api/projects/p_hub/repositories/preview?repo=web", cookie, { edits })
+      assert.equal(candidate.status, 200, candidate.body)
+      const candidateBody = RepositoriesResponseSchema.parse(candidate.json())
+      assert.deepEqual(candidateBody.repositories.map((repo) => repo.id), ["hub", "api"])
+      assert.equal(candidateBody.selectedRepository, null)
+
+      const preview = await api.post("/api/projects/p_hub/config/preview?repo=web", cookie, { edits })
+      assert.equal(preview.status, 200, preview.body)
+      const previewBody = ConfigPreviewResponseSchema.parse(preview.json())
+      assert.equal(previewBody.valid, true)
+      assert.equal(previewBody.affectedFiles.some((file) => file.layer === "project"), true)
+      const saved = await api.post("/api/projects/p_hub/config/save?repo=web", cookie, { edits, expectedRevisions: previewBody.revisions })
+      assert.equal(saved.status, 200, saved.body)
+      assert.equal(ConfigSaveResponseSchema.parse(saved.json()).status, "saved")
+      assert.match(readFileSync(projectFile, "utf8"), /^\/\/ keep project comment/m)
+      const reloaded = RepositoriesResponseSchema.parse((await api.get("/api/projects/p_hub/repositories", cookie)).json())
+      assert.deepEqual(reloaded.repositories.map((repo) => repo.id), ["hub", "api"])
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("rejects invalid-config escaping roots and directory-link children without writing outside the project", async () => {
+    const ws = makeWorkspace()
+    const dir = path.join(ws.work, "hub")
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({
+      tracker: { adapter: "local-md" },
+      repos: { discovery: { roots: ["../sibling"] } },
+    }))
+    const siblingRepo = path.join(ws.work, "sibling", "alpha")
+    writeFile(siblingRepo, ".git/HEAD", "ref: refs/heads/main\n")
+    writeFile(siblingRepo, ".git/config", '[remote "origin"]\n\turl = https://github.com/acme/alpha.git\n')
+    writeFile(siblingRepo, ".dev-rover/repo.jsonc", JSON.stringify({ vcs: { main_branch: "outside" } }))
+    writeRegistry(ws, [{ id: "p_hub", name: "hub", path: dir, kind: "hub" }])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const edits = [{ kind: "set" as const, layer: "project" as const, path: "repos.discovery.roots", value: ["."] }]
+      const list = await api.get("/api/projects/p_hub/repositories?repo=alpha", cookie)
+      assert.ok(list.status >= 400 && list.status < 500, `list status ${list.status}`)
+      assert.ok(["NOT_FOUND", "VALIDATION_ERROR", "CONFIG_INVALID"].includes(errorOf(list).code))
+      const preview = await api.post("/api/projects/p_hub/config/preview?repo=alpha", cookie, { edits })
+      assert.ok(preview.status >= 400 && preview.status < 500, `preview status ${preview.status}`)
+      const outsideBefore = readFileSync(path.join(siblingRepo, ".dev-rover", "repo.jsonc"), "utf8")
+      const save = await api.post("/api/projects/p_hub/config/save?repo=alpha", cookie, {
+        edits,
+        expectedRevisions: { project: null, hub: null, repo: null, gitignore: null },
+      })
+      assert.ok(save.status >= 400 && save.status < 500, `save status ${save.status}`)
+      assert.equal(readFileSync(path.join(siblingRepo, ".dev-rover", "repo.jsonc"), "utf8"), outsideBefore)
+    } finally {
+      await runtime.dispose()
+    }
+
+    const linkWs = makeWorkspace()
+    const linkDir = path.join(linkWs.work, "hub")
+    mkdirSync(path.join(linkDir, ".git"), { recursive: true })
+    writeFile(linkDir, ".dev-rover/config.jsonc", JSON.stringify({
+      tracker: { adapter: "local-md" },
+      repos: { discovery: { roots: [".", "linked-child"] } },
+    }))
+    const outside = path.join(linkWs.root, "outside-alpha")
+    writeFile(outside, ".git/HEAD", "ref: refs/heads/main\n")
+    writeFile(outside, ".git/config", '[remote "origin"]\n\turl = https://github.com/acme/alpha.git\n')
+    writeFile(outside, ".dev-rover/repo.jsonc", JSON.stringify({ vcs: { main_branch: "outside" } }))
+    makeDirLink(outside, path.join(linkDir, "linked-child"))
+    writeRegistry(linkWs, [{ id: "p_hub", name: "hub", path: linkDir, kind: "hub" }])
+    const linkRuntime = runtimeFor(linkWs)
+    try {
+      const { api, cookie } = await connect(linkRuntime)
+      const edits = [{ kind: "set" as const, layer: "project" as const, path: "repos.discovery.roots", value: ["."] }]
+      const preview = await api.post("/api/projects/p_hub/config/preview?repo=alpha", cookie, { edits })
+      assert.ok(preview.status >= 400 && preview.status < 500, `symlink preview status ${preview.status}`)
+      const save = await api.post("/api/projects/p_hub/config/save?repo=alpha", cookie, {
+        edits,
+        expectedRevisions: { project: null, hub: null, repo: null, gitignore: null },
+      })
+      assert.ok(save.status >= 400 && save.status < 500, `symlink save status ${save.status}`)
+      assert.equal(readFileSync(path.join(outside, ".dev-rover", "repo.jsonc"), "utf8"), JSON.stringify({ vcs: { main_branch: "outside" } }))
+      assert.equal(existsSync(path.join(outside, ".dev-rover", "repos")), false)
+    } finally {
+      await linkRuntime.dispose()
     }
   })
 })
