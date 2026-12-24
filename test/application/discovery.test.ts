@@ -144,7 +144,7 @@ describe("DiscoveryService snapshots", () => {
             "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDPEMSECRETBODY\n-----END PRIVATE KEY-----",
             "api key: spaced-api-secret-12345",
             "private key: spaced-private-secret-67890",
-            "Cookie: session=cookie-session-secret-999",
+            "Cookie: theme=dark; session=cookie-session-secret-999; other=cookie-second-secret-888",
           ].join(" "),
           command: ["npx", "secret-mcp-command"],
           url: "https://internal.example/mcp",
@@ -180,6 +180,7 @@ describe("DiscoveryService snapshots", () => {
       "glpat-AbCdEfGhIjKlMnOpQrSt", "gldt-AbCdEfGhIjKlMnOpQrSu", "glrt-AbCdEfGhIjKlMnOpQrSv",
       "glptt-AbCdEfGhIjKlMnOpQrSw", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDPEMSECRETBODY",
       "BEGIN PRIVATE KEY", "spaced-api-secret-12345", "spaced-private-secret-67890", "cookie-session-secret-999",
+      "cookie-second-secret-888", "theme=dark",
     ]) {
       assert.equal(text.includes(secret), false, `snapshot must not leak ${secret}`)
     }
@@ -188,7 +189,8 @@ describe("DiscoveryService snapshots", () => {
     assert.equal(mcpError.includes("[redacted]"), true)
     assert.match(mcpError, /api key: \[redacted\]/)
     assert.match(mcpError, /private key: \[redacted\]/)
-    assert.match(mcpError, /Cookie: \[redacted\]/)
+    assert.match(mcpError, /Cookie: \[redacted\](?!;)/)
+    assert.equal(mcpError.includes("Cookie: [redacted];"), false, "the whole Cookie header is consumed through its semicolons")
     const trackerPrereq = snapshot.sections.prerequisites.items.find((item) => item.id === "tracker.adapter")!
     assert.equal(trackerPrereq.status, "error")
     assert.equal(trackerPrereq.message.includes("[redacted]"), true)

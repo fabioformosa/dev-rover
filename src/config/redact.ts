@@ -19,7 +19,8 @@ export function redactCredentialFields(at: string, value: unknown): string {
     : JSON.stringify(value, (key, item) => isCredentialPath(key) ? "[redacted]" : item)
 }
 
-const SENSITIVE_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token|cookie|set-cookie)\s*:\s*[^\r\n,;}]+/gi
+const SENSITIVE_HEADER = /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token)\s*:\s*[^\r\n,;}]+/gi
+const COOKIE_HEADER = /\b(cookie|set-cookie)\s*:\s*[^\r\n]*/gi
 const BEARER = /\b(Bearer|Basic)\s+[\w.~+/=-]{4,}/gi
 const URL_USERINFO = /(\/\/)[^/\s:@]+(?::[^/\s@]*)?@/g
 const SENSITIVE_QUERY = /([?&](?:token|access_token|refresh_token|id_token|api[_-]?key|apikey|key|secret|password|auth|authorization)=)[^&#\s]*/gi
@@ -51,6 +52,7 @@ const BARE_FIELD = new RegExp(`(${CREDENTIAL_WORDS})(["']?\\s*[:=]\\s*)[^\\s,;}]
 export function redactSensitiveText(text: string, substitutions: Iterable<string> = []): string {
   let redacted = redactSubstitutions(text, substitutions)
     .replace(SENSITIVE_HEADER, (_match, name: string) => `${name}: [redacted]`)
+    .replace(COOKIE_HEADER, (_match, name: string) => `${name}: [redacted]`)
     .replace(BEARER, (_match, scheme: string) => `${scheme} [redacted]`)
     .replace(URL_USERINFO, "$1[redacted]@")
     .replace(SENSITIVE_QUERY, "$1[redacted]")
