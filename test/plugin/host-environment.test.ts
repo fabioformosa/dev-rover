@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { createOpenCodeUiHost } from "../../src/plugin/ui.ts"
+import { createDevRoverUi, createOpenCodeUiHost } from "../../src/plugin/ui.ts"
 import { fx, host, mainSession, state, until } from "../support/plugin-host.ts"
 
 describe("OpenCode host environment capabilities", () => {
@@ -126,6 +126,56 @@ describe("OpenCode host environment capabilities", () => {
     assert.deepEqual(calls[0]!.args, { method: "get", owner: "acme", repo: "app", issue_number: 42 })
     assert.equal(calls[0]!.sessionID, "ses_ui")
     assert.ok(calls[0]!.signal instanceof AbortSignal)
+  })
+
+  it("binds the /dev-rover-ui command session to safe host.callMcpTool calls", async () => {
+    const calls: Array<{ args: unknown; sessionID: string; signal: AbortSignal }> = []
+    const writeCalls: string[] = []
+    const replies: Array<{ sessionID: string; text: string }> = []
+    const ctx = {
+      location: { project: { directory: "/work/app" } },
+      session: {
+        synthetic: async (input: { sessionID: string; text: string }) => {
+          replies.push({ sessionID: input.sessionID, text: input.text })
+        },
+      },
+      tool: {
+        list: async () => [
+          {
+            id: "github_issue_read",
+            name: "issue_read",
+            options: { namespace: "github" },
+            execute: async (args: unknown, context: { sessionID: string; signal: AbortSignal }) => {
+              calls.push({ args, sessionID: context.sessionID, signal: context.signal })
+              return { content: JSON.stringify({ number: 42, title: "Fix login" }) }
+            },
+          },
+          {
+            id: "github_issue_write",
+            name: "issue_write",
+            options: { namespace: "github" },
+            execute: async (_args: unknown, context: { sessionID: string }) => {
+              writeCalls.push(context.sessionID)
+              throw new Error("write tool must not be called by a safe connection test")
+            },
+          },
+        ],
+      },
+    }
+    const ui = createDevRoverUi(ctx as never)
+    await ui.command.execute({ sessionID: "ses_ui", prompt: { text: "--usage" } })
+    assert.equal(replies.length, 1)
+    assert.equal(replies[0]!.sessionID, "ses_ui")
+    assert.match(replies[0]!.text, /Usage: \/dev-rover-ui/)
+    assert.equal(typeof ui.host.callMcpTool, "function")
+    const answer = await ui.host.callMcpTool!("github", "issue_read", { method: "get", owner: "acme", repo: "app", issue_number: 42 })
+    assert.equal(answer, JSON.stringify({ number: 42, title: "Fix login" }))
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0]!.args, { method: "get", owner: "acme", repo: "app", issue_number: 42 })
+    assert.equal(calls[0]!.sessionID, "ses_ui")
+    assert.ok(calls[0]!.signal instanceof AbortSignal)
+    assert.deepEqual(writeCalls, [])
+    await ui.dispose()
   })
 
   it("omits environment capabilities the host context does not expose", () => {

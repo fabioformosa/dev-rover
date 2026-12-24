@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type {
   ConfigPreviewResponse,
   ConfigPropertyEdit,
@@ -19,6 +19,7 @@ import {
   issuesForPath,
   parseRawOptions,
   rawOptionsEdits,
+  sameJson,
   type IntegrationBadge,
   type IntegrationFieldState,
   type PortResolvedState,
@@ -31,6 +32,7 @@ export interface ConnectCardProps {
   readonly issues: ConfigPreviewResponse["issues"]
   readonly draftFingerprint: string
   readonly onAppendEdits: (edits: ConfigPropertyEdit[]) => void
+  readonly onCancelFieldEdits: (path: string) => void
   readonly onRemove: (path: string) => void
   readonly onTest: (request: Pick<ConnectionTestRequest, "trackerWorkItemId">) => Promise<ConnectionTestResult>
   readonly onOpenSettings?: () => void
@@ -151,10 +153,16 @@ function expectedJsonShape(field: IntegrationField): string {
 function JsonFieldInput({ field, value, onSet }: { readonly field: IntegrationField; readonly value: unknown; readonly onSet: (value: unknown) => void }) {
   const [text, setText] = useState(() => inputText(value))
   const [error, setError] = useState<string | null>(null)
+  const lastEmitted = useRef<string | undefined>(undefined)
+  const valueKey = JSON.stringify(value) ?? "undefined"
   useEffect(() => {
+    if (lastEmitted.current === valueKey) {
+      lastEmitted.current = undefined
+      return
+    }
     setText(inputText(value))
     setError(null)
-  }, [value])
+  }, [valueKey])
   const expected = expectedJsonShape(field)
   return (
     <>
@@ -181,6 +189,7 @@ function JsonFieldInput({ field, value, onSet }: { readonly field: IntegrationFi
             return
           }
           setError(null)
+          lastEmitted.current = JSON.stringify(parsed) ?? "undefined"
           onSet(parsed)
         }}
       />
@@ -521,7 +530,7 @@ function TestPanel({ portView, adapter, fingerprint, onTest }: TestPanelProps) {
   )
 }
 
-export function ConnectCard({ portView, state, badge, issues, draftFingerprint, onAppendEdits, onRemove, onTest, onOpenSettings }: ConnectCardProps) {
+export function ConnectCard({ portView, state, badge, issues, draftFingerprint, onAppendEdits, onCancelFieldEdits, onRemove, onTest, onOpenSettings }: ConnectCardProps) {
   const port = portView.port
   const knownPaths = new Set(state.fields.map((entry) => entry.path))
   knownPaths.add(`${port}.adapter`)
@@ -567,6 +576,10 @@ export function ConnectCard({ portView, state, badge, issues, draftFingerprint, 
               fieldState={fieldState}
               issues={issues}
               onSet={(value) => {
+                if (fieldState.pending && sameJson(value, fieldState.baseValue)) {
+                  onCancelFieldEdits(fieldState.path)
+                  return
+                }
                 const edits = fieldValueEdits(fieldState.path, fieldState.value, value)
                 if (edits.length > 0) onAppendEdits(edits)
               }}

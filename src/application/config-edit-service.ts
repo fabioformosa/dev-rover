@@ -6,7 +6,6 @@ import { isDeepStrictEqual } from "node:util"
 import { applyEdits, createScanner, findNodeAtLocation, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
 import { defaultUserConfigPath, hubRepoFile } from "../config/load.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { getPath } from "../config/merge.ts"
 import { pinRepoSettings } from "../config/pin.ts"
 import { isCredentialPath } from "../config/redact.ts"
 import type { ConfigIssue, DevRoverConfig, DiscoveryConfig } from "../config/index.ts"
@@ -722,14 +721,51 @@ function formattingOptionsOf(text: string): { insertSpaces: boolean; tabSize: nu
   return { insertSpaces: true, tabSize: 2, eol }
 }
 
+type PropertyPathSegment = string | number
+
+function isArrayIndexSegment(segment: string): boolean {
+  return /^(?:0|[1-9]\d*)$/.test(segment)
+}
+
+/** Resolves dotted edit paths against parsed JSON, turning numeric segments into array indices only inside arrays. */
+function editPathSegments(root: unknown, dotted: string): PropertyPathSegment[] {
+  const segments: PropertyPathSegment[] = []
+  let current: unknown = root
+  for (const part of dotted.split(".")) {
+    if (Array.isArray(current) && isArrayIndexSegment(part)) {
+      const index = Number(part)
+      segments.push(index)
+      current = current[index]
+    } else {
+      segments.push(part)
+      current = isPlainObject(current) ? current[part] : undefined
+    }
+  }
+  return segments
+}
+
+function valueAtSegments(root: unknown, segments: readonly PropertyPathSegment[]): unknown {
+  let current = root
+  for (const segment of segments) {
+    if (typeof segment === "number") {
+      if (!Array.isArray(current)) return undefined
+      current = current[segment]
+    } else {
+      if (!isPlainObject(current)) return undefined
+      current = current[segment]
+    }
+  }
+  return current
+}
+
 function applyPropertyEdit(text: string, edit: ConfigPropertyEdit): string {
   const parsed = parse(text, [], { allowTrailingComma: true, disallowComments: false })
-  const current = isPlainObject(parsed) ? getPath(parsed, edit.path) : undefined
+  const segments = isPlainObject(parsed) ? editPathSegments(parsed, edit.path) : edit.path.split(".")
+  const current = isPlainObject(parsed) ? valueAtSegments(parsed, segments) : undefined
   if (edit.kind === "set" && isDeepStrictEqual(current, edit.value)) return text
   if (edit.kind === "remove" && current === undefined) return text
-  const segments = edit.path.split(".")
   const formattingOptions = formattingOptionsOf(text)
-  if (edit.kind === "set" && current === undefined) {
+  if (edit.kind === "set" && current === undefined && segments.every((segment) => typeof segment === "string")) {
     const inserted = insertProperty(text, segments, edit.value, formattingOptions)
     if (inserted !== undefined) return inserted
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import type {
   ConfigPreviewResponse,
@@ -257,12 +257,13 @@ interface ConnectCardsProps {
   readonly draft: DraftState
   readonly discovery: DiscoverySnapshot | undefined
   readonly onAppendEdits: (edits: ConfigPropertyEdit[]) => void
+  readonly onCancelFieldEdits: (path: string) => void
   readonly onRemove: (path: string) => void
   readonly onOpenSettings?: () => void
   readonly runTest: (port: IntegrationPort) => (input: Pick<ConnectionTestRequest, "trackerWorkItemId">) => Promise<ConnectionTestResult>
 }
 
-function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, discovery, onAppendEdits, onRemove, onOpenSettings, runTest }: ConnectCardsProps) {
+function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, discovery, onAppendEdits, onCancelFieldEdits, onRemove, onOpenSettings, runTest }: ConnectCardsProps) {
   if (!catalog) return null
   return (
     <div className="connect-cards">
@@ -290,6 +291,7 @@ function ConnectCards({ catalog, data, previewProperties, previewIssues, draft, 
             issues={previewIssues}
             draftFingerprint={JSON.stringify(draft.edits)}
             onAppendEdits={onAppendEdits}
+            onCancelFieldEdits={onCancelFieldEdits}
             onRemove={onRemove}
             onTest={runTest(portView.port)}
             {...(onOpenSettings ? { onOpenSettings } : {})}
@@ -392,7 +394,7 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
     setSavedNotice(false)
   }, [activeProjectId])
 
-  const data = configQuery.data ? sanitizeConfigResponse(configQuery.data) : undefined
+  const data = useMemo(() => configQuery.data ? sanitizeConfigResponse(configQuery.data) : undefined, [configQuery.data])
   const { previewRequest, previewQuery, previewCurrent: rawPreviewCurrent } = useDraftPreview(
     activeProjectId,
     undefined,
@@ -401,7 +403,10 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
     data?.revisions,
     fetchImpl,
   )
-  const previewCurrent = rawPreviewCurrent ? sanitizeConfigPreviewResponse(rawPreviewCurrent) : undefined
+  const previewCurrent = useMemo(
+    () => rawPreviewCurrent ? sanitizeConfigPreviewResponse(rawPreviewCurrent) : undefined,
+    [rawPreviewCurrent],
+  )
 
   if (!activeProjectId) {
     return (
@@ -470,6 +475,11 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
         draft={draft}
         discovery={discovery.data}
         onAppendEdits={appendEdits}
+        onCancelFieldEdits={(path) => {
+          setSaveError(undefined)
+          setSavedNotice(false)
+          draft.cancelFieldEdits(path)
+        }}
         onRemove={(path) => appendEdits([{ kind: "remove", layer: "project", path }])}
         {...(onOpenSettings ? { onOpenSettings } : {})}
         runTest={runTest}

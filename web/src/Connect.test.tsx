@@ -261,22 +261,43 @@ function redactOptions(options: Record<string, unknown>): Record<string, unknown
   return options
 }
 
-function setNested(target: Record<string, unknown>, segments: string[], value: unknown): void {
-  let current = target
-  for (const segment of segments.slice(0, -1)) {
-    if (!isRecord(current[segment])) current[segment] = {}
-    current = current[segment] as Record<string, unknown>
-  }
-  current[segments.at(-1)!] = clone(value)
+function isIndexSegment(segment: string): boolean {
+  return /^(0|[1-9]\d*)$/.test(segment)
 }
 
-function deleteNested(target: Record<string, unknown>, segments: string[]): void {
-  let current: Record<string, unknown> | undefined = target
-  for (const segment of segments.slice(0, -1)) {
-    const next: unknown = current?.[segment]
-    current = isRecord(next) ? next : undefined
+function setNested(target: unknown, segments: string[], value: unknown): unknown {
+  if (segments.length === 0) return clone(value)
+  const [head, ...rest] = segments
+  if (Array.isArray(target)) {
+    if (!isIndexSegment(head!)) return target
+    const copy = [...target]
+    const index = Number(head)
+    if (rest.length === 0) copy[index] = clone(value)
+    else copy[index] = setNested(copy[index], rest, value)
+    return copy
   }
-  if (current) delete current[segments.at(-1)!]
+  const base: Record<string, unknown> = isRecord(target) ? { ...target } : {}
+  if (rest.length === 0) base[head!] = clone(value)
+  else base[head!] = setNested(base[head!], rest, value)
+  return base
+}
+
+function deleteNested(target: unknown, segments: string[]): unknown {
+  if (segments.length === 0) return target
+  const [head, ...rest] = segments
+  if (Array.isArray(target)) {
+    if (!isIndexSegment(head!)) return target
+    const copy = [...target]
+    const index = Number(head)
+    if (rest.length === 0) copy.splice(index, 1)
+    else copy[index] = deleteNested(copy[index], rest)
+    return copy
+  }
+  if (!isRecord(target)) return target
+  const copy = { ...target }
+  if (rest.length === 0) delete copy[head!]
+  else if (Object.hasOwn(copy, head!)) copy[head!] = deleteNested(copy[head!], rest)
+  return copy
 }
 
 type PortName = "tracker" | "forge" | "ci" | "release"
@@ -329,18 +350,28 @@ function applyOptionsContainerEdit(props: Map<string, ConfigProperty>, options: 
 
 function applyNestedOptionEdit(props: Map<string, ConfigProperty>, options: Record<PortName, Record<string, unknown>>, port: PortName, edit: ConfigPropertyEdit, rest: string): void {
   const relative = rest.slice("options.".length).split(".")
-  if (edit.kind === "set") setNested(options[port]!, relative, edit.value)
-  else deleteNested(options[port]!, relative)
+  options[port] = (edit.kind === "set" ? setNested(options[port]!, relative, edit.value) : deleteNested(options[port]!, relative)) as Record<string, unknown>
   updateOptionsProperty(props, port, options)
-  if (relative.length !== 1) return
   const key = relative[0]!
-  if (edit.kind === "set") {
-    props.set(edit.path, prop(edit.path, key, {
-      value: edit.value, valuePresent: true, source: ".dev-rover/config.jsonc", explicitlyConfigured: true,
-      dynamic: true, provenance: projectValue("project", edit.value),
-    }))
-  } else {
-    props.delete(edit.path)
+  if (relative.length === 1) {
+    if (edit.kind === "set") {
+      props.set(edit.path, prop(edit.path, key, {
+        value: edit.value, valuePresent: true, source: ".dev-rover/config.jsonc", explicitlyConfigured: true,
+        dynamic: true, provenance: projectValue("project", edit.value),
+      }))
+    } else {
+      props.delete(edit.path)
+    }
+    return
+  }
+  const fieldPath = `${port}.options.${key}`
+  const current = props.get(fieldPath)
+  if (current) {
+    const value = clone(options[port]![key])
+    props.set(fieldPath, {
+      ...current, value, valuePresent: true, source: ".dev-rover/config.jsonc", explicitlyConfigured: true,
+      dynamic: true, provenance: projectValue("project", value),
+    })
   }
 }
 
@@ -778,6 +809,112 @@ describe("Connect integration view", () => {
     fireEvent.change(input, { target: { value: JSON.stringify({ Authorization: "[redacted]", Accept: "application/vnd.acme+json" }, null, 2) } })
     const expected = [{ kind: "set", layer: "project", path: "tracker.options.headers.Accept", value: "application/vnd.acme+json" }]
     await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual(expected))
+    await waitFor(() => {
+      const last = server.state.previewRequests.at(-1)
+      expect(last?.edits).toEqual(expected)
+      expect(JSON.stringify(last?.edits)).not.toContain("[redacted]")
+    })
+  })
+
+  it("keeps nested JSON field edits before the preview returns and cancels a reverted nested key", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("headers", "Headers", { control: "map", type: "object" }))
+    const config = configFixture()
+    const headers = { Authorization: "[redacted]", Accept: "application/json" }
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", headers }
+    config.properties.push(prop("tracker.options.headers", "Headers", {
+      control: "map", type: "object", value: headers, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", headers),
+    }))
+    const server = makeServer({ catalog, config })
+    await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const input = within(tracker).getByLabelText("Headers JSON value")
+    const edited = { Authorization: "[redacted]", Accept: "application/vnd.acme+json" }
+    fireEvent.change(input, { target: { value: JSON.stringify(edited, null, 2) } })
+    expect(input).toHaveValue(JSON.stringify(edited, null, 2))
+    expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "set", layer: "project", path: "tracker.options.headers.Accept", value: "application/vnd.acme+json" },
+    ])
+    expect(within(tracker).getByRole("group", { name: "Headers" })).toHaveTextContent("application/vnd.acme+json")
+    fireEvent.change(input, { target: { value: JSON.stringify(headers, null, 2) } })
+    expect(input).toHaveValue(JSON.stringify(headers, null, 2))
+    expect(useConfigDraftStore.getState().edits).toEqual([])
+  })
+
+  it("preserves redacted leaves inside array-valued fields when editing a sibling and applies numeric option paths", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("targets", "Targets", { control: "list", type: "array" }))
+    local.fields.push(field("settings", "Settings", { control: "map", type: "object" }))
+    const config = configFixture()
+    const targets = [{ token: "[redacted]", name: "alpha" }, { name: "beta" }]
+    const settings = { endpoints: [{ token: "[redacted]", url: "https://one.example" }] }
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", targets, settings }
+    config.properties.push(prop("tracker.options.targets", "Targets", {
+      control: "list", type: "array", value: targets, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", targets),
+    }))
+    config.properties.push(prop("tracker.options.settings", "Settings", {
+      control: "map", type: "object", value: settings, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", settings),
+    }))
+    const server = makeServer({ catalog, config })
+    await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const targetsInput = within(tracker).getByLabelText("Targets JSON value")
+    const editedTargets = [{ token: "[redacted]", name: "gamma" }, { name: "beta" }]
+    fireEvent.change(targetsInput, { target: { value: JSON.stringify(editedTargets, null, 2) } })
+    expect(targetsInput).toHaveValue(JSON.stringify(editedTargets, null, 2))
+    expect(useConfigDraftStore.getState().edits).toEqual([
+      { kind: "set", layer: "project", path: "tracker.options.targets.0.name", value: "gamma" },
+    ])
+    const settingsInput = within(tracker).getByLabelText("Settings JSON value")
+    const editedSettings = { endpoints: [{ token: "[redacted]", url: "https://two.example" }] }
+    fireEvent.change(settingsInput, { target: { value: JSON.stringify(editedSettings, null, 2) } })
+    expect(settingsInput).toHaveValue(JSON.stringify(editedSettings, null, 2))
+    const edits = useConfigDraftStore.getState().edits
+    expect(edits).toEqual([
+      { kind: "set", layer: "project", path: "tracker.options.targets.0.name", value: "gamma" },
+      { kind: "set", layer: "project", path: "tracker.options.settings.endpoints.0.url", value: "https://two.example" },
+    ])
+    expect(JSON.stringify(edits)).not.toContain("[redacted]")
+    await waitFor(() => {
+      const last = server.state.previewRequests.at(-1)
+      expect(last?.edits).toEqual(edits)
+      expect(JSON.stringify(last?.edits)).not.toContain("[redacted]")
+    })
+    await waitFor(() => expect(within(tracker).getByLabelText("Targets JSON value")).toHaveValue(JSON.stringify(editedTargets, null, 2)))
+    expect(within(tracker).getByLabelText("Settings JSON value")).toHaveValue(JSON.stringify(editedSettings, null, 2))
+  })
+
+  it("preserves redacted leaves inside arrays when applying raw JSON options", async () => {
+    const catalog = catalogFixture()
+    const local = catalog.ports.find((entry) => entry.port === "tracker")!.adapters.find((entry) => entry.name === "local-md")!
+    local.fields.push(field("targets", "Targets", { control: "list", type: "array" }))
+    const config = configFixture()
+    const targets = [{ token: "[redacted]", name: "alpha" }]
+    config.properties.find((entry) => entry.path === "tracker.options")!.value = { dir: "tasks", token: "[redacted]", targets }
+    config.properties.push(prop("tracker.options.targets", "Targets", {
+      control: "list", type: "array", value: targets, valuePresent: true,
+      source: ".dev-rover/config.jsonc", explicitlyConfigured: true, dynamic: true,
+      provenance: projectValue("project", targets),
+    }))
+    const server = makeServer({ catalog, config })
+    const user = await openConnect(server.fetchImpl)
+    const tracker = card("Tracker")
+    const raw = within(tracker).getByLabelText("tracker raw JSON options") as HTMLTextAreaElement
+    const parsed = JSON.parse(raw.value) as Record<string, unknown>
+    ;(parsed.targets as Array<Record<string, unknown>>)[0]!.name = "delta"
+    fireEvent.change(raw, { target: { value: JSON.stringify(parsed, null, 2) } })
+    await user.click(within(tracker).getByRole("button", { name: "Apply raw JSON" }))
+    const expected = [{ kind: "set", layer: "project", path: "tracker.options.targets.0.name", value: "delta" }]
+    await waitFor(() => expect(useConfigDraftStore.getState().edits).toEqual(expected))
+    expect(JSON.stringify(useConfigDraftStore.getState().edits)).not.toContain("[redacted]")
     await waitFor(() => {
       const last = server.state.previewRequests.at(-1)
       expect(last?.edits).toEqual(expected)

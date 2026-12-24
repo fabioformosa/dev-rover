@@ -147,7 +147,9 @@ describe("integration catalog", () => {
         assert.ok(metadata.label.trim().length > 0, `${key} has a label`)
         assert.ok(metadata.description.trim().length > 0, `${key} has a description`)
         const keys = new Set(metadata.fields.map((field) => field.key))
-        for (const expected of BUILT_IN_OPTION_KEYS[port][name] ?? []) {
+        const declaredKeys = BUILT_IN_OPTION_KEYS[port][name]
+        assert.ok(declaredKeys, `${key} must declare its option keys in BUILT_IN_OPTION_KEYS`)
+        for (const expected of declaredKeys) {
           assert.ok(keys.has(expected), `${key} lacks metadata for option ${expected}`)
         }
         for (const field of metadata.fields) {
@@ -386,6 +388,42 @@ describe("integration candidate validation", () => {
       assert.equal(forgePreview.response.valid, false)
       assert.ok(forgePreview.response.issues.some((issue) => issue.path === "forge.options.merge_method"), JSON.stringify(forgePreview.response.issues))
     }
+  })
+
+  it("applies nested array index option edits and preserves untouched credential references", async () => {
+    const ws = workspace({
+      tracker: {
+        adapter: "local-md",
+        options: {
+          dir: "tasks",
+          headers: {
+            token: "{env:CONNECT_SECRET}",
+            items: [{ name: "alpha", token: "{env:CONNECT_SECRET}" }, { name: "beta" }],
+          },
+        },
+      },
+    })
+    const service = new ConfigEditService({ registryPath: ws.registryPath, env: ws.env, home: ws.root, userConfigPath: ws.userConfigPath })
+    const edits = [
+      { kind: "set" as const, layer: "project" as const, path: "tracker.options.headers.items.0.name", value: "gamma" },
+      { kind: "set" as const, layer: "project" as const, path: "tracker.options.headers.items.2.name", value: "delta" },
+      { kind: "remove" as const, layer: "project" as const, path: "tracker.options.headers.items.1" },
+    ]
+    const preview = await service.preview("p_project", undefined, { edits })
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    assert.equal(preview.response.valid, true, JSON.stringify(preview.response.issues))
+    assert.equal(JSON.stringify(preview.response).includes(DISCOVERY_SECRET), false)
+    const saved = await service.save("p_project", undefined, { edits, expectedRevisions: preview.response.revisions })
+    assert.equal(saved.kind, "response")
+    const text = readFileSync(path.join(ws.dir, ".dev-rover", "config.jsonc"), "utf8")
+    const parsed = parse(text) as { tracker: { options: { headers: { token: string; items: Array<{ name: string; token?: string }> } } } }
+    assert.equal(parsed.tracker.options.headers.token, "{env:CONNECT_SECRET}")
+    assert.deepEqual(parsed.tracker.options.headers.items, [
+      { name: "gamma", token: "{env:CONNECT_SECRET}" },
+      { name: "delta" },
+    ])
+    assert.equal(text.includes(DISCOVERY_SECRET), false)
   })
 })
 

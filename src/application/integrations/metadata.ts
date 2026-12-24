@@ -121,6 +121,7 @@ export const BUILT_IN_METADATA: Record<string, CuratedAdapter> = {
       text("dir", "Markdown directory", "Directory holding one Markdown file per task; a relative path starts at the project root.", { defaultValue: "tasks", examples: ["docs/work-items"] }),
       text("prefix", "Work item ID prefix", "Prefix of new work item IDs, such as APP for APP-1.", { defaultValue: "DR", constraints: { pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" }, examples: ["APP"] }),
       text("initial_status", "Initial status", "Status a newly created Markdown work item gets.", { defaultValue: "new", examples: ["new"] }),
+      json("capture", "Capture fields", "Local Markdown work items do not support capture placement fields; declaring capture.fields is rejected."),
     ],
     test: { ...TRACKER_FETCH_TEST, summary: "Reads one existing Markdown work item by ID without changing it." },
   },

@@ -34,6 +34,7 @@ export interface DraftState {
   setSearch(search: string): void
   appendEdit(edit: ConfigPropertyEdit): void
   appendBatch(edits: ConfigPropertyEdit[]): void
+  cancelFieldEdits(path: string): void
   undo(): void
   redo(): void
   discard(): void
@@ -141,6 +142,22 @@ export const useConfigDraftStore = create<DraftState>((set, get) => ({
       conflict: undefined,
       reapplyNotice: false,
     }))
+  },
+  cancelFieldEdits(path) {
+    set((state) => {
+      const matches = (edit: ConfigPropertyEdit) => edit.path === path || edit.path.startsWith(`${path}.`)
+      if (!state.edits.some(matches)) return state
+      const edits = state.edits.filter((edit) => !matches(edit))
+      return {
+        edits,
+        historyGroups: edits.map(() => 1),
+        redoStack: [],
+        redoGroups: [],
+        confirmed: false,
+        conflict: undefined,
+        reapplyNotice: false,
+      }
+    })
   },
   undo() {
     set((state) => {

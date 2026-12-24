@@ -13,7 +13,7 @@ import { TRACKER_OPERATION_OPTION_KEYS } from "./tracker-ops.ts"
  */
 export const BUILT_IN_OPTION_KEYS: Record<Port, Record<string, readonly string[]>> = {
   tracker: {
-    "local-md": LOCAL_MD_OPTION_KEYS,
+    "local-md": [...LOCAL_MD_OPTION_KEYS, CAPTURE_OPTION_KEY],
     mcp: [ADAPTER_TRANSPORT_OPTIONS.server, ...TRACKER_OPERATION_OPTION_KEYS, CAPTURE_OPTION_KEY],
     command: [...TRACKER_OPERATION_OPTION_KEYS, CAPTURE_OPTION_KEY],
     script: [ADAPTER_TRANSPORT_OPTIONS.module, CAPTURE_OPTION_KEY],

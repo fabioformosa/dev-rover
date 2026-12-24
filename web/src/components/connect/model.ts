@@ -74,25 +74,48 @@ export function setEdit(path: string, value: unknown): ConfigPropertyEdit {
   return { kind: "set", layer: "project", path, value: value as JsonEditValue }
 }
 
-function setNested(target: Record<string, unknown>, segments: readonly string[], value: unknown): void {
-  let current = target
-  for (const segment of segments.slice(0, -1)) {
-    const next: unknown = current[segment]
-    if (!isPlainRecord(next)) current[segment] = {}
-    current = current[segment] as Record<string, unknown>
-  }
-  const last = segments.at(-1)
-  if (last !== undefined) current[last] = cloneJson(value)
+function isIndexSegment(segment: string): boolean {
+  return /^(0|[1-9]\d*)$/.test(segment)
 }
 
-function deleteNested(target: Record<string, unknown>, segments: readonly string[]): void {
-  let current: Record<string, unknown> | undefined = target
-  for (const segment of segments.slice(0, -1)) {
-    const next: unknown = current?.[segment]
-    current = isPlainRecord(next) ? next : undefined
+function setAtPath(root: unknown, segments: readonly string[], value: unknown): unknown {
+  if (segments.length === 0) return cloneJson(value)
+  const [head, ...rest] = segments
+  if (Array.isArray(root)) {
+    if (!isIndexSegment(head!)) return root
+    const copy = [...root]
+    const index = Number(head)
+    copy[index] = rest.length === 0 ? cloneJson(value) : setAtPath(copy[index], rest, value)
+    return copy
   }
-  const last = segments.at(-1)
-  if (current && last !== undefined) delete current[last]
+  const base: Record<string, unknown> = isPlainRecord(root) ? { ...root } : {}
+  base[head!] = rest.length === 0 ? cloneJson(value) : setAtPath(base[head!], rest, value)
+  return base
+}
+
+function deleteAtPath(root: unknown, segments: readonly string[]): unknown {
+  if (segments.length === 0) return root
+  const [head, ...rest] = segments
+  if (Array.isArray(root)) {
+    if (!isIndexSegment(head!)) return root
+    const copy = [...root]
+    const index = Number(head)
+    if (rest.length === 0) copy.splice(index, 1)
+    else copy[index] = deleteAtPath(copy[index], rest)
+    return copy
+  }
+  if (!isPlainRecord(root)) return root
+  const copy = { ...root }
+  if (rest.length === 0) delete copy[head!]
+  else if (Object.hasOwn(copy, head!)) copy[head!] = deleteAtPath(copy[head!], rest)
+  return copy
+}
+
+function applyNestedOptionEdit(result: Record<string, unknown>, segments: readonly string[], edit: ConfigPropertyEdit): void {
+  const updated = edit.kind === "set" ? setAtPath(result, segments, edit.value) : deleteAtPath(result, segments)
+  if (!isPlainRecord(updated)) return
+  clearOptions(result)
+  Object.assign(result, updated)
 }
 
 function clearOptions(result: Record<string, unknown>): void {
@@ -110,9 +133,7 @@ function applyOptionsEdit(result: Record<string, unknown>, prefix: string, edit:
     return
   }
   if (!edit.path.startsWith(`${prefix}.`)) return
-  const segments = edit.path.slice(prefix.length + 1).split(".")
-  if (edit.kind === "set") setNested(result, segments, edit.value)
-  else deleteNested(result, segments)
+  applyNestedOptionEdit(result, edit.path.slice(prefix.length + 1).split("."), edit)
 }
 
 /** Applies the project-layer options edits in order to a redacted base options object. */
@@ -140,6 +161,7 @@ export interface IntegrationFieldState {
   readonly field: IntegrationField
   readonly path: string
   readonly value: unknown
+  readonly baseValue: unknown
   readonly defaultValue: unknown
   readonly hasDefault: boolean
   readonly source: string
@@ -178,17 +200,36 @@ function fieldDefault(field: IntegrationField): unknown {
   return field.hasDefault ? cloneJson(field.defaultValue) : undefined
 }
 
+function fieldMatchesPath(edit: ConfigPropertyEdit, path: string): boolean {
+  return edit.layer === "project" && (edit.path === path || edit.path.startsWith(`${path}.`))
+}
+
+function fieldBaseValue(property: ConfigProperty | undefined, field: IntegrationField): unknown {
+  return property?.valuePresent ? property.value : fieldDefault(field)
+}
+
+function applyFieldEdits(field: IntegrationField, path: string, base: unknown, edits: readonly ConfigPropertyEdit[]): unknown {
+  let value = cloneJson(base)
+  for (const edit of edits) {
+    if (edit.path === path) {
+      value = edit.kind === "set" ? cloneJson(edit.value) : fieldDefault(field)
+      continue
+    }
+    const segments = edit.path.slice(path.length + 1).split(".")
+    value = edit.kind === "set" ? setAtPath(value, segments, edit.value) : deleteAtPath(value, segments)
+  }
+  return value
+}
+
 function fieldEffectiveValue(
   property: ConfigProperty | undefined,
   field: IntegrationField,
-  last: ConfigPropertyEdit | undefined,
-  previewCurrent: boolean,
+  path: string,
+  base: unknown,
+  edits: readonly ConfigPropertyEdit[],
 ): unknown {
-  let value = property?.valuePresent ? property.value : fieldDefault(field)
-  if (previewCurrent) return value
-  if (last?.kind === "set") value = last.value
-  else if (last?.kind === "remove") value = fieldDefault(field)
-  return value
+  if (edits.length === 0) return property?.valuePresent ? property.value : fieldDefault(field)
+  return applyFieldEdits(field, path, base, edits)
 }
 
 function fieldSource(property: ConfigProperty | undefined, hasDefault: boolean): string {
@@ -202,13 +243,15 @@ function fieldStateFor(
   port: IntegrationPort,
   field: IntegrationField,
   properties: ReadonlyMap<string, ConfigProperty>,
+  baseProperties: ReadonlyMap<string, ConfigProperty>,
   edits: readonly ConfigPropertyEdit[],
   values: Record<string, unknown>,
-  previewCurrent: boolean,
 ): IntegrationFieldState {
   const path = `${port}.options.${field.key}`
   const property = properties.get(path)
-  const last = [...edits].reverse().find((edit) => edit.layer === "project" && edit.path === path)
+  const base = fieldBaseValue(baseProperties.get(path), field)
+  const matching = edits.filter((edit) => fieldMatchesPath(edit, path))
+  const last = matching.at(-1)
   const visible = field.conditional ? integrationConditionVisible(field.conditional, values) : true
   const defaultValue = property?.hasDefault ? property.defaultValue : field.defaultValue
   const hasDefault = property?.hasDefault ?? field.hasDefault
@@ -216,7 +259,8 @@ function fieldStateFor(
   return {
     field,
     path,
-    value: fieldEffectiveValue(property, field, last, previewCurrent),
+    value: fieldEffectiveValue(property, field, path, base, matching),
+    baseValue: cloneJson(base),
     defaultValue,
     hasDefault,
     source: fieldSource(property, hasDefault),
@@ -227,7 +271,7 @@ function fieldStateFor(
     visible,
     ...(field.conditional && !visible ? { hiddenReason: field.conditional.reason } : {}),
     pending: last !== undefined,
-    pendingRemoved: last?.kind === "remove",
+    pendingRemoved: last?.kind === "remove" && last.path === path,
   }
 }
 
@@ -263,6 +307,8 @@ function optionsOverrideSourceFor(port: IntegrationPort, properties: ReadonlyMap
 
 export function resolvePortState(input: ResolvePortInput): PortResolvedState {
   const { port, catalogPort, previewCurrent, edits } = input
+  const baseProperties = new Map<string, ConfigProperty>()
+  for (const property of input.baseProperties ?? []) baseProperties.set(property.path, property)
   const properties = new Map<string, ConfigProperty>()
   const sourceProperties = previewCurrent && input.previewProperties ? input.previewProperties : (input.baseProperties ?? [])
   for (const property of sourceProperties) properties.set(property.path, property)
@@ -272,7 +318,7 @@ export function resolvePortState(input: ResolvePortInput): PortResolvedState {
   const adapter = catalogPort?.adapters.find((entry) => entry.name === adapterName)
   const options = resolvedOptions(port, optionsProperty, previewCurrent, edits)
   const values = valuesWithDefaults(adapter, options)
-  const fields = (adapter?.fields ?? []).map((field) => fieldStateFor(port, field, properties, edits, values, previewCurrent))
+  const fields = (adapter?.fields ?? []).map((field) => fieldStateFor(port, field, properties, baseProperties, edits, values))
   return {
     adapterName,
     adapter,
@@ -297,23 +343,51 @@ export function parseRawOptions(text: string): { ok: true; value: Record<string,
   return { ok: true, value: parsed }
 }
 
-function sameJson(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
+}
+
+function containsRedacted(value: unknown): boolean {
+  if (value === REDACTED) return true
+  if (Array.isArray(value)) return value.some(containsRedacted)
+  if (isPlainRecord(value)) return Object.values(value).some(containsRedacted)
+  return false
+}
+
+function diffObject(base: Record<string, unknown>, next: Record<string, unknown>, at: string, edits: ConfigPropertyEdit[]): void {
+  const keys = new Set([...Object.keys(base), ...Object.keys(next)])
+  for (const key of keys) {
+    const path = `${at}.${key}`
+    if (!Object.hasOwn(next, key)) edits.push({ kind: "remove", layer: "project", path })
+    else if (!Object.hasOwn(base, key)) {
+      if (!containsRedacted(next[key])) edits.push(setEdit(path, next[key]))
+    } else diffRawValue(base[key], next[key], path, edits)
+  }
+}
+
+function diffArray(base: readonly unknown[], next: readonly unknown[], at: string, edits: ConfigPropertyEdit[]): void {
+  const shared = Math.min(base.length, next.length)
+  for (let index = 0; index < shared; index++) diffRawValue(base[index], next[index], `${at}.${index}`, edits)
+  for (let index = shared; index < next.length; index++) {
+    if (!containsRedacted(next[index])) edits.push(setEdit(`${at}.${index}`, next[index]))
+  }
+  for (let index = base.length - 1; index >= next.length; index--) {
+    edits.push({ kind: "remove", layer: "project", path: `${at}.${index}` })
+  }
 }
 
 function diffRawValue(base: unknown, next: unknown, at: string, edits: ConfigPropertyEdit[]): void {
   if (base === REDACTED && next === REDACTED) return
   if (isPlainRecord(base) && isPlainRecord(next)) {
-    const keys = new Set([...Object.keys(base), ...Object.keys(next)])
-    for (const key of keys) {
-      const path = `${at}.${key}`
-      if (!Object.hasOwn(next, key)) edits.push({ kind: "remove", layer: "project", path })
-      else if (!Object.hasOwn(base, key)) edits.push(setEdit(path, next[key]))
-      else diffRawValue(base[key], next[key], path, edits)
-    }
+    diffObject(base, next, at, edits)
     return
   }
-  if (!sameJson(base, next)) edits.push(setEdit(at, next))
+  if (Array.isArray(base) && Array.isArray(next)) {
+    diffArray(base, next, at, edits)
+    return
+  }
+  if (sameJson(base, next) || containsRedacted(next)) return
+  edits.push(setEdit(at, next))
 }
 
 /**
@@ -327,17 +401,19 @@ export function rawOptionsEdits(port: IntegrationPort, base: Record<string, unkn
 }
 
 /**
- * Diffs an edited JSON/map field against its redacted base value: untouched `[redacted]` leaves emit
- * no edit, and changed leaves emit project-layer set edits at their nested paths so existing
+ * Diffs an edited JSON/map/list field against its redacted base value: untouched `[redacted]` leaves
+ * emit no edit, and changed leaves emit project-layer set edits at their nested paths so existing
  * credential values and references survive the edit.
  */
 export function fieldValueEdits(path: string, base: unknown, next: unknown): ConfigPropertyEdit[] {
-  if (isPlainRecord(base) && isPlainRecord(next)) {
+  const composite = (isPlainRecord(base) && isPlainRecord(next)) || (Array.isArray(base) && Array.isArray(next))
+  if (composite) {
     const edits: ConfigPropertyEdit[] = []
     diffRawValue(base, next, path, edits)
     return edits
   }
-  return sameJson(base, next) ? [] : [setEdit(path, next)]
+  if (sameJson(base, next) || containsRedacted(next)) return []
+  return [setEdit(path, next)]
 }
 
 export function adapterSwitchEdits(port: IntegrationPort, nextAdapter: string): ConfigPropertyEdit[] {
