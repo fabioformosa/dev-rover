@@ -875,53 +875,113 @@ const SCANNER_EOF: number = 17
 function redactCommentCredentials(text: string): string {
   const scanner = createScanner(text, false)
   const ranges: CredentialRange[] = []
-  for (;;) {
-    const token = scanner.scan()
-    if (token === SCANNER_EOF) break
-    if (token !== SCANNER_LINE_COMMENT && token !== SCANNER_BLOCK_COMMENT) continue
-    const offset = scanner.getTokenOffset()
-    const length = scanner.getTokenLength()
-    const raw = text.slice(offset, offset + length)
-    if (!raw.startsWith("//") && !raw.startsWith("/*")) continue
-    const suffix = token === SCANNER_BLOCK_COMMENT && raw.endsWith("*/") ? 2 : 0
-    const contentStart = offset + 2
-    const contentLength = Math.max(0, length - 2 - suffix)
-    const content = text.slice(contentStart, contentStart + contentLength)
-    const valueOffset = credentialCommentValueOffset(content)
-    if (valueOffset === undefined) continue
-    const start = contentStart + valueOffset
-    let end = contentStart + contentLength
-    while (end > start && /\s/.test(text[end - 1]!)) end--
-    if (end <= start) continue
-    ranges.push({ offset: start, length: end - start, content: "[redacted]" })
+  let token = scanner.scan()
+  while (token !== SCANNER_EOF) {
+    if (token === SCANNER_LINE_COMMENT || token === SCANNER_BLOCK_COMMENT) {
+      const range = credentialRangeInComment(
+        text,
+        scanner.getTokenOffset(),
+        scanner.getTokenLength(),
+        token === SCANNER_BLOCK_COMMENT,
+      )
+      if (range) ranges.push(range)
+    }
+    token = scanner.scan()
   }
   if (ranges.length === 0) return text
   return applyEdits(text, ranges.map((range) => ({ ...range })))
 }
 
+function credentialRangeInComment(text: string, offset: number, length: number, block: boolean): CredentialRange | undefined {
+  const raw = text.slice(offset, offset + length)
+  if (!raw.startsWith("//") && !raw.startsWith("/*")) return undefined
+  const suffix = block && raw.endsWith("*/") ? 2 : 0
+  const contentStart = offset + 2
+  const contentLength = Math.max(0, length - 2 - suffix)
+  const content = text.slice(contentStart, contentStart + contentLength)
+  const valueOffset = credentialCommentValueOffset(content)
+  if (valueOffset === undefined) return undefined
+  const start = contentStart + valueOffset
+  let end = contentStart + contentLength
+  while (end > start && /\s/.test(text[end - 1]!)) end--
+  if (end <= start) return undefined
+  return { offset: start, length: end - start, content: "[redacted]" }
+}
+
 /** Offset where the value after a credential-like key inside a comment starts, if any. */
 function credentialCommentValueOffset(content: string): number | undefined {
-  const pattern = /("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[A-Za-z0-9_.$-]+)(\s*[:=]\s*)/g
-  for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) {
-    const keyText = match[1]!
-    let key: string
-    if (keyText.startsWith("\"")) {
-      try {
-        key = JSON.parse(keyText) as string
-      } catch {
-        key = keyText.slice(1, -1)
-      }
-    } else if (keyText.startsWith("'")) {
-      key = keyText.slice(1, -1)
-    } else {
-      key = keyText
+  let cursor = 0
+  while (cursor < content.length) {
+    const keyText = commentKeyAt(content, cursor)
+    if (keyText === undefined) {
+      cursor += 1
+      continue
     }
-    if (!isCredentialPath(key)) continue
-    const valueStart = match.index + keyText.length + match[2]!.length
-    if (content.slice(valueStart).trim().length === 0) return undefined
-    return valueStart
+    const separatorEnd = commentSeparatorEnd(content, cursor + keyText.length)
+    if (separatorEnd === undefined) {
+      cursor += 1
+      continue
+    }
+    if (!isCredentialPath(parseCommentKey(keyText))) {
+      cursor = separatorEnd
+      continue
+    }
+    if (content.slice(separatorEnd).trim().length === 0) return undefined
+    return separatorEnd
   }
   return undefined
+}
+
+function parseCommentKey(keyText: string): string {
+  if (keyText.startsWith("\"")) {
+    try {
+      return JSON.parse(keyText) as string
+    } catch {
+      return keyText.slice(1, -1)
+    }
+  }
+  return keyText.startsWith("'") ? keyText.slice(1, -1) : keyText
+}
+
+function commentKeyAt(content: string, offset: number): string | undefined {
+  const first = content[offset]
+  if (first === "\"" || first === "'") return quotedCommentKey(content, offset, first)
+  return unquotedCommentKey(content, offset)
+}
+
+function quotedCommentKey(content: string, offset: number, quote: "\"" | "'"): string | undefined {
+  let cursor = offset + 1
+  while (cursor < content.length) {
+    const char = content[cursor]!
+    if (char === quote) return content.slice(offset, cursor + 1)
+    if (char === "\n" || char === "\r") return undefined
+    if (quote === "\"" && char === "\\") {
+      const escaped = content[cursor + 1]
+      if (escaped === undefined || escaped === "\n" || escaped === "\r" || escaped === "\u2028" || escaped === "\u2029") {
+        return undefined
+      }
+      cursor += 2
+      continue
+    }
+    cursor += 1
+  }
+  return undefined
+}
+
+function unquotedCommentKey(content: string, offset: number): string | undefined {
+  let cursor = offset
+  while (cursor < content.length && /[A-Za-z0-9_.$-]/.test(content[cursor]!)) cursor += 1
+  return cursor > offset ? content.slice(offset, cursor) : undefined
+}
+
+function commentSeparatorEnd(content: string, offset: number): number | undefined {
+  let cursor = offset
+  while (cursor < content.length && /\s/.test(content[cursor]!)) cursor += 1
+  const separator = content[cursor]
+  if (separator !== ":" && separator !== "=") return undefined
+  cursor += 1
+  while (cursor < content.length && /\s/.test(content[cursor]!)) cursor += 1
+  return cursor
 }
 
 function collectCredentialRanges(node: Node, at: string, ranges: CredentialRange[]): void {
