@@ -1,13 +1,15 @@
 import { homedir } from "node:os"
 import path from "node:path"
+import { mergeCheckLayers } from "./checks.ts"
 import { defaults } from "./defaults.ts"
 import { deriveChecks, derivedSource } from "./derive.ts"
+import { validateDiscoveryConfig } from "./discovery.ts"
 import { duration } from "./duration.ts"
 import { ConfigError, type ConfigIssue } from "./errors.ts"
-import { readLayer, type ReadContext } from "./jsonc.ts"
+import { isPlainObject, readLayer, type ReadContext } from "./jsonc.ts"
 import { getPath, mergeLayer, setPath } from "./merge.ts"
 import { legacyIssues } from "./migrate.ts"
-import type { ConfigOverride, DevRoverConfig, LimitRule, Sources } from "./types.ts"
+import type { CheckConfig, ConfigOverride, DevRoverConfig, LimitRule, Sources } from "./types.ts"
 import { validateLayer } from "./validate.ts"
 
 export interface LoadOptions {
@@ -75,6 +77,8 @@ export type ConfigEvaluation =
     warnings: string[]
     merged: Record<string, unknown>
     provenance: Record<string, ConfigProvenanceEntry[]>
+    /** Effective source label of each check id, while `sources.checks` keeps the aggregate label. */
+    checkSources: Record<string, string>
     defaults: Record<string, unknown>
     layers: ConfigLayerValues
     files: ConfigLayerFiles
@@ -119,12 +123,17 @@ export function evaluateConfig(options: LoadOptions): ConfigEvaluation {
   }
   if (context.issues.length > 0) return { ok: false, issues: context.issues, warnings: context.warnings, layers, files }
 
-  const { merged, sources, provenance } = mergeConfigLayers(options, layers, files, label, context)
+  const { merged, sources, provenance, checkSources } = mergeConfigLayers(options, layers, files, label, context)
   if (getPath(merged, "vcs.merge.mode") === "local-push") deprecateLocalPush(merged, sources, context)
   normalize(merged)
 
+  const discovery = getPath(merged, "repos.discovery")
+  const discoveryIssues = isPlainObject(discovery)
+    ? validateDiscoveryConfig(options.projectDir, discovery, (at) => sourceOf(sources, at))
+    : []
   const issues = [
     ...validateLayer("effective", merged, (at) => sourceOf(sources, at)),
+    ...discoveryIssues,
     ...context.issues,
   ]
   if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(files.project)))
@@ -137,6 +146,7 @@ export function evaluateConfig(options: LoadOptions): ConfigEvaluation {
     warnings: context.warnings,
     merged,
     provenance,
+    checkSources,
     defaults: defaults(),
     layers,
     files,
@@ -193,15 +203,39 @@ export function mergeConfigLayers(
   files: ConfigLayerFiles,
   label: (file: string) => string,
   context: ReadContext,
-): { merged: Record<string, unknown>; sources: Sources; provenance: Record<string, ConfigProvenanceEntry[]> } {
+): {
+  merged: Record<string, unknown>
+  sources: Sources
+  provenance: Record<string, ConfigProvenanceEntry[]>
+  checkSources: Record<string, string>
+} {
   const merged: Record<string, unknown> = {}
   const sources: Sources = {}
   const provenance: Record<string, ConfigProvenanceEntry[]> = {}
+  const checkSources: Record<string, string> = {}
   let order = 0
   const explicit = (layer: Record<string, unknown>, layerId: ConfigProvenanceLayer, source: string) => {
     for (const entry of explicitEntries(layer, layerId, source, () => order++)) {
       provenance[entry.path] = [...(provenance[entry.path] ?? []), entry]
     }
+  }
+  const applyChecks = (checks: readonly CheckConfig[], source: string, replace: boolean) => {
+    const base = replace || !Array.isArray(merged.checks) ? [] : merged.checks as CheckConfig[]
+    const next = mergeCheckLayers(base, checks)
+    merged.checks = next
+    if (checks.length === 0) {
+      for (const key of Object.keys(sources)) {
+        if (key === "checks" || key.startsWith("checks.")) delete sources[key]
+      }
+      for (const key of Object.keys(checkSources)) delete checkSources[key]
+      sources.checks = source
+      return
+    }
+    for (const check of checks) {
+      sources[`checks.${check.id}`] = source
+      checkSources[check.id] = source
+    }
+    sources.checks = source
   }
   mergeLayer(merged, defaults(), "default", sources)
   if (layers.user) {
@@ -221,20 +255,27 @@ export function mergeConfigLayers(
     if (derived.checks.length > 0) {
       const source = derivedSource(derived.from)
       explicit({ checks: derived.checks }, "detected", source)
-      mergeLayer(merged, { checks: derived.checks }, source, sources)
+      applyChecks(derived.checks, source, false)
     }
   }
   for (const [layer, file, id] of [[layers.hub, files.hub, "hub"], [layers.repo, files.repo, "repo"]] as const) {
     if (!layer || !file) continue
     checkMergeModeTightening(merged, layer, label(file), sources, context.issues)
     explicit(layer, id, label(file))
-    mergeLayer(merged, layer, label(file), sources)
+    if (Object.prototype.hasOwnProperty.call(layer, "checks") && Array.isArray(layer.checks)) {
+      applyChecks(layer.checks as CheckConfig[], label(file), false)
+      const rest = { ...layer }
+      delete rest.checks
+      mergeLayer(merged, rest, label(file), sources)
+    } else {
+      mergeLayer(merged, layer, label(file), sources)
+    }
   }
   for (const override of options.overrides ?? []) {
     explicit({ [override.path]: override.value }, "override", override.source)
     setPath(merged, override.path, override.value, override.source, sources)
   }
-  return { merged, sources, provenance }
+  return { merged, sources, provenance, checkSources }
 }
 
 /** Every leaf an explicit layer sets, including explicit nulls; objects recurse, arrays are leaves. */
@@ -399,7 +440,7 @@ function checkCeilingIssues(config: DevRoverConfig, sources: Sources): ConfigIss
     const violation = limitViolation(check.timeout, rule)
     if (violation) {
       issues.push({
-        source: sourceOf(sources, "checks"),
+        source: sources[`checks.${check.id}`] ?? sourceOf(sources, "checks"),
         path: `checks.${check.id}.timeout`,
         message: `check "${check.id}": ${JSON.stringify(check.timeout)} is not allowed by the project limits: ${violation}`,
       })

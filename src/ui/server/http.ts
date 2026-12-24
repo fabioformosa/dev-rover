@@ -26,6 +26,7 @@ import {
   ProjectIdSchema,
   ProjectsResponseSchema,
   RemoveProjectResponseSchema,
+  RepositoriesResponseSchema,
   SESSION_COOKIE,
   STATUS_PATH,
   StatusResponseSchema,
@@ -41,6 +42,7 @@ import {
 import type { ConfigEditService } from "../../application/config-edit-service.ts"
 import type { ConfigReadService } from "../../application/config-service.ts"
 import type { DiscoveryService } from "../../application/discovery.ts"
+import type { RepositoriesService } from "../../application/repositories-service.ts"
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
 import type { FolderBrowser } from "./folders.ts"
@@ -73,6 +75,7 @@ export interface HttpServerContext {
   readonly folders: FolderBrowser
   readonly configs: ConfigReadService
   readonly configEdits: ConfigEditService
+  readonly repositories: RepositoriesService
   readonly discoveries: DiscoveryService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
@@ -209,6 +212,7 @@ async function handleAuthenticatedApi(
     return
   }
   if (await handleConfigApi(context, request, response, method, pathname)) return
+  if (await handleRepositoriesApi(context, request, response, method, pathname)) return
   if (await handleDiscoveryApi(context, request, response, method, pathname)) return
   if (await handleProjectsApi(context, request, response, method, pathname)) return
   if (await handleFoldersApi(context, request, response, method, pathname)) return
@@ -358,6 +362,86 @@ async function handleConfigSave(context: HttpServerContext, request: IncomingMes
     default:
       mapConfigScopeError(outcome)
   }
+}
+
+interface RepositoriesTarget {
+  readonly rawId: string
+  readonly preview: boolean
+}
+
+function repositoriesTarget(pathname: string): RepositoriesTarget | undefined {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length)
+  const preview = rest.endsWith("/repositories/preview")
+  const suffix = preview ? "/repositories/preview" : "/repositories"
+  if (!preview && !rest.endsWith("/repositories")) return undefined
+  const rawId = rest.slice(0, -suffix.length)
+  if (rawId.length === 0 || rawId.includes("/")) return undefined
+  return { rawId, preview }
+}
+
+function parseRepoQuery(url: URL, response: ServerResponse): { ok: true; repo: string | undefined } | { ok: false } {
+  for (const key of new Set(url.searchParams.keys())) {
+    if (key !== "repo") {
+      sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
+      return { ok: false }
+    }
+  }
+  const repos = url.searchParams.getAll("repo")
+  if (repos.length > 1) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector.", [{ path: "repo", message: "Specify one repository selector." }])
+    return { ok: false }
+  }
+  const repo = repos[0]
+  if (repo !== undefined && repo.trim().length === 0) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector. Use a repository name, never a path.", [{ path: "repo", message: "Invalid repository selector. Use a repository name, never a path." }])
+    return { ok: false }
+  }
+  return { ok: true, repo }
+}
+
+/** `GET /api/projects/{projectId}/repositories` and `POST /api/projects/{projectId}/repositories/preview`. */
+async function handleRepositoriesApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const target = repositoriesTarget(pathname)
+  if (!target) return false
+  const allow = target.preview ? "POST" : "GET"
+  if (method !== allow) {
+    methodNotAllowed(response, allow)
+    return true
+  }
+  const id = decodedProjectId(target.rawId, response)
+  if (id === undefined) return true
+  const url = new URL(request.url ?? "/", "http://127.0.0.1")
+  const query = parseRepoQuery(url, response)
+  if (!query.ok) return true
+  if (!target.preview) {
+    const outcome = await context.repositories.list(id, query.repo)
+    if (outcome.kind === "response") {
+      sendJson(response, 200, RepositoriesResponseSchema.parse(outcome.response))
+      return true
+    }
+    if (outcome.kind === "invalid") throw configInvalidError(outcome.issues)
+    mapConfigScopeError(outcome)
+  }
+  const body = await readBody(request, response, ConfigPreviewRequestSchema)
+  if (!body) return true
+  const outcome = await context.repositories.preview(id, query.repo, body)
+  if (outcome.kind === "response") {
+    sendJson(response, 200, RepositoriesResponseSchema.parse(outcome.response))
+    return true
+  }
+  if (outcome.kind === "request-invalid") {
+    throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+  }
+  if (outcome.kind === "invalid") throw configInvalidError(outcome.issues)
+  mapConfigScopeError(outcome)
 }
 
 interface DiscoveryTarget {

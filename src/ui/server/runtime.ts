@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { ConfigEditService } from "../../application/config-edit-service.ts"
 import { ConfigReadService } from "../../application/config-service.ts"
 import { DiscoveryService } from "../../application/discovery.ts"
+import { RepositoriesService } from "../../application/repositories-service.ts"
 import { AuthStore } from "./auth.ts"
 import { FolderBrowser, type BrowseRootInput } from "./folders.ts"
 import { createUiHttpServer } from "./http.ts"
@@ -151,6 +152,12 @@ export class UiRuntime {
       ...(this.options.replaceConfigFile ? { replaceFile: this.options.replaceConfigFile } : {}),
       ...(this.host.doctor ? { doctor: this.host.doctor } : {}),
     })
+    const repositories = new RepositoriesService({
+      registryPath,
+      env,
+      home,
+      configEdits,
+    })
     const discoveries = new DiscoveryService({
       registryPath,
       env,
@@ -168,6 +175,7 @@ export class UiRuntime {
       folders,
       configs,
       configEdits,
+      repositories,
       discoveries,
       authority,
       origin,

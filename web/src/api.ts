@@ -16,6 +16,7 @@ import {
   PROJECTS_PATH,
   ProjectsResponseSchema,
   RemoveProjectResponseSchema,
+  RepositoriesResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
   SuggestionsResponseSchema,
@@ -26,6 +27,8 @@ import {
   projectConfigSavePath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
+  projectRepositoriesPath,
+  projectRepositoriesPreviewPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
@@ -40,6 +43,7 @@ import {
   type ProjectInspection,
   type ProjectsResponse,
   type RemoveProjectResponse,
+  type RepositoriesResponse,
   type StatusResponse,
   type SuggestionsResponse,
 } from "../../src/ui/contracts/index.ts"
@@ -297,6 +301,28 @@ export function saveConfig(
     `${projectConfigSavePath(projectId)}${query}`,
     { method: "POST", body: JSON.stringify(request) },
     ConfigSaveResponseSchema,
+  )
+}
+
+/** Reads the discovered repositories, merged checks, hook, overrides and problems for a project. */
+export function fetchRepositories(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<RepositoriesResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectRepositoriesPath(projectId)}${query}`, { method: "GET" }, RepositoriesResponseSchema)
+}
+
+/** Builds the candidate Repositories model from draft edits in memory without writing or executing anything. */
+export function previewRepositories(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<RepositoriesResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRepositoriesPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    RepositoriesResponseSchema,
   )
 }
 

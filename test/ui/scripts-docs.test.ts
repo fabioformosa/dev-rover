@@ -57,6 +57,11 @@ describe("UI scripts and documentation", () => {
     assert.match(reference, /POST \/api\/projects\/<projectId>\/discovery\/refresh/)
     assert.match(reference, /shared prerequisite evaluator/i)
     assert.match(readme, /Discovered in OpenCode/)
+    assert.match(readme, /Repos lists every discovered repository/)
+    assert.match(reference, /\/repositories\/preview/)
+    assert.match(reference, /Repositories: discovery, checks, hook and overrides/)
+    assert.match(reference, /explicit `\[\]` disables all lower and detected checks/)
+    assert.match(changelog, /Repository checks merge by id across detected, hub and repository layers/)
 
     const nextStart = changelog.indexOf("## [NEXT-VERSION]")
     assert.notEqual(nextStart, -1)

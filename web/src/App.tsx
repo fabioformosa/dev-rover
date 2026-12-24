@@ -6,6 +6,7 @@ import { ConnectView } from "./components/ConnectView.tsx"
 import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
+import { RepositoriesView } from "./components/RepositoriesView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
 import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
@@ -271,6 +272,15 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
   if (activeId === "settings") {
     return (
       <SettingsView
+        fetchImpl={fetchImpl}
+        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+      />
+    )
+  }
+  if (activeId === "repos") {
+    return (
+      <RepositoriesView
         fetchImpl={fetchImpl}
         activeProjectId={active?.state === "usable" ? active.project.id : null}
         unavailableMessage={settingsUnavailableMessage(active, projectsPending)}

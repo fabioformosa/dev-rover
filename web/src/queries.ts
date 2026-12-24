@@ -12,8 +12,10 @@ import {
   fetchConfig,
   fetchDiscovery,
   fetchProjects,
+  fetchRepositories,
   inspectProject,
   previewConfig,
+  previewRepositories,
   refreshDiscovery,
   removeProject,
   saveConfig,
@@ -31,6 +33,9 @@ export const queryKeys = {
   configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
+  repositories: (projectId: string | null, repo?: string) => ["repositories", projectId ?? "", repo ?? ""] as const,
+  repositoriesPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["repositories-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
 }
 
@@ -117,6 +122,29 @@ export function useConfigPreview(
   return useQuery({
     queryKey: queryKeys.configPreview(projectId, repo, baseKey, requestKey),
     queryFn: () => previewConfig(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useRepositories(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.repositories(projectId, repo),
+    queryFn: () => fetchRepositories(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useRepositoriesPreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.repositoriesPreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewRepositories(projectId!, repo, request!, fetchImpl),
     enabled: Boolean(projectId && request),
   })
 }

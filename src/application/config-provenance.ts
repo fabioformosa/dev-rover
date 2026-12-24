@@ -36,6 +36,8 @@ export interface ConfigReadSuccess {
   effective: Record<string, unknown>
   defaults: Record<string, unknown>
   sources: Sources
+  /** Effective source label of each check id, while `sources.checks` keeps the aggregate label. */
+  checkSources: Record<string, string>
   provenance: Record<string, ConfigProvenanceEntry[]>
   warnings: string[]
   /** Resolved substitution values captured while reading files; callers redact them from output. */
@@ -135,6 +137,7 @@ export function readConfigProvenance(input: ConfigReadInput): ConfigReadResoluti
       effective: base,
       defaults: structuredClone(defaults()),
       sources: {},
+      checkSources: {},
       provenance: {},
       warnings: [],
       substitutions: [],
@@ -172,6 +175,7 @@ export function readConfigProvenance(input: ConfigReadInput): ConfigReadResoluti
     effective: evaluated.merged,
     defaults: evaluated.defaults,
     sources: evaluated.sources,
+    checkSources: evaluated.checkSources,
     provenance: evaluated.provenance,
     warnings: evaluated.warnings.map((warning) => redactSubstitutions(warning, values)),
     substitutions: values,

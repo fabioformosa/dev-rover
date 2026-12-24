@@ -446,6 +446,72 @@ export function staticSchemaPaths(): string[] {
   return [...schemaTypes.keys()].sort((left, right) => left.localeCompare(right))
 }
 
+function schemaDocForFile(file: string, fallback: SchemaNode & { definitions?: Record<string, SchemaNode> }): SchemaNode & { definitions?: Record<string, SchemaNode> } {
+  if (file === "config.schema.json") return configDoc
+  if (file === "repo.schema.json") return repoDoc
+  return fallback
+}
+
+function resolvePointer(targetDoc: SchemaNode & { definitions?: Record<string, SchemaNode> }, pointer: string | undefined): SchemaNode | undefined {
+  const segments = (pointer ?? "").split("/").filter(Boolean).map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
+  let resolved: unknown = targetDoc
+  for (const segment of segments) {
+    if (!isPlainObject(resolved)) return undefined
+    resolved = resolved[segment]
+  }
+  return isPlainObject(resolved) ? resolved as SchemaNode : undefined
+}
+
+function resolveWithDoc(
+  node: SchemaNode,
+  doc: SchemaNode & { definitions?: Record<string, SchemaNode> },
+): { node: SchemaNode; doc: SchemaNode & { definitions?: Record<string, SchemaNode> } } {
+  let current = node
+  let currentDoc = doc
+  for (let guard = 0; guard < 20 && current.$ref; guard++) {
+    const ref = current.$ref
+    const [file = "", pointer] = ref.includes("#") ? ref.split("#", 2) : ["", ref]
+    const targetDoc = schemaDocForFile(file, currentDoc)
+    const resolved = resolvePointer(targetDoc, pointer)
+    if (!resolved) break
+    current = resolved
+    currentDoc = targetDoc
+  }
+  return { node: current, doc: currentDoc }
+}
+
+const repoLeafPaths = new Set<string>()
+
+function collectRepoLeaves(
+  node: SchemaNode,
+  doc: SchemaNode & { definitions?: Record<string, SchemaNode> },
+  prefix: string,
+): void {
+  const resolved = resolveWithDoc(node, doc)
+  for (const [key, child] of Object.entries(resolved.node.properties ?? {})) {
+    if (key === "$schema") continue
+    const at = prefix ? `${prefix}.${key}` : key
+    const childResolved = resolveWithDoc(child, resolved.doc)
+    const childNode = childResolved.node
+    if (childNode.type === "object" && childNode.properties && Object.keys(childNode.properties).length > 0) {
+      collectRepoLeaves(childNode, childResolved.doc, at)
+      continue
+    }
+    repoLeafPaths.add(at)
+  }
+}
+
+collectRepoLeaves(repoDoc, repoDoc, "")
+
+/** Leaf properties accepted by repo.schema.json, including nested vcs/worktree and reference leaves. */
+export function repositorySchemaPaths(): string[] {
+  return [...repoLeafPaths].sort((left, right) => left.localeCompare(right))
+}
+
+export function isRepositorySchemaPath(path: string): boolean {
+  return repoLeafPaths.has(path)
+}
+
 export function schemaNode(path: string): SchemaNode | undefined {
   return schemaTypes.get(path) as SchemaNode | undefined
 }
