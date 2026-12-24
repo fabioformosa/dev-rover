@@ -219,6 +219,46 @@ describe("ConfigEditService preview", () => {
     assert.match(diff, /"visible-note"|"note": "visible-note"/)
   })
 
+  it("fails closed when malformed JSONC contains a credential value and a valid property edit", async () => {
+    const ws = workspace("single", [
+      "{",
+      "  \"tracker\": { \"adapter\": \"local-md\", \"options\": { \"token\": \"malformed-secret-value\" } },",
+      "  \"run\": { \"review_gate\": \"all\" }",
+      "} trailing garbage",
+    ].join("\n"))
+    const service = singleService(ws)
+    const outcome = await service.preview("p_project", undefined, previewRequest([
+      { kind: "set", layer: "project", path: "run.review_gate", value: "none" },
+    ]))
+    assert.equal(outcome.kind, "response")
+    if (outcome.kind !== "response") return
+    const serialized = JSON.stringify(outcome.response)
+    assert.equal(serialized.includes("malformed-secret-value"), false, "credential must not leak from malformed JSONC")
+    const diff = outcome.response.affectedFiles[0]?.diff ?? ""
+    assert.match(diff, /\[redacted\]/)
+  })
+
+  it("redacts credential-like values inside JSONC comments before diffing", async () => {
+    const ws = workspace("single", [
+      "{",
+      "  // token: \"comment-line-secret\"",
+      "  /* password = block-comment-secret */",
+      "  \"tracker\": { \"adapter\": \"local-md\" },",
+      "  \"run\": { \"review_gate\": \"all\" }",
+      "}",
+    ].join("\n"))
+    const service = singleService(ws)
+    const outcome = await service.preview("p_project", undefined, previewRequest([
+      { kind: "set", layer: "project", path: "run.review_gate", value: "none" },
+    ]))
+    assert.equal(outcome.kind, "response")
+    if (outcome.kind !== "response") return
+    const serialized = JSON.stringify(outcome.response)
+    assert.equal(serialized.includes("comment-line-secret"), false)
+    assert.equal(serialized.includes("block-comment-secret"), false)
+    assert.match(outcome.response.affectedFiles[0]?.diff ?? "", /\[redacted\]/)
+  })
+
   it("flags an adapters edit as command-influencing in preview sensitive changes", async () => {
     const ws = workspace("single", JSON.stringify({ tracker: { adapter: "local-md" } }))
     const service = singleService(ws)
@@ -752,6 +792,69 @@ describe("ConfigEditService save", () => {
     if (retry.kind === "response") assert.equal(retry.response.status, "saved")
     assert.equal(readFileSync(ws.ignoreFile, "utf8"), "node_modules\n.dev-rover/config.local.jsonc\n")
     assert.equal(readFileSync(ws.projectFile, "utf8"), written, "project file with draft edits stays as written")
+  })
+
+  it("returns a conflict when the replayed initial project file changes externally before the retry save", async () => {
+    const ws = workspace("single")
+    writeFileSync(ws.ignoreFile, "node_modules\n")
+    ws.registry([{ id: "p_project", name: "project", path: ws.projectDir, kind: "single" }])
+    let failIgnore = true
+    const service = ws.service({
+      replaceFile: async (temp, target) => {
+        if (failIgnore && target.endsWith(`${path.sep}.gitignore`)) {
+          failIgnore = false
+          throw new Error("simulated gitignore failure")
+        }
+        const { rename } = await import("node:fs/promises")
+        await rename(temp, target)
+      },
+    })
+    const edits: ConfigSaveRequest["edits"] = [
+      { kind: "set", layer: "project", path: "run.max_dev_turns", value: 6 },
+    ]
+    const preview = await service.preview("p_project", undefined, previewRequest(edits, true))
+    assert.equal(preview.kind, "response")
+    if (preview.kind !== "response") return
+    const partial = await service.save("p_project", undefined, saveRequest(edits, preview.response.revisions, true))
+    assert.equal(partial.kind, "response")
+    if (partial.kind !== "response") return
+    assert.equal(partial.response.status, "partial")
+
+    const replay = await service.preview("p_project", undefined, previewRequest(edits, true))
+    assert.equal(replay.kind, "response")
+    if (replay.kind !== "response") return
+    assert.notEqual(replay.response.revisions.project, null, "replay reports the already-written project revision")
+
+    const externalEdit = `${readFileSync(ws.projectFile, "utf8")}\n// edited outside the browser\n`
+    writeFileSync(ws.projectFile, externalEdit)
+    const retry = await service.save("p_project", undefined, saveRequest(edits, replay.response.revisions, true))
+    assert.equal(retry.kind, "conflict")
+    if (retry.kind !== "conflict") return
+    assert.deepEqual(retry.files, [".dev-rover/config.jsonc"])
+    assert.match(retry.message, /\.dev-rover\/config\.jsonc/)
+    assert.equal(readFileSync(ws.projectFile, "utf8"), externalEdit, "external edit is preserved")
+    assert.equal(readFileSync(ws.ignoreFile, "utf8"), "node_modules\n", ".gitignore is not written on conflict")
+  })
+
+  it("returns a conflict when the project changes externally on the already-ignored initial replay branch", async () => {
+    const ws = workspace("single")
+    writeFileSync(ws.ignoreFile, "node_modules\n.dev-rover/config.local.jsonc\n")
+    const initialProject = projectConfigText(projectScaffold(ws.projectDir))
+    ws.write(".dev-rover/config.jsonc", initialProject)
+    const service = singleService(ws)
+    const expectedRevisions = {
+      project: contentHash(initialProject),
+      hub: null,
+      repo: null,
+      gitignore: contentHash("node_modules\n.dev-rover/config.local.jsonc\n"),
+    }
+    const externalEdit = `${initialProject}// edited outside the browser\n`
+    writeFileSync(ws.projectFile, externalEdit)
+    const retry = await service.save("p_project", undefined, saveRequest([], expectedRevisions, true))
+    assert.equal(retry.kind, "conflict")
+    if (retry.kind !== "conflict") return
+    assert.deepEqual(retry.files, [".dev-rover/config.jsonc"])
+    assert.equal(readFileSync(ws.projectFile, "utf8"), externalEdit, "external edit is preserved")
   })
 
   it("rejects gitignore edits and client-supplied paths through the contracts", async () => {

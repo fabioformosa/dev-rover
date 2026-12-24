@@ -3,7 +3,7 @@ import { existsSync, realpathSync, statSync } from "node:fs"
 import { chmod, mkdir, open, rename, rm } from "node:fs/promises"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { applyEdits, findNodeAtLocation, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
+import { applyEdits, createScanner, findNodeAtLocation, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
 import { defaultUserConfigPath, hubRepoFile } from "../config/load.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { getPath } from "../config/merge.ts"
@@ -221,9 +221,12 @@ export class ConfigEditService {
       built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
     } catch (error) {
       if (!(error instanceof EditRequestError)) throw error
-      if (error.code === "initial-exists" && request.expectedRevisions.project === null) {
-        const source = files.find((file) => file.id === "project")?.source ?? ".dev-rover/config.jsonc"
-        return { kind: "outcome", outcome: this.conflictOutcome([source], "Project configuration already exists.") }
+      if (error.code === "initial-exists") {
+        const project = files.find((file) => file.id === "project")
+        const source = project?.source ?? ".dev-rover/config.jsonc"
+        if (!project || request.expectedRevisions.project !== project.baseRevision) {
+          return { kind: "outcome", outcome: this.conflictOutcome([source], "Project configuration already exists.") }
+        }
       }
       return { kind: "outcome", outcome: { kind: "request-invalid", message: error.message, path: error.path } }
     }
@@ -547,8 +550,12 @@ function previewStatus(scope: EditScope, resolution: ConfigReadResolution): Conf
 }
 
 function previewFileChange(change: CandidateChange): ConfigFileChange {
-  const before = change.file.original === undefined ? undefined : redactJsoncCredentials(change.file.original)
-  const after = change.file.candidate === undefined ? undefined : redactJsoncCredentials(change.file.candidate)
+  const redact = (text: string | undefined): string | undefined => {
+    if (text === undefined) return undefined
+    return change.file.id === "gitignore" ? text : redactJsoncCredentials(text)
+  }
+  const before = redact(change.file.original)
+  const after = redact(change.file.candidate)
   return {
     layer: change.file.id,
     source: change.file.source,
@@ -842,18 +849,79 @@ interface CredentialRange {
   readonly content: string
 }
 
+const WITHHELD_MALFORMED_DIFF = "[redacted] (diff withheld: file has JSONC syntax errors)"
+
 /**
  * Replaces every credential value in JSONC text with "[redacted]" using the parsed tree, so whole
- * objects and arrays are covered and comments between a key and its value cannot hide it.
+ * objects and arrays are covered and comments between a key and its value cannot hide it. Malformed
+ * text fails closed: its diff content is withheld entirely rather than risking a raw credential.
+ * Comments are redacted separately because the tree does not contain them.
  */
 function redactJsoncCredentials(text: string): string {
   const errors: ParseError[] = []
   const tree = parseTree(text, errors, { allowTrailingComma: true, disallowComments: false })
-  if (!tree || errors.length > 0) return text
+  if (!tree || errors.length > 0) return WITHHELD_MALFORMED_DIFF
   const ranges: CredentialRange[] = []
   collectCredentialRanges(tree, "", ranges)
+  const redacted = ranges.length === 0 ? text : applyEdits(text, ranges.map((range) => ({ ...range })))
+  return redactCommentCredentials(redacted)
+}
+
+/** jsonc-parser SyntaxKind values for the scanner tokens used below. */
+const SCANNER_LINE_COMMENT: number = 12
+const SCANNER_BLOCK_COMMENT: number = 13
+const SCANNER_EOF: number = 17
+
+function redactCommentCredentials(text: string): string {
+  const scanner = createScanner(text, false)
+  const ranges: CredentialRange[] = []
+  for (;;) {
+    const token = scanner.scan()
+    if (token === SCANNER_EOF) break
+    if (token !== SCANNER_LINE_COMMENT && token !== SCANNER_BLOCK_COMMENT) continue
+    const offset = scanner.getTokenOffset()
+    const length = scanner.getTokenLength()
+    const raw = text.slice(offset, offset + length)
+    if (!raw.startsWith("//") && !raw.startsWith("/*")) continue
+    const suffix = token === SCANNER_BLOCK_COMMENT && raw.endsWith("*/") ? 2 : 0
+    const contentStart = offset + 2
+    const contentLength = Math.max(0, length - 2 - suffix)
+    const content = text.slice(contentStart, contentStart + contentLength)
+    const valueOffset = credentialCommentValueOffset(content)
+    if (valueOffset === undefined) continue
+    const start = contentStart + valueOffset
+    let end = contentStart + contentLength
+    while (end > start && /\s/.test(text[end - 1]!)) end--
+    if (end <= start) continue
+    ranges.push({ offset: start, length: end - start, content: "[redacted]" })
+  }
   if (ranges.length === 0) return text
   return applyEdits(text, ranges.map((range) => ({ ...range })))
+}
+
+/** Offset where the value after a credential-like key inside a comment starts, if any. */
+function credentialCommentValueOffset(content: string): number | undefined {
+  const pattern = /("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[A-Za-z0-9_.$-]+)(\s*[:=]\s*)/g
+  for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) {
+    const keyText = match[1]!
+    let key: string
+    if (keyText.startsWith("\"")) {
+      try {
+        key = JSON.parse(keyText) as string
+      } catch {
+        key = keyText.slice(1, -1)
+      }
+    } else if (keyText.startsWith("'")) {
+      key = keyText.slice(1, -1)
+    } else {
+      key = keyText
+    }
+    if (!isCredentialPath(key)) continue
+    const valueStart = match.index + keyText.length + match[2]!.length
+    if (content.slice(valueStart).trim().length === 0) return undefined
+    return valueStart
+  }
+  return undefined
 }
 
 function collectCredentialRanges(node: Node, at: string, ranges: CredentialRange[]): void {
