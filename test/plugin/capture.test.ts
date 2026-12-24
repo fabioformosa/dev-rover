@@ -28,7 +28,9 @@ import {
   type HostFormDetail,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode — capture", { timeout: 600_000 }, () => {
+// Alone the file takes a few minutes; under the plugin shard on a loaded machine it has crossed
+// the 600 s cap and cancelled the last tests, so its cap keeps headroom below the shard's 30 m check ceiling.
+describe("plugin in OpenCode — capture", { timeout: 1_500_000 }, () => {
 /** A project whose tracker declares capture fields, backed by the fake tracker's tools. */
 function captureIssuesProject(fields: unknown[] = [{ key: "assignee", prompt: "Assignee (login)" }]) {
   const other = gitFixture("capture-app")
