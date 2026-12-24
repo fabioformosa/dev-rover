@@ -25,7 +25,10 @@ export const ERROR_CODES = {
   INTERNAL_ERROR: 500,
 } as const
 
-export type ErrorCode = keyof typeof ERROR_CODES
+/** Status of a configuration validation failure; kept outside ERROR_CODES so existing status mappings stay unchanged. */
+export const CONFIG_INVALID_STATUS = 422
+
+export type ErrorCode = keyof typeof ERROR_CODES | "CONFIG_INVALID"
 
 export const ErrorCodeSchema = z.enum([
   "VALIDATION_ERROR",
@@ -33,6 +36,7 @@ export const ErrorCodeSchema = z.enum([
   "FORBIDDEN",
   "NOT_FOUND",
   "METHOD_NOT_ALLOWED",
+  "CONFIG_INVALID",
   "REGISTRY_CORRUPT",
   "INTERNAL_ERROR",
 ])
@@ -245,3 +249,5 @@ export const SuggestionsResponseSchema = z.object({
 })
 
 export type SuggestionsResponse = z.infer<typeof SuggestionsResponseSchema>
+
+export * from "./config.ts"

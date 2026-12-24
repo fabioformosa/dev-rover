@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
-import type { StatusResponse } from "../../src/ui/contracts/index.ts"
+import type { ActiveProjectState, ProjectsResponse, StatusResponse } from "../../src/ui/contracts/index.ts"
 import { ApiError, bootstrapSession, type FetchLike } from "./api.ts"
 import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
+import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
 import { errorMessage, staleReasonMessage } from "./errors.ts"
 import { SECTIONS } from "./navigation.ts"
@@ -205,19 +206,17 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
           />
           {staleNotice}
           {actionError ? <p className="alert-line" role="alert">{actionError}</p> : null}
-          {activeId === "projects" ? (
-            <ProjectsView
-              fetchImpl={fetchImpl}
-              data={projectsQuery.data}
-              error={projectsQuery.error}
-              pending={projectsQuery.isPending}
-              onRetry={() => { void projectsQuery.refetch() }}
-              onOpenPicker={() => setPickerOpen(true)}
-              onNotify={notify}
-            />
-          ) : (
-            <ActiveView sectionId={activeId} />
-          )}
+          <ShellSection
+            activeId={activeId}
+            fetchImpl={fetchImpl}
+            projectsData={projectsQuery.data}
+            projectsError={projectsQuery.error}
+            projectsPending={projectsQuery.isPending}
+            active={active}
+            onRetry={() => { void projectsQuery.refetch() }}
+            onOpenPicker={() => setPickerOpen(true)}
+            onNotify={notify}
+          />
           {pickerOpen ? (
             <FolderPicker
               fetchImpl={fetchImpl}
@@ -232,6 +231,50 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
       </div>
     </>
   )
+}
+
+function settingsUnavailableMessage(active: ActiveProjectState | undefined, pending: boolean): string | undefined {
+  if (pending) return "Loading projects…"
+  if (active?.state === "stale") return "The active project is stale. Restore its folder, remove it, or choose another project to inspect its configuration."
+  return undefined
+}
+
+interface ShellSectionProps {
+  readonly activeId: string
+  readonly fetchImpl?: FetchLike
+  readonly projectsData: ProjectsResponse | undefined
+  readonly projectsError: unknown
+  readonly projectsPending: boolean
+  readonly active: ActiveProjectState | undefined
+  readonly onRetry: () => void
+  readonly onOpenPicker: () => void
+  readonly onNotify: (message: string) => void
+}
+
+function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, onRetry, onOpenPicker, onNotify }: ShellSectionProps) {
+  if (activeId === "projects") {
+    return (
+      <ProjectsView
+        fetchImpl={fetchImpl}
+        data={projectsData}
+        error={projectsError}
+        pending={projectsPending}
+        onRetry={onRetry}
+        onOpenPicker={onOpenPicker}
+        onNotify={onNotify}
+      />
+    )
+  }
+  if (activeId === "settings") {
+    return (
+      <SettingsView
+        fetchImpl={fetchImpl}
+        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+      />
+    )
+  }
+  return <ActiveView sectionId={activeId} />
 }
 
 function ActiveView({ sectionId }: { readonly sectionId: string }) {

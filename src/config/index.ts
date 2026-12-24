@@ -1,5 +1,25 @@
 export { ConfigError, type ConfigIssue } from "./errors.ts"
 export { duration, formatDuration, positiveDuration } from "./duration.ts"
-export { defaultUserConfigPath, loadChatLanguage, loadConfig, limitViolation, type LoadOptions, type ResolvedConfig } from "./load.ts"
+export {
+  configSourceLabel,
+  defaultUserConfigDir,
+  defaultUserConfigPath,
+  evaluateConfig,
+  hubRepoFile,
+  limitViolation,
+  loadChatLanguage,
+  loadConfig,
+  mergeConfigLayers,
+  readConfigLayers,
+  sourceOf,
+  type ConfigEvaluation,
+  type ConfigLayerFiles,
+  type ConfigLayerId,
+  type ConfigLayerValues,
+  type ConfigProvenanceEntry,
+  type ConfigProvenanceLayer,
+  type LoadOptions,
+  type ResolvedConfig,
+} from "./load.ts"
 export { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, parseModelRef, type ModelRef } from "./models.ts"
 export type * from "./types.ts"

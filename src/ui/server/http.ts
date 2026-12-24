@@ -6,6 +6,8 @@ import {
   ActiveProjectResponseSchema,
   AddProjectResponseSchema,
   BrowseResponseSchema,
+  CONFIG_INVALID_STATUS,
+  ConfigResponseSchema,
   ERROR_CODES,
   ErrorDetailSchema,
   ErrorEnvelopeSchema,
@@ -15,6 +17,7 @@ import {
   INSPECT_PROJECT_PATH,
   InspectProjectResponseSchema,
   PROJECTS_PATH,
+  ProjectIdSchema,
   ProjectsResponseSchema,
   RemoveProjectResponseSchema,
   SESSION_COOKIE,
@@ -29,8 +32,9 @@ import {
   type ErrorCode,
   type ErrorDetail,
 } from "../contracts/index.ts"
+import type { ConfigReadService } from "../../application/config-service.ts"
 import type { AuthStore } from "./auth.ts"
-import { RegistryCorruptError, UiServiceError } from "./errors.ts"
+import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
 import type { FolderBrowser } from "./folders.ts"
 import type { UiHost } from "./host.ts"
 import type { ProjectService } from "./projects.ts"
@@ -59,6 +63,7 @@ export interface HttpServerContext {
   readonly assetRoot: string
   readonly projects: ProjectService
   readonly folders: FolderBrowser
+  readonly configs: ConfigReadService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
   readonly origin: () => string | undefined
@@ -193,9 +198,75 @@ async function handleAuthenticatedApi(
     sendJson(response, 200, status)
     return
   }
+  if (await handleConfigApi(context, request, response, method, pathname)) return
   if (await handleProjectsApi(context, request, response, method, pathname)) return
   if (await handleFoldersApi(context, request, response, method, pathname)) return
   sendError(response, 404, "NOT_FOUND", "Not found.")
+}
+
+/** `GET /api/projects/{projectId}/config[?repo=<name>]`: read-only configuration with provenance. */
+async function handleConfigApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix) || !pathname.endsWith("/config")) return false
+  const rawId = pathname.slice(prefix.length, -"/config".length)
+  if (rawId.length === 0 || rawId.includes("/")) return false
+  if (method !== "GET") {
+    methodNotAllowed(response, "GET")
+    return true
+  }
+  let id: string
+  try {
+    id = decodeURIComponent(rawId)
+  } catch {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return true
+  }
+  if (!ProjectIdSchema.safeParse(id).success) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return true
+  }
+  const url = new URL(request.url ?? "/", "http://127.0.0.1")
+  for (const key of new Set(url.searchParams.keys())) {
+    if (key !== "repo") {
+      sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
+      return true
+    }
+  }
+  const repos = url.searchParams.getAll("repo")
+  if (repos.length > 1) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector.", [{ path: "repo", message: "Specify one repository selector." }])
+    return true
+  }
+  const repo = repos[0]
+  if (repo !== undefined && repo.trim().length === 0) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector. Use a repository name, never a path.", [{ path: "repo", message: "Invalid repository selector. Use a repository name, never a path." }])
+    return true
+  }
+  const outcome = await context.configs.read(id, repo)
+  switch (outcome.kind) {
+    case "response":
+      sendJson(response, 200, ConfigResponseSchema.parse(outcome.response))
+      return true
+    case "invalid":
+      throw new UiServiceError(CONFIG_INVALID_STATUS, "CONFIG_INVALID", "The configuration is invalid. Fix the reported settings and reload.", outcome.issues.map((issue) => ({
+        path: issue.path ?? "config",
+        message: issue.message,
+      })))
+    case "unknown-project":
+      throw notFoundError("Project not found.")
+    case "project-unavailable":
+      throw notFoundError("Project is not available.")
+    case "unsafe-repository":
+      throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: "repo", message: outcome.message }])
+    case "unknown-repository":
+      throw notFoundError("Repository not found.")
+  }
 }
 
 async function handleProjectsApi(
@@ -474,8 +545,9 @@ function sendError(
   message: string,
   details?: ErrorDetail[],
 ): void {
-  if (ERROR_CODES[code] !== status) {
-    status = ERROR_CODES[code]
+  const mapped = (ERROR_CODES as Record<string, number>)[code]
+  if (mapped !== undefined && mapped !== status) {
+    status = mapped
   }
   sendJson(response, status, ErrorEnvelopeSchema.parse({ error: { code, message, ...(details && details.length > 0 ? { details } : {}) } }))
 }

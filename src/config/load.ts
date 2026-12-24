@@ -34,15 +34,79 @@ export interface ResolvedConfig {
   warnings: string[]
 }
 
+/** Every configuration source the UI and shared services can name. */
+export type ConfigLayerId = "user" | "project" | "local" | "detected" | "hub" | "repo"
+export type ConfigProvenanceLayer = ConfigLayerId | "override"
+
+/** One layer that explicitly set a dotted path, including overshadowed values and explicit nulls. */
+export interface ConfigProvenanceEntry {
+  layer: ConfigProvenanceLayer
+  /** Source label: a relative project file, an absolute user file, or `detected: …`. */
+  source: string
+  path: string
+  value: unknown
+  /** True when the explicit null deletes the inherited value (outside tracker.states). */
+  removed: boolean
+  /** Global application order across all layers, used to order merged provenance chains. */
+  order: number
+}
+
+export interface ConfigLayerFiles {
+  user: string
+  project: string
+  local: string
+  hub?: string
+  repo?: string
+}
+
+export interface ConfigLayerValues {
+  user?: Record<string, unknown>
+  project?: Record<string, unknown>
+  local?: Record<string, unknown>
+  hub?: Record<string, unknown>
+  repo?: Record<string, unknown>
+}
+
+export type ConfigEvaluation =
+  | {
+    ok: true
+    config: DevRoverConfig
+    sources: Sources
+    warnings: string[]
+    merged: Record<string, unknown>
+    provenance: Record<string, ConfigProvenanceEntry[]>
+    defaults: Record<string, unknown>
+    layers: ConfigLayerValues
+    files: ConfigLayerFiles
+  }
+  | {
+    ok: false
+    issues: ConfigIssue[]
+    warnings: string[]
+    layers: ConfigLayerValues
+    files: ConfigLayerFiles
+  }
+
 const MERGE_MODE_RANK = { "local-merge": 0, "local-push": 0, "pull-request": 1 } as const
 /** A repository name that is a plain file name: never a path out of .dev-rover/repos. */
 const SAFE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 
 export function loadConfig(options: LoadOptions): ResolvedConfig {
+  const evaluated = evaluateConfig(options)
+  if (!evaluated.ok) throw new ConfigError(evaluated.issues)
+  return { config: evaluated.config, sources: evaluated.sources, warnings: evaluated.warnings }
+}
+
+/**
+ * Reads, validates, merges and checks the configuration once, returning either the effective result
+ * with per-layer provenance or the issues that stop it. `loadConfig` throws the same issues; the
+ * configuration read API renders them.
+ */
+export function evaluateConfig(options: LoadOptions): ConfigEvaluation {
   const env = options.env ?? process.env
   const context: ReadContext = { env, issues: [], warnings: [], ...(options.onSubstitution ? { onSubstitution: options.onSubstitution } : {}) }
   const label = (file: string) => configSourceLabel(file, options.projectDir)
-  const { layers, files } = readLayers(options, context)
+  const { layers, files } = readConfigLayers(options, context)
   const { user, local, project } = layers
 
   if (!project && !context.issues.some((issue) => issue.source === label(files.project))) {
@@ -53,9 +117,9 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
       context.issues.push({ source: label(file), path: "limits", message: "limits can only be set by the team in .dev-rover/config.jsonc" })
     }
   }
-  if (context.issues.length > 0) throw new ConfigError(context.issues)
+  if (context.issues.length > 0) return { ok: false, issues: context.issues, warnings: context.warnings, layers, files }
 
-  const { merged, sources } = mergeLayers(options, layers, files, label, context)
+  const { merged, sources, provenance } = mergeConfigLayers(options, layers, files, label, context)
   if (getPath(merged, "vcs.merge.mode") === "local-push") deprecateLocalPush(merged, sources, context)
   normalize(merged)
 
@@ -64,9 +128,19 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
     ...context.issues,
   ]
   if (issues.length === 0) issues.push(...semanticIssues(merged as unknown as DevRoverConfig, sources, label(files.project)))
-  if (issues.length > 0) throw new ConfigError(issues)
+  if (issues.length > 0) return { ok: false, issues, warnings: context.warnings, layers, files }
 
-  return { config: merged as unknown as DevRoverConfig, sources, warnings: context.warnings }
+  return {
+    ok: true,
+    config: merged as unknown as DevRoverConfig,
+    sources,
+    warnings: context.warnings,
+    merged,
+    provenance,
+    defaults: defaults(),
+    layers,
+    files,
+  }
 }
 
 /**
@@ -84,9 +158,9 @@ export function loadChatLanguage(options: Pick<LoadOptions, "projectDir" | "user
     ...(options.userConfigPath !== undefined ? { userConfigPath: options.userConfigPath } : {}),
   }
   try {
-    const { layers, files } = readLayers(loadOptions, context)
+    const { layers, files } = readConfigLayers(loadOptions, context)
     if (context.issues.length > 0) return "auto"
-    const { merged } = mergeLayers(loadOptions, layers, files, label, context)
+    const { merged } = mergeConfigLayers(loadOptions, layers, files, label, context)
     const language = getPath(merged, "chat.language")
     return typeof language === "string" && language.length >= 2 ? language : "auto"
   } catch {
@@ -95,7 +169,7 @@ export function loadChatLanguage(options: Pick<LoadOptions, "projectDir" | "user
 }
 
 /** Every file layer, read and validated; a file that is absent is undefined. */
-function readLayers(options: LoadOptions, context: ReadContext) {
+export function readConfigLayers(options: LoadOptions, context: ReadContext): { layers: ConfigLayerValues; files: ConfigLayerFiles } {
   const label = (file: string) => configSourceLabel(file, options.projectDir)
   const userPath = options.userConfigPath ?? defaultUserConfigPath(options.env ?? process.env)
   const projectFile = path.join(options.projectDir, ".dev-rover", "config.jsonc")
@@ -113,30 +187,82 @@ function readLayers(options: LoadOptions, context: ReadContext) {
 }
 
 /** The defaults, then every layer in precedence order, then the run's overrides. */
-function mergeLayers(
+export function mergeConfigLayers(
   options: LoadOptions,
-  layers: { user?: Record<string, unknown>; project?: Record<string, unknown>; local?: Record<string, unknown>; hub?: Record<string, unknown>; repo?: Record<string, unknown> },
-  files: { user: string; project: string; local: string; hub?: string; repo?: string },
+  layers: ConfigLayerValues,
+  files: ConfigLayerFiles,
   label: (file: string) => string,
   context: ReadContext,
-): { merged: Record<string, unknown>; sources: Sources } {
+): { merged: Record<string, unknown>; sources: Sources; provenance: Record<string, ConfigProvenanceEntry[]> } {
   const merged: Record<string, unknown> = {}
   const sources: Sources = {}
+  const provenance: Record<string, ConfigProvenanceEntry[]> = {}
+  let order = 0
+  const explicit = (layer: Record<string, unknown>, layerId: ConfigProvenanceLayer, source: string) => {
+    for (const entry of explicitEntries(layer, layerId, source, () => order++)) {
+      provenance[entry.path] = [...(provenance[entry.path] ?? []), entry]
+    }
+  }
   mergeLayer(merged, defaults(), "default", sources)
-  if (layers.user) mergeLayer(merged, layers.user, label(files.user), sources)
-  if (layers.project) mergeLayer(merged, layers.project, label(files.project), sources)
-  if (layers.local) mergeLayer(merged, layers.local, label(files.local), sources)
+  if (layers.user) {
+    explicit(layers.user, "user", label(files.user))
+    mergeLayer(merged, layers.user, label(files.user), sources)
+  }
+  if (layers.project) {
+    explicit(layers.project, "project", label(files.project))
+    mergeLayer(merged, layers.project, label(files.project), sources)
+  }
+  if (layers.local) {
+    explicit(layers.local, "local", label(files.local))
+    mergeLayer(merged, layers.local, label(files.local), sources)
+  }
   if (options.repoDir) {
     const derived = deriveChecks(options.repoDir)
-    if (derived.checks.length > 0) mergeLayer(merged, { checks: derived.checks }, derivedSource(derived.from), sources)
+    if (derived.checks.length > 0) {
+      const source = derivedSource(derived.from)
+      explicit({ checks: derived.checks }, "detected", source)
+      mergeLayer(merged, { checks: derived.checks }, source, sources)
+    }
   }
-  for (const [layer, file] of [[layers.hub, files.hub], [layers.repo, files.repo]] as const) {
+  for (const [layer, file, id] of [[layers.hub, files.hub, "hub"], [layers.repo, files.repo, "repo"]] as const) {
     if (!layer || !file) continue
     checkMergeModeTightening(merged, layer, label(file), sources, context.issues)
+    explicit(layer, id, label(file))
     mergeLayer(merged, layer, label(file), sources)
   }
-  for (const override of options.overrides ?? []) setPath(merged, override.path, override.value, override.source, sources)
-  return { merged, sources }
+  for (const override of options.overrides ?? []) {
+    explicit({ [override.path]: override.value }, "override", override.source)
+    setPath(merged, override.path, override.value, override.source, sources)
+  }
+  return { merged, sources, provenance }
+}
+
+/** Every leaf an explicit layer sets, including explicit nulls; objects recurse, arrays are leaves. */
+function explicitEntries(
+  layer: Record<string, unknown>,
+  layerId: ConfigProvenanceLayer,
+  source: string,
+  nextOrder: () => number,
+  prefix = "",
+): ConfigProvenanceEntry[] {
+  const entries: ConfigProvenanceEntry[] = []
+  for (const [key, value] of Object.entries(layer)) {
+    if (key === "$schema") continue
+    const at = prefix ? `${prefix}.${key}` : key
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      entries.push(...explicitEntries(value as Record<string, unknown>, layerId, source, nextOrder, at))
+      continue
+    }
+    entries.push({
+      layer: layerId,
+      source,
+      path: at,
+      value: structuredClone(value),
+      removed: value === null && !(at.startsWith("tracker.states.") && at !== "tracker.states"),
+      order: nextOrder(),
+    })
+  }
+  return entries
 }
 
 /** `local-push` was renamed to `local-merge`: keep reading old files, but say what to write instead. */
@@ -320,7 +446,7 @@ function parseDuration(value: number | string | undefined): number | undefined {
 }
 
 /** The layer that set a path, or the closest ancestor/descendant that was set. */
-function sourceOf(sources: Sources, at: string): string {
+export function sourceOf(sources: Sources, at: string): string {
   if (sources[at]) return sources[at]
   const parts = at.split(".")
   while (parts.length > 0) {

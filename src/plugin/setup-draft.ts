@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
 import path from "node:path"
 import { applyEdits, modify, parse } from "jsonc-parser"
-import { loadConfig, type LoadOptions, type ResolvedConfig } from "../config/index.ts"
+import { type LoadOptions, type ResolvedConfig } from "../config/index.ts"
+import { resolveEffectiveConfig } from "../application/config-provenance.ts"
 import { configSourceLabel } from "../config/load.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { getPath } from "../config/merge.ts"
@@ -59,7 +60,7 @@ export class SetupDraft {
   }
 
   resolve(): ResolvedConfig {
-    return loadConfig({ projectDir: this.dir, repoDir: this.dir, ...this.options })
+    return resolveEffectiveConfig({ projectDir: this.dir, repoDir: this.dir, ...this.options })
   }
 
   /** A higher layer is not editable here. Never copy its effective value into a lower file. */

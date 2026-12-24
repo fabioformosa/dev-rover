@@ -10,7 +10,8 @@ import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../ad
 import { hasBoardSprintResolution } from "../adapters/sprint-resolution.ts"
 import { captureFields, type CaptureField } from "../config/capture-fields.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, loadConfig, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
+import { allowedLayers, ConfigError, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, type CheckConfig, type DevRoverConfig, type LoadOptions } from "../config/index.ts"
+import { resolveEffectiveConfig } from "../application/config-provenance.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { originOf } from "../repos/index.ts"
@@ -103,7 +104,7 @@ export function projectFailure(
   let problems: TemplateProblem[] = []
   try {
     // The configuration alone loads without the templates: it names the references that do not resolve.
-    const { config, sources } = loadConfig({ projectDir: dir, repoDir: dir, ...options })
+    const { config, sources } = resolveEffectiveConfig({ projectDir: dir, repoDir: dir, ...options })
     problems = templateProblems(config, sources, dir)
   } catch {
     // The configuration does not load for another reason: report that error instead.

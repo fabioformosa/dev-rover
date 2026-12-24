@@ -3,6 +3,7 @@ import {
   ActiveProjectResponseSchema,
   AddProjectResponseSchema,
   BrowseResponseSchema,
+  ConfigResponseSchema,
   ErrorEnvelopeSchema,
   FOLDERS_BROWSE_PATH,
   FOLDERS_SUGGESTIONS_PATH,
@@ -17,9 +18,12 @@ import {
   SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
+  projectConfigPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
+  type ConfigResponse,
+  type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
   type ProjectsResponse,
@@ -32,12 +36,14 @@ import {
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly details: ErrorDetail[]
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: ErrorDetail[] = []) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -68,7 +74,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
   }
   const parsed = ErrorEnvelopeSchema.safeParse(body)
   if (parsed.success) {
-    return new ApiError(response.status, parsed.data.error.code, parsed.data.error.message)
+    return new ApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details ?? [])
   }
   return new ApiError(response.status, "HTTP_ERROR", `The local server answered ${response.status}.`)
 }
@@ -242,4 +248,10 @@ export function suggestFolders(path: string, fetchImpl: FetchLike = fetch): Prom
     { method: "POST", body: JSON.stringify({ path }) },
     SuggestionsResponseSchema,
   )
+}
+
+/** Reads the layered configuration and provenance for a registry project; a hub needs an explicit repository name. */
+export function fetchConfig(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<ConfigResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectConfigPath(projectId)}${query}`, { method: "GET" }, ConfigResponseSchema)
 }

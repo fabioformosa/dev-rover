@@ -1,6 +1,7 @@
 import type { Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { homedir } from "node:os"
+import { ConfigReadService } from "../../application/config-service.ts"
 import { AuthStore } from "./auth.ts"
 import { FolderBrowser, type BrowseRootInput } from "./folders.ts"
 import { createUiHttpServer } from "./http.ts"
@@ -138,6 +139,7 @@ export class UiRuntime {
       home,
       ...(this.options.generateProjectId ? { generateId: this.options.generateProjectId } : {}),
     })
+    const configs = new ConfigReadService({ registryPath, env, home })
     let port: number | undefined
     const authority = (): string | undefined => (port === undefined ? undefined : `127.0.0.1:${port}`)
     const origin = (): string | undefined => (port === undefined ? undefined : `http://127.0.0.1:${port}`)
@@ -147,6 +149,7 @@ export class UiRuntime {
       assetRoot: this.host.assetRoot,
       projects,
       folders,
+      configs,
       authority,
       origin,
     })

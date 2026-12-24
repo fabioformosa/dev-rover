@@ -3,6 +3,7 @@ import type { FolderTargetRequest } from "../../src/ui/contracts/index.ts"
 import {
   addProject,
   browseFolders,
+  fetchConfig,
   fetchProjects,
   inspectProject,
   removeProject,
@@ -16,6 +17,7 @@ export const queryKeys = {
   browse: (folderId?: string) => ["folders", "browse", folderId ?? "root"] as const,
   inspect: (folderId: string | null) => ["folders", "inspect", folderId ?? ""] as const,
   suggestions: (path: string | null) => ["folders", "suggestions", path ?? ""] as const,
+  config: (projectId: string | null, repo?: string) => ["config", projectId ?? "", repo ?? ""] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -69,5 +71,13 @@ export function useSuggestions(path: string | null, fetchImpl?: FetchLike) {
     queryKey: queryKeys.suggestions(path),
     queryFn: () => suggestFolders(path!, fetchImpl),
     enabled: Boolean(path),
+  })
+}
+
+export function useConfig(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.config(projectId, repo),
+    queryFn: () => fetchConfig(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
   })
 }

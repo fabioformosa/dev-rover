@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
 import path from "node:path"
 import { CiByRepo, OperationCi, type PipelineResolution } from "../adapters/ci-ops.ts"
 import { GitCli } from "../adapters/git.ts"
@@ -7,11 +6,15 @@ import { ShellChecks } from "../adapters/checks.ts"
 import type { ToolCaller } from "../adapters/invokers.ts"
 import { createCi, createForge, createRelease, createTracker, type AdapterContext } from "../adapters/registry.ts"
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
-import { loadConfig, positiveDuration, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
+import { resolveEffectiveConfig } from "../application/config-provenance.ts"
+import { discoverRepositories, indexRepositories } from "../application/project-context.ts"
+import { positiveDuration, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
 import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, RepoRef, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
-import { matchRepo, normalize, scanRepos, type RepoHit } from "../repos/index.ts"
+import { normalize, type RepoHit } from "../repos/index.ts"
 import { loadTemplate, loadTemplates, type Template, type Templates } from "../template/index.ts"
+
+export { findProjectDir } from "../application/project-context.ts"
 
 /** Everything a phase needs about the project: configuration, templates and the adapters. */
 export interface Project {
@@ -41,17 +44,6 @@ export interface Project {
   release?: ReleasePort
 }
 
-/** The directory holding .dev-rover/config.jsonc, from `start` upwards; `fallback` when there is none. */
-export function findProjectDir(start: string, fallback: string): string {
-  let dir = path.resolve(start)
-  for (;;) {
-    if (existsSync(path.join(dir, ".dev-rover", "config.jsonc"))) return dir
-    const parent = path.dirname(dir)
-    if (parent === dir) return fallback
-    dir = parent
-  }
-}
-
 export interface OpenOptions extends Pick<LoadOptions, "overrides" | "userConfigPath" | "env" | "onSubstitution" | "fileContents"> {
   signal?: AbortSignal
   skillRunner?: SkillRunner
@@ -61,29 +53,11 @@ export interface OpenOptions extends Pick<LoadOptions, "overrides" | "userConfig
 
 export function openProject(dir: string, options: OpenOptions = {}): Project {
   const base = { projectDir: dir, ...options }
-  const resolved = loadConfig({ ...base, repoDir: dir })
+  const resolved = resolveEffectiveConfig({ ...base, repoDir: dir })
   const config = withTrackerDefaults(resolved.config)
   const discovery = config.repos?.discovery ?? {}
-  const aliases = discovery.aliases ?? {}
-  const discovered = scanRepos(dir, discovery)
-  const byName = new Map<string, RepoHit[]>()
-  for (const hit of discovered) {
-    for (const name of new Set(hit.names.map(normalize))) {
-      byName.set(name, [...(byName.get(name) ?? []), hit])
-    }
-  }
-  const hitOf = (repo: string): RepoHit => {
-    const key = normalize(repo)
-    const canonical = aliases[repo] ?? aliases[key]
-    const candidates = byName.get(normalize(canonical ?? repo)) ?? []
-    if (candidates.length === 1) return candidates[0]!
-    if (candidates.length > 1) {
-      throw new Error(`repository "${repo}" is ambiguous: ${candidates.map((hit) => hit.path).join(", ")}. Remove the extra clone, or add one of them to repos.discovery.exclude`)
-    }
-    const suggestion = closestRepos(repo, discovered, aliases)
-    const closest = suggestion ? ` Closest: ${suggestion}.` : ""
-    throw new Error(`repository "${repo}" was not found under repos.discovery.roots (${(discovery.roots ?? ["."]).join(", ")}).${closest} Clone it, add its root in repos.discovery.roots, or fix the name`)
-  }
+  const discovered = discoverRepositories(dir, discovery)
+  const hitOf = indexRepositories(discovered, discovery).hitOf
   const repoDir = (repo: string) => (repo === DEFAULT_REPO ? dir : hitOf(repo).path)
   const configs = new Map<string, { config: DevRoverConfig; sources: Sources }>()
   const repoResolved = (repo: string) => {
@@ -91,7 +65,7 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     let found = configs.get(repo)
     if (!found) {
       const hit = hitOf(repo)
-      const loaded = loadConfig({ ...base, repoDir: hit.path, repoName: hit.name })
+      const loaded = resolveEffectiveConfig({ ...base, repoDir: hit.path, repoName: hit.name })
       found = { config: withTrackerDefaults(loaded.config), sources: loaded.sources }
       configs.set(repo, found)
     }
@@ -145,14 +119,6 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
 }
 
 const LOGICAL_STATES = ["draft", "ready", "in_progress", "in_review", "done", "blocked"] as const
-
-/** The names closest to a mention, for the error of a repository nobody found. */
-function closestRepos(mention: string, hits: RepoHit[], aliases: Record<string, string>): string | undefined {
-  const result = matchRepo(mention, hits, { aliases })
-  if (result.status === "matched") return result.hit.target.name
-  if (result.status === "ambiguous") return result.candidates.map((hit) => hit.target.name).join(", ")
-  return result.nearest.map(({ target }) => target.name).join(", ") || undefined
-}
 
 /**
  * A tracker that names its states itself (local-md as a field of the file, GitHub Issues as the key

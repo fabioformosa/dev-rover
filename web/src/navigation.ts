@@ -11,7 +11,7 @@ export const SECTIONS: readonly NavSection[] = [
   { id: "work-items", label: "Work items", description: "Work-item templates and inspection arrive in a later slice." },
   { id: "connect", label: "Connect", description: "Tracker, forge and CI integrations arrive in a later slice." },
   { id: "repos", label: "Repos", description: "Repository configuration arrives in a later slice." },
-  { id: "settings", label: "All settings", description: "Configuration reading and editing arrive in a later slice." },
+  { id: "settings", label: "All settings", description: "Effective values, defaults, sources and provenance across the configuration layers." },
   { id: "doctor", label: "Doctor", description: "Environment discovery and diagnostics arrive in a later slice." },
 ]
 

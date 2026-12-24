@@ -159,7 +159,7 @@ Open a fresh session and run:
 
 Ask in natural language how to get started, configure your workflow or use a command. The bot uses the documentation shipped with your installed version and can explain what changed after an update.
 
-To open the local visual surface, run `/dev-rover-ui` in any session. It starts a loopback-only server, prints a one-time sign-in URL and opens your default browser without starting a model turn. The UI ships with the package, needs no frontend tooling, and opens the Projects home: add local Git repositories or multi-repository hub folders by typed path or folder picker, inspect their kind and configuration presence, filter your personal list in `projects.json` and switch the active project from the top bar. Other feature screens arrive in later slices.
+To open the local visual surface, run `/dev-rover-ui` in any session. It starts a loopback-only server, prints a one-time sign-in URL and opens your default browser without starting a model turn. The UI ships with the package, needs no frontend tooling, and opens the Projects home: add local Git repositories or multi-repository hub folders by typed path or folder picker, inspect their kind and configuration presence, filter your personal list in `projects.json` and switch the active project from the top bar. All settings opens a read-only view of every supported setting with its effective value, default baseline, exact source, constraints, consequences and provenance across the Global, Project, Local and Repo layers; secrets stay redacted, unconfigured projects show the defaults inventory and hubs prompt for an explicit repository selection. Other feature screens arrive in later slices.
 
 ## Workflow
 

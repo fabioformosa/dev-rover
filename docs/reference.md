@@ -163,12 +163,25 @@ a model turn.
   (`{ path }` or `{ folderId }`), `PUT /api/projects/active` (`{ id }`),
   `DELETE /api/projects/<id>`, `GET /api/folders/browse` (optional `?id=`), and
   `POST /api/folders/suggestions` (`{ path }`). Clients select and mutate the active project only by
-  registry id, never by directory path.
+  registry id, never by directory path. `GET /api/projects/<projectId>/config` (optional
+  `?repo=<name>`) is read-only: it resolves the project from the registry and, in a hub, the
+  repository by name through discovery (never a path), returns ordered layer descriptors, grouped
+  properties with effective value, default baseline, exact source, allowed values, constraints,
+  description, consequences, conditional visibility, adapter/collection metadata, complete ordered
+  provenance for every layer that explicitly set it, `explicitlyConfigured` and
+  `explicitlySetToDefault`, and redacts credentials and substituted secrets in values, provenance and
+  errors. Valid configured projects return `200` with `status: "ok"`, projects without
+  `.dev-rover/config.jsonc` return `200` with `status: "unconfigured"` and the defaults inventory,
+  hubs without a selected repository return `200` with `status: "repository-pending"` and a prompt to
+  select one, invalid existing files return `422` with `CONFIG_INVALID` and redacted
+  property-level issues, unknown projects or repositories return `404`, unsafe or malformed
+  selectors return `400`, and non-GET methods return `405` with `Allow: GET`.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
-  Repos, All settings and Doctor; Projects opens the Projects home and the other sections open
-  placeholders that say the feature arrives in a later slice. Sessions and Inbox are visible but
+  Repos, All settings and Doctor; Projects opens the Projects home, All settings opens the
+  read-only configuration view, and the other sections open placeholders that say the feature arrives
+  in a later slice. Sessions and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
   follow the system preference by default, can be toggled, and persist the choice locally. The
@@ -221,6 +234,25 @@ a model turn.
   picker's current directory or from the parent of a typed path through the same inspection and are
   hidden when unavailable. Removing a project changes only the registry and never deletes, moves
   or modifies files on disk.
+- **All settings (read-only).** The All settings screen renders four layer tabs — Global (the user
+  file), Project (`.dev-rover/config.jsonc`), Local (`.dev-rover/config.local.jsonc`) and Repo (the
+  ordered stack of auto-detected repository checks < hub override `.dev-rover/repos/<name>.jsonc` <
+  the selected repository's `.dev-rover/repo.jsonc`) — each as a provenance lens over the full
+  grouped inventory rather than a filter. Properties explicitly set in the active layer are
+  highlighted, and every row shows its effective value, default baseline, exact source, type,
+  allowed values, constraints and override indicator, distinguishing an explicitly configured value
+  equal to its default from an inherited default. Search filters the active tab inventory; rows
+  expand to show consequences, examples, workflow relationships, adapter or collection metadata and
+  the ordered provenance chain with the explanation of which higher-priority layer overrode which
+  lower value. Conditional visibility is evaluated server-side; secrets are redacted with a marker;
+  hubs show a repository selector and the Repo tab prompts for an explicit selection without
+  guessing. Loading, unconfigured (defaults inventory plus setup guidance), pending-repository and
+  redacted error states are handled without crashing. The screen is read-only: no editing, reset or
+  save controls are present or active until the config-edit slice. Server-owned presentation
+  metadata in `src/application/` covers every static config and repository schema property except
+  `$schema`, marks deprecated `repos.catalog` and `repos.resolve`, describes dynamic maps and known
+  adapter fields, and is enforced by an automated coverage test; the frontend embeds no defaults or
+  schema rules.
 - **Host seam and packaging.** The server depends on a small host port supplying project name and
   directory, package version, browser-open action, static asset root and disposal registration.
   The OpenCode plugin implements it; tests use a fake host, and a future standalone host can reuse
