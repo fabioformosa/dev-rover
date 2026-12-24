@@ -1,8 +1,9 @@
 import { existsSync, realpathSync } from "node:fs"
 import path from "node:path"
+import { redactUrlCredentials } from "../config/redact.ts"
 import type { DiscoveryConfig } from "../config/types.ts"
 import { scanRepos } from "../repos/scan.ts"
-import { normalize } from "../repos/match.ts"
+import { aliasTarget, normalize } from "../repos/match.ts"
 
 /** One repository the server can list and resolve selectors against; client input never becomes a path. */
 export interface RepositoryTarget {
@@ -10,6 +11,7 @@ export interface RepositoryTarget {
   id: string
   name: string
   names: string[]
+  /** Origin URL with embedded credentials and sensitive query values replaced by markers. */
   origin?: string
   path: string
   kind: "root" | "child"
@@ -51,7 +53,7 @@ export function repositoryTargets(projectDir: string, projectKind: "single" | "h
     id,
     name: rootFallback.name,
     names: rootFallback.names,
-    ...(rootFallback.origin ? { origin: rootFallback.origin } : {}),
+    ...(rootFallback.origin ? { origin: redactUrlCredentials(rootFallback.origin) } : {}),
     path: root,
     kind: "root",
     hasHubLayer: false,
@@ -70,7 +72,7 @@ export function repositoryTargets(projectDir: string, projectKind: "single" | "h
       id,
       name: hit.name,
       names: hit.names,
-      ...(hit.origin ? { origin: hit.origin } : {}),
+      ...(hit.origin ? { origin: redactUrlCredentials(hit.origin) } : {}),
       path: hit.path,
       kind: "child",
       hasHubLayer: true,
@@ -86,7 +88,7 @@ export function repositoryTargets(projectDir: string, projectKind: "single" | "h
 /** Resolves a validated selector by repository id, name, alternative names or configured aliases. */
 export function resolveRepositoryTarget(targets: readonly RepositoryTarget[], selector: string, aliases: Record<string, string> = {}): RepositoryTarget | undefined {
   const key = normalize(selector)
-  const canonical = aliases[selector] ?? aliases[key]
+  const canonical = aliasTarget(aliases, selector, key)
   const wanted = new Set([key, ...(canonical ? [normalize(canonical)] : [])])
   // Discovered children always win over the synthetic root so the root selector cannot shadow them.
   const ordered = [...targets.filter((target) => target.kind !== "root"), ...targets.filter((target) => target.kind === "root")]

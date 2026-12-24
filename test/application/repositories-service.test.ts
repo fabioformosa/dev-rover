@@ -254,6 +254,20 @@ describe("RepositoriesService hub repositories and problems", () => {
     assert.equal((await service.list("p_project", "../alpha")).kind, "unsafe-repository")
     assert.equal((await service.list("p_project", "a/b")).kind, "unsafe-repository")
   })
+
+  it("answers prototype-key selectors as unknown repositories in hub and single projects without throwing", async () => {
+    for (const kind of ["hub", "single"] as const) {
+      const ws = workspace(kind)
+      ws.write(".dev-rover/config.jsonc", JSON.stringify(minimal))
+      ws.git("repos/alpha", { HEAD: "ref: refs/heads/main\n" })
+      ws.registry(kind)
+      const service = ws.service()
+      for (const selector of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+        assert.equal((await service.list("p_project", selector)).kind, "unknown-repository", `${kind}:${selector}`)
+        assert.equal((await service.preview("p_project", selector, { edits: [] })).kind, "unknown-repository", `${kind}:${selector}`)
+      }
+    }
+  })
 })
 
 describe("RepositoriesService candidate preview", () => {
@@ -612,6 +626,33 @@ describe("RepositoriesService redaction", () => {
       assert.equal(overrideOf(previewWeb, layer, "forge.options.token")?.value, "[redacted]")
       assert.equal(overrideOf(previewWeb, layer, "release.params.token")?.value, "[redacted]")
     }
+  })
+
+  it("redacts embedded credentials from repository origin URLs on reads and previews", async () => {
+    const ws = workspace("single", "app")
+    const password = "origin-password-secret"
+    const querySecret = "origin-query-secret"
+    const wsOrigin = `https://oauth2:${password}@github.com/acme/app.git?access_token=${querySecret}&ref=main`
+    ws.git("", { HEAD: "ref: refs/heads/main\n", config: `[remote "origin"]\n\turl = ${wsOrigin}\n` })
+    ws.write(".dev-rover/config.jsonc", JSON.stringify(minimal))
+    ws.registry("single")
+    const service = ws.service()
+
+    const body = responseOf(await service.list("p_project"))
+    const repo = body.repositories[0]!
+    assert.equal(repo.origin, "https://[redacted]@github.com/acme/app.git?access_token=[redacted]&ref=main")
+    assert.equal(repo.name, "app")
+    const listed = JSON.stringify(body)
+    assert.equal(listed.includes(password), false)
+    assert.equal(listed.includes(querySecret), false)
+
+    const preview = responseOf(await service.preview("p_project", undefined, {
+      edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+    }))
+    assert.equal(preview.repositories[0]!.origin, "https://[redacted]@github.com/acme/app.git?access_token=[redacted]&ref=main")
+    const previewed = JSON.stringify(preview)
+    assert.equal(previewed.includes(password), false)
+    assert.equal(previewed.includes(querySecret), false)
   })
 
   it("keeps raw hub-layer check placeholders in overrides while redacting effective checks", async () => {

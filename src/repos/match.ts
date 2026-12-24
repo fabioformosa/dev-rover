@@ -67,9 +67,18 @@ export function matchRepo<T extends MatchTarget>(mention: string, targets: reado
   return { status: "missing", nearest: nearest(wanted, targets) }
 }
 
+/** Reads configured aliases by own property only, so Object.prototype keys like `constructor` are never aliases. */
+export function aliasTarget(aliases: Record<string, string> | undefined, ...mentions: string[]): string | undefined {
+  if (!aliases) return undefined
+  for (const mention of mentions) {
+    if (Object.hasOwn(aliases, mention) && typeof aliases[mention] === "string") return aliases[mention]
+  }
+  return undefined
+}
+
 /** The target an alias points to, before any rule runs. */
 function aliasHit<T extends MatchTarget>(mention: string, wanted: string, targets: readonly T[], aliases?: Record<string, string>): MatchHit<T> | undefined {
-  const alias = aliases?.[mention] ?? aliases?.[wanted]
+  const alias = aliasTarget(aliases, mention, wanted)
   if (!alias) return undefined
   const target = targets.find((candidate) => namesOf(candidate).some((name) => normalize(name) === normalize(alias)))
   return target ? { target, score: 1, rule: "alias", name: target.name } : undefined

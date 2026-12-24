@@ -102,6 +102,13 @@ describe("repos/match: aliases", () => {
     const hit = matched("web-portal-ui", [repo("web-portal-ui")], { "il portale": "gone" })
     assert.equal(hit.rule, "exact")
   })
+
+  it("never reads Object.prototype keys as aliases", () => {
+    for (const mention of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+      const result = matchRepo(mention, [repo("web-portal-ui")], { aliases: { "il portale": "web-portal-ui" } })
+      assert.equal(result.status, "missing", mention)
+    }
+  })
 })
 
 describe("repos/match: the folder name as a second name", () => {

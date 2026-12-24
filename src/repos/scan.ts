@@ -124,7 +124,9 @@ function originUrl(config: string): string | undefined {
 
 /** `git@host:org/repo.git` or `https://host/org/repo` -> "repo". */
 export function slugOf(url: string): string | undefined {
-  const clean = trimSlashes(url.trim()).replace(/\.git$/i, "")
+  // Query strings and fragments can carry credentials and are never part of the repository slug.
+  const withoutQuery = url.trim().split(/[?#]/, 1)[0]!
+  const clean = trimSlashes(withoutQuery).replace(/\.git$/i, "")
   const name = clean.split(/[/:\\]/).findLast(Boolean)
   return name || undefined
 }

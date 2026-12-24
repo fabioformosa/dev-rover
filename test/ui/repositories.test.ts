@@ -545,4 +545,77 @@ describe("Repositories HTTP API", () => {
       await linkRuntime.dispose()
     }
   })
+
+  it("answers prototype-key repository selectors with a structured 4xx on repositories and config routes without crashing", async () => {
+    const ws = makeWorkspace()
+    const dir = hubFixture(ws)
+    const single = path.join(ws.work, "app")
+    writeFile(single, ".git/HEAD", "ref: refs/heads/main\n")
+    writeFile(single, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    writeRegistry(ws, [
+      { id: "p_hub", name: "hub", path: dir, kind: "hub" },
+      { id: "p_app", name: "app", path: single, kind: "single" },
+    ])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      for (const selector of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+        for (const project of ["p_hub", "p_app"]) {
+          const list = await api.get(`/api/projects/${project}/repositories?repo=${selector}`, cookie)
+          assert.equal(list.status, 404, `list ${project} ${selector}: ${list.body}`)
+          assert.equal(errorOf(list).code, "NOT_FOUND")
+          const candidate = await api.post(`/api/projects/${project}/repositories/preview?repo=${selector}`, cookie, { edits: [] })
+          assert.equal(candidate.status, 404, `repositories preview ${project} ${selector}: ${candidate.body}`)
+          assert.equal(errorOf(candidate).code, "NOT_FOUND")
+          const read = await api.get(`/api/projects/${project}/config?repo=${selector}`, cookie)
+          assert.equal(read.status, 404, `config read ${project} ${selector}: ${read.body}`)
+          assert.equal(errorOf(read).code, "NOT_FOUND")
+          const preview = await api.post(`/api/projects/${project}/config/preview?repo=${selector}`, cookie, { edits: [] })
+          assert.equal(preview.status, 404, `config preview ${project} ${selector}: ${preview.body}`)
+          assert.equal(errorOf(preview).code, "NOT_FOUND")
+          const save = await api.post(`/api/projects/${project}/config/save?repo=${selector}`, cookie, {
+            edits: [],
+            expectedRevisions: { project: null, hub: null, repo: null, gitignore: null },
+          })
+          assert.equal(save.status, 404, `config save ${project} ${selector}: ${save.body}`)
+          assert.equal(errorOf(save).code, "NOT_FOUND")
+        }
+      }
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("redacts embedded credentials from repository origin URLs on reads and previews", async () => {
+    const ws = makeWorkspace()
+    const dir = path.join(ws.work, "app")
+    const password = "origin-password-secret"
+    const token = "origin-query-token-secret"
+    writeFile(dir, ".git/HEAD", "ref: refs/heads/main\n")
+    writeFile(dir, ".git/config", `[remote "origin"]\n\turl = https://oauth2:${password}@github.com/acme/app.git?token=${token}&ref=main\n`)
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    writeRegistry(ws, [{ id: "p_app", name: "app", path: dir, kind: "single" }])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const expected = "https://[redacted]@github.com/acme/app.git?token=[redacted]&ref=main"
+      const read = await api.get("/api/projects/p_app/repositories", cookie)
+      assert.equal(read.status, 200, read.body)
+      const readText = JSON.stringify(read.json())
+      assert.equal(readText.includes(password), false)
+      assert.equal(readText.includes(token), false)
+      assert.equal(RepositoriesResponseSchema.parse(read.json()).repositories[0]?.origin, expected)
+
+      const preview = await api.post("/api/projects/p_app/repositories/preview", cookie, {
+        edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+      })
+      assert.equal(preview.status, 200, preview.body)
+      const previewText = JSON.stringify(preview.json())
+      assert.equal(previewText.includes(password), false)
+      assert.equal(previewText.includes(token), false)
+      assert.equal(RepositoriesResponseSchema.parse(preview.json()).repositories[0]?.origin, expected)
+    } finally {
+      await runtime.dispose()
+    }
+  })
 })

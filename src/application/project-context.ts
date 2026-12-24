@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import path from "node:path"
 import type { DiscoveryConfig } from "../config/types.ts"
-import { matchRepo, normalize } from "../repos/match.ts"
+import { aliasTarget, matchRepo, normalize } from "../repos/match.ts"
 import { scanRepos, type RepoHit } from "../repos/scan.ts"
 
 /** A repository name that is a plain file name: never a path out of .dev-rover/repos or a discovery root. */
@@ -36,7 +36,7 @@ export function indexRepositories(discovered: RepoHit[], discovery: Pick<Discove
   }
   const hitOf = (repo: string): RepoHit => {
     const key = normalize(repo)
-    const canonical = aliases[repo] ?? aliases[key]
+    const canonical = aliasTarget(aliases, repo, key)
     const candidates = byName.get(normalize(canonical ?? repo)) ?? []
     if (candidates.length === 1) return candidates[0]!
     if (candidates.length > 1) {
@@ -89,7 +89,7 @@ export interface ResolvedRepository {
 /** Resolves a validated repository selector against discovered repositories without reading any path from the client. */
 export function resolveRepositorySelector(discovered: RepoHit[], selector: string, aliases: Record<string, string> = {}): ResolvedRepository | undefined {
   const key = normalize(selector)
-  const canonical = aliases[selector] ?? aliases[key]
+  const canonical = aliasTarget(aliases, selector, key)
   const wanted = canonical === undefined ? [key] : [key, normalize(canonical)]
   for (const hit of discovered) {
     const names = new Set([hit.name, ...hit.names].map(normalize))
