@@ -243,6 +243,8 @@ describe("configuration provenance service", () => {
     for (const [kind, tokenValue, secretText] of [
       ["array", ["array-secret-value"], "array-secret-value"],
       ["object", { nested: "object-secret-value" }, "object-secret-value"],
+      ["number", 987654321, "987654321"],
+      ["boolean", true, "true"],
     ] as const) {
       const nonStringWs = workspace()
       nonStringWs.project({
