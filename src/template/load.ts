@@ -17,6 +17,8 @@ export interface TemplateProblem {
   value: string
   /** Why it does not resolve, without repeating the reference. */
   reason: string
+  /** Whether the reference itself does not resolve or it resolves to a template whose content is invalid. */
+  kind: "reference" | "content"
 }
 
 const BUILTIN_DIR = fileURLToPath(new URL("../../templates/", import.meta.url))
@@ -47,25 +49,47 @@ export function templateFor(templates: Templates, type: string | undefined): Tem
   return (type !== undefined ? templates[type.toLowerCase()] : undefined) ?? templates["*"]!
 }
 
-/** Loads one template: "builtin:<name>" or a markdown file relative to <projectDir>/.dev-rover/. */
-export function loadTemplate(ref: string, projectDir: string): Template {
+/** The Markdown file a reference names, or why no such file exists. */
+function templateFile(ref: string, projectDir: string): { file: string } | { reason: string } {
   const builtin = BUILTIN.exec(ref)
   const file = builtin ? path.join(BUILTIN_DIR, `${builtin[1]}.md`) : path.resolve(projectDir, ".dev-rover", ref)
-  if (!existsSync(file)) {
-    throw new TemplateError(ref, builtin ? `no built-in template "${builtin[1]}"` : `file not found: ${file}`)
+  return existsSync(file)
+    ? { file }
+    : { reason: builtin ? `no built-in template "${builtin[1]}"` : `file not found: ${file}` }
+}
+
+/** Loads one template: "builtin:<name>" or a markdown file relative to <projectDir>/.dev-rover/. */
+export function loadTemplate(ref: string, projectDir: string): Template {
+  const located = templateFile(ref, projectDir)
+  if ("reason" in located) throw new TemplateError(ref, located.reason)
+  return parseTemplate(readFileSync(located.file, "utf8"), ref)
+}
+
+interface TemplateProblemDetail {
+  reason: string
+  kind: TemplateProblem["kind"]
+}
+
+/** Why one reference does not resolve and whether the reference or the template content is at fault. */
+function templateProblemDetail(ref: string, projectDir: string, requireAcceptanceCriteria = false): TemplateProblemDetail | undefined {
+  const located = templateFile(ref, projectDir)
+  if ("reason" in located) return { reason: located.reason, kind: "reference" }
+  let template: Template
+  try {
+    template = parseTemplate(readFileSync(located.file, "utf8"), ref)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const reason = message.startsWith(`${ref}: `) ? message.slice(ref.length + 2) : message
+    return { reason, kind: "content" }
   }
-  return parseTemplate(readFileSync(file, "utf8"), ref)
+  if (!requireAcceptanceCriteria) return undefined
+  const reason = missingAcceptanceCriteria(template)
+  return reason ? { reason, kind: "content" } : undefined
 }
 
 /** Why one reference does not resolve, without repeating the reference; undefined when it does. */
 export function templateProblem(ref: string, projectDir: string, requireAcceptanceCriteria = false): string | undefined {
-  try {
-    const template = loadTemplate(ref, projectDir)
-    return requireAcceptanceCriteria ? missingAcceptanceCriteria(template) : undefined
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    return message.startsWith(`${ref}: `) ? message.slice(ref.length + 2) : message
-  }
+  return templateProblemDetail(ref, projectDir, requireAcceptanceCriteria)?.reason
 }
 
 /** Every template reference of the merged configuration that does not resolve, with the file that sets it. */
@@ -80,8 +104,8 @@ export function templateProblems(
     ["explore.templates.item", config.explore.templates.item, false],
   ]
   return references.flatMap(([key, value, plan]) => {
-    const reason = templateProblem(value, projectDir, plan && config.tracker.require_acceptance_criteria)
-    return reason ? [{ file: sources[key] ?? "default", key, value, reason }] : []
+    const problem = templateProblemDetail(value, projectDir, plan && config.tracker.require_acceptance_criteria)
+    return problem ? [{ file: sources[key] ?? "default", key, value, ...problem }] : []
   })
 }
 

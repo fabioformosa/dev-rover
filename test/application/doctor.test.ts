@@ -189,6 +189,29 @@ describe("shared doctor findings", () => {
     assertValidTargets(report.findings)
   })
 
+  it("omits the target for a Markdown template with a parse error", () => {
+    const dir = tempDir("dev-rover-doctor-template-parse-")
+    mkdirSync(path.join(dir, ".dev-rover", "templates"), { recursive: true })
+    writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      plan: { templates: { "*": "templates/broken.md" } },
+    }))
+    writeFileSync(path.join(dir, ".dev-rover", "templates", "broken.md"), "## Goal\n\n## Goal\n")
+    const options = { userConfigPath: path.join(dir, "no-user-config.jsonc") }
+    let failure: unknown
+    try {
+      openProject(dir, options)
+    } catch (error) {
+      failure = error
+    }
+    const report = applicationDoctor.projectFailure(dir, failure, options)
+    assert.equal(report.findings.length, 1)
+    assert.match(report.findings[0]!.message, /appears twice/)
+    assert.equal(report.findings[0]!.target, undefined)
+    assert.match(report.findings[0]!.action, /Fix `plan\.templates\.\*`/)
+    assertValidTargets(report.findings)
+  })
+
   it("omits the workflow target when a non-GitHub origin fails in a pull-request project", async () => {
     const p = project({ reviewers: [] }, {
       vcs: { merge: { mode: "pull-request" } },

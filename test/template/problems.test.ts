@@ -33,6 +33,7 @@ describe("template references that do not resolve", () => {
       key: "plan.templates.*",
       value: "builtin:does-not-exist",
       reason: 'no built-in template "does-not-exist"',
+      kind: "reference",
     }])
   })
 

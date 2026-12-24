@@ -131,7 +131,7 @@ async function remoteDefaultBranch(dir: string): Promise<string | undefined> {
  * broken reference, never a configuration link for a template whose content is the problem.
  */
 function templateTarget(problem: TemplateProblem): DiagnosticTarget | undefined {
-  if (problem.reason.startsWith("needs a required section")) return undefined
+  if (problem.kind === "content") return undefined
   if (problem.key === "explore.templates.container" || problem.key === "explore.templates.item") {
     return configTarget("work-items", problem.key)
   }
