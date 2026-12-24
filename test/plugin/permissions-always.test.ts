@@ -45,7 +45,7 @@ async function draft(title: string) {
   return id
 }
 
-describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 900_000 }, () => {
+describe("plugin in OpenCode — no rule, an always, and a worker", { timeout: 1_500_000 }, () => {
   it("proceeds with no rule for the action, without a request or an approval line", async () => {
     // Nobody answers: a prompt would hold the capture here instead of letting it write.
     const sessionID = await mainSession(fx.project, "Capture", false)

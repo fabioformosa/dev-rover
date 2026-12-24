@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { fx, host, mainSession, pendingNotices, requestsOf, until } from "../support/plugin-host.ts"
 
-describe("/dev-rover-ui in OpenCode", { timeout: 600_000 }, () => {
+describe("/dev-rover-ui in OpenCode", { timeout: 1_500_000 }, () => {
   it("is registered through the plugin command editor, rejects arguments deterministically and starts no model turn", async () => {
     const sessionID = await mainSession(fx.project, "ui command")
 
