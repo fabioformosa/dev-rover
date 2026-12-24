@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url"
 import { FULL_SETUP_OPTION, setup, type SetupQuestion } from "../src/plugin/setup.ts"
 import { setupActions, setupOptionRows } from "../src/plugin/setup-chat.ts"
 import { actionsBlock } from "../src/plugin/presentation.ts"
-import type { DoctorReport } from "../src/plugin/doctor.ts"
+import type { DoctorRenderableReport } from "../src/plugin/doctor.ts"
 
 const OUT = path.join("docs", "setup")
 const SAVE = "✓ Save and run doctor"
@@ -102,7 +102,7 @@ const HEADINGS: Record<string, string> = {
   Revisione: "8 · Revisione e salvataggio",
 }
 
-const DOCTOR: DoctorReport = {
+const DOCTOR: DoctorRenderableReport = {
   lines: ["✓ config        configuration valid", "⚠ skills        test-driven-development not installed"],
   findings: [{ severity: "warning", area: "skills", action: "Install the recommended skills." }],
 }

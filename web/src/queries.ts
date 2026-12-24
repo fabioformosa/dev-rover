@@ -1,18 +1,21 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import type { FolderTargetRequest } from "../../src/ui/contracts/index.ts"
 import {
   addProject,
   browseFolders,
   fetchConfig,
+  fetchDiagnostics,
   fetchDiscovery,
   fetchProjects,
   inspectProject,
+  refreshDiagnostics,
   refreshDiscovery,
   removeProject,
   selectActiveProject,
   suggestFolders,
   type FetchLike,
 } from "./api.ts"
+import { recordConfigurationSaved } from "./configuration-revision.ts"
 
 export const queryKeys = {
   projects: ["projects"] as const,
@@ -21,6 +24,8 @@ export const queryKeys = {
   suggestions: (path: string | null) => ["folders", "suggestions", path ?? ""] as const,
   config: (projectId: string | null, repo?: string) => ["config", projectId ?? "", repo ?? ""] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
+  diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
+  diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -101,4 +106,39 @@ export function useRefreshDiscovery(fetchImpl?: FetchLike) {
       client.setQueryData(queryKeys.discovery(projectId), snapshot)
     },
   })
+}
+
+/** One shared diagnostics query, keyed by project and configuration revision for the badge and Doctor view. */
+export function useDiagnostics(projectId: string | null, revision: number, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.diagnostics(projectId, revision),
+    queryFn: () => fetchDiagnostics(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+/** Re-run: refreshes discovery before doctor on the server, then updates the shared query and discovery caches. */
+export function useRerunDiagnostics(projectId: string | null, revision: number, fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => refreshDiagnostics(id, fetchImpl),
+    onSuccess: (report, id) => {
+      client.setQueryData(queryKeys.diagnostics(id, revision), report)
+      client.setQueryData(queryKeys.discovery(id), report.discovery)
+    },
+    onError: (_error, id) => {
+      void client.invalidateQueries({ queryKey: queryKeys.diagnostics(id, revision) })
+    },
+  })
+}
+
+/**
+ * Post-save hook: a successful configuration save calls this so the revision-keyed diagnostics
+ * query (header badge and Doctor view) and the shared discovery cache refresh without a reload.
+ */
+export function invalidateDiagnosticsAfterConfigSave(client: QueryClient, projectId: string | null): void {
+  recordConfigurationSaved()
+  if (!projectId) return
+  void client.invalidateQueries({ queryKey: queryKeys.diagnosticsPrefix(projectId) })
+  void client.invalidateQueries({ queryKey: queryKeys.discovery(projectId) })
 }

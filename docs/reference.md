@@ -176,12 +176,24 @@ a model turn.
   select one, invalid existing files return `422` with `CONFIG_INVALID` and redacted
   property-level issues, unknown projects or repositories return `404`, unsafe or malformed
   selectors return `400`, and non-GET methods return `405` with `Allow: GET`.
+  `GET /api/projects/<projectId>/diagnostics` runs the shared doctor rules over a fresh discovery
+  snapshot and returns `{ generatedAt, findings, counts, discovery }`; each finding carries
+  `severity` (`error` or `warning`), `area`, structured `message`, `action` and an optional validated
+  `target` (`screen`, optional `section`, `property` and `repository`, all logical identifiers and
+  never filesystem paths), and `counts` is computed from those findings. `POST
+  /api/projects/<projectId>/diagnostics/refresh` re-queries the host discovery service first and then
+  runs doctor, returning the fresh report and snapshot. Both require the session cookie, Host/Origin
+  checks and a registry project id; unconfigured projects and configurations that fail to load return
+  `200` with an actionable report produced by the existing project-failure rules rather than `5xx`,
+  unknown/unavailable projects return `404`, malformed requests `400`, non-matching methods `405` and
+  all free text is redacted with resolved substitutions and credential-like values.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
   Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the Discovered in
-  OpenCode panel, All settings opens the read-only configuration view, and the other sections open
-  placeholders that say the feature arrives in a later slice. Sessions and Inbox are visible but
+  OpenCode panel, All settings opens the read-only configuration view, Doctor opens the Doctor view
+  with blocking errors, warnings, suggested actions and separate discovery panels, and Workflow,
+  Work items and Repos open placeholders that say the feature arrives in a later slice. Sessions and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
   follow the system preference by default, can be toggled, and persist the choice locally. The
@@ -198,8 +210,9 @@ a model turn.
   never read or returned). The top-bar switcher lists the registry with a filter by name or path,
   marks the active entry, and switches it by registry id; selecting a row or switcher entry persists
   the active project. The top bar also exposes a pending-changes indicator accepting a `dirty` flag
-  (rendering an unsaved-changes marker only while dirty) and a neutral health-badge placeholder
-  until real doctor counts arrive.
+  (rendering an unsaved-changes marker only while dirty) and a header health badge fed by the
+  shared diagnostics query: neutral/loading until the report arrives, then the error and warning
+  count from doctor findings only, updating after Re-run and after a configuration save revision.
 - **Personal project registry.** The registry is `projects.json` in the same per-user config
   directory as `config.jsonc`: `$XDG_CONFIG_HOME/dev-rover/projects.json` when `XDG_CONFIG_HOME` is
   set, otherwise `~/.config/dev-rover/projects.json`. It stores a schema version, project entries
@@ -292,6 +305,28 @@ a model turn.
   management and server sign-in) are hidden and explained by the panel note; sign-in and connection
   status stay in OpenCode's `/mcps`. The frontend imports only shared contracts and never the
   OpenCode SDK.
+- **Doctor view and actionable findings.** The doctor rules live once in
+  `src/application/doctor.ts`: `/dev-rover doctor`, the setup wizard diagnostics and the web
+  diagnostics service all call that shared `doctor()`/`projectFailure()` implementation, keeping the
+  CLI lines and **What do I do now?** rows unchanged while adding a structured `message` (problem
+  text without status icon or label padding) and an optional typed navigation `target` to each
+  finding. The Doctor screen matches the mockup card and circular status markers: blocking errors and
+  warnings are separated, each finding shows its area, message and suggested action, a clean project
+  shows **No problems found by doctor.**, and loading, error-with-retry and Re-run controls are
+  present. Discovery availability and missing prerequisites appear in two separate informational
+  panels built from the snapshot that fed doctor; they never change doctor findings or header badge
+  counts, and Re-run refreshes discovery before doctor. A finding with a target navigates through the
+  shared shell route and focus parameter to the property or section: All settings focuses and expands
+  the matching row (selecting the repository and Repo tab when a repository is given), while targets
+  on the not-yet-built Connect, Repos, Workflow and Work items screens fall back to All settings
+  focused on the same property with a note saying the screen arrives in a later slice. Findings whose
+  fix is not a dev-rover configuration property (missing MCP tools/authentication, missing skills,
+  missing git origin, OpenCode permission gates) carry no target and show only their action text; an
+  unresolvable target yields no link. The shell keeps one TanStack Query diagnostics cache keyed by
+  project and configuration revision, shared by the header badge and Doctor view; the post-save hook
+  `invalidateDiagnosticsAfterConfigSave` bumps the revision and invalidates the diagnostics and
+  discovery caches so both update without a page reload, and there is no polling or background
+  monitoring.
 - **Host seam and packaging.** The server depends on a small host port supplying project name and
   directory, package version, browser-open action, static asset root and disposal registration,
   plus optional host-neutral environment capabilities for MCP servers, MCP tools grouped by server,
@@ -696,9 +731,12 @@ configured separately.
 Use `doctor` after setup or a configuration change to check settings, integrations, and
 prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
 numbered row per problem, with the severity icon (⚠️ warning, 🟥 error) and the action to take.
-`setup` includes the same report and rows after saving. It also warns when the project's and the
-global `opencode.json(c)` declare no `dev-rover.*` permission: the gates would then proceed without
-asking — see [Permissions](#permissions).
+`setup` includes the same report and rows after saving. The local UI Doctor screen and its header
+health badge call this same shared doctor implementation over a fresh discovery snapshot, showing
+the same findings with actionable navigation and separate discovery panels - see
+[Local UI](#local-ui). It also warns when the project's and the global `opencode.json(c)` declare no
+`dev-rover.*` permission: the gates would then proceed without asking - see
+[Permissions](#permissions).
 
 | Arguments | Flags |
 |---|---|

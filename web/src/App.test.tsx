@@ -145,7 +145,7 @@ describe("navigation and accessibility", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Doctor" })).toBeInTheDocument()
     expect(within(nav).getByRole("button", { name: "Doctor" })).toHaveAttribute("aria-current", "page")
     expect(within(nav).getByRole("button", { name: "Projects" })).not.toHaveAttribute("aria-current")
-    expect(screen.getByText(/Environment discovery and diagnostics arrive in a later slice/)).toBeInTheDocument()
+    expect(screen.getByText("Select or add a project to run doctor.")).toBeInTheDocument()
   })
 
   it("supports keyboard activation and skips disabled Sessions and Inbox entries", async () => {

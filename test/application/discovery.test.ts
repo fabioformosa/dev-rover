@@ -334,7 +334,7 @@ describe("DiscoveryService snapshots", () => {
         assert.equal(text.includes(token), false, `${relative} must not probe through ${token}`)
       }
     }
-    const doctor = readFileSync(path.join(root, "src/plugin/doctor.ts"), "utf8")
+    const doctor = readFileSync(path.join(root, "src/application/doctor.ts"), "utf8")
     assert.match(doctor, /exec\("gh", \["auth", "status", "--hostname", "github\.com"\]/)
   })
 })

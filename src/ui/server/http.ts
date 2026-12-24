@@ -8,6 +8,7 @@ import {
   BrowseResponseSchema,
   CONFIG_INVALID_STATUS,
   ConfigResponseSchema,
+  DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ERROR_CODES,
   ErrorDetailSchema,
@@ -34,6 +35,7 @@ import {
   type ErrorDetail,
 } from "../contracts/index.ts"
 import type { ConfigReadService } from "../../application/config-service.ts"
+import type { DiagnosticsService } from "../../application/diagnostics.ts"
 import type { DiscoveryService } from "../../application/discovery.ts"
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
@@ -67,6 +69,7 @@ export interface HttpServerContext {
   readonly folders: FolderBrowser
   readonly configs: ConfigReadService
   readonly discoveries: DiscoveryService
+  readonly diagnostics: DiagnosticsService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
   readonly origin: () => string | undefined
@@ -203,6 +206,7 @@ async function handleAuthenticatedApi(
   }
   if (await handleConfigApi(context, request, response, method, pathname)) return
   if (await handleDiscoveryApi(context, request, response, method, pathname)) return
+  if (await handleDiagnosticsApi(context, request, response, method, pathname)) return
   if (await handleProjectsApi(context, request, response, method, pathname)) return
   if (await handleFoldersApi(context, request, response, method, pathname)) return
   sendError(response, 404, "NOT_FOUND", "Not found.")
@@ -348,6 +352,54 @@ async function handleDiscoveryApi(
   switch (outcome.kind) {
     case "snapshot":
       sendJson(response, 200, DiscoverySnapshotSchema.parse(outcome.snapshot))
+      return true
+    case "unknown-project":
+      throw notFoundError("Project not found.")
+    case "project-unavailable":
+      throw notFoundError("Project is not available.")
+  }
+}
+
+interface DiagnosticsTarget {
+  readonly rawId: string
+  readonly refresh: boolean
+}
+
+function diagnosticsTarget(pathname: string): DiagnosticsTarget | undefined {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length)
+  const refresh = rest.endsWith("/diagnostics/refresh")
+  if (!refresh && !rest.endsWith("/diagnostics")) return undefined
+  const suffix = refresh ? "/diagnostics/refresh" : "/diagnostics"
+  const rawId = rest.slice(0, -suffix.length)
+  if (rawId.length === 0 || rawId.includes("/")) return undefined
+  return { rawId, refresh }
+}
+
+/** `GET /api/projects/{projectId}/diagnostics` and `POST /api/projects/{projectId}/diagnostics/refresh`. */
+async function handleDiagnosticsApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const target = diagnosticsTarget(pathname)
+  if (!target) return false
+  const allow = target.refresh ? "POST" : "GET"
+  if (method !== allow) {
+    methodNotAllowed(response, allow)
+    return true
+  }
+  const id = decodedProjectId(target.rawId, response)
+  if (id === undefined) return true
+  if (rejectUnsupportedQuery(request, response)) return true
+  if (target.refresh && await rejectRefreshBody(request, response)) return true
+  const outcome = await context.diagnostics.diagnose(id, context.host)
+  switch (outcome.kind) {
+    case "report":
+      sendJson(response, 200, DiagnosticsReportSchema.parse(outcome.report))
       return true
     case "unknown-project":
       throw notFoundError("Project not found.")

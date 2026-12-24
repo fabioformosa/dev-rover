@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
+  DiagnosticFindingSchema,
+  DiagnosticTargetSchema,
+  DiagnosticsReportSchema,
   ERROR_CODES,
   ErrorEnvelopeSchema,
   StatusResponseSchema,
@@ -46,5 +49,63 @@ describe("UI transport contracts", () => {
     assert.deepEqual(ErrorEnvelopeSchema.parse(envelope), envelope)
     assert.equal(ErrorEnvelopeSchema.safeParse({ error: { code: "UNKNOWN", message: "x" } }).success, false)
     assert.equal(ErrorEnvelopeSchema.safeParse({ error: { code: "NOT_FOUND", message: "x" }, extra: 1 }).success, true)
+  })
+
+  it("validates diagnostic navigation targets as logical identifiers, never filesystem paths", () => {
+    assert.deepEqual(DiagnosticTargetSchema.parse({ screen: "settings", section: "tracker", property: "tracker.adapter" }), {
+      screen: "settings",
+      section: "tracker",
+      property: "tracker.adapter",
+    })
+    assert.equal(DiagnosticTargetSchema.safeParse({ screen: "repos", property: "checks", repository: "alpha" }).success, true)
+    assert.equal(DiagnosticTargetSchema.safeParse({ screen: "work-items", property: "plan.templates" }).success, true)
+    assert.equal(DiagnosticTargetSchema.safeParse({ screen: "workflow", property: "checks[].run" }).success, true)
+    assert.equal(DiagnosticTargetSchema.safeParse({ screen: "connect", section: "tracker" }).success, true)
+
+    for (const invalid of [
+      { screen: "settings", property: "tracker.adapter", extra: true },
+      { screen: "unknown", property: "tracker.adapter" },
+      { screen: "settings", property: "/etc/passwd" },
+      { screen: "settings", property: "C:\\work\\config.jsonc" },
+      { screen: "settings", property: "../config" },
+      { screen: "settings", property: "tracker..adapter" },
+      { screen: "settings", repository: "alpha" },
+      { screen: "settings", property: "checks", repository: "alpha/beta" },
+      { screen: "settings", property: "checks", repository: "..\\alpha" },
+      { screen: "settings", section: "Tracker Settings" },
+      { property: "tracker.adapter" },
+    ]) {
+      assert.equal(DiagnosticTargetSchema.safeParse(invalid).success, false, JSON.stringify(invalid))
+    }
+  })
+
+  it("validates diagnostics findings, counts and the full report response", () => {
+    const finding = {
+      severity: "warning",
+      area: "repository",
+      message: "repository app has no checks",
+      action: "Set checks.",
+      target: { screen: "repos", section: "checks", property: "checks", repository: "alpha" },
+    }
+    assert.deepEqual(DiagnosticFindingSchema.parse(finding), finding)
+    assert.equal(DiagnosticFindingSchema.safeParse({ ...finding, severity: "info" }).success, false)
+    assert.equal(DiagnosticFindingSchema.safeParse({ ...finding, message: "" }).success, false)
+    assert.equal(DiagnosticFindingSchema.safeParse({ ...finding, action: "" }).success, false)
+    assert.equal(DiagnosticFindingSchema.safeParse({ ...finding, extra: 1 }).success, false)
+
+    const snapshot = {
+      generatedAt: "2026-12-24T10:00:00.000Z",
+      sections: {
+        mcp: { status: "ok", items: [] },
+        skills: { status: "ok", items: [] },
+        models: { status: "ok", items: [] },
+        prerequisites: { status: "ok", items: [] },
+      },
+    }
+    const report = { generatedAt: "2026-12-24T10:00:00.000Z", findings: [finding], counts: { errors: 0, warnings: 1 }, discovery: snapshot }
+    assert.deepEqual(DiagnosticsReportSchema.parse(report), report)
+    assert.equal(DiagnosticsReportSchema.safeParse({ ...report, counts: { errors: 0 } }).success, false)
+    assert.equal(DiagnosticsReportSchema.safeParse({ ...report, counts: { errors: -1, warnings: 1 } }).success, false)
+    assert.equal(DiagnosticsReportSchema.safeParse({ ...report, findings: [{ ...finding, target: { screen: "settings", property: "C:/path" } }] }).success, false)
   })
 })

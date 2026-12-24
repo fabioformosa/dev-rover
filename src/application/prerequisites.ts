@@ -13,6 +13,7 @@ import {
   layerModel,
   routerModel,
   type DevRoverConfig,
+  type Sources,
 } from "../config/index.ts"
 import { hubRepoFile } from "../config/load.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
@@ -32,6 +33,7 @@ export interface PrerequisiteProject {
   readonly discovered: ReadonlyArray<{ readonly name: string; readonly path: string }>
   repoConfig(repo: string): DevRoverConfig
   repoDir(repo: string): string
+  repoSources(repo: string): Sources
   forgeFor(repo: string, signal?: AbortSignal): unknown
 }
 

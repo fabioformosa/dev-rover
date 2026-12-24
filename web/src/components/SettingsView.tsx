@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react"
 import type { ConfigProperty, ConfigResponse, ConfigTab, ConfigTabId } from "../../../src/ui/contracts/index.ts"
 import { ApiError, type FetchLike } from "../api.ts"
+import { screenLabel, type DiagnosticFocus } from "../diagnostics-navigation.ts"
 import { errorMessage } from "../errors.ts"
 import { useConfig } from "../queries.ts"
 import { SettingRow } from "./SettingRow.tsx"
@@ -9,6 +10,7 @@ export interface SettingsViewProps {
   readonly fetchImpl?: FetchLike
   readonly activeProjectId: string | null
   readonly unavailableMessage?: string
+  readonly focus?: DiagnosticFocus
 }
 
 function LayerTabs({ tabs, activeId, onSelect }: { readonly tabs: readonly ConfigTab[]; readonly activeId: ConfigTabId; readonly onSelect: (id: ConfigTabId) => void }) {
@@ -108,17 +110,28 @@ function matchesSearch(property: ConfigProperty, needle: string): boolean {
   return haystack.includes(needle)
 }
 
-function groupedProperties(properties: readonly ConfigProperty[]): Array<[string, ConfigProperty[]]> {
-  const groups = new Map<string, ConfigProperty[]>()
-  for (const property of properties) {
-    const label = property.groupLabel
-    groups.set(label, [...(groups.get(label) ?? []), property])
-  }
-  return [...groups.entries()]
+interface PropertyGroup {
+  readonly id: string
+  readonly label: string
+  readonly properties: ConfigProperty[]
 }
 
+function groupedProperties(properties: readonly ConfigProperty[]): PropertyGroup[] {
+  const groups = new Map<string, PropertyGroup>()
+  for (const property of properties) {
+    const existing = groups.get(property.groupLabel)
+    if (existing) existing.properties.push(property)
+    else groups.set(property.groupLabel, { id: property.group, label: property.groupLabel, properties: [property] })
+  }
+  return [...groups.values()]
+}
+
+type FocusMatch =
+  | { readonly kind: "property"; readonly property: ConfigProperty }
+  | { readonly kind: "section"; readonly group: string }
+
 /** Read-only All settings: four layer tabs as provenance lenses over the full searchable inventory. */
-export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }: SettingsViewProps) {
+export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, focus }: SettingsViewProps) {
   const [selectedRepo, setSelectedRepo] = useState<string | undefined>(undefined)
   const [activeTabId, setActiveTabId] = useState<ConfigTabId>("project")
   const [search, setSearch] = useState("")
@@ -130,11 +143,51 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
     setActiveTabId("project")
   }, [activeProjectId])
 
+  useEffect(() => {
+    if (!focus) return
+    setSearch("")
+    if (focus.repository) {
+      setSelectedRepo(focus.repository)
+      setActiveTabId("repo")
+    } else {
+      setActiveTabId("project")
+    }
+  }, [focus, activeProjectId])
+
   const data = configQuery.data
   const activeTab = useMemo(() => {
     if (!data) return undefined
     return data.tabs.find((tab) => tab.id === activeTabId) ?? data.tabs[0]
   }, [data, activeTabId])
+
+  const focusMatch = useMemo<FocusMatch | undefined>(() => {
+    if (!data || !focus) return undefined
+    const visible = data.properties.filter((property) => property.conditional.visible)
+    if (focus.property) {
+      const exact = visible.find((property) => property.path === focus.property)
+      if (exact) return { kind: "property", property: exact }
+      const nested = visible.find((property) => property.path.startsWith(`${focus.property}.`))
+      if (nested) return { kind: "property", property: nested }
+    }
+    if (focus.section) {
+      const property = visible.find((candidate) => candidate.group === focus.section)
+      if (property) return { kind: "section", group: property.group }
+    }
+    return undefined
+  }, [data, focus])
+
+  useEffect(() => {
+    if (!focus || !data || !focusMatch) return
+    if (focusMatch.kind === "property") {
+      const row = document.getElementById(`setting-${focusMatch.property.path}`)
+      row?.scrollIntoView?.({ block: "center" })
+      row?.querySelector<HTMLButtonElement>(".setting-summary")?.focus()
+      return
+    }
+    const heading = document.getElementById(`settings-group-${focusMatch.group}`)
+    heading?.scrollIntoView?.({ block: "start" })
+    heading?.focus()
+  }, [focus, data, focusMatch])
 
   if (!activeProjectId) {
     return (
@@ -185,6 +238,17 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
         Read-only view. Editing, reset and saving arrive in a later slice; nothing here changes your files.
       </p>
 
+      {focus?.fallbackScreen ? (
+        <p className="settings-focus-note" role="note">
+          {screenLabel(focus.fallbackScreen)} arrives in a later slice; All settings focused the matching setting instead.
+        </p>
+      ) : null}
+      {focus && !focusMatch && (focus.property || focus.section) ? (
+        <p className="settings-focus-note" role="status">
+          The referenced setting or section is not available in this configuration.
+        </p>
+      ) : null}
+
       <SettingsNotices data={data} selectedRepo={selectedRepo} onSelectRepo={setSelectedRepo} />
 
       <LayerTabs tabs={data.tabs} activeId={activeTab.id} onSelect={setActiveTabId} />
@@ -224,17 +288,18 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage }:
         </div>
 
         {groups.length === 0 ? (
-          <p className="empty-filter" role="status">No settings match “{search.trim()}”.</p>
+          <p className="empty-filter" role="status">No settings match "{search.trim()}".</p>
         ) : (
-          groups.map(([groupLabel, properties]) => (
-            <section className="settings-group" key={groupLabel} aria-label={groupLabel}>
-              <h2>{groupLabel}</h2>
+          groups.map((group) => (
+            <section className="settings-group" key={group.label} aria-labelledby={`settings-group-${group.id}`}>
+              <h2 id={`settings-group-${group.id}`} tabIndex={-1}>{group.label}</h2>
               <div className="settings-rows">
-                {properties.map((property) => (
+                {group.properties.map((property) => (
                   <SettingRow
                     key={`${property.path}-${property.adapter?.adapter ?? ""}-${property.dynamic ? "d" : "s"}`}
                     property={property}
                     activeLayerIds={activeLayers}
+                    focused={focusMatch?.kind === "property" && focusMatch.property.path === property.path}
                   />
                 ))}
               </div>
