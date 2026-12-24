@@ -3,8 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import type {
+  ConfigPreviewRequest,
+  ConfigPreviewResponse,
   ConfigProperty,
   ConfigResponse,
+  ConfigSaveRequest,
+  ConfigSaveResponse,
   ConfigTab,
   DiagnosticsReport,
   DiscoverySnapshot,
@@ -221,9 +225,91 @@ interface Call {
   readonly method: string
 }
 
+function applyConfigEdits(base: ConfigResponse, edits: ConfigPreviewRequest["edits"]): ConfigProperty[] {
+  return base.properties.map((property) => {
+    const last = [...edits].reverse().find((edit) => edit.path === property.path && edit.layer === "project")
+    if (!last) return property
+    if (last.kind === "remove") {
+      return {
+        ...property,
+        value: property.defaultValue,
+        valuePresent: property.hasDefault,
+        source: "default",
+        explicitlyConfigured: false,
+        provenance: property.provenance.filter((entry) => entry.layer !== "project"),
+      }
+    }
+    return {
+      ...property,
+      value: last.value,
+      valuePresent: true,
+      source: ".dev-rover/config.jsonc",
+      explicitlyConfigured: true,
+      provenance: [{ layer: "project" as const, source: ".dev-rover/config.jsonc", value: last.value, removed: false, isEffective: true }],
+    }
+  })
+}
+
+interface ConfigServerState {
+  config: ConfigResponse
+}
+
+const SAVED_PROJECT_REVISION = "b".repeat(64)
+
+function handleConfigRequest(state: ConfigServerState, url: string, method: string, init?: RequestInit): Response {
+  if (url === "/api/projects/p_single/config/preview" && method === "POST") {
+    const request = JSON.parse(String(init?.body)) as ConfigPreviewRequest
+    const touched = request.edits.filter((edit) => edit.layer === "project")
+    const preview: ConfigPreviewResponse = {
+      status: state.config.status,
+      context: state.config.context,
+      layers: state.config.layers,
+      properties: applyConfigEdits(state.config, request.edits),
+      warnings: state.config.warnings,
+      valid: true,
+      issues: [],
+      revisions: state.config.revisions,
+      affectedFiles: touched.length > 0 ? [{
+        layer: "project",
+        source: ".dev-rover/config.jsonc",
+        operation: "update",
+        editable: true,
+        previousRevision: state.config.revisions.project,
+        revision: SAVED_PROJECT_REVISION,
+        diff: "--- .dev-rover/config.jsonc\n+++ .dev-rover/config.jsonc",
+      }] : [],
+      sensitiveChanges: [],
+    }
+    return response(preview)
+  }
+  if (url === "/api/projects/p_single/config/save" && method === "POST") {
+    const request = JSON.parse(String(init?.body)) as ConfigSaveRequest
+    const previousRevision = state.config.revisions.project
+    const properties = applyConfigEdits(state.config, request.edits)
+    const revisions = { ...state.config.revisions, project: SAVED_PROJECT_REVISION }
+    state.config = { ...state.config, properties, revisions }
+    const saved: ConfigSaveResponse = {
+      status: "saved",
+      files: [{
+        layer: "project",
+        source: ".dev-rover/config.jsonc",
+        status: "replaced",
+        editable: true,
+        previousRevision,
+        revision: SAVED_PROJECT_REVISION,
+      }],
+      revisions,
+      doctor: { lines: [], findings: [] },
+    }
+    return response(saved)
+  }
+  return response(state.config)
+}
+
 function fakeServer(options: FakeServerOptions = {}) {
   const calls: Call[] = []
   let error = options.diagnosticsError
+  const configState: ConfigServerState = { config: options.config ?? configResponse() }
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     const method = (init?.method ?? "GET").toUpperCase()
     calls.push({ url, method })
@@ -238,7 +324,7 @@ function fakeServer(options: FakeServerOptions = {}) {
     if (url === "/api/projects/p_single/diagnostics/refresh" && method === "POST") {
       return response(await (options.refreshReport ?? (() => report()))())
     }
-    if (url.startsWith("/api/projects/p_single/config")) return response(options.config ?? configResponse())
+    if (url.startsWith("/api/projects/p_single/config")) return handleConfigRequest(configState, url, method, init)
     if (url === "/api/projects/p_single/discovery" && method === "GET") return response(options.discovery ?? snapshot())
     return response({ error: { code: "NOT_FOUND", message: "Not found." } }, 404)
   })
@@ -292,11 +378,17 @@ describe("Doctor view and health badge", () => {
     expect(badge()).toHaveAttribute("data-state", "error")
 
     const errors = screen.getByRole("region", { name: /Blocking errors/ })
+    expect(within(errors).getAllByRole("listitem")).toHaveLength(2)
     expect(within(errors).getByText(/MCP server tracker-mcp is missing tools/)).toBeInTheDocument()
     expect(within(errors).getByText(/Release skill fixture-release isn't installed/)).toBeInTheDocument()
+    expect(within(errors).queryByText(/repository has no local checks/)).not.toBeInTheDocument()
+    expect(within(errors).queryByText(/One or more configured models are unavailable/)).not.toBeInTheDocument()
     const warnings = screen.getByRole("region", { name: /Warnings/ })
+    expect(within(warnings).getAllByRole("listitem")).toHaveLength(2)
     expect(within(warnings).getByText(/repository has no local checks/)).toBeInTheDocument()
     expect(within(warnings).getByText(/One or more configured models are unavailable/)).toBeInTheDocument()
+    expect(within(warnings).queryByText(/MCP server tracker-mcp is missing tools/)).not.toBeInTheDocument()
+    expect(within(warnings).queryByText(/Release skill fixture-release isn't installed/)).not.toBeInTheDocument()
     expect(screen.getByText("2 errors")).toBeInTheDocument()
     expect(screen.getByText("2 warnings")).toBeInTheDocument()
 
@@ -488,6 +580,57 @@ describe("Doctor view and health badge", () => {
     expect(await screen.findByText(/Recommended skills are missing/)).toBeInTheDocument()
     expect(screen.queryByText(/repos.catalog and repos.resolve are no longer used/)).not.toBeInTheDocument()
     expect(server.calls.filter((call) => call.url === "/api/projects/p_single/diagnostics" && call.method === "GET").length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("refreshes diagnostics, the badge and the Doctor view after a confirmed configuration save in All settings", async () => {
+    let current = report({
+      findings: [{
+        severity: "error",
+        area: "config",
+        message: "config .dev-rover/config.jsonc · tracker.adapter: unsupported adapter",
+        action: "**Select a supported tracker adapter.** Save the change in All settings.",
+        target: { screen: "connect", section: "tracker", property: "tracker.adapter" },
+      }],
+    })
+    const server = fakeServer({ getReport: () => current, config: configResponse() })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await waitFor(() => expect(badge()).toHaveTextContent("Health: 1 error, 0 warnings"))
+    await openDoctor(user)
+    const errors = await screen.findByRole("region", { name: /Blocking errors/ })
+    expect(within(errors).getByText(/Select a supported tracker adapter/)).toBeInTheDocument()
+
+    const nav = screen.getByRole("navigation", { name: "Main navigation" })
+    await user.click(within(nav).getByRole("button", { name: "All settings" }))
+    const tracker = await screen.findByRole("article", { name: "Tracker adapter" })
+    const input = within(tracker).getByLabelText("Tracker adapter value")
+    await user.clear(input)
+    await user.type(input, "jira")
+    const review = screen.getByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    const diagnosticsGetsBefore = server.calls.filter((call) => call.url === "/api/projects/p_single/diagnostics" && call.method === "GET").length
+
+    current = report({
+      generatedAt: "2026-12-24T10:10:00.000Z",
+      findings: [{
+        severity: "warning",
+        area: "skills",
+        message: "missing skills: fixture-release",
+        action: "**Recommended skills are missing.** Run `npx skills add addyosmani/agent-skills`.",
+      }],
+    })
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.some((call) => call.url === "/api/projects/p_single/config/save" && call.method === "POST")).toBe(true)
+
+    await waitFor(() => expect(badge()).toHaveTextContent("Health: 0 errors, 1 warning"))
+    expect(server.calls.filter((call) => call.url === "/api/projects/p_single/diagnostics" && call.method === "GET").length).toBeGreaterThan(diagnosticsGetsBefore)
+    await openDoctor(user)
+    expect(await screen.findByText(/Recommended skills are missing/)).toBeInTheDocument()
+    expect(screen.queryByText(/Select a supported tracker adapter/)).not.toBeInTheDocument()
   })
 
   it("shows an actionable report and error badge for an unconfigured or broken project", async () => {
