@@ -907,6 +907,16 @@ function containsRedactedPlaceholder(value: unknown): boolean {
   return false
 }
 
+/** Whether any key in the value names a credential, such as `targets.0.token`. */
+function containsCredentialPath(value: unknown, at: string): boolean {
+  if (isCredentialPath(at)) return true
+  if (Array.isArray(value)) return value.some((item, index) => containsCredentialPath(item, `${at}.${index}`))
+  if (isPlainObject(value)) {
+    return Object.entries(value).some(([key, item]) => containsCredentialPath(item, at ? `${at}.${key}` : key))
+  }
+  return false
+}
+
 /**
  * A nested edit below an option key whose parent containers are absent from the project file must
  * start from the adapter/preset default value: arrays replace on merge, so writing only the edited
@@ -932,9 +942,12 @@ function materialisedDefaultEdit(
     throw new EditRequestError(`Cannot edit ${edit.path} because its default value contains redacted credentials; replace the credential explicitly instead.`, edit.path)
   }
   const effectiveBase = mergeDefaultValue(defaultValue, actualValue)
+  const wholePath = `${port}.options.${key}`
+  if (containsCredentialPath(effectiveBase, key)) {
+    throw new EditRequestError(`Cannot edit ${edit.path} because the inherited ${wholePath} value contains credentials; set ${wholePath} explicitly to replace it.`, edit.path)
+  }
   const relativeSegments = editPathSegments(effectiveBase, parts.slice(3).join("."), defaultValue)
   const wholeValue = setValueAtSegments(effectiveBase, relativeSegments, edit.value)
-  const wholePath = `${port}.options.${key}`
   return {
     edit: { kind: "set", layer: edit.layer, path: wholePath, value: wholeValue as Extract<ConfigPropertyEdit, { kind: "set" }>["value"] },
     segments: [port, section, key],

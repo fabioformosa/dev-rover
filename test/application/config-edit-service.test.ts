@@ -985,6 +985,60 @@ describe("ConfigEditService save", () => {
     assert.equal(readFileSync(ws.userFile, "utf8"), userConfig, "user layer stays untouched")
   })
 
+  for (const layer of ["user", "local"] as const) {
+    it(`refuses to materialise a credential-bearing option array inherited from the ${layer} layer into the project file`, async () => {
+      const ws = workspace("single", JSON.stringify({ run: { reviewers: ["code"] } }))
+      ws.write(".dev-rover/adapters/target-list/preset.jsonc", {
+        port: "tracker",
+        extends: "script",
+        options: { module: "adapter.js", targets: [{ name: "alpha" }] },
+      })
+      const secret = `${layer}-layer-target-secret`
+      const layerConfig = JSON.stringify({
+        tracker: {
+          adapter: "target-list",
+          options: { targets: [{ name: "alpha", token: secret }] },
+        },
+      }, null, 2)
+      if (layer === "user") {
+        mkdirSync(path.dirname(ws.userFile), { recursive: true })
+        writeFileSync(ws.userFile, layerConfig)
+      } else {
+        mkdirSync(path.dirname(ws.localFile), { recursive: true })
+        writeFileSync(ws.localFile, layerConfig)
+      }
+      const projectBefore = readFileSync(ws.projectFile, "utf8")
+      const service = singleService(ws)
+      const edit = { kind: "set" as const, layer: "project" as const, path: "tracker.options.targets.0.name", value: "beta" }
+
+      const preview = await service.preview("p_project", undefined, previewRequest([edit]))
+      assert.equal(preview.kind, "request-invalid")
+      if (preview.kind === "request-invalid") {
+        assert.equal(preview.path, "tracker.options.targets.0.name")
+        assert.match(preview.message, /explicit/i)
+        assert.equal(preview.message.includes(secret), false)
+      }
+
+      const saved = await service.save("p_project", undefined, saveRequest([edit], {
+        project: contentHash(projectBefore),
+        hub: null,
+        repo: null,
+        gitignore: null,
+      }))
+      assert.equal(saved.kind, "request-invalid")
+      if (saved.kind === "request-invalid") {
+        assert.equal(saved.path, "tracker.options.targets.0.name")
+        assert.match(saved.message, /explicit/i)
+        assert.equal(saved.message.includes(secret), false)
+      }
+
+      const projectText = readFileSync(ws.projectFile, "utf8")
+      assert.equal(projectText.includes(secret), false, "literal higher-layer secret never enters the project config")
+      assert.equal(projectText, projectBefore, "refused save leaves the project config unchanged")
+      assert.equal(readFileSync(layer === "user" ? ws.userFile : ws.localFile, "utf8"), layerConfig, "source layer stays untouched")
+    })
+  }
+
   it("returns a structured result for an inherited prototype key segment in an options edit path", async () => {
     const ws = workspace("single", JSON.stringify({
       tracker: { adapter: "local-md", options: { dir: "tasks" } },
