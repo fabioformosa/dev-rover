@@ -16,6 +16,7 @@ import type {
   RepositorySetting,
 } from "../../src/ui/contracts/index.ts"
 import { App } from "./App.tsx"
+import { configurationRevision } from "./configuration-revision.ts"
 import { useConfigDraftStore } from "./draftStore.ts"
 
 const STATUS = { project: { name: "demo", directory: "C:\\work\\demo" }, server: { version: "1.2.3" } }
@@ -1003,6 +1004,34 @@ describe("Repositories view", () => {
     await waitFor(() => expect(edits()).toHaveLength(0))
     expect(server.state.saveRequests).toHaveLength(2)
     expect(await screen.findByText(/Reloaded after save\./)).toBeInTheDocument()
+  })
+
+  it("invalidates diagnostics and advances the configuration revision after a successful save", async () => {
+    const repo = makeRepo({ id: "app" })
+    const server = makeServer({
+      project: SINGLE,
+      repositories: repositoryResponse({ kind: "single", repositories: [repo] }),
+      configs: { "": configResponse("single", { checks: [] }) },
+    })
+    const user = await openRepos(server.fetchImpl)
+    const mainField = await screen.findByRole("article", { name: "Main branch" })
+    const diagnosticsCalls = () => server.fetchImpl.mock.calls.filter(([url]) => String(url) === `/api/projects/${SINGLE.id}/diagnostics`).length
+    await waitFor(() => expect(diagnosticsCalls()).toBeGreaterThan(0))
+    const diagnosticsBefore = diagnosticsCalls()
+    const revisionBefore = configurationRevision()
+
+    fireEvent.change(within(mainField).getByLabelText("Main branch value"), { target: { value: "trunk" } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }))
+    const review = await screen.findByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await user.click(review)
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox"))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+
+    await waitFor(() => expect(edits()).toHaveLength(0))
+    expect(configurationRevision()).toBe(revisionBefore + 1)
+    await waitFor(() => expect(diagnosticsCalls()).toBeGreaterThan(diagnosticsBefore))
   })
 
   it("shows unconfigured guidance and read-only discovery state without edit controls", async () => {

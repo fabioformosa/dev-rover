@@ -17,6 +17,7 @@ import { useConfigDraftStore } from "./draftStore.ts"
 import { errorMessage } from "./errors.ts"
 import type { DraftEdit } from "./repositoryDraft.ts"
 import {
+  invalidateDiagnosticsAfterConfigSave,
   useConfig,
   useConfigPreview,
   useDebouncedValue,
@@ -316,6 +317,7 @@ async function performSave(input: RepositoriesActionInput, preview: ConfigPrevie
     if (result.status === "saved") {
       input.draft.clearAfterSave()
       input.postSaveDoctor.store(result.doctor)
+      invalidateDiagnosticsAfterConfigSave(input.queryClient, input.activeProjectId)
       await invalidateRepositoryQueries(input.queryClient, input.activeProjectId)
       await Promise.all([input.repositoriesQuery.refetch(), input.configQuery.refetch()])
       return
