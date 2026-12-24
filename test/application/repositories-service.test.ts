@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { RepositoriesService, type RepositoriesOutcome, type RepositoriesPreviewOutcome } from "../../src/application/repositories-service.ts"
-import { RepositoriesResponseSchema, type RepositoriesResponse } from "../../src/ui/contracts/index.ts"
+import { RepositoriesResponseSchema, type RepositoriesResponse, type Repository } from "../../src/ui/contracts/index.ts"
 import { makeDirLink } from "../ui/project-fixtures.ts"
 import { tempDir } from "../support/temp.ts"
 
@@ -569,5 +569,83 @@ describe("RepositoriesService redaction", () => {
     const override = repo.overrides.find((entry) => entry.path === "checks")
     assert.equal(JSON.stringify(override).includes("super-secret-value"), false)
     assert.deepEqual(override?.value, [{ id: "secret-check", run: "echo {env:DEV_ROVER_SECRET}" }])
+  })
+
+  it("redacts literal credential fields in hub and repo override values on read and preview", async () => {
+    const ws = workspace("hub")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify(minimal))
+    ws.git("repos/web", { HEAD: "ref: refs/heads/main\n" })
+    const secrets = [
+      "literal-hub-forge-token",
+      "literal-hub-release-token",
+      "literal-repo-forge-token",
+      "literal-repo-release-token",
+    ]
+    ws.write(".dev-rover/repos/web.jsonc", JSON.stringify({
+      forge: { adapter: "github", options: { token: secrets[0] } },
+      release: { params: { token: secrets[1] } },
+    }))
+    ws.write("repos/web/.dev-rover/repo.jsonc", JSON.stringify({
+      forge: { options: { token: secrets[2] } },
+      release: { params: { token: secrets[3] } },
+    }))
+    ws.registry("hub")
+    const service = ws.service()
+
+    const body = responseOf(await service.list("p_project", "web"))
+    const serialized = JSON.stringify(body)
+    for (const secret of secrets) assert.equal(serialized.includes(secret), false, secret)
+    const web = body.repositories.find((repo) => repo.id === "web")!
+    const overrideOf = (repository: Repository, layer: "hub" | "repo", path: string) => repository.overrides.find((entry) => entry.layer === layer && entry.path === path)
+    for (const layer of ["hub", "repo"] as const) {
+      assert.equal(overrideOf(web, layer, "forge.options.token")?.value, "[redacted]")
+      assert.equal(overrideOf(web, layer, "release.params.token")?.value, "[redacted]")
+    }
+
+    const preview = responseOf(await service.preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
+    }))
+    const previewSerialized = JSON.stringify(preview)
+    for (const secret of secrets) assert.equal(previewSerialized.includes(secret), false, secret)
+    const previewWeb = preview.repositories.find((repo) => repo.id === "web")!
+    for (const layer of ["hub", "repo"] as const) {
+      assert.equal(overrideOf(previewWeb, layer, "forge.options.token")?.value, "[redacted]")
+      assert.equal(overrideOf(previewWeb, layer, "release.params.token")?.value, "[redacted]")
+    }
+  })
+
+  it("keeps raw hub-layer check placeholders in overrides while redacting effective checks", async () => {
+    const ws = workspace("hub")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify(minimal))
+    ws.git("repos/web", { HEAD: "ref: refs/heads/main\n" })
+    ws.write("repos/web/package.json", { scripts: { lint: "eslint ." } })
+    const rawRun = "echo {env:DEV_ROVER_SECRET}"
+    ws.write(".dev-rover/repos/web.jsonc", JSON.stringify({ checks: [{ id: "hub-secret", run: rawRun }] }))
+    ws.registry("hub")
+    const service = new RepositoriesService({
+      registryPath: ws.registryPath,
+      env: { ...ws.env, DEV_ROVER_SECRET: "super-secret-value" },
+      home: ws.home,
+    })
+
+    const body = responseOf(await service.list("p_project", "web"))
+    assert.equal(JSON.stringify(body).includes("super-secret-value"), false)
+    const web = body.repositories.find((repo) => repo.id === "web")!
+    assert.deepEqual(web.overrides.find((entry) => entry.layer === "hub" && entry.path === "checks")?.value, [
+      { id: "hub-secret", run: rawRun },
+    ])
+    const effective = web.checks.find((check) => check.id === "hub-secret")
+    assert.equal(effective?.run, "echo [redacted]")
+    assert.equal(effective?.source, ".dev-rover/repos/web.jsonc")
+    assert.equal(effective?.layer, "hub")
+
+    const preview = responseOf(await service.preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "hub", path: "checks", value: [{ id: "hub-secret", run: rawRun }, { id: "extra", run: "true" }] }],
+    }))
+    assert.equal(JSON.stringify(preview).includes("super-secret-value"), false)
+    const previewWeb = preview.repositories.find((repo) => repo.id === "web")!
+    const hubOverride = previewWeb.overrides.find((entry) => entry.layer === "hub" && entry.path === "checks")
+    assert.deepEqual(hubOverride?.value, [{ id: "hub-secret", run: rawRun }, { id: "extra", run: "true" }])
+    assert.equal(JSON.stringify(hubOverride).includes("[redacted]"), false)
   })
 })

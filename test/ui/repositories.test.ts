@@ -298,9 +298,12 @@ describe("Repositories HTTP API", () => {
         },
       },
     }))
+    const literalSecrets = ["literal-forge-token-value", "literal-release-token-value"]
     writeFile(dir, ".dev-rover/repo.jsonc", JSON.stringify({
       checks: [{ id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" }],
       worktree: { run: "install {env:DEV_ROVER_SECRET}", watch: ["{env:DEV_ROVER_SECRET}"] },
+      forge: { adapter: "github", options: { token: literalSecrets[0] } },
+      release: { adapter: "command", options: { publish: "echo publish" }, params: { token: literalSecrets[1] } },
     }))
     writeRegistry(ws, [{ id: "p_app", name: "app", path: dir, kind: "single" }])
     const runtime = runtimeFor(ws)
@@ -311,6 +314,7 @@ describe("Repositories HTTP API", () => {
       const readText = JSON.stringify(read.json())
       assert.equal(readText.includes("super-secret-value"), false)
       assert.equal(readText.includes("discovery-secret-value"), false)
+      for (const secret of literalSecrets) assert.equal(readText.includes(secret), false, secret)
       assert.match(readText, /\[redacted\]/)
       const body = RepositoriesResponseSchema.parse(read.json())
       assert.deepEqual(body.discovery.values.exclude, ["[redacted]"])
@@ -322,6 +326,8 @@ describe("Repositories HTTP API", () => {
       assert.deepEqual(repo.overrides.find((entry) => entry.path === "checks")?.value, [
         { id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" },
       ])
+      assert.equal(repo.overrides.find((entry) => entry.path === "forge.options.token")?.value, "[redacted]")
+      assert.equal(repo.overrides.find((entry) => entry.path === "release.params.token")?.value, "[redacted]")
 
       const preview = await api.post("/api/projects/p_app/repositories/preview", cookie, {
         edits: [{ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }],
@@ -330,11 +336,14 @@ describe("Repositories HTTP API", () => {
       const previewText = JSON.stringify(preview.json())
       assert.equal(previewText.includes("super-secret-value"), false)
       assert.equal(previewText.includes("discovery-secret-value"), false)
+      for (const secret of literalSecrets) assert.equal(previewText.includes(secret), false, secret)
       assert.match(previewText, /\[redacted\]/)
       const previewBody = RepositoriesResponseSchema.parse(preview.json())
       assert.deepEqual(previewBody.repositories[0]!.overrides.find((entry) => entry.path === "checks")?.value, [
         { id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" },
       ])
+      assert.equal(previewBody.repositories[0]!.overrides.find((entry) => entry.path === "forge.options.token")?.value, "[redacted]")
+      assert.equal(previewBody.repositories[0]!.overrides.find((entry) => entry.path === "release.params.token")?.value, "[redacted]")
 
       const edits = [{
         kind: "set" as const,
@@ -362,10 +371,81 @@ describe("Repositories HTTP API", () => {
       const reloadedText = JSON.stringify(reloaded.json())
       assert.equal(reloadedText.includes("super-secret-value"), false)
       assert.equal(reloadedText.includes("discovery-secret-value"), false)
+      for (const secret of literalSecrets) assert.equal(reloadedText.includes(secret), false, secret)
       const reloadedRepo = RepositoriesResponseSchema.parse(reloaded.json()).repositories[0]!
       assert.equal(reloadedRepo.checks.find((check) => check.id === "leaky")?.run, "echo [redacted]")
       assert.deepEqual(reloadedRepo.overrides.find((entry) => entry.path === "checks")?.value, [
         { id: "leaky", run: "echo {env:DEV_ROVER_SECRET}" },
+        { id: "extra", run: "true" },
+      ])
+      assert.equal(reloadedRepo.overrides.find((entry) => entry.path === "forge.options.token")?.value, "[redacted]")
+      assert.equal(reloadedRepo.overrides.find((entry) => entry.path === "release.params.token")?.value, "[redacted]")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("keeps raw hub check placeholders in reads, previews and saved hub files while redacting effective commands", async () => {
+    const ws = makeWorkspace()
+    ws.env.DEV_ROVER_SECRET = "super-secret-value"
+    const dir = path.join(ws.work, "hub")
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({
+      tracker: { adapter: "local-md" },
+      repos: { discovery: { roots: ["repos"] } },
+    }))
+    writeFile(dir, "repos/web/.git/HEAD", "ref: refs/heads/main\n")
+    writeFile(dir, "repos/web/package.json", { scripts: { lint: "eslint ." } })
+    const rawRun = "echo {env:DEV_ROVER_SECRET}"
+    writeFile(dir, ".dev-rover/repos/web.jsonc", JSON.stringify({ checks: [{ id: "hub-secret", run: rawRun }] }))
+    writeRegistry(ws, [{ id: "p_hub", name: "hub", path: dir, kind: "hub" }])
+    const runtime = runtimeFor(ws)
+    try {
+      const { api, cookie } = await connect(runtime)
+      const read = await api.get("/api/projects/p_hub/repositories?repo=web", cookie)
+      assert.equal(read.status, 200, read.body)
+      const readText = JSON.stringify(read.json())
+      assert.equal(readText.includes("super-secret-value"), false)
+      const readWeb = RepositoriesResponseSchema.parse(read.json()).repositories.find((repo) => repo.id === "web")!
+      assert.deepEqual(readWeb.overrides.find((entry) => entry.layer === "hub" && entry.path === "checks")?.value, [
+        { id: "hub-secret", run: rawRun },
+      ])
+      assert.equal(readWeb.checks.find((check) => check.id === "hub-secret")?.run, "echo [redacted]")
+
+      const edits = [{
+        kind: "set" as const,
+        layer: "hub" as const,
+        path: "checks",
+        value: [{ id: "hub-secret", run: rawRun }, { id: "extra", run: "true" }],
+      }]
+      const candidate = await api.post("/api/projects/p_hub/repositories/preview?repo=web", cookie, { edits })
+      assert.equal(candidate.status, 200, candidate.body)
+      assert.equal(JSON.stringify(candidate.json()).includes("super-secret-value"), false)
+      const candidateWeb = RepositoriesResponseSchema.parse(candidate.json()).repositories.find((repo) => repo.id === "web")!
+      const candidateHub = candidateWeb.overrides.find((entry) => entry.layer === "hub" && entry.path === "checks")
+      assert.deepEqual(candidateHub?.value, [{ id: "hub-secret", run: rawRun }, { id: "extra", run: "true" }])
+      assert.equal(JSON.stringify(candidateHub).includes("[redacted]"), false)
+
+      const configPreview = await api.post("/api/projects/p_hub/config/preview?repo=web", cookie, { edits })
+      assert.equal(configPreview.status, 200, configPreview.body)
+      const configPreviewBody = ConfigPreviewResponseSchema.parse(configPreview.json())
+      assert.equal(configPreviewBody.valid, true)
+      const saved = await api.post("/api/projects/p_hub/config/save?repo=web", cookie, {
+        edits,
+        expectedRevisions: configPreviewBody.revisions,
+      })
+      assert.equal(saved.status, 200, saved.body)
+      assert.equal(ConfigSaveResponseSchema.parse(saved.json()).status, "saved")
+      const hubText = readFileSync(path.join(dir, ".dev-rover/repos/web.jsonc"), "utf8")
+      assert.match(hubText, /\{env:DEV_ROVER_SECRET\}/)
+      assert.match(hubText, /"extra"/)
+      assert.equal(hubText.includes("[redacted]"), false)
+
+      const reloaded = await api.get("/api/projects/p_hub/repositories?repo=web", cookie)
+      assert.equal(reloaded.status, 200)
+      assert.equal(JSON.stringify(reloaded.json()).includes("super-secret-value"), false)
+      const reloadedWeb = RepositoriesResponseSchema.parse(reloaded.json()).repositories.find((repo) => repo.id === "web")!
+      assert.deepEqual(reloadedWeb.overrides.find((entry) => entry.layer === "hub" && entry.path === "checks")?.value, [
+        { id: "hub-secret", run: rawRun },
         { id: "extra", run: "true" },
       ])
     } finally {

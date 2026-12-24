@@ -344,10 +344,21 @@ function applyDiscoveryEdit(values: RepositoriesResponse["discovery"]["values"],
   else if (edit.path === "repos.discovery.exclude") values.exclude = items
 }
 
-function defaultRepoPreview(request: ConfigPreviewRequest, base: RepositoriesResponse): RepositoriesResponse {
+function defaultRepoPreview(request: ConfigPreviewRequest, base: RepositoriesResponse, selector = ""): RepositoriesResponse {
   const next: RepositoriesResponse = { ...base, discovery: { ...base.discovery, values: { ...base.discovery.values } } }
   for (const edit of request.edits) {
     if (edit.layer === "project") applyDiscoveryEdit(next.discovery.values, edit)
+  }
+  if (base.project.kind === "hub" && selector) {
+    next.selectedRepository = next.repositories.some((repository) => repository.id === selector) ? selector : null
+  }
+  return next
+}
+
+function dropRepository(next: RepositoriesResponse, id: string): RepositoriesResponse {
+  next.repositories = next.repositories.filter((repository) => repository.id !== id)
+  if (next.selectedRepository && !next.repositories.some((repository) => repository.id === next.selectedRepository)) {
+    next.selectedRepository = null
   }
   return next
 }
@@ -357,7 +368,7 @@ function makeServer(options: {
   repositories: RepositoriesResponse
   configs: Record<string, ConfigResponse>
   defaultConfig?: string
-  repositoriesPreview?: (request: ConfigPreviewRequest, base: RepositoriesResponse) => RepositoriesResponse
+  repositoriesPreview?: (request: ConfigPreviewRequest, base: RepositoriesResponse, selector: string) => RepositoriesResponse
 }): FakeServer {
   const { project } = options
   const defaultConfig = options.defaultConfig ?? ""
@@ -389,7 +400,7 @@ function makeServer(options: {
       const request = JSON.parse(String(init?.body)) as ConfigPreviewRequest
       state.selectors.push(selector)
       state.repoPreviewRequests.push(request)
-      return response((options.repositoriesPreview ?? defaultRepoPreview)(request, state.repositories))
+      return response((options.repositoriesPreview ?? defaultRepoPreview)(request, state.repositories, selector))
     }
     if (parsed.pathname === `${base}/repositories`) {
       state.selectors.push(selector)
@@ -530,8 +541,8 @@ describe("Repositories view", () => {
     const config = configResponse("hub")
     const server = makeServer({
       project: HUB, repositories: base, configs: { alpha: config, "": config }, defaultConfig: "alpha",
-      repositoriesPreview: (request, current) => {
-        const next = defaultRepoPreview(request, current)
+      repositoriesPreview: (request, current, selector) => {
+        const next = defaultRepoPreview(request, current, selector)
         if (next.discovery.values.roots.includes("services") && !next.repositories.some((repo) => repo.id === "beta")) {
           next.repositories = [...next.repositories, makeRepo({ id: "beta", kind: "child", path: "services/beta", hasHubLayer: true, files: { project: ".dev-rover/config.jsonc", hub: ".dev-rover/repos/beta.jsonc", repo: "services/beta/.dev-rover/repo.jsonc" } })]
         }
@@ -571,8 +582,8 @@ describe("Repositories view", () => {
     const config = configResponse("hub")
     const server = makeServer({
       project: HUB, repositories: base, configs: { alpha: config, "": config }, defaultConfig: "alpha",
-      repositoriesPreview: (request, current) => {
-        const next = defaultRepoPreview(request, current)
+      repositoriesPreview: (request, current, selector) => {
+        const next = defaultRepoPreview(request, current, selector)
         const values = next.discovery.values
         if (values.exclude.includes("repos/beta") || values.skip.includes("beta") || values.depth < 2) {
 
@@ -609,12 +620,9 @@ describe("Repositories view", () => {
     const config = configResponse("hub")
     const server = makeServer({
       project: HUB, repositories: base, configs: { alpha: config, "": config }, defaultConfig: "alpha",
-      repositoriesPreview: (request, current) => {
-        const next = defaultRepoPreview(request, current)
-        if (next.discovery.values.exclude.includes("repos/alpha")) {
-          next.repositories = next.repositories.filter((repo) => repo.id !== "alpha")
-          next.selectedRepository = null
-        }
+      repositoriesPreview: (request, current, selector) => {
+        const next = defaultRepoPreview(request, current, selector)
+        if (next.discovery.values.exclude.includes("repos/alpha")) return dropRepository(next, "alpha")
         return next
       },
     })
@@ -652,12 +660,9 @@ describe("Repositories view", () => {
       repositories: base,
       configs: { "": config, alpha: config, hub: config },
       defaultConfig: "",
-      repositoriesPreview: (request, current) => {
-        const next = defaultRepoPreview(request, current)
-        if (next.discovery.values.exclude.includes("repos/alpha")) {
-          next.repositories = next.repositories.filter((repo) => repo.id !== "alpha")
-          next.selectedRepository = null
-        }
+      repositoriesPreview: (request, current, selector) => {
+        const next = defaultRepoPreview(request, current, selector)
+        if (next.discovery.values.exclude.includes("repos/alpha")) return dropRepository(next, "alpha")
         return next
       },
     })
@@ -682,10 +687,13 @@ describe("Repositories view", () => {
     await user.click(screen.getByRole("button", { name: "Select repository hub" }))
     expect(await screen.findByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "true")
     const mainField = await screen.findByRole("article", { name: "Main branch" })
+    server.state.selectors.length = 0
     fireEvent.change(within(mainField).getByLabelText("Main branch value"), { target: { value: "trunk" } })
     await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }))
     const review = await screen.findByRole("button", { name: "Review and save" })
     await waitFor(() => expect(review).toBeEnabled())
+    expect(server.state.selectors.length).toBeGreaterThan(0)
+    expect(server.state.selectors.every((selector) => selector === "hub")).toBe(true)
     await user.click(review)
     const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
     await user.click(within(dialog).getByRole("checkbox"))
@@ -695,6 +703,37 @@ describe("Repositories view", () => {
     expect(server.state.saveRequests[0]!.request.edits).toContainEqual({ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" })
     expect(server.state.selectors).not.toContain("alpha")
     expect(server.state.selectors).toContain("hub")
+  })
+
+  it("keeps the hub selector stable when a candidate leaves selectedRepository empty while the repository is still listed", async () => {
+    const root = makeRepo({ id: "hub", origin: null })
+    const alpha = makeRepo({
+      id: "alpha", kind: "child", path: "repos/alpha", hasHubLayer: true,
+      files: { project: ".dev-rover/config.jsonc", hub: ".dev-rover/repos/alpha.jsonc", repo: "repos/alpha/.dev-rover/repo.jsonc" },
+    })
+    const base = repositoryResponse({ kind: "hub", repositories: [root, alpha], roots: ["repos"], selectedRepository: "alpha" })
+    const config = configResponse("hub")
+    const server = makeServer({
+      project: HUB,
+      repositories: base,
+      configs: { "": config, alpha: config, hub: config },
+      defaultConfig: "alpha",
+      repositoriesPreview: (request, current, selector) => ({ ...defaultRepoPreview(request, current, selector), selectedRepository: null }),
+    })
+    const user = await openRepos(server.fetchImpl)
+    await user.click(await screen.findByRole("button", { name: "Select repository hub" }))
+    expect(await screen.findByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "true")
+    const mainField = await screen.findByRole("article", { name: "Main branch" })
+    server.state.selectors.length = 0
+    fireEvent.change(within(mainField).getByLabelText("Main branch value"), { target: { value: "trunk" } })
+    await waitFor(() => expect(edits()).toContainEqual({ kind: "set", layer: "repo", path: "vcs.main_branch", value: "trunk" }))
+    const review = await screen.findByRole("button", { name: "Review and save" })
+    await waitFor(() => expect(review).toBeEnabled())
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(screen.getByRole("button", { name: "Select repository hub" })).toHaveAttribute("aria-pressed", "true")
+    expect(review).toBeEnabled()
+    expect(server.state.selectors.length).toBeGreaterThan(0)
+    expect(server.state.selectors.every((selector) => selector === "hub")).toBe(true)
   })
 
   it("adds, edits, resets and disables checks with explicit overrides only and immediate provenance", async () => {
@@ -781,6 +820,51 @@ describe("Repositories view", () => {
     expect(edits().at(-1)).toEqual({ kind: "set", layer: "repo", path: "checks", value: [{ id: "secret", run: rawRun }] })
     await user.click(screen.getByRole("button", { name: "Remove check secret" }))
     expect(edits().at(-1)).toEqual({ kind: "remove", layer: "repo", path: "checks" })
+    expect(JSON.stringify(edits())).not.toContain("[redacted]")
+  })
+
+  it("keeps raw hub-layer check placeholders when editing in explicit hub override mode", async () => {
+    const hubSource = ".dev-rover/repos/alpha.jsonc"
+    const rawRun = "echo {env:DEV_ROVER_SECRET}"
+    const root = makeRepo({ id: "hub", origin: null })
+    const alpha = makeRepo({
+      id: "alpha", kind: "child", path: "repos/alpha", hasHubLayer: true,
+      checks: [
+        check("test", "npm test"),
+        check("secret", rawRun, { detected: false, configured: true, source: hubSource, layer: "hub", owningFile: hubSource, overridden: false }),
+      ],
+      detectedChecks: [check("test", "npm test")],
+      overrides: [{
+        layer: "hub", path: "checks", value: [{ id: "secret", run: rawRun }],
+        source: hubSource, owningFile: hubSource, effective: true,
+      }],
+      files: { project: ".dev-rover/config.jsonc", hub: hubSource, repo: "repos/alpha/.dev-rover/repo.jsonc" },
+    })
+    const config = configResponse("hub", { checks: [] })
+    const server = makeServer({
+      project: HUB,
+      repositories: repositoryResponse({ kind: "hub", repositories: [root, alpha], roots: ["repos"], selectedRepository: "alpha" }),
+      configs: { alpha: config, "": config }, defaultConfig: "alpha",
+    })
+    const user = await openRepos(server.fetchImpl)
+
+    await user.click(await screen.findByRole("button", { name: "Edit hub override" }))
+    const list = await screen.findByRole("list", { name: "Effective checks" })
+    expect(list).toHaveTextContent(rawRun)
+    await user.click(screen.getByRole("button", { name: "Edit check secret" }))
+    const editForm = screen.getByRole("form", { name: "Edit check secret" })
+    expect(within(editForm).getByLabelText("Check command")).toHaveValue(rawRun)
+    await user.click(within(editForm).getByRole("button", { name: "Cancel" }))
+
+    await user.click(screen.getByRole("button", { name: "Add check" }))
+    const form = screen.getByRole("form", { name: "Add check" })
+    fireEvent.change(within(form).getByLabelText("Check id"), { target: { value: "custom" } })
+    fireEvent.change(within(form).getByLabelText("Check command"), { target: { value: "echo custom" } })
+    await user.click(within(form).getByRole("button", { name: "Save check" }))
+    expect(edits().at(-1)).toEqual({
+      kind: "set", layer: "hub", path: "checks",
+      value: [{ id: "secret", run: rawRun }, { id: "custom", run: "echo custom" }],
+    })
     expect(JSON.stringify(edits())).not.toContain("[redacted]")
   })
 

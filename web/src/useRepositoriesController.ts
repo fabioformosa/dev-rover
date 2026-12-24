@@ -124,7 +124,8 @@ function useVanishedSelectorEffects(input: {
   }, [activeProjectId, setVanished])
   useEffect(() => {
     if (!requested || !candidate || selector !== requested) return
-    if (candidate.selectedRepository === null) setVanished(requested)
+    const stillListed = candidate.repositories.some((repository) => repository.id === requested)
+    if (candidate.selectedRepository === null && !stillListed) setVanished(requested)
   }, [requested, selector, candidate, setVanished])
   useEffect(() => {
     if (!vanished) return
