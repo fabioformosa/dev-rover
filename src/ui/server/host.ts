@@ -38,6 +38,15 @@ export interface HostProvider {
  * Environment capabilities are optional: a host that does not expose one reports that section as
  * unavailable instead of failing discovery.
  */
+export interface UiDoctorContext {
+  /** Model references offered by the editor host; used by the post-save doctor report. */
+  readonly models?: () => readonly string[] | Promise<readonly string[]>
+  /** Installed skill ids offered by the editor host. */
+  readonly skills?: () => readonly string[] | Promise<readonly string[]>
+  /** MCP tools a server offers, when the host can list them. */
+  readonly tools?: (server: string) => Promise<string[]>
+}
+
 export interface UiHost {
   /** The project the running plugin belongs to. Request data never chooses it. */
   readonly project: { readonly name: string; readonly directory: string }
@@ -57,4 +66,6 @@ export interface UiHost {
   listSkills?(): Promise<readonly HostSkill[]>
   /** Providers and their offered models, without settings or credentials. */
   listProviders?(): Promise<readonly HostProvider[]>
+  /** Optional host availability for the post-save doctor report. */
+  readonly doctor?: UiDoctorContext
 }

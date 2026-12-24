@@ -6,8 +6,13 @@ import {
   ActiveProjectResponseSchema,
   AddProjectResponseSchema,
   BrowseResponseSchema,
+  CONFIG_CONFLICT_STATUS,
   CONFIG_INVALID_STATUS,
+  ConfigPreviewRequestSchema,
+  ConfigPreviewResponseSchema,
   ConfigResponseSchema,
+  ConfigSaveRequestSchema,
+  ConfigSaveResponseSchema,
   DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ERROR_CODES,
@@ -34,6 +39,7 @@ import {
   type ErrorCode,
   type ErrorDetail,
 } from "../contracts/index.ts"
+import type { ConfigEditService } from "../../application/config-edit-service.ts"
 import type { ConfigReadService } from "../../application/config-service.ts"
 import type { DiagnosticsService } from "../../application/diagnostics.ts"
 import type { DiscoveryService } from "../../application/discovery.ts"
@@ -68,6 +74,7 @@ export interface HttpServerContext {
   readonly projects: ProjectService
   readonly folders: FolderBrowser
   readonly configs: ConfigReadService
+  readonly configEdits: ConfigEditService
   readonly discoveries: DiscoveryService
   readonly diagnostics: DiagnosticsService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
@@ -212,7 +219,78 @@ async function handleAuthenticatedApi(
   sendError(response, 404, "NOT_FOUND", "Not found.")
 }
 
-/** `GET /api/projects/{projectId}/config[?repo=<name>]`: read-only configuration with provenance. */
+type ConfigRoute = "read" | "preview" | "save"
+
+interface ParsedConfigRoute {
+  readonly id: string
+  readonly repo: string | undefined
+  readonly route: ConfigRoute
+}
+
+type ConfigRouteResult =
+  | { kind: "not-config" }
+  | { kind: "sent" }
+  | { kind: "route"; route: ParsedConfigRoute }
+
+function parseConfigRoute(pathname: string, url: URL, response: ServerResponse): ConfigRouteResult {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return { kind: "not-config" }
+  const rest = pathname.slice(prefix.length)
+  if (!/^[^/]+\/config(?:\/(?:preview|save))?$/.test(rest)) return { kind: "not-config" }
+  const match = /^([^/]+)\/config(?:\/(preview|save))?$/.exec(rest)!
+  const rawId = match[1]!
+  let id: string
+  try {
+    id = decodeURIComponent(rawId)
+  } catch {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return { kind: "sent" }
+  }
+  if (!ProjectIdSchema.safeParse(id).success) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return { kind: "sent" }
+  }
+  for (const key of new Set(url.searchParams.keys())) {
+    if (key !== "repo") {
+      sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
+      return { kind: "sent" }
+    }
+  }
+  const repos = url.searchParams.getAll("repo")
+  if (repos.length > 1) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector.", [{ path: "repo", message: "Specify one repository selector." }])
+    return { kind: "sent" }
+  }
+  const repo = repos[0]
+  if (repo !== undefined && repo.trim().length === 0) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector. Use a repository name, never a path.", [{ path: "repo", message: "Invalid repository selector. Use a repository name, never a path." }])
+    return { kind: "sent" }
+  }
+  const route: ConfigRoute = match[2] === undefined ? "read" : match[2] as "preview" | "save"
+  return { kind: "route", route: { id, repo, route } }
+}
+
+function mapConfigScopeError(outcome: { kind: "unknown-project" | "project-unavailable" | "unsafe-repository" | "unknown-repository"; message?: string }): never {
+  switch (outcome.kind) {
+    case "unknown-project":
+      throw notFoundError("Project not found.")
+    case "project-unavailable":
+      throw notFoundError("Project is not available.")
+    case "unsafe-repository":
+      throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message ?? "Invalid repository selector.", [{ path: "repo", message: outcome.message ?? "Invalid repository selector." }])
+    case "unknown-repository":
+      throw notFoundError("Repository not found.")
+  }
+}
+
+function configInvalidError(issues: ReadonlyArray<{ source?: string; path?: string; message: string }>): UiServiceError {
+  return new UiServiceError(CONFIG_INVALID_STATUS, "CONFIG_INVALID", "The configuration is invalid. Fix the reported settings and reload.", issues.map((issue) => ({
+    path: issue.path ?? "config",
+    message: issue.message,
+  })))
+}
+
+/** Configuration read, preview and save endpoints share the same server-side project and repository resolution. */
 async function handleConfigApi(
   context: HttpServerContext,
   request: IncomingMessage,
@@ -220,60 +298,69 @@ async function handleConfigApi(
   method: string,
   pathname: string,
 ): Promise<boolean> {
-  const prefix = `${PROJECTS_PATH}/`
-  if (!pathname.startsWith(prefix) || !pathname.endsWith("/config")) return false
-  const rawId = pathname.slice(prefix.length, -"/config".length)
-  if (rawId.length === 0 || rawId.includes("/")) return false
+  const url = new URL(request.url ?? "/", "http://127.0.0.1")
+  const parsed = parseConfigRoute(pathname, url, response)
+  if (parsed.kind === "not-config") return false
+  if (parsed.kind === "sent") return true
+  if (parsed.route.route === "read") return handleConfigRead(context, response, method, parsed.route)
+  if (parsed.route.route === "preview") return handleConfigPreview(context, request, response, method, parsed.route)
+  return handleConfigSave(context, request, response, method, parsed.route)
+}
+
+async function handleConfigRead(context: HttpServerContext, response: ServerResponse, method: string, parsed: ParsedConfigRoute): Promise<boolean> {
   if (method !== "GET") {
     methodNotAllowed(response, "GET")
     return true
   }
-  let id: string
-  try {
-    id = decodeURIComponent(rawId)
-  } catch {
-    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+  const outcome = await context.configs.read(parsed.id, parsed.repo)
+  if (outcome.kind === "response") {
+    sendJson(response, 200, ConfigResponseSchema.parse(outcome.response))
     return true
   }
-  if (!ProjectIdSchema.safeParse(id).success) {
-    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+  if (outcome.kind === "invalid") throw configInvalidError(outcome.issues)
+  mapConfigScopeError(outcome)
+}
+
+async function handleConfigPreview(context: HttpServerContext, request: IncomingMessage, response: ServerResponse, method: string, parsed: ParsedConfigRoute): Promise<boolean> {
+  if (method !== "POST") {
+    methodNotAllowed(response, "POST")
     return true
   }
-  const url = new URL(request.url ?? "/", "http://127.0.0.1")
-  for (const key of new Set(url.searchParams.keys())) {
-    if (key !== "repo") {
-      sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
-      return true
-    }
-  }
-  const repos = url.searchParams.getAll("repo")
-  if (repos.length > 1) {
-    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector.", [{ path: "repo", message: "Specify one repository selector." }])
+  const body = await readBody(request, response, ConfigPreviewRequestSchema)
+  if (!body) return true
+  const outcome = await context.configEdits.preview(parsed.id, parsed.repo, body)
+  if (outcome.kind === "response") {
+    sendJson(response, 200, ConfigPreviewResponseSchema.parse(outcome.response))
     return true
   }
-  const repo = repos[0]
-  if (repo !== undefined && repo.trim().length === 0) {
-    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector. Use a repository name, never a path.", [{ path: "repo", message: "Invalid repository selector. Use a repository name, never a path." }])
+  if (outcome.kind === "request-invalid") {
+    throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+  }
+  mapConfigScopeError(outcome)
+}
+
+async function handleConfigSave(context: HttpServerContext, request: IncomingMessage, response: ServerResponse, method: string, parsed: ParsedConfigRoute): Promise<boolean> {
+  if (method !== "POST") {
+    methodNotAllowed(response, "POST")
     return true
   }
-  const outcome = await context.configs.read(id, repo)
+  const body = await readBody(request, response, ConfigSaveRequestSchema)
+  if (!body) return true
+  const outcome = await context.configEdits.save(parsed.id, parsed.repo, body)
   switch (outcome.kind) {
     case "response":
-      sendJson(response, 200, ConfigResponseSchema.parse(outcome.response))
+      sendJson(response, 200, ConfigSaveResponseSchema.parse(outcome.response))
       return true
+    case "conflict":
+      throw new UiServiceError(CONFIG_CONFLICT_STATUS, "CONFIG_CONFLICT", outcome.message, outcome.files.map((file) => ({ path: file, message: `${file} changed on disk.` })))
     case "invalid":
-      throw new UiServiceError(CONFIG_INVALID_STATUS, "CONFIG_INVALID", "The configuration is invalid. Fix the reported settings and reload.", outcome.issues.map((issue) => ({
-        path: issue.path ?? "config",
-        message: issue.message,
-      })))
-    case "unknown-project":
-      throw notFoundError("Project not found.")
-    case "project-unavailable":
-      throw notFoundError("Project is not available.")
-    case "unsafe-repository":
-      throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: "repo", message: outcome.message }])
-    case "unknown-repository":
-      throw notFoundError("Repository not found.")
+      throw configInvalidError(outcome.issues)
+    case "unchanged":
+      throw new UiServiceError(400, "VALIDATION_ERROR", "There are no file changes to save.", [{ path: "edits", message: "There are no file changes to save." }])
+    case "request-invalid":
+      throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+    default:
+      mapConfigScopeError(outcome)
   }
 }
 

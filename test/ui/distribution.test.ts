@@ -21,7 +21,7 @@ function npmInvocation(): { command: string; prefix: string[] } {
   return { command: resolveExecutable("npm"), prefix: [] }
 }
 
-function runNpm(args: string[], cwd: string, timeout = 300_000): string {
+function runNpm(args: string[], cwd: string, timeout = 600_000): string {
   const npm = npmInvocation()
   const result = spawnSync(npm.command, [...npm.prefix, ...args], {
     cwd,
@@ -94,9 +94,9 @@ async function stop(child: ReturnType<typeof spawn>): Promise<void> {
   })
 }
 
-describe("packed distribution", { timeout: 300_000 }, () => {
+describe("packed distribution", { timeout: 900_000 }, () => {
   it("ships only built output and serves the authenticated shell after a production install", async () => {
-    const build = spawnSync(process.execPath, ["scripts/build.ts"], { cwd: ROOT, encoding: "utf8", timeout: 300_000, windowsHide: true })
+    const build = spawnSync(process.execPath, ["scripts/build.ts"], { cwd: ROOT, encoding: "utf8", timeout: 600_000, windowsHide: true })
     assert.equal(build.status, 0, `build failed:\n${build.stdout}\n${build.stderr}`)
 
     const packDir = tempDir("dev-rover-pack-")

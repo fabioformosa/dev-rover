@@ -29,6 +29,7 @@ export {
   CONFIG_TABS,
   ConfigReadService,
   buildConfigProperties,
+  unconfiguredGuidance,
   type ConfigReadOutcome,
   type ConfigReadServiceOptions,
 } from "./config-service.ts"
@@ -58,6 +59,26 @@ export {
   type DiagnosticsOutcome,
   type DiagnosticsServiceOptions,
 } from "./diagnostics.ts"
+export {
+  ConfigEditService,
+  type ConfigEditServiceOptions,
+  type ConfigPreviewOutcome,
+  type ConfigSaveOutcome,
+  type ConfigScopeError,
+} from "./config-edit-service.ts"
+export {
+  runConfigDoctor,
+  type ConfigDoctorContext,
+  type ConfigDoctorInput,
+} from "./config-doctor.ts"
+export {
+  contentHash,
+  revisionOfFile,
+  revisionOfText,
+  revisionsFor,
+  writableFilePaths,
+  type WritableFilePaths,
+} from "./config-files.ts"
 export { openPrerequisiteProject, type PrerequisiteLoadOptions } from "./environment-project.ts"
 export {
   adaptersOf,

@@ -203,6 +203,14 @@ export function createOpenCodeUiHost(ctx: Pick<Plugin.Context, "location"> & Ope
       return () => cleanup.delete(dispose)
     },
     ...environment,
+    doctor: {
+      ...(ctx.model
+        ? { models: async () => (await ctx.model!.list({ location: { directory } })).data.map((model) => `${model.providerID}/${model.id}`) }
+        : {}),
+      ...(ctx.skill
+        ? { skills: async () => (await ctx.skill!.list({ location: { directory } })).data.map((skill) => String(skill.id)) }
+        : {}),
+    },
   }
 }
 

@@ -38,6 +38,8 @@ export interface PresentationMetadata {
   conditional?: ConfigConditional
   /** Dynamic collection shape, when the property holds configured map/list entries. */
   collection?: { kind: "map" | "list"; dynamic: boolean }
+  /** Changing this property can change commands, hooks or adapters that dev-rover runs. */
+  commandInfluencing?: boolean
 }
 
 export interface ConfigGroup {
@@ -85,7 +87,7 @@ const logicalStates = ["draft", "ready", "in_progress", "in_review", "done", "bl
 
 type CatalogExtra = Pick<
   PresentationMetadata,
-  "allowedValues" | "examples" | "deprecated" | "deprecationNote" | "workflow" | "conditional" | "collection"
+  "allowedValues" | "examples" | "deprecated" | "deprecationNote" | "workflow" | "conditional" | "collection" | "commandInfluencing"
 >
 
 type Payload = Omit<PresentationMetadata, "group">
@@ -131,8 +133,8 @@ function attachGroup(rows: Record<string, Payload>): Record<string, Presentation
 
 const PRESENTATION_ROWS: Record<string, Payload> = {
   "tracker": objectMeta("Task tracker", "Where dev-rover reads and updates work items.", "Changes how capture, explore, plan and run read, create and transition work items.", { workflow: ["Capture", "Explore", "Plan", "Run"] }),
-  "tracker.adapter": textMeta("Tracker adapter", "The work item backend: local-md, jira, github-issues or a custom preset.", "Selects the adapter that reads, creates and transitions work items; switching adapters drops options, states and finished states of the previous adapter.", { examples: ["local-md", "jira", "github-issues"], workflow: ["Capture", "Explore", "Plan", "Run"] }),
-  "tracker.options": mapMeta("Tracker options", "Adapter-specific tracker settings, such as the Markdown folder or the Jira site and project.", "Changes how the configured tracker adapter connects and where it stores work items.", { collection: { kind: "map", dynamic: true }, workflow: ["Capture", "Explore", "Plan", "Run"] }),
+  "tracker.adapter": textMeta("Tracker adapter", "The work item backend: local-md, jira, github-issues or a custom preset.", "Selects the adapter that reads, creates and transitions work items; switching adapters drops options, states and finished states of the previous adapter.", { examples: ["local-md", "jira", "github-issues"], workflow: ["Capture", "Explore", "Plan", "Run"], commandInfluencing: true }),
+  "tracker.options": mapMeta("Tracker options", "Adapter-specific tracker settings, such as the Markdown folder or the Jira site and project.", "Changes how the configured tracker adapter connects and where it stores work items.", { collection: { kind: "map", dynamic: true }, workflow: ["Capture", "Explore", "Plan", "Run"], commandInfluencing: true }),
   "tracker.states": mapMeta("Tracker states", "Logical dev-rover state to tracker state. null means do not transition, comment only.", "Controls which tracker status each phase moves a work item to; null leaves the tracker status unchanged.", { collection: { kind: "map", dynamic: false }, workflow: ["Explore", "Plan", "Run"] }),
   "tracker.states.draft": textMeta("Draft state", "Tracker state for items that are drafted but not planned; null disables the transition.", "Sets the status explore or plan writes for drafted items; null comments without transitioning."),
   "tracker.states.ready": textMeta("Ready state", "Tracker state for items ready to be implemented; null disables the transition.", "Sets the status plan writes for planned items; null comments without transitioning."),
@@ -207,26 +209,26 @@ const PRESENTATION_ROWS: Record<string, Payload> = {
   "run.ci.queue_timeout": durationMeta("CI queue timeout", "How long to wait for a remote build of the pushed commit to appear.", "Stops waiting for a build that never starts.", { examples: ["10m"], conditional: whenCiEnabled, workflow: ["CI"] }),
   "run.ci.run_timeout": durationMeta("CI run timeout", "How long to wait for a discovered remote build to finish.", "Stops waiting for a build that never completes.", { examples: ["60m"], conditional: whenCiEnabled, workflow: ["CI"] }),
   "ci": objectMeta("Continuous integration", "Whether dev-rover waits for a remote CI service after a push.", "Enables or disables remote CI monitoring and its options.", { workflow: ["CI"] }),
-  "ci.adapter": textMeta("CI adapter", "The remote CI adapter: none, github-actions, jenkins or a custom preset.", "Selects which CI service is watched; none keeps only local checks.", { examples: ["none", "github-actions", "jenkins"], workflow: ["CI"] }),
-  "ci.options": mapMeta("CI options", "Adapter-specific CI settings, such as the MCP server and pipelines.", "Changes how the configured CI adapter finds builds.", { collection: { kind: "map", dynamic: true }, workflow: ["CI"] }),
+  "ci.adapter": textMeta("CI adapter", "The remote CI adapter: none, github-actions, jenkins or a custom preset.", "Selects which CI service is watched; none keeps only local checks.", { examples: ["none", "github-actions", "jenkins"], workflow: ["CI"], commandInfluencing: true }),
+  "ci.options": mapMeta("CI options", "Adapter-specific CI settings, such as the MCP server and pipelines.", "Changes how the configured CI adapter finds builds.", { collection: { kind: "map", dynamic: true }, workflow: ["CI"], commandInfluencing: true }),
   "release": objectMeta("Release", "Publishes repositories of a leg marked [release] for later legs.", "Enables or disables publication of release-marked legs and its options.", { workflow: ["Release"] }),
-  "release.adapter": textMeta("Release adapter", "The release adapter: none, command, skill or a custom preset.", "Selects how [release] legs publish; none disables publication.", { examples: ["none", "command", "skill"], workflow: ["Release"] }),
-  "release.options": mapMeta("Release options", "Adapter-specific release settings, such as the publish command or skill name.", "Changes what the configured release adapter runs.", { collection: { kind: "map", dynamic: true }, workflow: ["Release"] }),
-  "release.params": mapMeta("Release parameters", "Parameters handed to the release adapter as they are, such as kind: snapshot or release.", "Changes the release inputs the adapter receives; --release.<name> can override them for one run.", { collection: { kind: "map", dynamic: true }, workflow: ["Release"] }),
+  "release.adapter": textMeta("Release adapter", "The release adapter: none, command, skill or a custom preset.", "Selects how [release] legs publish; none disables publication.", { examples: ["none", "command", "skill"], workflow: ["Release"], commandInfluencing: true }),
+  "release.options": mapMeta("Release options", "Adapter-specific release settings, such as the publish command or skill name.", "Changes what the configured release adapter runs.", { collection: { kind: "map", dynamic: true }, workflow: ["Release"], commandInfluencing: true }),
+  "release.params": mapMeta("Release parameters", "Parameters handed to the release adapter as they are, such as kind: snapshot or release.", "Changes the release inputs the adapter receives; --release.<name> can override them for one run.", { collection: { kind: "map", dynamic: true }, workflow: ["Release"], commandInfluencing: true }),
   "forge": objectMeta("Pull-request forge", "The forge that opens and tracks pull requests. Dev-rover does not merge them.", "Enables or disables pull requests and their forge settings.", { workflow: ["Merge", "Review"] }),
-  "forge.adapter": textMeta("Forge adapter", "The pull-request forge: none, github, gitlab, atlassian-bitbucket, bitbucket-community or a preset.", "Selects which forge operates pull requests; none disables them.", { examples: ["none", "github"], workflow: ["Merge"] }),
-  "forge.options": mapMeta("Forge options", "Adapter-specific forge settings, such as the MCP server and operation map.", "Changes how the configured forge reads, reviews and comments on pull requests.", { collection: { kind: "map", dynamic: true }, workflow: ["Merge", "Review"] }),
-  "checks": listMeta("Checks", "Repository checks run locally before merging; derived from build files or set in repo.jsonc.", "Changes the commands that verify each change and can block merging.", { examples: ["[{ \"id\": \"test\", \"run\": \"npm test\" }]"], workflow: ["Checks"] }),
+  "forge.adapter": textMeta("Forge adapter", "The pull-request forge: none, github, gitlab, atlassian-bitbucket, bitbucket-community or a preset.", "Selects which forge operates pull requests; none disables them.", { examples: ["none", "github"], workflow: ["Merge"], commandInfluencing: true }),
+  "forge.options": mapMeta("Forge options", "Adapter-specific forge settings, such as the MCP server and operation map.", "Changes how the configured forge reads, reviews and comments on pull requests.", { collection: { kind: "map", dynamic: true }, workflow: ["Merge", "Review"], commandInfluencing: true }),
+  "checks": listMeta("Checks", "Repository checks run locally before merging; derived from build files or set in repo.jsonc.", "Changes the commands that verify each change and can block merging.", { examples: ["[{ \"id\": \"test\", \"run\": \"npm test\" }]"], workflow: ["Checks"], commandInfluencing: true }),
   "checks[].id": textMeta("Check id", "Short lowercase identifier of the check.", "Names the check in logs, sources and limit errors.", { workflow: ["Checks"] }),
-  "checks[].run": textMeta("Check command", "Shell command run for the check.", "Runs this command during local verification and its timeout ceiling.", { workflow: ["Checks"] }),
-  "checks[].targeted": textMeta("Targeted command", "Optional faster command run for a targeted verification.", "Changes the command used when only part of the change needs checking.", { workflow: ["Checks"] }),
+  "checks[].run": textMeta("Check command", "Shell command run for the check.", "Runs this command during local verification and its timeout ceiling.", { workflow: ["Checks"], commandInfluencing: true }),
+  "checks[].targeted": textMeta("Targeted command", "Optional faster command run for a targeted verification.", "Changes the command used when only part of the change needs checking.", { workflow: ["Checks"], commandInfluencing: true }),
   "checks[].when": selectMeta("When to run", "Whether the check runs always or only before merge.", "before-merge skips the check until the merge gate.", { workflow: ["Checks", "Merge"] }),
   "checks[].blocking": booleanMeta("Blocking", "Whether a failing check blocks the run.", "A non-blocking failing check is reported without stopping the merge.", { workflow: ["Checks", "Merge"] }),
   "checks[].timeout": durationMeta("Check timeout", "Ceiling for this check alone, as a positive duration; the command is killed after it.", "Overrides run.check_timeout for this check; a value above a project limit is refused.", { examples: ["45m"], workflow: ["Checks"] }),
-  "worktree": objectMeta("Worktree hook", "Repository-only: a hook that prepares and cleans up the repository's task worktrees.", "Runs the repository hook before and after dev, check-fixer and ci-fixer sessions."),
-  "worktree.run": textMeta("Hook command", "Shell command run in the worktree with the hook context as JSON on stdin.", "Runs when a task worktree is prepared or cleaned up; failing blocks the session."),
-  "worktree.watch": listMeta("Hook watch globs", "Repository-relative globs whose content changes re-trigger prepare; empty or absent never re-triggers.", "Changes when the prepare hook runs again after files change."),
-  "worktree.timeout": durationMeta("Hook timeout", "Positive duration after which the hook process tree is killed; default 30m.", "Bounds how long the worktree hook may run before it counts as failed.", { examples: ["30m"] }),
+  "worktree": objectMeta("Worktree hook", "Repository-only: a hook that prepares and cleans up the repository's task worktrees.", "Runs the repository hook before and after dev, check-fixer and ci-fixer sessions.", { commandInfluencing: true }),
+  "worktree.run": textMeta("Hook command", "Shell command run in the worktree with the hook context as JSON on stdin.", "Runs when a task worktree is prepared or cleaned up; failing blocks the session.", { commandInfluencing: true }),
+  "worktree.watch": listMeta("Hook watch globs", "Repository-relative globs whose content changes re-trigger prepare; empty or absent never re-triggers.", "Changes when the prepare hook runs again after files change.", { commandInfluencing: true }),
+  "worktree.timeout": durationMeta("Hook timeout", "Positive duration after which the hook process tree is killed; default 30m.", "Bounds how long the worktree hook may run before it counts as failed.", { examples: ["30m"], commandInfluencing: true }),
   "directions_group": textMeta("Directions group", "Repository-only: optional directions group the repository belongs to.", "Links this repository to .dev-rover/directions/groups/<group>.md."),
   "drive_mode": objectMeta("Drive modes", "The default drive mode and the model each layer is worth.", "Sets the highest model tier a run may use; manual skips routing.", { workflow: ["Develop", "Review"] }),
   "drive_mode.default": selectMeta("Default drive mode", "Drive mode of a run that does not choose one with --drive-mode.", "manual uses the session model; eco, cruise and expedition bound the model tiers a router may pick.", { examples: ["eco"], workflow: ["Develop", "Review"] }),
@@ -239,7 +241,7 @@ const PRESENTATION_ROWS: Record<string, Payload> = {
   "router": objectMeta("Router", "The classifier that picks the model of each assignment when the drive mode is not manual.", "Changes which model handles each coding or review assignment.", { workflow: ["Develop", "Review"] }),
   "router.model": textMeta("Router model", "The classifier's model: provider/model, inherit or absent for the lowest mapped layer.", "Changes which model chooses the tier of each assignment.", { examples: ["inherit"], conditional: whenNotManual, workflow: ["Develop", "Review"] }),
   "limits": mapMeta("Team limits", "Project-only: allowed values for run and other keys, by dotted path, as allowlists or duration/number bounds.", "A value outside its limit is refused, never clamped, regardless of which layer set it.", { collection: { kind: "map", dynamic: true }, workflow: ["Run", "Merge"] }),
-  "adapters": listMeta("Adapter locations", "Extra adapter or preset locations: relative directories or npm packages.", "Lets dev-rover resolve adapters defined in those directories or packages."),
+  "adapters": listMeta("Adapter locations", "Extra adapter or preset locations: relative directories or npm packages.", "Lets dev-rover resolve adapters defined in those directories or packages.", { commandInfluencing: true }),
 }
 
 export const PRESENTATION: Record<string, PresentationMetadata> = attachGroup(PRESENTATION_ROWS)
@@ -352,11 +354,17 @@ const ADAPTER_ROWS: Record<string, readonly AdapterPayload[]> = {
   ],
 }
 
+const COMMAND_OPTION_KEYS = new Set(["operations", "publish", "check", "preview", "skill", "module", "run"])
+
 function attachAdapterGroups(rows: Record<string, readonly AdapterPayload[]>): Record<string, readonly AdapterFieldMetadata[]> {
   const out: Record<string, readonly AdapterFieldMetadata[]> = {}
   for (const [name, fields] of Object.entries(rows)) {
     const group = name.split(":")[0] ?? name
-    out[name] = fields.map((field) => ({ ...field, group }))
+    out[name] = fields.map((field) => ({
+      ...field,
+      group,
+      ...(COMMAND_OPTION_KEYS.has(field.key) ? { commandInfluencing: true } : {}),
+    }))
   }
   return out
 }

@@ -3,7 +3,9 @@ import {
   ActiveProjectResponseSchema,
   AddProjectResponseSchema,
   BrowseResponseSchema,
+  ConfigPreviewResponseSchema,
   ConfigResponseSchema,
+  ConfigSaveResponseSchema,
   DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
@@ -21,6 +23,8 @@ import {
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
   projectConfigPath,
+  projectConfigPreviewPath,
+  projectConfigSavePath,
   projectDiagnosticsPath,
   projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
@@ -28,7 +32,11 @@ import {
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
+  type ConfigPreviewRequest,
+  type ConfigPreviewResponse,
   type ConfigResponse,
+  type ConfigSaveRequest,
+  type ConfigSaveResponse,
   type DiagnosticsReport,
   type DiscoverySnapshot,
   type ErrorDetail,
@@ -262,6 +270,44 @@ export function suggestFolders(path: string, fetchImpl: FetchLike = fetch): Prom
 export function fetchConfig(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<ConfigResponse> {
   const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
   return requestJson(fetchImpl, `${projectConfigPath(projectId)}${query}`, { method: "GET" }, ConfigResponseSchema)
+}
+
+/** Previews a draft as editable property edits against the latest files; never writes anything. */
+export function previewConfig(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<ConfigPreviewResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectConfigPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    ConfigPreviewResponseSchema,
+  )
+}
+
+/** Saves a draft with the expected base revisions for every affected file. */
+export function saveConfig(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigSaveRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<ConfigSaveResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectConfigSavePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    ConfigSaveResponseSchema,
+  )
+}
+
+/** A save conflict's changed file names from the structured 409 error details. */
+export function conflictFilesOf(error: unknown): string[] {
+  if (!(error instanceof ApiError) || error.status !== 409) return []
+  return [...new Set(error.details.map((detail) => detail.path))]
 }
 
 /** Reads a fresh environment discovery snapshot for a registry project. */

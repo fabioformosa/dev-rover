@@ -11,6 +11,7 @@ import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
 import { useConfigurationRevision } from "./configuration-revision.ts"
 import { resolveDiagnosticTarget, type DiagnosticFocus, type ShellRouteState } from "./diagnostics-navigation.ts"
+import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
 import { errorMessage, staleReasonMessage } from "./errors.ts"
 import { SECTIONS } from "./navigation.ts"
 import { useDiagnostics, useProjects, useSelectActiveProject } from "./queries.ts"
@@ -148,6 +149,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
   const mainRef = useRef<HTMLElement>(null)
   const projectsQuery = useProjects(fetchImpl)
   const selectActive = useSelectActiveProject(fetchImpl)
+  const draftDirty = useConfigDraftStore((state) => draftHasPendingChanges(state))
   const projects = projectsQuery.data?.projects ?? []
   const active = projectsQuery.data?.active
   const activeId = route.sectionId
@@ -224,7 +226,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
               loading: Boolean(activeProjectId) && diagnosticsQuery.isPending,
             }}
             theme={theme}
-            dirty={dirty}
+            dirty={dirty || draftDirty}
             onToggleTheme={onToggleTheme}
             onSelectProject={(id) => { void selectProject(id) }}
             onAddProject={() => setPickerOpen(true)}

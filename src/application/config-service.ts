@@ -20,8 +20,9 @@ import { isPlainObject } from "../config/jsonc.ts"
 import { redactConfiguredValue, redactSubstitutions, isCredentialPath } from "../config/redact.ts"
 import { sourceOf, type ConfigIssue, type ConfigLayerId, type ConfigProvenanceEntry, type DiscoveryConfig, type Sources } from "../config/index.ts"
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
+import { revisionsFor, writableFilePaths } from "./config-files.ts"
 import { discoverRepositories, resolveRepositorySelector, safeRepositorySelector, SAFE_REPOSITORY_NAME, type ResolvedRepository } from "./project-context.ts"
-import type { ConfigContext, ConfigItemProperty, ConfigProvenanceEntry as ConfigProvenanceDto, ConfigProperty, ConfigResponse, ConfigTab } from "../ui/contracts/index.ts"
+import type { ConfigContext, ConfigItemProperty, ConfigProvenanceEntry as ConfigProvenanceDto, ConfigProperty, ConfigResponse, ConfigRevisions, ConfigTab } from "../ui/contracts/index.ts"
 
 export const CONFIG_TABS: readonly ConfigTab[] = [
   { id: "global", label: "Global", layers: ["user"], description: "Your user configuration file, shared by every project." },
@@ -269,6 +270,7 @@ function makeRow(input: RowSource): ConfigProperty {
     dynamic: input.dynamic === true,
     ...(input.collectionPath ? { collectionPath: input.collectionPath } : {}),
     redacted,
+    commandInfluencing: input.metadata.commandInfluencing === true,
     ...(input.itemProperties ? { itemProperties: input.itemProperties } : {}),
   }
   return row as ConfigProperty & { allowedValues?: unknown[] }
@@ -647,6 +649,7 @@ function responseFrom(input: {
   context: ConfigContext
   resolution: ConfigReadSuccess
   guidance?: string
+  revisions: ConfigRevisions
 }): ConfigResponse {
   return {
     status: input.status,
@@ -656,6 +659,7 @@ function responseFrom(input: {
     properties: buildConfigProperties(input.resolution),
     warnings: [...input.resolution.warnings],
     ...(input.guidance ? { guidance: input.guidance } : {}),
+    revisions: input.revisions,
   }
 }
 
@@ -730,6 +734,7 @@ export class ConfigReadService {
         status: resolution.kind === "unconfigured" ? "unconfigured" : "ok",
         context,
         resolution,
+        revisions: revisionsFor(writableFilePaths(project.path, project.path)),
         ...(resolution.kind === "unconfigured" ? { guidance: unconfiguredGuidance() } : {}),
       }),
     }
@@ -755,6 +760,7 @@ export class ConfigReadService {
           status: preliminary.kind === "unconfigured" ? "unconfigured" : "repository-pending",
           context,
           resolution: preliminary,
+          revisions: revisionsFor(writableFilePaths(project.path)),
           ...(preliminary.kind === "unconfigured" ? { guidance: unconfiguredGuidance() } : {}),
         }),
       }
@@ -775,6 +781,7 @@ export class ConfigReadService {
         status: resolution.kind === "unconfigured" ? "unconfigured" : "ok",
         context,
         resolution,
+        revisions: revisionsFor(writableFilePaths(project.path, resolved.path, resolved.name)),
         ...(resolution.kind === "unconfigured" ? { guidance: unconfiguredGuidance() } : {}),
       }),
     }
@@ -794,6 +801,6 @@ function resolvedHubRepository(discovered: ReturnType<typeof discoverRepositorie
   return resolveRepositorySelector(discovered, selector, discovery.aliases)
 }
 
-function unconfiguredGuidance(): string {
-  return "This project has no .dev-rover/config.jsonc yet. The inventory below shows the built-in defaults; run /dev-rover setup to create the project configuration."
+export function unconfiguredGuidance(): string {
+  return "This project has no .dev-rover/config.jsonc yet. The inventory below shows the built-in defaults; create the initial configuration here or run /dev-rover setup to create the project configuration."
 }

@@ -27,8 +27,10 @@ export const ERROR_CODES = {
 
 /** Status of a configuration validation failure; kept outside ERROR_CODES so existing status mappings stay unchanged. */
 export const CONFIG_INVALID_STATUS = 422
+/** Status of a stale or missing expected revision on save; kept outside ERROR_CODES as well. */
+export const CONFIG_CONFLICT_STATUS = 409
 
-export type ErrorCode = keyof typeof ERROR_CODES | "CONFIG_INVALID"
+export type ErrorCode = keyof typeof ERROR_CODES | "CONFIG_INVALID" | "CONFIG_CONFLICT"
 
 export const ErrorCodeSchema = z.enum([
   "VALIDATION_ERROR",
@@ -37,6 +39,7 @@ export const ErrorCodeSchema = z.enum([
   "NOT_FOUND",
   "METHOD_NOT_ALLOWED",
   "CONFIG_INVALID",
+  "CONFIG_CONFLICT",
   "REGISTRY_CORRUPT",
   "INTERNAL_ERROR",
 ])

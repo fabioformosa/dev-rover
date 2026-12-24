@@ -1,10 +1,24 @@
 import { useEffect, useId, useState } from "react"
-import type { ConfigConstraints, ConfigLayerId, ConfigProperty, ConfigProvenanceEntry } from "../../../src/ui/contracts/index.ts"
+import type { ConfigConstraints, ConfigLayerId, ConfigProperty, ConfigProvenanceEntry, WritableConfigLayer } from "../../../src/ui/contracts/index.ts"
+import { SettingEditor } from "./SettingEditor.tsx"
+
+export interface SettingRowEditor {
+  readonly target: WritableConfigLayer
+  readonly targetLabel: string
+  readonly value: unknown
+  readonly hasPendingSet: boolean
+  readonly pendingRemoved: boolean
+  readonly explicitInTarget: boolean
+  readonly higherOverrideExplanation?: string
+  readonly onSet: (value: unknown) => void
+  readonly onReset: () => void
+}
 
 export interface SettingRowProps {
   readonly property: ConfigProperty
   readonly activeLayerIds: ReadonlySet<ConfigLayerId>
   readonly focused?: boolean
+  readonly editor?: SettingRowEditor
 }
 
 function displayValue(value: unknown, present: boolean): string {
@@ -158,7 +172,7 @@ function SettingDetail({ property, allowed, detailId }: { readonly property: Con
   )
 }
 
-export function SettingRow({ property, activeLayerIds, focused = false }: SettingRowProps) {
+export function SettingRow({ property, activeLayerIds, focused = false, editor }: SettingRowProps) {
   const [expanded, setExpanded] = useState(false)
   const detailId = useId()
   useEffect(() => {
@@ -212,6 +226,7 @@ export function SettingRow({ property, activeLayerIds, focused = false }: Settin
           <span key={badge.label} className={`badge ${badge.className}`.trim()}>{badge.label}</span>
         ))}
       </div>
+      {editor ? <SettingEditor property={property} {...editor} /> : null}
       {expanded ? <SettingDetail property={property} allowed={allowed} detailId={detailId} /> : null}
     </article>
   )

@@ -14,6 +14,7 @@ export type {
   HostModel,
   HostProvider,
   HostSkill,
+  UiDoctorContext,
   UiHost,
 } from "./host.ts"
 export {

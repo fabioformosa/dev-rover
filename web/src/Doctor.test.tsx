@@ -142,6 +142,7 @@ function prop(pathName: string, label: string, overrides: Partial<ConfigProperty
     workflow: { elements: [] },
     dynamic: false,
     redacted: false,
+    commandInfluencing: false,
     ...overrides,
   } as ConfigProperty
 }
@@ -194,6 +195,7 @@ function configResponse(): ConfigResponse {
       }),
     ],
     warnings: [],
+    revisions: { project: "a".repeat(64), hub: null, repo: null, gitignore: null },
   }
 }
 

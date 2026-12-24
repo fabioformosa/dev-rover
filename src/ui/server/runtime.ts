@@ -1,6 +1,7 @@
 import type { Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { homedir } from "node:os"
+import { ConfigEditService } from "../../application/config-edit-service.ts"
 import { ConfigReadService } from "../../application/config-service.ts"
 import { DiagnosticsService } from "../../application/diagnostics.ts"
 import { DiscoveryService } from "../../application/discovery.ts"
@@ -26,6 +27,8 @@ export interface UiRuntimeOptions {
   readonly registryPath?: string
   /** Deterministic project id generator for tests. */
   readonly generateProjectId?: () => string
+  /** Test seam for failure injection in atomic configuration replacement. */
+  readonly replaceConfigFile?: (temp: string, target: string) => Promise<void>
 }
 
 export interface UiOpenResult {
@@ -142,6 +145,13 @@ export class UiRuntime {
       ...(this.options.generateProjectId ? { generateId: this.options.generateProjectId } : {}),
     })
     const configs = new ConfigReadService({ registryPath, env, home })
+    const configEdits = new ConfigEditService({
+      registryPath,
+      env,
+      home,
+      ...(this.options.replaceConfigFile ? { replaceFile: this.options.replaceConfigFile } : {}),
+      ...(this.host.doctor ? { doctor: this.host.doctor } : {}),
+    })
     const discoveries = new DiscoveryService({
       registryPath,
       env,
@@ -165,6 +175,7 @@ export class UiRuntime {
       projects,
       folders,
       configs,
+      configEdits,
       discoveries,
       diagnostics,
       authority,
