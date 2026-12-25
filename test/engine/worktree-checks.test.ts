@@ -87,7 +87,7 @@ describe("run — declared checks come from the worktree", () => {
     const removed = normalizeCommand("npm run audit")
     assert.equal(state.greens?.["."]?.[removed], undefined, "the removed check left no green behind")
     assert.ok(!Object.keys(state.greens?.["."] ?? {}).includes(removed))
-    assert.deepEqual(Object.keys(state.greens?.["."] ?? {}).toSorted(), SIX.map((check) => normalizeCommand(check.run)).toSorted())
+    assert.deepEqual(Object.keys(state.greens?.["."] ?? {}).toSorted((left, right) => left.localeCompare(right)), SIX.map((check) => normalizeCommand(check.run)).toSorted((left, right) => left.localeCompare(right)))
     const verified = h.worker.callsOf("reviewer.code")[1]!.brief.verified!
     assert.deepEqual(pairs(verified.map((entry) => ({ id: entry.check, run: entry.command }))), pairs(SIX))
     assert.ok(!verified.some((entry) => entry.command === "npm run audit"))
