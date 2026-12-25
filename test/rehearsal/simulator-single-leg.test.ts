@@ -51,13 +51,14 @@ describe("single-leg rehearsal simulator", () => {
     })
     const run = model.tabs.find((tab) => tab.id === "run")!
     const graph = buildRehearsalWorkflowGraph(fixtureById("single-repo"))
+    const byName = (a: string, b: string) => a.localeCompare(b)
     assert.deepEqual(
-      graph.nodes.filter((node) => node.kind === "step").map((node) => node.id).sort(),
-      run.steps.map((step) => step.id).sort(),
+      graph.nodes.filter((node) => node.kind === "step").map((node) => node.id).sort(byName),
+      run.steps.map((step) => step.id).sort(byName),
     )
     assert.deepEqual(
-      graph.edges.filter((edge) => edge.kind === "feedback").map((edge) => edge.id).sort(),
-      run.loops.map((loop) => loop.id).sort(),
+      graph.edges.filter((edge) => edge.kind === "feedback").map((edge) => edge.id).sort(byName),
+      run.loops.map((loop) => loop.id).sort(byName),
     )
   })
 

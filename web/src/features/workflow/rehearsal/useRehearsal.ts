@@ -7,6 +7,7 @@ import type {
   RehearsalDraftRequest,
   RehearsalFixtureId,
   RehearsalScenarioId,
+  RehearsalSimulateBlocked,
   RehearsalSimulateRequest,
   RehearsalTimeline,
   RehearsalTick,
@@ -52,6 +53,97 @@ function dedupeReasons(reasons: readonly RehearsalBlockingReason[]): RehearsalBl
     out.push(reason)
   }
   return out
+}
+
+function nextTrigger(
+  previous: TimelineTrigger,
+  draft: RehearsalDraftRequest,
+  draftRevision: string,
+  patch: { fixtureId?: RehearsalFixtureId; scenarioId?: RehearsalScenarioId; autoPlay?: boolean } = {},
+): TimelineTrigger {
+  return {
+    revision: draftRevision,
+    request: draft,
+    fixtureId: patch.fixtureId ?? previous.fixtureId,
+    scenarioId: patch.scenarioId ?? previous.scenarioId,
+    nonce: previous.nonce + 1,
+    autoPlay: patch.autoPlay === true,
+  }
+}
+
+function selectionStateOf(catalog: RehearsalCatalogResponse | undefined, fixtureId: RehearsalFixtureId, scenarioId: RehearsalScenarioId) {
+  const selectedFixture = catalog?.fixtures.find((fixture) => fixture.id === fixtureId)
+  const selectedScenario = catalog?.scenarios.find((scenario) => scenario.id === scenarioId)
+  const selectedApplicability = selectedScenario?.byFixture[fixtureId]
+  const selectedApplicable = selectedApplicability?.applicable ?? selectedScenario?.applicable ?? false
+  const selectionBlocked = Boolean(catalog?.valid && selectedFixture && selectedScenario && (!selectedFixture.applicable || !selectedApplicable))
+  return { selectedFixture, selectedScenario, selectedApplicability, selectionBlocked }
+}
+
+function invalidIssuesOf(catalog: RehearsalCatalogResponse | undefined, blockedResponse: RehearsalSimulateBlocked | undefined): readonly RehearsalDraftIssue[] {
+  if (catalog !== undefined && !catalog.valid) return catalog.issues
+  if (blockedResponse?.reason === "invalid-draft") return blockedResponse.issues
+  return []
+}
+
+function blockersOf(
+  selectionBlocked: boolean,
+  selectedFixture: RehearsalCatalogResponse["fixtures"][number] | undefined,
+  selectedApplicability: RehearsalCatalogResponse["scenarios"][number]["byFixture"][RehearsalFixtureId] | undefined,
+  selectedScenario: RehearsalCatalogResponse["scenarios"][number] | undefined,
+  blockedResponse: RehearsalSimulateBlocked | undefined,
+): readonly RehearsalBlockingReason[] {
+  if (!selectionBlocked) {
+    return blockedResponse?.reason === "inapplicable" ? blockedResponse.blockers : []
+  }
+  const fixtureReasons = selectedFixture?.reasons ?? []
+  const scenarioReasons = selectedApplicability?.reasons ?? selectedScenario?.reasons ?? []
+  return dedupeReasons([...fixtureReasons, ...scenarioReasons]).filter((reason) => reason.code !== "draft-invalid")
+}
+
+function statusTextOf(timeline: RehearsalTimeline | undefined, stale: boolean, playing: boolean, completed: boolean, started: boolean): string {
+  if (!timeline) return "Paused at tick 0"
+  if (stale) return "Timeline stale - Replay to refresh"
+  if (playing) return "Playing"
+  if (completed) return "Completed"
+  return started ? "Paused" : "Paused at tick 0"
+}
+
+interface PlaybackTimerInput {
+  readonly playing: boolean
+  readonly timeline: RehearsalTimeline | undefined
+  readonly timelineShown: boolean
+  readonly tickIndex: number
+  readonly lastTickIndex: number
+  readonly mountedRef: { current: boolean }
+  readonly setTickIndex: (update: (current: number) => number) => void
+  readonly setPlaying: (playing: boolean) => void
+  readonly setCompleted: (completed: boolean) => void
+}
+
+/** Advances the displayed tick on a constant local interval and completes at the last tick. */
+function usePlaybackTimer(input: PlaybackTimerInput): void {
+  const { playing, timeline, timelineShown, tickIndex, lastTickIndex, mountedRef, setTickIndex, setPlaying, setCompleted } = input
+  useEffect(() => {
+    if (!playing || !timeline || !timelineShown) return undefined
+    if (tickIndex >= lastTickIndex) {
+      setPlaying(false)
+      setCompleted(true)
+      return undefined
+    }
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current) return
+      setTickIndex((current) => {
+        const next = Math.min(current + 1, lastTickIndex)
+        if (next >= lastTickIndex) {
+          setPlaying(false)
+          setCompleted(true)
+        }
+        return next
+      })
+    }, REHEARSAL_PLAYBACK_INTERVAL_MS)
+    return () => window.clearTimeout(timer)
+  }, [playing, tickIndex, lastTickIndex, timeline, timelineShown, mountedRef, setTickIndex, setPlaying, setCompleted])
 }
 
 export interface UseRehearsalResult {
@@ -157,28 +249,16 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
   const workflow = ready?.workflow
 
   const draftInvalid = catalog !== undefined && !catalog.valid
-  const selectedFixture = catalog?.fixtures.find((fixture) => fixture.id === fixtureId)
-  const selectedScenario = catalog?.scenarios.find((scenario) => scenario.id === scenarioId)
-  const selectedApplicability = selectedScenario?.byFixture[fixtureId]
-  const selectionBlocked = Boolean(
-    catalog?.valid
-    && selectedFixture
-    && selectedScenario
-    && (!selectedFixture.applicable || !(selectedApplicability?.applicable ?? selectedScenario.applicable)),
+  const selectionState = selectionStateOf(catalog, fixtureId, scenarioId)
+  const selectionBlocked = selectionState.selectionBlocked
+  const invalidIssues = invalidIssuesOf(catalog, blockedResponse)
+  const blockers = blockersOf(
+    selectionBlocked,
+    selectionState.selectedFixture,
+    selectionState.selectedApplicability,
+    selectionState.selectedScenario,
+    blockedResponse,
   )
-  const invalidIssues: readonly RehearsalDraftIssue[] = catalog !== undefined && !catalog.valid
-    ? catalog.issues
-    : blockedResponse?.reason === "invalid-draft"
-      ? blockedResponse.issues
-      : []
-  const blockers: readonly RehearsalBlockingReason[] = selectionBlocked
-    ? dedupeReasons([
-      ...(selectedFixture?.reasons ?? []),
-      ...(selectedApplicability?.reasons ?? selectedScenario?.reasons ?? []),
-    ]).filter((reason) => reason.code !== "draft-invalid")
-    : blockedResponse?.reason === "inapplicable"
-      ? blockedResponse.blockers
-      : []
   const stale = trigger.revision !== draftRevision
   const timelineShown = Boolean(timeline) && !draftInvalid && !selectionBlocked && blockedResponse?.reason !== "inapplicable"
   const lastTickIndex = timeline ? Math.max(0, timeline.ticks.length - 1) : 0
@@ -186,8 +266,7 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
 
   // A draft change stops playback and keeps the old timeline marked stale until Replay refreshes.
   useEffect(() => {
-    if (trigger.revision === draftRevision) return
-    setPlaying(false)
+    if (trigger.revision !== draftRevision) setPlaying(false)
   }, [draftRevision, trigger.revision])
 
   // When the draft was blocked (invalid or inapplicable) there is no usable timeline to keep
@@ -195,19 +274,11 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
   useEffect(() => {
     if (trigger.revision === draftRevision) return
     if (timelineResponse && timelineResponse.status !== "blocked") return
-    setTrigger((previous) => ({
-      revision: draftRevision,
-      request: draft,
-      fixtureId: previous.fixtureId,
-      scenarioId: previous.scenarioId,
-      nonce: previous.nonce + 1,
-      autoPlay: false,
-    }))
+    setTrigger((previous) => nextTrigger(previous, draft, draftRevision))
   }, [draft, draftRevision, timelineResponse, trigger.revision])
 
   useEffect(() => {
-    if (!draftInvalid && !selectionBlocked) return
-    setPlaying(false)
+    if (draftInvalid || selectionBlocked) setPlaying(false)
   }, [draftInvalid, selectionBlocked])
 
   // New timeline responses reset to tick 0; a Replay refresh starts playing once ready.
@@ -215,35 +286,12 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
     if (!timelineResponse) return
     setTickIndex(0)
     setCompleted(false)
-    if (timelineResponse.status === "ready" && trigger.autoPlay) {
-      setStarted(true)
-      setPlaying(true)
-      return
-    }
-    setStarted(false)
-    setPlaying(false)
+    const autoPlay = timelineResponse.status === "ready" && trigger.autoPlay
+    setStarted(autoPlay)
+    setPlaying(autoPlay)
   }, [timelineResponse])
 
-  useEffect(() => {
-    if (!playing || !timeline || !timelineShown) return undefined
-    if (tickIndex >= lastTickIndex) {
-      setPlaying(false)
-      setCompleted(true)
-      return undefined
-    }
-    const timer = window.setTimeout(() => {
-      if (!mountedRef.current) return
-      setTickIndex((current) => {
-        const next = Math.min(current + 1, lastTickIndex)
-        if (next >= lastTickIndex) {
-          setPlaying(false)
-          setCompleted(true)
-        }
-        return next
-      })
-    }, REHEARSAL_PLAYBACK_INTERVAL_MS)
-    return () => window.clearTimeout(timer)
-  }, [playing, tickIndex, lastTickIndex, timeline, timelineShown])
+  usePlaybackTimer({ playing, timeline, timelineShown, tickIndex, lastTickIndex, mountedRef, setTickIndex, setPlaying, setCompleted })
 
   const selectFixture = useCallback((nextFixtureId: RehearsalFixtureId) => {
     if (nextFixtureId === fixtureId) return
@@ -252,14 +300,7 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
     setPlaying(false)
     setStarted(false)
     setCompleted(false)
-    setTrigger((previous) => ({
-      revision: draftRevision,
-      request: draft,
-      fixtureId: nextFixtureId,
-      scenarioId: previous.scenarioId,
-      nonce: previous.nonce + 1,
-      autoPlay: false,
-    }))
+    setTrigger((previous) => nextTrigger(previous, draft, draftRevision, { fixtureId: nextFixtureId }))
   }, [draft, draftRevision, fixtureId])
 
   const selectScenario = useCallback((nextScenarioId: RehearsalScenarioId) => {
@@ -269,14 +310,7 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
     setPlaying(false)
     setStarted(false)
     setCompleted(false)
-    setTrigger((previous) => ({
-      revision: draftRevision,
-      request: draft,
-      fixtureId: previous.fixtureId,
-      scenarioId: nextScenarioId,
-      nonce: previous.nonce + 1,
-      autoPlay: false,
-    }))
+    setTrigger((previous) => nextTrigger(previous, draft, draftRevision, { scenarioId: nextScenarioId }))
   }, [draft, draftRevision, scenarioId])
 
   const play = useCallback(() => {
@@ -313,14 +347,7 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
     setCatalogNonce((current) => current + 1)
     // The catalog and timeline query keys carry the draft revision and incrementing nonce, so the
     // new keys always fetch fresh responses from the current draft.
-    setTrigger((previous) => ({
-      revision: draftRevision,
-      request: draft,
-      fixtureId: previous.fixtureId,
-      scenarioId: previous.scenarioId,
-      nonce: previous.nonce + 1,
-      autoPlay: true,
-    }))
+    setTrigger((previous) => nextTrigger(previous, draft, draftRevision, { autoPlay: true }))
   }, [draft, draftRevision, stale, timeline, timelineShown])
 
   const refetchCatalog = useCallback(() => {
@@ -328,32 +355,16 @@ export function useRehearsal(input: UseRehearsalInput): UseRehearsalResult {
   }, [catalogQuery])
 
   const retryTimeline = useCallback(() => {
-    setTrigger((previous) => ({
-      revision: draftRevision,
-      request: draft,
-      fixtureId: previous.fixtureId,
-      scenarioId: previous.scenarioId,
-      nonce: previous.nonce + 1,
-      autoPlay: false,
-    }))
+    setTrigger((previous) => nextTrigger(previous, draft, draftRevision))
   }, [draft, draftRevision])
 
   const blockedNow = draftInvalid || selectionBlocked
-  const canPlay = Boolean(timeline) && timelineShown && !stale && !playing && !started && !completed && !blockedNow
-  const canPause = Boolean(timeline) && timelineShown && playing
-  const canResume = Boolean(timeline) && timelineShown && !stale && !playing && started && !completed && !blockedNow
-  const canReplay = Boolean(timeline) && timelineShown && !blockedNow && !timelineQuery.isPending
-  const statusText = !timeline
-    ? "Paused at tick 0"
-    : stale
-      ? "Timeline stale - Replay to refresh"
-      : playing
-        ? "Playing"
-        : completed
-          ? "Completed"
-          : started
-            ? "Paused"
-            : "Paused at tick 0"
+  const hasTimeline = Boolean(timeline) && timelineShown
+  const canPlay = hasTimeline && !stale && !playing && !started && !completed && !blockedNow
+  const canPause = hasTimeline && playing
+  const canResume = hasTimeline && !stale && !playing && started && !completed && !blockedNow
+  const canReplay = hasTimeline && !blockedNow && !timelineQuery.isPending
+  const statusText = statusTextOf(timeline, stale, playing, completed, started)
 
   return {
     fixtureId,

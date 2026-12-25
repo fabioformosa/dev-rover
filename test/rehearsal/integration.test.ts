@@ -56,7 +56,7 @@ const set = (path: string, value: ConfigPropertyEdit extends infer E ? E extends
 function snapshot(root: string): Record<string, string> {
   const out: Record<string, string> = {}
   const walk = (dir: string, relative: string) => {
-    for (const entry of readdirSync(dir).sort()) {
+    for (const entry of readdirSync(dir).sort((a, b) => a.localeCompare(b))) {
       const full = path.join(dir, entry)
       const rel = relative ? `${relative}/${entry}` : entry
       if (statSync(full).isDirectory()) walk(full, rel)

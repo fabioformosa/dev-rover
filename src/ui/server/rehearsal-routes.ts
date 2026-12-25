@@ -65,6 +65,46 @@ function parseRehearsalRoute(pathname: string, url: URL, response: ServerRespons
   return { kind: "route", id, repo, route: match[2] as "catalog" | "simulate" }
 }
 
+type RehearsalTarget = Extract<RehearsalRoute, { kind: "route" }>
+
+async function handleSimulateRoute(deps: RehearsalRouteDeps, request: IncomingMessage, response: ServerResponse, method: string, target: RehearsalTarget): Promise<void> {
+  if (method !== "POST") {
+    deps.methodNotAllowed(response, "POST")
+    return
+  }
+  const body = await deps.readBody<RehearsalSimulateRequest>(request, response, RehearsalSimulateRequestSchema)
+  if (!body) return
+  const outcome = await deps.configEdits.rehearsalSimulate(target.id, target.repo, body)
+  if (outcome.kind === "response") {
+    deps.sendJson(response, 200, RehearsalSimulateResponseSchema.parse(outcome.response))
+    return
+  }
+  if (outcome.kind === "request-invalid") {
+    throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+  }
+  deps.mapConfigScopeError(outcome)
+}
+
+async function handleCatalogRoute(deps: RehearsalRouteDeps, request: IncomingMessage, response: ServerResponse, method: string, target: RehearsalTarget): Promise<void> {
+  let body: RehearsalCatalogRequest | undefined
+  if (method === "POST") {
+    body = await deps.readBody<RehearsalCatalogRequest>(request, response, RehearsalCatalogRequestSchema)
+    if (!body) return
+  } else if (method !== "GET") {
+    deps.methodNotAllowed(response, "GET, POST")
+    return
+  }
+  const outcome = await deps.configEdits.rehearsalCatalog(target.id, target.repo, body)
+  if (outcome.kind === "response") {
+    deps.sendJson(response, 200, RehearsalCatalogResponseSchema.parse(outcome.response))
+    return
+  }
+  if (outcome.kind === "request-invalid") {
+    throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+  }
+  deps.mapConfigScopeError(outcome)
+}
+
 /**
  * `GET|POST /api/projects/{id}/rehearsal/catalog` and `POST .../rehearsal/simulate`.
  * Authentication, Host/Origin checks and body limits are enforced by the shared HTTP server.
@@ -78,40 +118,8 @@ export async function handleRehearsalApi(
 ): Promise<boolean> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1")
   const parsed = parseRehearsalRoute(pathname, url, response, deps.sendError)
-  if (parsed.kind === "not-rehearsal") return false
-  if (parsed.kind === "sent") return true
-  if (parsed.route === "simulate") {
-    if (method !== "POST") {
-      deps.methodNotAllowed(response, "POST")
-      return true
-    }
-    const body = await deps.readBody<RehearsalSimulateRequest>(request, response, RehearsalSimulateRequestSchema)
-    if (!body) return true
-    const outcome = await deps.configEdits.rehearsalSimulate(parsed.id, parsed.repo, body)
-    if (outcome.kind === "response") {
-      deps.sendJson(response, 200, RehearsalSimulateResponseSchema.parse(outcome.response))
-      return true
-    }
-    if (outcome.kind === "request-invalid") {
-      throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
-    }
-    deps.mapConfigScopeError(outcome)
-  }
-  let body: RehearsalCatalogRequest | undefined
-  if (method === "POST") {
-    body = await deps.readBody<RehearsalCatalogRequest>(request, response, RehearsalCatalogRequestSchema)
-    if (!body) return true
-  } else if (method !== "GET") {
-    deps.methodNotAllowed(response, "GET, POST")
-    return true
-  }
-  const outcome = await deps.configEdits.rehearsalCatalog(parsed.id, parsed.repo, body)
-  if (outcome.kind === "response") {
-    deps.sendJson(response, 200, RehearsalCatalogResponseSchema.parse(outcome.response))
-    return true
-  }
-  if (outcome.kind === "request-invalid") {
-    throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
-  }
-  deps.mapConfigScopeError(outcome)
+  if (parsed.kind !== "route") return parsed.kind === "sent"
+  if (parsed.route === "simulate") await handleSimulateRoute(deps, request, response, method, parsed)
+  else await handleCatalogRoute(deps, request, response, method, parsed)
+  return true
 }

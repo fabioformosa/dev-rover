@@ -31,6 +31,11 @@ function statusLabel(status: RehearsalTick["events"][number]["status"]): string 
   }
 }
 
+function tickState(tickIndex: number, currentIndex: number): "current" | "past" | "upcoming" {
+  if (tickIndex === currentIndex) return "current"
+  return tickIndex < currentIndex ? "past" : "upcoming"
+}
+
 function Accounting({ budgets, retries }: { readonly budgets: RehearsalBudgets; readonly retries: RehearsalRetries }) {
   return (
     <section className="rehearsal-accounting-section" aria-label="Retry and budget accounting">
@@ -124,7 +129,7 @@ export function RehearsalTimeline({ timeline, workflow, currentTick, tickIndex }
         <h3>Timeline</h3>
         <ol className="rehearsal-ticks">
           {timeline.ticks.map((tick) => {
-            const state = tick.index === tickIndex ? "current" : tick.index < tickIndex ? "past" : "upcoming"
+            const state = tickState(tick.index, tickIndex)
             return (
               <li
                 key={tick.index}

@@ -167,232 +167,265 @@ class LegSimulation {
   /** Advances this leg by exactly one logical tick. */
   next(): StepResult {
     for (let guard = 0; guard < 100; guard++) {
-      switch (this.phase) {
-        case "setup": {
-          this.enterDev("initial")
-          return {
-            events: [{
-              nodeId: this.stepNode("branch"),
-              step: "branch",
-              status: "done",
-              message: `Leg ${this.legIndex + 1} setup: created task branch ${this.branchName} and worktree for ${this.leg.repos.join(", ")}.`,
-            }],
-          }
-        }
-        case "dev": {
-          if (this.batchQueue.length === 0) {
-            this.phase = "checks"
-            continue
-          }
-          const batch = this.batchQueue.shift()!
-          return { events: batch.map((repo) => this.devEvent(repo)) }
-        }
-        case "checks": {
-          if (!this.settings.localChecks) {
-            this.phase = "review"
-            continue
-          }
-          return this.checkTick()
-        }
-        case "check-fix": {
-          this.checkFixes++
-          this.phase = "checks"
-          const repo = this.isFaultLeg() ? this.target?.repo : undefined
-          return {
-            events: [{
-              nodeId: this.stepNode("checks"),
-              loopId: this.loopNode("checks"),
-              ...(repo ? { repo } : {}),
-              step: "checks",
-              status: "rework",
-              message: `Check-fixer attempt ${this.checkFixes} of ${this.settings.maxCheckFixes}: fixing local-checks${checkWhere(repo)} (does not consume development turns).`,
-            }],
-          }
-        }
-        case "review":
-          return this.reviewTick()
-        case "push-branch": {
-          const prMode = this.settings.mergeMode === "pull-request"
-          if (prMode || branchCiActive(this.settings)) {
-            this.phase = branchCiActive(this.settings) ? "branch-ci" : "pre-merge"
-            return {
-              events: [{
-                nodeId: this.stepNode("push"),
-                step: "push",
-                status: "done",
-                message: `Published task branch ${this.branchName} for ${prMode ? "the pull request" : "branch CI"}.`,
-              }],
-            }
-          }
-          this.phase = "pre-merge"
-          continue
-        }
-        case "branch-ci":
-          return this.branchCiTick()
-        case "pre-merge": {
-          const gatePoint = effectiveGatePoint(this.legIndex, this.fixture.legs.length, this.settings)
-          if (this.settings.mergeMode === "pull-request") {
-            this.phase = gatePoint !== "never" ? "gate-before-merge" : "pr-open"
-          } else {
-            this.phase = gatePoint === "before-merge" ? "gate-before-merge" : "merge"
-          }
-          continue
-        }
-        case "gate-before-merge": {
-          const gatePoint = effectiveGatePoint(this.legIndex, this.fixture.legs.length, this.settings)
-          const prMode = this.settings.mergeMode === "pull-request"
-          if (this.fault === "approval" && this.isFaultLeg() && !this.approvalStopInjected) {
-            this.approvalStopInjected = true
-            this.phase = "stop"
-            const reason = "merge not approved by the human"
-            return {
-              events: [{
-                nodeId: this.stepNode("checkpoint"),
-                step: "checkpoint",
-                status: "stopped",
-                message: reason,
-              }],
-              stop: { status: "stopped", reason },
-            }
-          }
-          this.phase = prMode ? "pr-open" : "merge"
-          return {
-            events: [{
-              nodeId: this.stepNode("checkpoint"),
-              step: "checkpoint",
-              status: "gate",
-              message: `Human approved ${prMode ? "opening a pull request" : "merging"} at the gate (run.human_review_point: ${gatePoint}).`,
-            }],
-          }
-        }
-        case "merge": {
-          if (this.settings.mergeMode === "pull-request") {
-            this.phase = "pr-open"
-            continue
-          }
-          const gatePoint = effectiveGatePoint(this.legIndex, this.fixture.legs.length, this.settings)
-          const wasPostMerge = this.postMergeFix
-          this.phase = wasPostMerge ? "target-push" : gatePoint === "before-push" ? "gate-before-push" : "target-push"
-          return {
-            events: [{
-              nodeId: this.stepNode("merge"),
-              step: "merge",
-              status: "done",
-              message: wasPostMerge
-                ? `Merged the ci-fixer change into ${this.settings.mainBranch} with ${this.settings.mergeStrategy}.`
-                : `Merged task branch ${this.branchName} into ${this.settings.mainBranch} with ${this.settings.mergeStrategy}.`,
-            }],
-          }
-        }
-        case "pr-open": {
-          const repo = this.target?.repo ?? this.leg.repos[0]!
-          if (this.fault === "manual-pr-wait" && this.isFaultLeg()) {
-            this.phase = "wait"
-            const reason = `waiting for a manual pull request merge: https://forge.invalid/${repo}/pull/1`
-            return {
-              events: [{
-                nodeId: this.stepNode("merge"),
-                ...(this.isFaultLeg() ? { repo } : {}),
-                step: "merge",
-                status: "wait",
-                message: reason,
-              }],
-              stop: { status: "waiting", reason },
-            }
-          }
-          this.phase = "pr-merge"
-          return {
-            events: [{
-              nodeId: this.stepNode("merge"),
-              step: "merge",
-              status: "info",
-              message: `Opened pull request on ${this.settings.forgeAdapter} for ${this.branchName}; assuming the PR is manually merged and resumed.`,
-            }],
-          }
-        }
-        case "pr-merge": {
-          this.phase = "target-ci"
-          return {
-            events: [{
-              nodeId: this.stepNode("merge"),
-              step: "merge",
-              status: "done",
-              message: `Pull request manually merged into ${this.settings.mainBranch}; resuming the run.`,
-            }],
-          }
-        }
-        case "gate-before-push": {
-          if (this.fault === "approval" && this.isFaultLeg() && !this.approvalStopInjected) {
-            this.approvalStopInjected = true
-            this.phase = "stop"
-            const reason = "push not approved by the human"
-            return {
-              events: [{
-                nodeId: this.stepNode("checkpoint"),
-                step: "checkpoint",
-                status: "stopped",
-                message: reason,
-              }],
-              stop: { status: "stopped", reason },
-            }
-          }
-          this.phase = "target-push"
-          return {
-            events: [{
-              nodeId: this.stepNode("checkpoint"),
-              step: "checkpoint",
-              status: "gate",
-              message: `Human approved pushing ${this.settings.mainBranch} at the before-push gate (run.human_review_point: before-push).`,
-            }],
-          }
-        }
-        case "target-push": {
-          this.phase = "target-ci"
-          return {
-            events: [{
-              nodeId: this.stepNode("target-push"),
-              step: "target-push",
-              status: "done",
-              message: `Pushed ${this.settings.mainBranch} to origin.`,
-            }],
-          }
-        }
-        case "target-ci":
-          return this.targetCiTick()
-        case "release": {
-          if (this.leg.release) {
-            this.phase = "cleanup"
-            return {
-              events: [{
-                nodeId: this.stepNode("release"),
-                step: "release",
-                status: "done",
-                message: `Released leg ${this.legIndex + 1} (${this.leg.repos.join(", ")}) with ${this.settings.releaseAdapter}; assumed successful.`,
-              }],
-            }
-          }
-          this.phase = "cleanup"
-          continue
-        }
-        case "cleanup": {
-          this.phase = "done"
-          return {
-            events: [{
-              nodeId: this.stepNode("cleanup"),
-              step: "cleanup",
-              status: "done",
-              message: `Cleaned up task resources for leg ${this.legIndex + 1}.`,
-            }],
-            done: true,
-          }
-        }
-        case "stop":
-        case "wait":
-        case "done":
-          return { events: [] }
-      }
+      const result = this.phaseHandlers[this.phase]()
+      if (result !== undefined) return result
     }
     return { events: [] }
+  }
+
+  private readonly phaseHandlers: Record<Phase, () => StepResult | undefined> = {
+    setup: () => this.setupTick(),
+    dev: () => this.devTick(),
+    checks: () => this.checksPhaseTick(),
+    "check-fix": () => this.checkFixTick(),
+    review: () => this.reviewTick(),
+    "push-branch": () => this.pushBranchTick(),
+    "branch-ci": () => this.branchCiTick(),
+    "pre-merge": () => this.preMergeTick(),
+    "gate-before-merge": () => this.gateBeforeMergeTick(),
+    merge: () => this.mergeTick(),
+    "pr-open": () => this.prOpenTick(),
+    "pr-merge": () => this.prMergeTick(),
+    "gate-before-push": () => this.gateBeforePushTick(),
+    "target-push": () => this.targetPushTick(),
+    "target-ci": () => this.targetCiTick(),
+    release: () => this.releaseTick(),
+    cleanup: () => this.cleanupTick(),
+    stop: () => this.finishedTick(),
+    wait: () => this.finishedTick(),
+    done: () => this.finishedTick(),
+  }
+
+  private finishedTick(): StepResult {
+    return { events: [] }
+  }
+
+  private setupTick(): StepResult {
+    this.enterDev("initial")
+    return {
+      events: [{
+        nodeId: this.stepNode("branch"),
+        step: "branch",
+        status: "done",
+        message: `Leg ${this.legIndex + 1} setup: created task branch ${this.branchName} and worktree for ${this.leg.repos.join(", ")}.`,
+      }],
+    }
+  }
+
+  private devTick(): StepResult | undefined {
+    if (this.batchQueue.length === 0) {
+      this.phase = "checks"
+      return undefined
+    }
+    const batch = this.batchQueue.shift()!
+    return { events: batch.map((repo) => this.devEvent(repo)) }
+  }
+
+  private checksPhaseTick(): StepResult | undefined {
+    if (!this.settings.localChecks) {
+      this.phase = "review"
+      return undefined
+    }
+    return this.checkTick()
+  }
+
+  private checkFixTick(): StepResult {
+    this.checkFixes++
+    this.phase = "checks"
+    const repo = this.isFaultLeg() ? this.target?.repo : undefined
+    return {
+      events: [{
+        nodeId: this.stepNode("checks"),
+        loopId: this.loopNode("checks"),
+        ...(repo ? { repo } : {}),
+        step: "checks",
+        status: "rework",
+        message: `Check-fixer attempt ${this.checkFixes} of ${this.settings.maxCheckFixes}: fixing local-checks${checkWhere(repo)} (does not consume development turns).`,
+      }],
+    }
+  }
+
+  private pushBranchTick(): StepResult | undefined {
+    const prMode = this.settings.mergeMode === "pull-request"
+    if (prMode || branchCiActive(this.settings)) {
+      this.phase = branchCiActive(this.settings) ? "branch-ci" : "pre-merge"
+      return {
+        events: [{
+          nodeId: this.stepNode("push"),
+          step: "push",
+          status: "done",
+          message: `Published task branch ${this.branchName} for ${prMode ? "the pull request" : "branch CI"}.`,
+        }],
+      }
+    }
+    this.phase = "pre-merge"
+    return undefined
+  }
+
+  private preMergeTick(): StepResult | undefined {
+    const gatePoint = effectiveGatePoint(this.legIndex, this.fixture.legs.length, this.settings)
+    if (this.settings.mergeMode === "pull-request") {
+      this.phase = gatePoint !== "never" ? "gate-before-merge" : "pr-open"
+    } else {
+      this.phase = gatePoint === "before-merge" ? "gate-before-merge" : "merge"
+    }
+    return undefined
+  }
+
+  private gateBeforeMergeTick(): StepResult {
+    const gatePoint = effectiveGatePoint(this.legIndex, this.fixture.legs.length, this.settings)
+    const prMode = this.settings.mergeMode === "pull-request"
+    if (this.fault === "approval" && this.isFaultLeg() && !this.approvalStopInjected) {
+      this.approvalStopInjected = true
+      this.phase = "stop"
+      const reason = "merge not approved by the human"
+      return {
+        events: [{
+          nodeId: this.stepNode("checkpoint"),
+          step: "checkpoint",
+          status: "stopped",
+          message: reason,
+        }],
+        stop: { status: "stopped", reason },
+      }
+    }
+    this.phase = prMode ? "pr-open" : "merge"
+    return {
+      events: [{
+        nodeId: this.stepNode("checkpoint"),
+        step: "checkpoint",
+        status: "gate",
+        message: `Human approved ${prMode ? "opening a pull request" : "merging"} at the gate (run.human_review_point: ${gatePoint}).`,
+      }],
+    }
+  }
+
+  private mergeTick(): StepResult | undefined {
+    if (this.settings.mergeMode === "pull-request") {
+      this.phase = "pr-open"
+      return undefined
+    }
+    const gatePoint = effectiveGatePoint(this.legIndex, this.fixture.legs.length, this.settings)
+    const wasPostMerge = this.postMergeFix
+    if (wasPostMerge) this.phase = "target-push"
+    else if (gatePoint === "before-push") this.phase = "gate-before-push"
+    else this.phase = "target-push"
+    return {
+      events: [{
+        nodeId: this.stepNode("merge"),
+        step: "merge",
+        status: "done",
+        message: wasPostMerge
+          ? `Merged the ci-fixer change into ${this.settings.mainBranch} with ${this.settings.mergeStrategy}.`
+          : `Merged task branch ${this.branchName} into ${this.settings.mainBranch} with ${this.settings.mergeStrategy}.`,
+      }],
+    }
+  }
+
+  private prOpenTick(): StepResult {
+    const repo = this.target?.repo ?? this.leg.repos[0]!
+    if (this.fault === "manual-pr-wait" && this.isFaultLeg()) {
+      this.phase = "wait"
+      const reason = `waiting for a manual pull request merge: https://forge.invalid/${repo}/pull/1`
+      return {
+        events: [{
+          nodeId: this.stepNode("merge"),
+          ...(this.isFaultLeg() ? { repo } : {}),
+          step: "merge",
+          status: "wait",
+          message: reason,
+        }],
+        stop: { status: "waiting", reason },
+      }
+    }
+    this.phase = "pr-merge"
+    return {
+      events: [{
+        nodeId: this.stepNode("merge"),
+        step: "merge",
+        status: "info",
+        message: `Opened pull request on ${this.settings.forgeAdapter} for ${this.branchName}; assuming the PR is manually merged and resumed.`,
+      }],
+    }
+  }
+
+  private prMergeTick(): StepResult {
+    this.phase = "target-ci"
+    return {
+      events: [{
+        nodeId: this.stepNode("merge"),
+        step: "merge",
+        status: "done",
+        message: `Pull request manually merged into ${this.settings.mainBranch}; resuming the run.`,
+      }],
+    }
+  }
+
+  private gateBeforePushTick(): StepResult {
+    if (this.fault === "approval" && this.isFaultLeg() && !this.approvalStopInjected) {
+      this.approvalStopInjected = true
+      this.phase = "stop"
+      const reason = "push not approved by the human"
+      return {
+        events: [{
+          nodeId: this.stepNode("checkpoint"),
+          step: "checkpoint",
+          status: "stopped",
+          message: reason,
+        }],
+        stop: { status: "stopped", reason },
+      }
+    }
+    this.phase = "target-push"
+    return {
+      events: [{
+        nodeId: this.stepNode("checkpoint"),
+        step: "checkpoint",
+        status: "gate",
+        message: `Human approved pushing ${this.settings.mainBranch} at the before-push gate (run.human_review_point: before-push).`,
+      }],
+    }
+  }
+
+  private targetPushTick(): StepResult {
+    this.phase = "target-ci"
+    return {
+      events: [{
+        nodeId: this.stepNode("target-push"),
+        step: "target-push",
+        status: "done",
+        message: `Pushed ${this.settings.mainBranch} to origin.`,
+      }],
+    }
+  }
+
+  private releaseTick(): StepResult | undefined {
+    if (!this.leg.release) {
+      this.phase = "cleanup"
+      return undefined
+    }
+    this.phase = "cleanup"
+    return {
+      events: [{
+        nodeId: this.stepNode("release"),
+        step: "release",
+        status: "done",
+        message: `Released leg ${this.legIndex + 1} (${this.leg.repos.join(", ")}) with ${this.settings.releaseAdapter}; assumed successful.`,
+      }],
+    }
+  }
+
+  private cleanupTick(): StepResult {
+    this.phase = "done"
+    return {
+      events: [{
+        nodeId: this.stepNode("cleanup"),
+        step: "cleanup",
+        status: "done",
+        message: `Cleaned up task resources for leg ${this.legIndex + 1}.`,
+      }],
+      done: true,
+    }
   }
 
   private devEvent(repo: string): EventDraft {
@@ -482,21 +515,18 @@ class LegSimulation {
     }
   }
 
+  private reviewFindings(): { mustFix: number; note: number } {
+    if (this.settings.reviewers.length === 0 || !this.isFaultLeg()) return { mustFix: 0, note: 0 }
+    if (this.fault === "reviewer-findings" && this.rounds === 1) return { mustFix: 1, note: 1 }
+    if (this.fault === "budget-dev-turns") return { mustFix: 1, note: 0 }
+    return { mustFix: 0, note: 0 }
+  }
+
   private reviewTick(): StepResult {
     this.rounds++
-    const reviewersConfigured = this.settings.reviewers.length > 0
-    let mustFix = 0
-    let note = 0
-    if (reviewersConfigured && this.isFaultLeg()) {
-      if (this.fault === "reviewer-findings" && this.rounds === 1) {
-        mustFix = 1
-        note = 1
-      } else if (this.fault === "budget-dev-turns") {
-        mustFix = 1
-      }
-    }
+    const { mustFix, note } = this.reviewFindings()
     const gate = this.settings.reviewGate
-    const actionable = gate === "none" ? 0 : gate === "all" ? mustFix + note : mustFix
+    const actionable = actionableCount(gate, mustFix, note)
     this.mustFixTotal += mustFix
     this.noteTotal += note
     this.actionableTotal += actionable
@@ -572,10 +602,10 @@ class LegSimulation {
     }
   }
 
-  private targetCiTick(): StepResult {
+  private targetCiTick(): StepResult | undefined {
     if (!targetCiActive(this.settings)) {
       this.phase = this.leg.release ? "release" : "cleanup"
-      return this.next()
+      return undefined
     }
     const nodeId = this.stepNode("target-ci")
     const repo = this.target?.repo ?? this.leg.repos[0]!
@@ -638,6 +668,12 @@ class LegSimulation {
   }
 }
 
+function actionableCount(gate: RehearsalSettings["reviewGate"], mustFix: number, note: number): number {
+  if (gate === "none") return 0
+  if (gate === "all") return mustFix + note
+  return mustFix
+}
+
 function budgetSnapshot(legs: readonly LegSimulation[], settings: RehearsalSettings): RehearsalBudgets {
   const maxOf = (getter: (leg: LegSimulation) => number) => legs.length === 0 ? 0 : Math.max(...legs.map(getter))
   return {
@@ -665,107 +701,178 @@ function findingsSnapshot(legs: readonly LegSimulation[], settings: RehearsalSet
   }
 }
 
+interface LegState {
+  readonly index: number
+  status: "pending" | "active" | "done"
+  sim: LegSimulation | undefined
+}
+
+function buildEvent(
+  tickIndex: number,
+  eventIndex: number,
+  legIndex: number,
+  draft: EventDraft,
+  budgets: RehearsalBudgets,
+  retries: RehearsalRetries,
+): RehearsalTimelineEvent {
+  return {
+    id: `t${tickIndex}:${eventIndex}`,
+    tick: tickIndex,
+    nodeId: draft.nodeId,
+    ...(draft.loopId ? { loopId: draft.loopId } : {}),
+    legIndex,
+    ...(draft.repo ? { repo: draft.repo } : {}),
+    step: draft.step,
+    status: draft.status,
+    message: draft.message,
+    budgets,
+    retries,
+  }
+}
+
+function outcomeFromStop(stopSignal: StopSignal): RehearsalOutcome {
+  if (stopSignal.status === "waiting") return { status: "waiting", reason: stopSignal.reason, message: stopSignal.reason }
+  return { status: "stopped", reason: stopSignal.reason, message: stopSignal.reason }
+}
+
+class TimelineBuilder {
+  readonly started: LegSimulation[] = []
+  readonly ticks: RehearsalTick[] = []
+  readonly flatEvents: RehearsalTimelineEvent[] = []
+  private readonly legStates: LegState[]
+  private readonly input: RehearsalSimulationInput
+  private tickIndex = 0
+
+  constructor(input: RehearsalSimulationInput) {
+    this.input = input
+    this.legStates = input.fixture.legs.map((leg) => ({ index: leg.index, status: "pending", sim: undefined }))
+  }
+
+  startReadyLegs(): void {
+    const width = Math.max(1, this.input.settings.parallelLegs)
+    let activeCount = this.legStates.filter((state) => state.status === "active").length
+    for (const state of this.legStates) {
+      if (activeCount >= width) return
+      if (!this.canStart(state)) continue
+      state.status = "active"
+      state.sim = new LegSimulation(this.input, state.index)
+      this.started.push(state.sim)
+      activeCount++
+    }
+  }
+
+  activeStates(): LegState[] {
+    return this.legStates.filter((state) => state.status === "active" && state.sim !== undefined)
+  }
+
+  noRunnableOutcome(): RehearsalOutcome {
+    if (this.allDone()) return { status: "done", message: "Run finished: every leg is done." }
+    return { status: "stopped", reason: "No leg could start from the route dependencies.", message: "No leg could start from the route dependencies." }
+  }
+
+  runTick(active: readonly LegState[]): RehearsalOutcome | undefined {
+    const results = active.map((state) => ({ state, result: state.sim!.next() }))
+    const budgets = budgetSnapshot(this.started, this.input.settings)
+    const retries = retriesSnapshot(this.started)
+    const tickEvents: RehearsalTimelineEvent[] = []
+    const activeNodeIds: string[] = []
+    const activeLoopIds: string[] = []
+    const stopSignal = this.collectResults(results, budgets, retries, tickEvents, activeNodeIds, activeLoopIds)
+    this.pushTick(tickEvents, activeNodeIds, activeLoopIds, budgets, retries)
+    if (stopSignal) return outcomeFromStop(stopSignal)
+    if (this.allDone()) return { status: "done", message: "Run finished: every leg is done." }
+    return undefined
+  }
+
+  result(outcome: RehearsalOutcome): RehearsalTimeline {
+    return {
+      fixtureId: this.input.fixture.id,
+      scenarioId: this.input.scenarioId,
+      ticks: this.ticks,
+      events: this.flatEvents,
+      outcome,
+      budgets: budgetSnapshot(this.started, this.input.settings),
+      retries: retriesSnapshot(this.started),
+      findings: findingsSnapshot(this.started, this.input.settings),
+    }
+  }
+
+  private canStart(state: LegState): boolean {
+    if (state.status !== "pending") return false
+    const deps = legDependencies(this.input.fixture, state.index)
+    return deps.every((dep) => this.legStates[dep]?.status === "done")
+  }
+
+  private allDone(): boolean {
+    return this.legStates.every((state) => state.status === "done")
+  }
+
+  private collectResults(
+    results: ReadonlyArray<{ state: LegState; result: StepResult }>,
+    budgets: RehearsalBudgets,
+    retries: RehearsalRetries,
+    tickEvents: RehearsalTimelineEvent[],
+    activeNodeIds: string[],
+    activeLoopIds: string[],
+  ): StopSignal | undefined {
+    let stopSignal: StopSignal | undefined
+    for (const { state, result } of results) {
+      if (result.stop !== undefined && stopSignal === undefined) stopSignal = result.stop
+      if (result.done) state.status = "done"
+      this.appendEvents(state.index, result, budgets, retries, tickEvents, activeNodeIds, activeLoopIds)
+    }
+    return stopSignal
+  }
+
+  private appendEvents(
+    legIndex: number,
+    result: StepResult,
+    budgets: RehearsalBudgets,
+    retries: RehearsalRetries,
+    tickEvents: RehearsalTimelineEvent[],
+    activeNodeIds: string[],
+    activeLoopIds: string[],
+  ): void {
+    for (const draft of result.events) {
+      if (!activeNodeIds.includes(draft.nodeId)) activeNodeIds.push(draft.nodeId)
+      if (draft.loopId !== undefined && !activeLoopIds.includes(draft.loopId)) activeLoopIds.push(draft.loopId)
+      const event = buildEvent(this.tickIndex, tickEvents.length, legIndex, draft, budgets, retries)
+      tickEvents.push(event)
+      this.flatEvents.push(event)
+    }
+  }
+
+  private pushTick(
+    tickEvents: RehearsalTimelineEvent[],
+    activeNodeIds: string[],
+    activeLoopIds: string[],
+    budgets: RehearsalBudgets,
+    retries: RehearsalRetries,
+  ): void {
+    if (tickEvents.length === 0) return
+    this.ticks.push({ index: this.tickIndex, activeNodeIds, activeLoopIds, events: tickEvents, budgets, retries })
+    this.tickIndex++
+  }
+}
+
 /**
  * Pure deterministic simulator: no clock, randomness, I/O, adapter or engine call. Identical
  * inputs yield deeply equal timelines. Every engine step or retry attempt occupies one logical tick;
  * all legs active in that tick share it.
  */
 export function simulateRehearsalTimeline(input: RehearsalSimulationInput): RehearsalTimeline {
-  const legStates = input.fixture.legs.map((leg) => ({
-    index: leg.index,
-    status: "pending" as "pending" | "active" | "done",
-    sim: undefined as LegSimulation | undefined,
-  }))
-  const started: LegSimulation[] = []
-  const ticks: RehearsalTick[] = []
-  const flatEvents: RehearsalTimelineEvent[] = []
+  const builder = new TimelineBuilder(input)
   let outcome: RehearsalOutcome | undefined
-  let tickIndex = 0
-
-  while (outcome === undefined && tickIndex < 1000) {
-    const width = Math.max(1, input.settings.parallelLegs)
-    let activeCount = legStates.filter((state) => state.status === "active").length
-    for (const state of legStates) {
-      if (state.status !== "pending") continue
-      if (activeCount >= width) break
-      const deps = legDependencies(input.fixture, state.index)
-      if (!deps.every((dep) => legStates[dep]?.status === "done")) continue
-      state.status = "active"
-      state.sim = new LegSimulation(input, state.index)
-      started.push(state.sim)
-      activeCount++
-    }
-    const active = legStates.filter((state) => state.status === "active" && state.sim !== undefined)
+  for (let guard = 0; guard < 1000 && outcome === undefined; guard++) {
+    builder.startReadyLegs()
+    const active = builder.activeStates()
     if (active.length === 0) {
-      if (legStates.every((state) => state.status === "done")) {
-        outcome = { status: "done", message: "Run finished: every leg is done." }
-      } else {
-        outcome = { status: "stopped", reason: "No leg could start from the route dependencies.", message: "No leg could start from the route dependencies." }
-      }
+      outcome = builder.noRunnableOutcome()
       break
     }
-    const results = active.map((state) => ({ state, result: state.sim!.next() }))
-    const budgets = budgetSnapshot(started, input.settings)
-    const retries = retriesSnapshot(started)
-    const tickEvents: RehearsalTimelineEvent[] = []
-    const activeNodeIds: string[] = []
-    const activeLoopIds: string[] = []
-    let stopSignal: StopSignal | undefined
-    for (const { state, result } of results) {
-      if (result.stop && stopSignal === undefined) stopSignal = result.stop
-      if (result.done) state.status = "done"
-      for (const draft of result.events) {
-        if (!activeNodeIds.includes(draft.nodeId)) activeNodeIds.push(draft.nodeId)
-        if (draft.loopId && !activeLoopIds.includes(draft.loopId)) activeLoopIds.push(draft.loopId)
-        const event: RehearsalTimelineEvent = {
-          id: `t${tickIndex}:${tickEvents.length}`,
-          tick: tickIndex,
-          nodeId: draft.nodeId,
-          ...(draft.loopId ? { loopId: draft.loopId } : {}),
-          legIndex: state.index,
-          ...(draft.repo ? { repo: draft.repo } : {}),
-          step: draft.step,
-          status: draft.status,
-          message: draft.message,
-          budgets,
-          retries,
-        }
-        tickEvents.push(event)
-        flatEvents.push(event)
-      }
-    }
-    if (tickEvents.length > 0) {
-      ticks.push({
-        index: tickIndex,
-        activeNodeIds,
-        activeLoopIds,
-        events: tickEvents,
-        budgets,
-        retries,
-      })
-      tickIndex++
-    }
-    if (stopSignal) {
-      outcome = stopSignal.status === "waiting"
-        ? { status: "waiting", reason: stopSignal.reason, message: stopSignal.reason }
-        : { status: "stopped", reason: stopSignal.reason, message: stopSignal.reason }
-      break
-    }
-    if (legStates.every((state) => state.status === "done")) {
-      outcome = { status: "done", message: "Run finished: every leg is done." }
-    }
+    outcome = builder.runTick(active)
   }
-
-  return {
-    fixtureId: input.fixture.id,
-    scenarioId: input.scenarioId,
-    ticks,
-    events: flatEvents,
-    outcome: outcome ?? { status: "stopped", reason: "Simulation did not finish.", message: "Simulation did not finish." },
-    budgets: budgetSnapshot(started, input.settings),
-    retries: retriesSnapshot(started),
-    findings: findingsSnapshot(started, input.settings),
-  }
+  return builder.result(outcome ?? { status: "stopped", reason: "Simulation did not finish.", message: "Simulation did not finish." })
 }
 
 /** Convenience entry that resolves the fixture catalog entry by id. */

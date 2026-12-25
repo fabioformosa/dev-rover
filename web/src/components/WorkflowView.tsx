@@ -450,6 +450,47 @@ async function persistWorkflowDraft(input: {
   }
 }
 
+function rehearsalDraftRequest(draft: ReturnType<typeof useConfigDraftStore.getState>): RehearsalDraftRequest {
+  const request: { edits: RehearsalDraftRequest["edits"]; createInitial?: boolean; creationShape?: NonNullable<RehearsalDraftRequest["creationShape"]> } = { edits: draft.edits }
+  if (draft.createInitial) request.createInitial = true
+  if (draft.createInitial && draft.creationShape) request.creationShape = draft.creationShape
+  return request
+}
+
+function rehearsalRevisionFor(
+  revisions: WorkflowResponse["preview"]["revisions"] | undefined,
+  draft: RehearsalDraftRequest,
+): string {
+  const files = [revisions?.project, revisions?.hub, revisions?.repo, revisions?.gitignore]
+  return `${files.map((value) => value ?? "null").join("|")}|${JSON.stringify(draft)}`
+}
+
+function RehearsalLayer(props: {
+  readonly open: boolean
+  readonly activeProjectId: string
+  readonly repo: string | undefined
+  readonly draft: RehearsalDraftRequest
+  readonly draftRevision: string
+  readonly fetchImpl: FetchLike | undefined
+  readonly onClose: () => void
+  readonly onOpenSetting?: (path: string) => void
+  readonly onHighlightChange: (highlight: RehearsalHighlight | null) => void
+}) {
+  if (!props.open) return null
+  return (
+    <RehearsalDrawer
+      activeProjectId={props.activeProjectId}
+      repo={props.repo}
+      draft={props.draft}
+      draftRevision={props.draftRevision}
+      fetchImpl={props.fetchImpl}
+      onClose={props.onClose}
+      onOpenSetting={props.onOpenSetting}
+      onHighlightChange={props.onHighlightChange}
+    />
+  )
+}
+
 function WorkflowViewState({ activeProjectId, fetchImpl, onOpenSetting }: { readonly activeProjectId: string; readonly fetchImpl: FetchLike | undefined; readonly onOpenSetting?: (path: string) => void }) {
   const draft = useConfigDraftStore()
   const queryClient = useQueryClient()
@@ -506,12 +547,8 @@ function WorkflowViewState({ activeProjectId, fetchImpl, onOpenSetting }: { read
 
   const model = displayed.model
   const preview = previewCurrent?.preview ?? displayed.preview
-  const rehearsalDraft: RehearsalDraftRequest = {
-    edits: draft.edits,
-    ...(draft.createInitial ? { createInitial: true } : {}),
-    ...(draft.createInitial && draft.creationShape ? { creationShape: draft.creationShape } : {}),
-  }
-  const rehearsalRevision = `${[baseRevisions?.project, baseRevisions?.hub, baseRevisions?.repo, baseRevisions?.gitignore].map((value) => value ?? "null").join("|")}|${JSON.stringify(rehearsalDraft)}`
+  const rehearsalDraft = rehearsalDraftRequest(draft)
+  const rehearsalRevision = rehearsalRevisionFor(baseRevisions, rehearsalDraft)
   const activeTab = model.tabs.find((tab) => tab.id === tabId) ?? model.tabs[0]
   const selectedStep = activeTab?.steps.find((step) => step.id === selectedStepId)
   const canReview = Boolean(previewCurrent && preview.valid && preview.affectedFiles.length > 0 && !previewQuery.isFetching)
@@ -666,21 +703,20 @@ function WorkflowViewState({ activeProjectId, fetchImpl, onOpenSetting }: { read
       <div className="workflow-live" role="status" aria-live="polite">{announcement}</div>
       {savedMessage ? <p className="workflow-saved" role="status">{savedMessage}</p> : null}
       {selectingShape ? creation : editor}
-      {rehearsalOpen ? (
-        <RehearsalDrawer
-          activeProjectId={activeProjectId}
-          repo={selectedRepo}
-          draft={rehearsalDraft}
-          draftRevision={rehearsalRevision}
-          fetchImpl={fetchImpl}
-          onClose={() => {
-            setRehearsalOpen(false)
-            setRehearsalHighlight(null)
-          }}
-          onOpenSetting={onOpenSetting}
-          onHighlightChange={setRehearsalHighlight}
-        />
-      ) : null}
+      <RehearsalLayer
+        open={rehearsalOpen}
+        activeProjectId={activeProjectId}
+        repo={selectedRepo}
+        draft={rehearsalDraft}
+        draftRevision={rehearsalRevision}
+        fetchImpl={fetchImpl}
+        onClose={() => {
+          setRehearsalOpen(false)
+          setRehearsalHighlight(null)
+        }}
+        onOpenSetting={onOpenSetting}
+        onHighlightChange={setRehearsalHighlight}
+      />
       {draft.reviewOpen ? (
         <ConfigReviewModal
           preview={previewCurrent?.preview}

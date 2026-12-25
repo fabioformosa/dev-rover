@@ -73,7 +73,7 @@ function setupProject(config: Record<string, unknown> = { tracker: { adapter: "l
 function snapshotTree(root: string): Record<string, string> {
   const out: Record<string, string> = {}
   const walk = (dir: string, relative: string) => {
-    for (const entry of readdirSync(dir).sort()) {
+    for (const entry of readdirSync(dir).sort((a, b) => a.localeCompare(b))) {
       const full = path.join(dir, entry)
       const rel = relative ? `${relative}/${entry}` : entry
       const stat = statSync(full)
@@ -118,7 +118,7 @@ describe("rehearsal HTTP API", () => {
       assert.equal(catalog.scenarios.find((scenario) => scenario.id === "happy-path")!.applicable, true)
       assert.equal(catalog.scenarios.find((scenario) => scenario.id === "waiting-manual-pr-merge")!.applicable, false)
       for (const scenario of catalog.scenarios) {
-        assert.deepEqual(Object.keys(scenario.byFixture).sort(), ["multi-leg-after", "multi-repo-leg", "release-leg", "single-repo"])
+        assert.deepEqual(Object.keys(scenario.byFixture).sort((a, b) => a.localeCompare(b)), ["multi-leg-after", "multi-repo-leg", "release-leg", "single-repo"])
         assert.equal(scenario.byFixture["release-leg"]!.applicable, false)
       }
 

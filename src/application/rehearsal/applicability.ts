@@ -84,51 +84,66 @@ export function firstEligibleTarget(scenarioId: RehearsalScenarioId, fixture: Re
   return undefined
 }
 
-function scenarioReasons(scenarioId: RehearsalScenarioId, fixture: RehearsalFixtureDefinition, settings: RehearsalSettings): RehearsalBlockingReason[] {
+function localCheckReasons(settings: RehearsalSettings): RehearsalBlockingReason[] {
+  if (settings.localChecks) return []
+  return [reason("local-checks-off", "run.local_checks", "Local checks are off (run.local_checks: off), so no local check can fail or need a fixer.")]
+}
+
+function reviewerReasons(settings: RehearsalSettings): RehearsalBlockingReason[] {
+  if (settings.reviewers.length > 0) return []
+  return [reason("no-reviewers", "run.reviewers", "At least one independent reviewer must be configured (run.reviewers is empty).")]
+}
+
+function branchCiReasons(settings: RehearsalSettings): RehearsalBlockingReason[] {
   const reasons: RehearsalBlockingReason[] = []
-  const add = (code: string, path: string, message: string) => reasons.push(reason(code, path, message))
-  switch (scenarioId) {
-    case "happy-path":
-      break
-    case "local-checks-fail":
-    case "budget-check-fixes":
-      if (!settings.localChecks) add("local-checks-off", "run.local_checks", "Local checks are off (run.local_checks: off), so no local check can fail or need a fixer.")
-      break
-    case "reviewer-findings":
-    case "budget-dev-turns":
-      if (settings.reviewers.length === 0) add("no-reviewers", "run.reviewers", "At least one independent reviewer must be configured (run.reviewers is empty).")
-      break
-    case "branch-ci-fail":
-      if (settings.ciAdapter === "none") add("ci-adapter-missing", "ci.adapter", "Branch CI failure needs a CI adapter other than none (ci.adapter is none).")
-      if (!settings.pushBranch) add("branch-not-published", "vcs.push_branch", "Branch CI needs vcs.push_branch: true; the task branch is not published.")
-      if (!settings.ciRunOn.includes("branch")) add("branch-ci-not-watched", "run.ci.run_on", "Branch CI is not watched (run.ci.run_on omits branch).")
-      break
-    case "target-ci-fail":
-    case "budget-target-ci-fixes":
-      if (settings.ciAdapter === "none") add("ci-adapter-missing", "ci.adapter", "Target CI failure needs a CI adapter other than none (ci.adapter is none).")
-      if (!settings.ciRunOn.includes("main")) add("target-ci-not-watched", "run.ci.run_on", "Target CI is not watched (run.ci.run_on omits main).")
-      break
-    case "approval-stop": {
-      const hasGate = fixture.legs.some((leg) => effectiveGatePoint(leg.index, fixture.legs.length, settings) !== "never")
-      if (!hasGate) {
-        const multiNonstop = fixture.legs.length > 1 && settings.legs === "nonstop"
-        add(
-          "no-effective-gate",
-          "run.human_review_point",
-          multiNonstop
-            ? "No effective human gate: with run.legs: nonstop only the first leg uses run.human_review_point, which is never."
-            : "No effective human gate: run.human_review_point is never.",
-        )
-      }
-      break
-    }
-    case "waiting-manual-pr-merge":
-      if (settings.mergeMode !== "pull-request") add("merge-mode-not-pr", "vcs.merge.mode", "Waiting for a manual pull-request merge needs vcs.merge.mode: pull-request.")
-      if (settings.forgeAdapter === "none") add("forge-adapter-missing", "forge.adapter", "A pull request needs a PR-capable forge adapter (forge.adapter is none).")
-      if (!settings.pushBranch) add("branch-not-published", "vcs.push_branch", "A pull request needs vcs.push_branch: true; the task branch is not published.")
-      break
-  }
+  if (settings.ciAdapter === "none") reasons.push(reason("ci-adapter-missing", "ci.adapter", "Branch CI failure needs a CI adapter other than none (ci.adapter is none)."))
+  if (!settings.pushBranch) reasons.push(reason("branch-not-published", "vcs.push_branch", "Branch CI needs vcs.push_branch: true; the task branch is not published."))
+  if (!settings.ciRunOn.includes("branch")) reasons.push(reason("branch-ci-not-watched", "run.ci.run_on", "Branch CI is not watched (run.ci.run_on omits branch)."))
   return reasons
+}
+
+function targetCiReasons(settings: RehearsalSettings): RehearsalBlockingReason[] {
+  const reasons: RehearsalBlockingReason[] = []
+  if (settings.ciAdapter === "none") reasons.push(reason("ci-adapter-missing", "ci.adapter", "Target CI failure needs a CI adapter other than none (ci.adapter is none)."))
+  if (!settings.ciRunOn.includes("main")) reasons.push(reason("target-ci-not-watched", "run.ci.run_on", "Target CI is not watched (run.ci.run_on omits main)."))
+  return reasons
+}
+
+function approvalReasons(fixture: RehearsalFixtureDefinition, settings: RehearsalSettings): RehearsalBlockingReason[] {
+  const hasGate = fixture.legs.some((leg) => effectiveGatePoint(leg.index, fixture.legs.length, settings) !== "never")
+  if (hasGate) return []
+  const multiNonstop = fixture.legs.length > 1 && settings.legs === "nonstop"
+  const message = multiNonstop
+    ? "No effective human gate: with run.legs: nonstop only the first leg uses run.human_review_point, which is never."
+    : "No effective human gate: run.human_review_point is never."
+  return [reason("no-effective-gate", "run.human_review_point", message)]
+}
+
+function manualPrReasons(settings: RehearsalSettings): RehearsalBlockingReason[] {
+  const reasons: RehearsalBlockingReason[] = []
+  if (settings.mergeMode !== "pull-request") reasons.push(reason("merge-mode-not-pr", "vcs.merge.mode", "Waiting for a manual pull-request merge needs vcs.merge.mode: pull-request."))
+  if (settings.forgeAdapter === "none") reasons.push(reason("forge-adapter-missing", "forge.adapter", "A pull request needs a PR-capable forge adapter (forge.adapter is none)."))
+  if (!settings.pushBranch) reasons.push(reason("branch-not-published", "vcs.push_branch", "A pull request needs vcs.push_branch: true; the task branch is not published."))
+  return reasons
+}
+
+type ReasonBuilder = (fixture: RehearsalFixtureDefinition, settings: RehearsalSettings) => RehearsalBlockingReason[]
+
+const REASON_BUILDERS: Partial<Record<RehearsalScenarioId, ReasonBuilder>> = {
+  "local-checks-fail": (_fixture, settings) => localCheckReasons(settings),
+  "budget-check-fixes": (_fixture, settings) => localCheckReasons(settings),
+  "reviewer-findings": (_fixture, settings) => reviewerReasons(settings),
+  "budget-dev-turns": (_fixture, settings) => reviewerReasons(settings),
+  "branch-ci-fail": (_fixture, settings) => branchCiReasons(settings),
+  "target-ci-fail": (_fixture, settings) => targetCiReasons(settings),
+  "budget-target-ci-fixes": (_fixture, settings) => targetCiReasons(settings),
+  "approval-stop": (fixture, settings) => approvalReasons(fixture, settings),
+  "waiting-manual-pr-merge": (_fixture, settings) => manualPrReasons(settings),
+}
+
+function scenarioReasons(scenarioId: RehearsalScenarioId, fixture: RehearsalFixtureDefinition, settings: RehearsalSettings): RehearsalBlockingReason[] {
+  const builder = REASON_BUILDERS[scenarioId]
+  return builder ? builder(fixture, settings) : []
 }
 
 /** Applicability of one scenario on one fixture for the effective draft settings. */

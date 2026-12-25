@@ -226,6 +226,114 @@ function parseBody(init?: RequestInit): unknown {
   return typeof init?.body === "string" ? JSON.parse(init.body) as unknown : undefined
 }
 
+interface MockServerState {
+  readonly projectId: string
+  readonly rehearsalRequests: RecordedRequest[]
+  readonly workflowRequests: RecordedRequest[]
+  readonly saveRequests: RecordedRequest[]
+  readonly unexpected: RecordedRequest[]
+  readonly calls: string[]
+  readonly held: RecordedRequest[]
+  readonly heldResolvers: Array<() => void>
+  hold: HoldKind | undefined
+}
+
+function recordedRequest(
+  kind: RecordedRequest["kind"],
+  url: string,
+  method: string,
+  body: unknown,
+  signal: AbortSignal | undefined,
+): RecordedRequest {
+  const base: { kind: RecordedRequest["kind"]; url: string; method: string; body?: unknown; signal?: AbortSignal } = { kind, url, method }
+  if (body !== undefined) base.body = body
+  if (signal !== undefined) base.signal = signal
+  return base
+}
+
+function editsOf(body: unknown): readonly ConfigPropertyEdit[] {
+  const edits = (body as { edits?: ConfigPropertyEdit[] } | undefined)?.edits
+  return edits ?? []
+}
+
+async function maybeHold(state: MockServerState, request: RecordedRequest, kind: "catalog" | "simulate", payload: unknown): Promise<Response> {
+  if (state.hold !== "all" && state.hold !== kind) return jsonResponse(payload)
+  state.held.push(request)
+  return await new Promise<Response>((resolve, reject) => {
+    const signal = request.signal
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"))
+      return
+    }
+    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })
+    state.heldResolvers.push(() => resolve(jsonResponse(payload)))
+  })
+}
+
+function catalogPayload(body: unknown) {
+  const edits = editsOf(body)
+  const fixtureId = (body as { fixtureId?: RehearsalFixtureId } | undefined)?.fixtureId
+  const effective = effectiveFromEdits(edits)
+  const issues = draftIssues(effective)
+  const selectedFixture = fixtureId ? { selectedFixtureId: fixtureId } : {}
+  if (issues.length > 0) return buildRehearsalCatalog({ effective: undefined, valid: false, issues, ...selectedFixture })
+  return buildRehearsalCatalog({ effective, valid: true, issues: [], ...selectedFixture })
+}
+
+function simulatePayload(body: unknown) {
+  const effective = effectiveFromEdits(editsOf(body))
+  const issues = draftIssues(effective)
+  const simulateBody = body as RehearsalSimulateRequest
+  if (issues.length === 0) return buildRehearsalSimulation({ effective, valid: true, issues: [], request: simulateBody })
+  const blocked: RehearsalSimulateBlocked = {
+    status: "blocked",
+    reason: "invalid-draft",
+    fixtureId: simulateBody.fixtureId,
+    scenarioId: simulateBody.scenarioId,
+    issues,
+    blockers: [],
+  }
+  return blocked
+}
+
+async function handleCatalogRoute(state: MockServerState, url: string, method: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
+  const request = recordedRequest("catalog", url, method, body, signal)
+  state.rehearsalRequests.push(request)
+  return maybeHold(state, request, "catalog", catalogPayload(body))
+}
+
+async function handleSimulateRoute(state: MockServerState, url: string, method: string, body: unknown, signal: AbortSignal | undefined): Promise<Response> {
+  const request = recordedRequest("simulate", url, method, body, signal)
+  state.rehearsalRequests.push(request)
+  return maybeHold(state, request, "simulate", simulatePayload(body))
+}
+
+function handleWorkflowRoute(state: MockServerState, url: string, method: string, body: unknown, signal: AbortSignal | undefined): Response {
+  if (url.split("?")[0] === `/api/projects/${state.projectId}/workflow/preview`) {
+    state.workflowRequests.push(recordedRequest("workflow-preview", url, method, body, signal))
+    return jsonResponse(buildWorkflowResponse(editsOf(body)))
+  }
+  state.workflowRequests.push(recordedRequest("workflow", url, method, undefined, signal))
+  return jsonResponse(buildWorkflowResponse([]))
+}
+
+async function handleRequest(state: MockServerState, url: string, init?: RequestInit): Promise<Response> {
+  state.calls.push(url)
+  const method = init?.method ?? "GET"
+  const body = parseBody(init)
+  const signal = init?.signal ?? undefined
+  const path = url.split("?")[0]!
+  if (path === `/api/projects/${state.projectId}/rehearsal/catalog`) return handleCatalogRoute(state, url, method, body, signal)
+  if (path === `/api/projects/${state.projectId}/rehearsal/simulate`) return handleSimulateRoute(state, url, method, body, signal)
+  if (path.startsWith(`/api/projects/${state.projectId}/workflow`)) return handleWorkflowRoute(state, url, method, body, signal)
+  if (path === `/api/projects/${state.projectId}/config/save`) {
+    state.saveRequests.push(recordedRequest("save", url, method, body, signal))
+    return jsonResponse({ error: { code: "UNEXPECTED_SAVE", message: "Rehearsal must never save." } }, 500)
+  }
+  state.unexpected.push(recordedRequest("other", url, method, body, signal))
+  return jsonResponse({ error: { code: "NOT_FOUND", message: "Not found." } }, 404)
+}
+
 /**
  * In-memory local-server double for rehearsal and workflow endpoints. It reuses the real pure
  * rehearsal catalog/simulator builders and records every call so tests can prove the frontend
@@ -233,100 +341,30 @@ function parseBody(init?: RequestInit): unknown {
  */
 export function makeRehearsalTestServer(options: { projectId?: string; hold?: HoldKind } = {}): RehearsalTestServer {
   const projectId = options.projectId ?? "p_single"
-  const rehearsalRequests: RecordedRequest[] = []
-  const workflowRequests: RecordedRequest[] = []
-  const saveRequests: RecordedRequest[] = []
-  const unexpected: RecordedRequest[] = []
-  const calls: string[] = []
-  const held: RecordedRequest[] = []
-  let hold = options.hold
-  const heldResolvers: Array<() => void> = []
-
-  const maybeHold = async (request: RecordedRequest, kind: "catalog" | "simulate", payload: unknown): Promise<Response> => {
-    if (hold === "all" || hold === kind) {
-      held.push(request)
-      return await new Promise<Response>((resolve, reject) => {
-        const signal = request.signal
-        if (signal?.aborted) {
-          reject(new DOMException("Aborted", "AbortError"))
-          return
-        }
-        signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })
-        heldResolvers.push(() => resolve(jsonResponse(payload)))
-      })
-    }
-    return jsonResponse(payload)
+  const state: MockServerState = {
+    projectId,
+    rehearsalRequests: [],
+    workflowRequests: [],
+    saveRequests: [],
+    unexpected: [],
+    calls: [],
+    held: [],
+    heldResolvers: [],
+    hold: options.hold,
   }
-
-  const fetchImpl: FetchLike = async (url, init) => {
-    calls.push(url)
-    const method = init?.method ?? "GET"
-    const body = parseBody(init)
-    const signal = init?.signal ?? undefined
-    const path = url.split("?")[0]!
-    const catalogPath = `/api/projects/${projectId}/rehearsal/catalog`
-    const simulatePath = `/api/projects/${projectId}/rehearsal/simulate`
-    if (path === catalogPath) {
-      const request = { kind: "catalog" as const, url, method, ...(body !== undefined ? { body } : {}), ...(signal ? { signal } : {}) }
-      rehearsalRequests.push(request)
-      const edits = (body as { edits?: ConfigPropertyEdit[] } | undefined)?.edits ?? []
-      const fixtureId = (body as { fixtureId?: RehearsalFixtureId } | undefined)?.fixtureId
-      const effective = effectiveFromEdits(edits)
-      const issues = draftIssues(effective)
-      const payload = issues.length > 0
-        ? buildRehearsalCatalog({ effective: undefined, valid: false, issues, ...(fixtureId ? { selectedFixtureId: fixtureId } : {}) })
-        : buildRehearsalCatalog({ effective, valid: true, issues: [], ...(fixtureId ? { selectedFixtureId: fixtureId } : {}) })
-      return maybeHold(request, "catalog", payload)
-    }
-    if (path === simulatePath) {
-      const request = { kind: "simulate" as const, url, method, ...(body !== undefined ? { body } : {}), ...(signal ? { signal } : {}) }
-      rehearsalRequests.push(request)
-      const edits = (body as { edits?: ConfigPropertyEdit[] } | undefined)?.edits ?? []
-      const effective = effectiveFromEdits(edits)
-      const issues = draftIssues(effective)
-      const simulateBody = body as RehearsalSimulateRequest
-      const payload = issues.length > 0
-        ? {
-            status: "blocked",
-            reason: "invalid-draft",
-            fixtureId: simulateBody.fixtureId,
-            scenarioId: simulateBody.scenarioId,
-            issues,
-            blockers: [],
-          } satisfies RehearsalSimulateBlocked
-        : buildRehearsalSimulation({ effective, valid: true, issues: [], request: simulateBody })
-      return maybeHold(request, "simulate", payload)
-    }
-    if (path === `/api/projects/${projectId}/workflow`) {
-      workflowRequests.push({ kind: "workflow", url, method, ...(signal ? { signal } : {}) })
-      return jsonResponse(buildWorkflowResponse([]))
-    }
-    if (path === `/api/projects/${projectId}/workflow/preview`) {
-      const request = { kind: "workflow-preview" as const, url, method, ...(body !== undefined ? { body } : {}), ...(signal ? { signal } : {}) }
-      workflowRequests.push(request)
-      const edits = (body as { edits?: ConfigPropertyEdit[] } | undefined)?.edits ?? []
-      return jsonResponse(buildWorkflowResponse(edits))
-    }
-    if (path === `/api/projects/${projectId}/config/save`) {
-      saveRequests.push({ kind: "save", url, method, ...(body !== undefined ? { body } : {}), ...(signal ? { signal } : {}) })
-      return jsonResponse({ error: { code: "UNEXPECTED_SAVE", message: "Rehearsal must never save." } }, 500)
-    }
-    unexpected.push({ kind: "other", url, method, ...(body !== undefined ? { body } : {}), ...(signal ? { signal } : {}) })
-    return jsonResponse({ error: { code: "NOT_FOUND", message: "Not found." } }, 404)
-  }
-
+  const fetchImpl: FetchLike = (url, init) => handleRequest(state, url, init)
   return {
     fetchImpl,
     projectId,
-    rehearsalRequests,
-    workflowRequests,
-    saveRequests,
-    unexpected,
-    calls,
-    held,
+    rehearsalRequests: state.rehearsalRequests,
+    workflowRequests: state.workflowRequests,
+    saveRequests: state.saveRequests,
+    unexpected: state.unexpected,
+    calls: state.calls,
+    held: state.held,
     release() {
-      hold = undefined
-      for (const resolve of heldResolvers.splice(0)) resolve()
+      state.hold = undefined
+      for (const resolve of state.heldResolvers.splice(0)) resolve()
     },
   }
 }

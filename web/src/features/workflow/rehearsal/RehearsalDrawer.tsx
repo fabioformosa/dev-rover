@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useRef, type MouseEvent } from "react"
 import type {
   RehearsalBlockingReason,
+  RehearsalCatalogResponse,
+  RehearsalDraftIssue,
   RehearsalDraftRequest,
+  RehearsalFixtureId,
   RehearsalFixtureLeg,
   RehearsalFixtureOption,
+  RehearsalScenarioId,
   RehearsalScenarioOption,
+  RehearsalTick,
+  RehearsalTimeline as RehearsalTimelineModel,
+  RehearsalWorkflowGraph,
 } from "../../../../../src/ui/contracts/index.ts"
 import type { FetchLike } from "../../../api.ts"
 import { useModalFocus } from "../../../components/useModalFocus.ts"
@@ -122,6 +129,186 @@ function CatalogList<T extends { id: string; label: string; description: string 
   )
 }
 
+function scenarioReasonsFor(catalog: RehearsalCatalogResponse, scenario: RehearsalScenarioOption, fixtureId: RehearsalFixtureId): readonly RehearsalBlockingReason[] {
+  if (!catalog.valid) return scenario.reasons
+  return scenario.byFixture[fixtureId]?.reasons ?? scenario.reasons
+}
+
+function scenarioApplicableFor(catalog: RehearsalCatalogResponse, scenario: RehearsalScenarioOption, fixtureId: RehearsalFixtureId): boolean {
+  if (!catalog.valid) return false
+  return scenario.byFixture[fixtureId]?.applicable ?? scenario.applicable
+}
+
+function fixtureReasonsOf(fixture: RehearsalFixtureOption): readonly RehearsalBlockingReason[] {
+  return fixture.reasons
+}
+
+function fixtureApplicableOf(fixture: RehearsalFixtureOption): boolean {
+  return fixture.applicable
+}
+
+function RehearsalCatalogPanel(props: {
+  readonly catalog: RehearsalCatalogResponse | undefined
+  readonly fixtureId: RehearsalFixtureId
+  readonly scenarioId: RehearsalScenarioId
+  readonly selectFixture: (fixtureId: RehearsalFixtureId) => void
+  readonly selectScenario: (scenarioId: RehearsalScenarioId) => void
+  readonly onOpenSetting?: (path: string) => void
+}) {
+  const { catalog, fixtureId, scenarioId } = props
+  if (!catalog) return null
+  return (
+    <div className="rehearsal-catalogs">
+      <CatalogList<RehearsalFixtureOption>
+        kind="fixture"
+        legend="Route fixture"
+        entries={catalog.fixtures}
+        selectedId={fixtureId}
+        disabled={!catalog.valid}
+        applicableOf={fixtureApplicableOf}
+        reasonsOf={fixtureReasonsOf}
+        summaryOf={(fixture) => legsSummary(fixture.legs)}
+        onSelect={(id) => props.selectFixture(id as RehearsalFixtureId)}
+        onOpenSetting={props.onOpenSetting}
+      />
+      <CatalogList<RehearsalScenarioOption>
+        kind="scenario"
+        legend="Scenario"
+        entries={catalog.scenarios}
+        selectedId={scenarioId}
+        disabled={!catalog.valid}
+        applicableOf={(scenario) => scenarioApplicableFor(catalog, scenario, fixtureId)}
+        reasonsOf={(scenario) => scenarioReasonsFor(catalog, scenario, fixtureId)}
+        onSelect={(id) => props.selectScenario(id as RehearsalScenarioId)}
+        onOpenSetting={props.onOpenSetting}
+      />
+    </div>
+  )
+}
+
+interface NoticeProps {
+  readonly invalid: boolean
+  readonly invalidIssues: readonly RehearsalDraftIssue[]
+  readonly blockers: readonly RehearsalBlockingReason[]
+  readonly onOpenSetting?: (path: string) => void
+}
+
+function RehearsalTopNotices(props: NoticeProps & {
+  readonly catalog: RehearsalCatalogResponse | undefined
+  readonly catalogPending: boolean
+  readonly catalogError: string | undefined
+  readonly refetchCatalog: () => void
+}) {
+  return (
+    <>
+      {props.catalogPending && !props.catalog ? <p className="status-card" role="status">Loading rehearsal catalogs.</p> : null}
+      {props.catalogError ? (
+        <div className="error-card" role="alert">
+          <p>{props.catalogError}</p>
+          <button type="button" className="btn sm" onClick={props.refetchCatalog}>Retry catalogs</button>
+        </div>
+      ) : null}
+      {props.invalid ? (
+        <section className="rehearsal-blocked" role="alert" aria-label="Rehearsal blocked: invalid draft">
+          <h3>Rehearsal blocked: invalid draft</h3>
+          <p>Fix the reported draft issues before rehearsing. No partial simulation runs and the persisted configuration is not used as a fallback.</p>
+          <ul className="rehearsal-issues">
+            {props.invalidIssues.map((issue, index) => (
+              <li key={`${issue.source}-${issue.path}-${index}`}>
+                <code>{issue.path}</code>: {issue.message} <small>({issue.source})</small>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {!props.invalid && props.blockers.length > 0 ? (
+        <section className="rehearsal-blockers" role="alert" aria-label="Selection cannot be rehearsed">
+          <h3>Selection cannot be rehearsed</h3>
+          <p>The selected fixture and scenario combination is not applicable to the current draft. Choose an applicable combination or fix the linked settings.</p>
+          <ReasonList reasons={props.blockers} onOpenSetting={props.onOpenSetting} />
+        </section>
+      ) : null}
+    </>
+  )
+}
+
+function RehearsalBottomNotices(props: {
+  readonly invalid: boolean
+  readonly stale: boolean
+  readonly timeline: RehearsalTimelineModel | undefined
+  readonly timelineShown: boolean
+  readonly timelineError: string | undefined
+  readonly timelinePending: boolean
+  readonly retryTimeline: () => void
+}) {
+  return (
+    <>
+      {!props.invalid && props.stale && props.timeline && props.timelineShown ? (
+        <p className="rehearsal-stale" role="status" data-stale="true">
+          Timeline is stale because the draft changed. Replay refreshes it from the current draft.
+        </p>
+      ) : null}
+      {!props.invalid && props.timelineError ? (
+        <div className="error-card" role="alert">
+          <p>{props.timelineError}</p>
+          <button type="button" className="btn sm" onClick={props.retryTimeline}>Retry simulation</button>
+        </div>
+      ) : null}
+      {!props.invalid && !props.timelineError && props.timelinePending && !props.timeline ? (
+        <p className="status-card" role="status">Loading rehearsal timeline.</p>
+      ) : null}
+    </>
+  )
+}
+
+function RehearsalResult(props: {
+  readonly invalid: boolean
+  readonly selectionBlocked: boolean
+  readonly timeline: RehearsalTimelineModel | undefined
+  readonly workflow: RehearsalWorkflowGraph | undefined
+  readonly currentTick: RehearsalTick | undefined
+  readonly tickIndex: number
+}) {
+  if (props.invalid || !props.timeline || props.selectionBlocked) return null
+  return (
+    <>
+      <RehearsalOutcome
+        outcome={props.timeline.outcome}
+        findings={props.timeline.findings}
+        budgets={props.timeline.budgets}
+        retries={props.timeline.retries}
+      />
+      {props.workflow ? (
+        <RehearsalTimeline
+          timeline={props.timeline}
+          workflow={props.workflow}
+          currentTick={props.currentTick}
+          tickIndex={props.tickIndex}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function timelineShownOf(
+  timeline: RehearsalTimelineModel | undefined,
+  workflow: RehearsalWorkflowGraph | undefined,
+  draftInvalid: boolean,
+  selectionBlocked: boolean,
+): boolean {
+  return Boolean(timeline && workflow) && !draftInvalid && !selectionBlocked
+}
+
+function highlightOf(currentTick: RehearsalTick | undefined, timelineShown: boolean): RehearsalHighlight | null {
+  if (!currentTick || !timelineShown) return null
+  return { nodeIds: [...currentTick.activeNodeIds], loopIds: [...currentTick.activeLoopIds] }
+}
+
+function highlightKeyOf(highlight: RehearsalHighlight | null): string {
+  if (!highlight) return ""
+  return `${highlight.nodeIds.join("|")}#${highlight.loopIds.join("|")}`
+}
+
 /**
  * The Rehearse a run drawer: loads server catalogs, plays a deterministic timeline locally and
  * discards all local playback/timeline state when closed. It never saves the draft or starts a run.
@@ -175,12 +362,9 @@ export function RehearsalDrawer({
     replay,
   } = rehearsal
 
-  const timelineShown = Boolean(timeline && workflow) && !draftInvalid && !selectionBlocked
-  const highlight = useMemo<RehearsalHighlight | null>(() => {
-    if (!currentTick || !timelineShown) return null
-    return { nodeIds: [...currentTick.activeNodeIds], loopIds: [...currentTick.activeLoopIds] }
-  }, [currentTick, timelineShown])
-  const highlightKey = highlight ? `${highlight.nodeIds.join("|")}#${highlight.loopIds.join("|")}` : ""
+  const timelineShown = timelineShownOf(timeline, workflow, draftInvalid, selectionBlocked)
+  const highlight = useMemo(() => highlightOf(currentTick, timelineShown), [currentTick, timelineShown])
+  const highlightKey = highlightKeyOf(highlight)
   const highlightRef = useRef(onHighlightChange)
   highlightRef.current = onHighlightChange
   useEffect(() => {
@@ -189,18 +373,6 @@ export function RehearsalDrawer({
   useEffect(() => () => { highlightRef.current?.(null) }, [])
 
   const invalid = draftInvalid || invalidIssues.length > 0
-  const scenarioReasons = (scenario: RehearsalScenarioOption): readonly RehearsalBlockingReason[] => {
-    if (!catalog) return scenario.reasons
-    if (!catalog.valid) return scenario.reasons
-    return scenario.byFixture[fixtureId]?.reasons ?? scenario.reasons
-  }
-  const scenarioApplicable = (scenario: RehearsalScenarioOption): boolean => {
-    if (!catalog?.valid) return false
-    return scenario.byFixture[fixtureId]?.applicable ?? scenario.applicable
-  }
-  const fixtureReasons = (fixture: RehearsalFixtureOption) => fixture.reasons
-  const fixtureApplicable = (fixture: RehearsalFixtureOption) => fixture.applicable
-
   return (
     <div className="rehearsal-overlay">
       <aside
@@ -235,99 +407,44 @@ export function RehearsalDrawer({
           onClose={onClose}
         />
 
-        {catalogPending && !catalog ? <p className="status-card" role="status">Loading rehearsal catalogs.</p> : null}
-        {catalogError ? (
-          <div className="error-card" role="alert">
-            <p>{catalogError}</p>
-            <button type="button" className="btn sm" onClick={refetchCatalog}>Retry catalogs</button>
-          </div>
-        ) : null}
+        <RehearsalTopNotices
+          invalid={invalid}
+          invalidIssues={invalidIssues}
+          blockers={blockers}
+          onOpenSetting={onOpenSetting}
+          catalog={catalog}
+          catalogPending={catalogPending}
+          catalogError={catalogError}
+          refetchCatalog={refetchCatalog}
+        />
 
-        {invalid ? (
-          <section className="rehearsal-blocked" role="alert" aria-label="Rehearsal blocked: invalid draft">
-            <h3>Rehearsal blocked: invalid draft</h3>
-            <p>Fix the reported draft issues before rehearsing. No partial simulation runs and the persisted configuration is not used as a fallback.</p>
-            <ul className="rehearsal-issues">
-              {invalidIssues.map((issue, index) => (
-                <li key={`${issue.source}-${issue.path}-${index}`}>
-                  <code>{issue.path}</code>: {issue.message} <small>({issue.source})</small>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
+        <RehearsalCatalogPanel
+          catalog={catalog}
+          fixtureId={fixtureId}
+          scenarioId={scenarioId}
+          selectFixture={selectFixture}
+          selectScenario={selectScenario}
+          onOpenSetting={onOpenSetting}
+        />
 
-        {!invalid && blockers.length > 0 ? (
-          <section className="rehearsal-blockers" role="alert" aria-label="Selection cannot be rehearsed">
-            <h3>Selection cannot be rehearsed</h3>
-            <p>The selected fixture and scenario combination is not applicable to the current draft. Choose an applicable combination or fix the linked settings.</p>
-            <ReasonList reasons={blockers} onOpenSetting={onOpenSetting} />
-          </section>
-        ) : null}
+        <RehearsalBottomNotices
+          invalid={invalid}
+          stale={stale}
+          timeline={timeline}
+          timelineShown={timelineShown}
+          timelineError={timelineError}
+          timelinePending={timelinePending}
+          retryTimeline={retryTimeline}
+        />
 
-        {catalog ? (
-          <div className="rehearsal-catalogs">
-            <CatalogList<RehearsalFixtureOption>
-              kind="fixture"
-              legend="Route fixture"
-              entries={catalog.fixtures}
-              selectedId={fixtureId}
-              disabled={!catalog.valid}
-              applicableOf={fixtureApplicable}
-              reasonsOf={fixtureReasons}
-              summaryOf={(fixture) => legsSummary(fixture.legs)}
-              onSelect={(id) => selectFixture(id as typeof fixtureId)}
-              onOpenSetting={onOpenSetting}
-            />
-            <CatalogList<RehearsalScenarioOption>
-              kind="scenario"
-              legend="Scenario"
-              entries={catalog.scenarios}
-              selectedId={scenarioId}
-              disabled={!catalog.valid}
-              applicableOf={scenarioApplicable}
-              reasonsOf={scenarioReasons}
-              onSelect={(id) => selectScenario(id as typeof scenarioId)}
-              onOpenSetting={onOpenSetting}
-            />
-          </div>
-        ) : null}
-
-        {!invalid && stale && timeline && timelineShown ? (
-          <p className="rehearsal-stale" role="status" data-stale="true">
-            Timeline is stale because the draft changed. Replay refreshes it from the current draft.
-          </p>
-        ) : null}
-
-        {!invalid && timelineError ? (
-          <div className="error-card" role="alert">
-            <p>{timelineError}</p>
-            <button type="button" className="btn sm" onClick={retryTimeline}>Retry simulation</button>
-          </div>
-        ) : null}
-
-        {!invalid && !timelineError && timelinePending && !timeline ? (
-          <p className="status-card" role="status">Loading rehearsal timeline.</p>
-        ) : null}
-
-        {!invalid && timeline && !selectionBlocked ? (
-          <>
-            <RehearsalOutcome
-              outcome={timeline.outcome}
-              findings={timeline.findings}
-              budgets={timeline.budgets}
-              retries={timeline.retries}
-            />
-            {workflow ? (
-              <RehearsalTimeline
-                timeline={timeline}
-                workflow={workflow}
-                currentTick={currentTick}
-                tickIndex={tickIndex}
-              />
-            ) : null}
-          </>
-        ) : null}
+        <RehearsalResult
+          invalid={invalid}
+          selectionBlocked={selectionBlocked}
+          timeline={timeline}
+          workflow={workflow}
+          currentTick={currentTick}
+          tickIndex={tickIndex}
+        />
       </aside>
     </div>
   )
