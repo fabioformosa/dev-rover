@@ -101,6 +101,29 @@ describe("rehearsal scenario applicability", () => {
     assert.ok(target.reasons.some((reason) => reason.settingPath === "run.ci.run_on"))
   })
 
+  it("applies budget-target-ci-fixes only with a CI adapter and main watched", () => {
+    const noCi = settingsFor({ ci: { adapter: "none" }, run: { ci: { run_on: ["main"] } } })
+    const missingAdapter = scenarioApplicability("budget-target-ci-fixes", single, noCi)
+    assert.equal(missingAdapter.applicable, false)
+    const adapterReason = missingAdapter.reasons.find((reason) => reason.settingPath === "ci.adapter")
+    assert.ok(adapterReason)
+    assert.equal(adapterReason.code, "ci-adapter-missing")
+    assert.match(adapterReason.message, /CI adapter other than none/i)
+
+    const noMain = settingsFor({ ci: { adapter: "github-actions" }, run: { ci: { run_on: ["branch"] } } })
+    const missingMain = scenarioApplicability("budget-target-ci-fixes", single, noMain)
+    assert.equal(missingMain.applicable, false)
+    const runOnReason = missingMain.reasons.find((reason) => reason.settingPath === "run.ci.run_on")
+    assert.ok(runOnReason)
+    assert.equal(runOnReason.code, "target-ci-not-watched")
+    assert.match(runOnReason.message, /omits main/i)
+
+    const valid = settingsFor({ ci: { adapter: "github-actions" }, run: { ci: { run_on: ["main"] } } })
+    const applicable = scenarioApplicability("budget-target-ci-fixes", single, valid)
+    assert.equal(applicable.applicable, true)
+    assert.deepEqual(applicable.reasons, [])
+  })
+
   it("applies branch CI only with push_branch true and target CI only with main watched", () => {
     const notPushed = settingsFor({ ci: { adapter: "github-actions" }, run: { ci: { run_on: ["branch", "main"] } }, vcs: { push_branch: false } })
     const branch = scenarioApplicability("branch-ci-fail", single, notPushed)
@@ -148,6 +171,12 @@ describe("rehearsal scenario applicability", () => {
     const noForge = scenarioApplicability("waiting-manual-pr-merge", single, prNoForge)
     assert.equal(noForge.applicable, false)
     assert.ok(noForge.reasons.some((reason) => reason.settingPath === "forge.adapter"))
+
+    const prNotPushed = settingsFor({ vcs: { merge: { mode: "pull-request" }, push_branch: false }, forge: { adapter: "github" } })
+    const notPushed = scenarioApplicability("waiting-manual-pr-merge", single, prNotPushed)
+    assert.equal(notPushed.applicable, false)
+    assert.deepEqual(notPushed.reasons.map((reason) => reason.settingPath), ["vcs.push_branch"])
+    assert.equal(notPushed.reasons[0]!.code, "branch-not-published")
 
     const pr = settingsFor({ vcs: { merge: { mode: "pull-request" }, push_branch: true }, forge: { adapter: "github" } })
     // push_branch true.

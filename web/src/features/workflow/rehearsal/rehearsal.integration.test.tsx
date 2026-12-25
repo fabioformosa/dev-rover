@@ -138,4 +138,115 @@ describe("Workflow screen rehearsal integration", () => {
     expect(server.calls.some((url) => url.includes("/config/save"))).toBe(false)
     expect(server.calls.some((url) => url.toLowerCase().includes("tracker"))).toBe(false)
   })
+
+  it("reopens the drawer with fresh catalog and timeline requests for the edited draft", async () => {
+    const server = makeRehearsalTestServer()
+    renderWorkflowScreen(server)
+    const user = userEvent.setup()
+    const dialog = await openRehearsal(user)
+    const inDialog = within(dialog)
+
+    expect(await inDialog.findByTestId("rehearsal-outcome-status")).toHaveTextContent("Done")
+    expect(replayRequests(server)[0]).toMatchObject({ fixtureId: "single-repo", scenarioId: "happy-path", edits: [] })
+    expect(
+      inDialog.getByRole("region", { name: "Final outcome" }).querySelector('[data-budget-key="run.max_check_fixes"] dd'),
+    ).toHaveTextContent("0 / 3")
+
+    await user.click(inDialog.getByRole("button", { name: "Close" }))
+    expect(screen.queryByRole("dialog", { name: "Rehearse a run" })).not.toBeInTheDocument()
+
+    const edit = { kind: "set", layer: "project", path: "run.max_check_fixes", value: 5 } as const
+    act(() => {
+      useConfigDraftStore.getState().appendEdit(edit)
+    })
+    const catalogCount = server.rehearsalRequests.filter((request) => request.kind === "catalog").length
+    const simulateCount = replayRequests(server).length
+
+    const reopened = await openRehearsal(user)
+    const inReopened = within(reopened)
+    expect(await inReopened.findByTestId("rehearsal-outcome-status")).toHaveTextContent("Done")
+    await waitFor(() => expect(replayRequests(server).length).toBeGreaterThan(simulateCount))
+    expect(replayRequests(server).at(-1)).toMatchObject({ fixtureId: "single-repo", scenarioId: "happy-path", edits: [edit] })
+    await waitFor(() =>
+      expect(server.rehearsalRequests.filter((request) => request.kind === "catalog").length).toBeGreaterThan(catalogCount),
+    )
+    expect(server.rehearsalRequests.filter((request) => request.kind === "catalog").at(-1)?.body).toMatchObject({
+      fixtureId: "single-repo",
+      edits: [edit],
+    })
+    expect(
+      inReopened.getByRole("region", { name: "Final outcome" }).querySelector('[data-budget-key="run.max_check_fixes"] dd'),
+    ).toHaveTextContent("0 / 5")
+    expect(inReopened.getByText(/Tick 0 of \d+ - Paused at tick 0/)).toBeInTheDocument()
+    expect(inReopened.queryByText(/Timeline is stale because the draft changed/)).not.toBeInTheDocument()
+
+    expect(server.saveRequests).toHaveLength(0)
+    expect(server.unexpected).toHaveLength(0)
+  })
+
+  it("plays, replays and closes mid-playback without touching the unsaved draft and reopens paused at tick 0", async () => {
+    const server = makeRehearsalTestServer()
+    renderWorkflowScreen(server)
+    const user = userEvent.setup()
+    await screen.findByRole("button", { name: "Rehearse a run" })
+
+    const edit = { kind: "set", layer: "project", path: "run.max_check_fixes", value: 2 } as const
+    act(() => {
+      useConfigDraftStore.getState().appendEdit(edit)
+    })
+    const editsBefore = useConfigDraftStore.getState().edits.map((entry) => ({ ...entry }))
+
+    const dialog = await openRehearsal(user)
+    const inDialog = within(dialog)
+    expect(await inDialog.findByTestId("rehearsal-outcome-status")).toHaveTextContent("Done")
+    expect(inDialog.getByText(/Tick 0 of \d+ - Paused at tick 0/)).toBeInTheDocument()
+    expect(
+      inDialog.getByRole("region", { name: "Final outcome" }).querySelector('[data-budget-key="run.max_check_fixes"] dd'),
+    ).toHaveTextContent("0 / 2")
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(inDialog.getByRole("button", { name: "Play" }))
+      act(() => { vi.advanceTimersByTime(300) })
+      expect(inDialog.getByText(/Tick 1 of \d+ - Playing/)).toBeInTheDocument()
+
+      fireEvent.click(inDialog.getByRole("button", { name: "Replay" }))
+      expect(inDialog.getByText(/Tick 0 of \d+ - Playing/)).toBeInTheDocument()
+      expect(useConfigDraftStore.getState().edits).toEqual(editsBefore)
+
+      act(() => { vi.advanceTimersByTime(300) })
+      expect(inDialog.getByText(/Tick 1 of \d+ - Playing/)).toBeInTheDocument()
+
+      fireEvent.click(inDialog.getByRole("button", { name: "Close" }))
+      expect(screen.queryByRole("dialog", { name: "Rehearse a run" })).not.toBeInTheDocument()
+      expect(document.querySelectorAll('[data-rehearsal-active="true"]')).toHaveLength(0)
+      act(() => { vi.advanceTimersByTime(1500) })
+      expect(useConfigDraftStore.getState().edits).toEqual(editsBefore)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(useConfigDraftStore.getState().edits).toEqual(editsBefore)
+    expect(useConfigDraftStore.getState().edits).toHaveLength(1)
+
+    const simulateBeforeReopen = replayRequests(server).length
+    const reopened = await openRehearsal(user)
+    const inReopened = within(reopened)
+    expect(await inReopened.findByTestId("rehearsal-outcome-status")).toHaveTextContent("Done")
+    expect(inReopened.getByText(/Tick 0 of \d+ - Paused at tick 0/)).toBeInTheDocument()
+    expect(inReopened.getByRole("button", { name: "Play" })).toBeEnabled()
+    expect(inReopened.getByRole("button", { name: "Pause" })).toBeDisabled()
+    expect(inReopened.getByRole("button", { name: "Resume" })).toBeDisabled()
+    await waitFor(() => expect(replayRequests(server).length).toBeGreaterThan(simulateBeforeReopen))
+    expect(replayRequests(server).at(-1)).toMatchObject({ fixtureId: "single-repo", scenarioId: "happy-path", edits: [edit] })
+    expect(
+      inReopened.getByRole("region", { name: "Final outcome" }).querySelector('[data-budget-key="run.max_check_fixes"] dd'),
+    ).toHaveTextContent("0 / 2")
+    expect(useConfigDraftStore.getState().edits).toEqual(editsBefore)
+
+    expect(server.saveRequests).toHaveLength(0)
+    expect(server.unexpected).toHaveLength(0)
+    expect(server.calls.some((url) => url.includes("/config/save"))).toBe(false)
+    expect(server.calls.some((url) => url.toLowerCase().includes("tracker"))).toBe(false)
+  })
 })
