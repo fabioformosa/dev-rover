@@ -310,6 +310,7 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
         fetchImpl={fetchImpl}
         activeProjectId={active?.state === "usable" ? active.project.id : null}
         unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
       />
     )
   }

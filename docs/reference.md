@@ -248,6 +248,58 @@ a model turn.
   diagnostics invalidation. Tabs and step/checkpoint controls are keyboard accessible with ARIA
   names, live announcements and reduced-motion styling; valid checkpoint slots are highlighted and
   drag alternatives are regular buttons.
+- **Rehearsal simulation.** `GET|POST /api/projects/<projectId>/rehearsal/catalog` and
+  `POST /api/projects/<projectId>/rehearsal/simulate` (optional `?repo=<name>`) accept the same
+  in-memory candidate-draft edits as the workflow preview plus `fixtureId` and `scenarioId`; they
+  reuse the existing loader, `workflowProblem` validation and redaction, never write files, never
+  call the tracker, and never fall back to the persisted configuration when the draft is invalid.
+  An invalid draft returns `valid: false` with property-level `source`/`path`/`message` issues and
+  a `blocked` simulation response (`reason: "invalid-draft"`, no timeline), while fixtures and
+  scenarios stay listed and disabled. The catalog contains four stable in-memory route fixtures
+  (`single-repo`, `multi-repo-leg` with synthetic repositories, `multi-leg-after` with a fork and
+  join, `release-leg` marked `[release]`) and ten scenarios (`happy-path`, `local-checks-fail`,
+  `reviewer-findings`, `branch-ci-fail`, `target-ci-fail`, `approval-stop`,
+  `waiting-manual-pr-merge`, `budget-check-fixes`, `budget-dev-turns`,
+  `budget-target-ci-fixes`). Applicability is computed from the effective draft per fixture and
+  per fixture/scenario combination: `release-leg` requires `release.adapter` other than `none`;
+  local-check scenarios require `run.local_checks: on`; reviewer scenarios require at least one
+  `run.reviewers` entry; branch CI needs `ci.adapter`, `run.ci.run_on` containing `branch` and
+  `vcs.push_branch: true`; target CI needs `ci.adapter` and `run.ci.run_on` containing `main`;
+  approval stop needs an effective gate point (single-leg `run.human_review_point`, multi-leg
+  `run.legs: halt` asking at every leg or `nonstop` only at the first leg); manual PR wait needs
+  `vcs.merge.mode: pull-request`, a PR-capable `forge.adapter` and `vcs.push_branch: true`; a
+  scenario without an eligible leg/repository target is inapplicable. Inapplicable entries stay
+  visible and disabled with structured reasons carrying the setting path and label. The simulation
+  is a pure deterministic function of the resolved draft, fixture, scenario and fault target: it
+  returns logical ticks only (no clock, randomness, timestamps or durations; identical inputs give
+  deeply equal output), one tick per engine step or retry attempt, with active node ids and
+  feedback-loop edge ids from the shared workflow graph (`buildRehearsalWorkflowGraph`, matching
+  the designer model ids on `single-repo`), leg/repository context, status, messages, retry/budget
+  counters and findings accounting. It mirrors engine rules: setup, development, local checks with
+  `run.max_check_fixes` check-fixer attempts outside the development budget, review findings
+  filtered by `run.review_gate` (`none` selects 0, `must-fix` selects MUST-FIX, `all` selects both)
+  within `run.max_dev_turns`, branch publication only when branch CI or a pull request needs it,
+  branch CI rework sharing `run.max_dev_turns`, human approval assumed in ordinary scenarios while
+  `approval-stop` refuses at the first effective gate, local merge or pull request (ordinary PR
+  scenarios assume the PR was merged and resumed; `waiting-manual-pr-merge` stops waiting), target
+  branch CI with `fix-forward` recovery bounded by `run.ci.max_fix_turns` only in local-merge mode
+  while `stop`, `revert` (currently a stop in the engine) and pull-request mode stop, release on
+  `[release]` legs only with a configured adapter (assumed successful, never called), then next
+  leg or close; multi-leg `(after ...)` dependencies, `run.parallel.legs` and
+  `run.parallel.repos` share ticks up to their widths, a stop prevents new steps while sibling
+  legs finish the step in flight, and faults target the first eligible leg and repository in route
+  order. The Workflow screen's Rehearse a run drawer loads the server catalog, defaults to
+  `single-repo` and `happy-path`, starts paused at tick 0, and exposes Play, Pause, Resume, Replay
+  and Close over a timeline played locally at a constant interval (no streaming); it highlights
+  active steps and feedback loops in the drawer graph and on the workflow diagram, shows the
+  timeline log with leg/repository context, retry/budget accounting and the final outcome (done,
+  stopped with the engine reason, or waiting for a manual pull-request merge), and keeps blocked
+  states visible with their reasons and setting links that open the setting in All settings. Draft
+  edits stop playback and mark the existing timeline stale; Replay refreshes from the current
+  draft, a selection that becomes inapplicable is blocked with its reason until fixed or changed,
+  and closing cancels playback and in-flight requests while discarding local rehearsal state. The
+  simulator has no I/O ports and nothing is persisted or mutated; live run monitoring, starting
+  runs, saving configuration and multi-work-item container scheduling are out of scope.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,

@@ -5,6 +5,7 @@ import type {
   ConfigPreviewRequest,
   ConfigValidationIssue,
   HumanReviewPoint,
+  RehearsalDraftRequest,
   WritableConfigLayer,
   WorkflowCreationShape,
   WorkflowModel,
@@ -12,6 +13,8 @@ import type {
   WorkflowTabId,
   WorkflowUnavailable,
 } from "../../../src/ui/contracts/index.ts"
+import { RehearsalDrawer } from "../features/workflow/rehearsal/RehearsalDrawer.tsx"
+import type { RehearsalHighlight } from "../features/workflow/rehearsal/useRehearsal.ts"
 import { ApiError, conflictFilesOf, type FetchLike } from "../api.ts"
 import { draftHasPendingChanges, useConfigDraftStore } from "../draftStore.ts"
 import { errorMessage } from "../errors.ts"
@@ -38,6 +41,7 @@ export interface WorkflowViewProps {
   readonly fetchImpl?: FetchLike
   readonly activeProjectId: string | null
   readonly unavailableMessage?: string
+  readonly onOpenSetting?: (path: string) => void
 }
 
 const TAB_LABELS: readonly WorkflowTabId[] = ["run", "review", "plan", "capture", "explore"]
@@ -352,6 +356,7 @@ interface WorkflowBoardProps {
   readonly onSet: (path: string, layer: WritableConfigLayer, value: unknown) => void
   readonly onReset: (path: string, layer: WritableConfigLayer) => void
   readonly announce: (message: string) => void
+  readonly rehearsalHighlight: RehearsalHighlight | null
 }
 
 function WorkflowBoard(props: WorkflowBoardProps) {
@@ -381,6 +386,7 @@ function WorkflowBoard(props: WorkflowBoardProps) {
               onSelectStep={props.onSelectStep}
               onCheckpointChange={props.onCheckpointChange}
               announce={announce}
+              rehearsalHighlight={props.rehearsalHighlight}
             />
           ) : null}
         </div>
@@ -444,7 +450,7 @@ async function persistWorkflowDraft(input: {
   }
 }
 
-function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProjectId: string; readonly fetchImpl: FetchLike | undefined }) {
+function WorkflowViewState({ activeProjectId, fetchImpl, onOpenSetting }: { readonly activeProjectId: string; readonly fetchImpl: FetchLike | undefined; readonly onOpenSetting?: (path: string) => void }) {
   const draft = useConfigDraftStore()
   const queryClient = useQueryClient()
   const selectedRepo = draft.scope === activeProjectId ? draft.selectedRepo : undefined
@@ -457,6 +463,8 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
   const [savedMessage, setSavedMessage] = useState<string | undefined>(undefined)
   const [saveError, setSaveError] = useState<string | undefined>(undefined)
   const [reloading, setReloading] = useState(false)
+  const [rehearsalOpen, setRehearsalOpen] = useState(false)
+  const [rehearsalHighlight, setRehearsalHighlight] = useState<RehearsalHighlight | null>(null)
   const baseRevisions = dataQuery.data?.preview.revisions
   const { previewRequest, previewQuery, previewCurrent } = useWorkflowDraftPreview(activeProjectId, draft, selectedRepo, baseRevisions, fetchImpl)
   const displayed = previewCurrent ?? dataQuery.data
@@ -498,6 +506,12 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
 
   const model = displayed.model
   const preview = previewCurrent?.preview ?? displayed.preview
+  const rehearsalDraft: RehearsalDraftRequest = {
+    edits: draft.edits,
+    ...(draft.createInitial ? { createInitial: true } : {}),
+    ...(draft.createInitial && draft.creationShape ? { creationShape: draft.creationShape } : {}),
+  }
+  const rehearsalRevision = `${[baseRevisions?.project, baseRevisions?.hub, baseRevisions?.repo, baseRevisions?.gitignore].map((value) => value ?? "null").join("|")}|${JSON.stringify(rehearsalDraft)}`
   const activeTab = model.tabs.find((tab) => tab.id === tabId) ?? model.tabs[0]
   const selectedStep = activeTab?.steps.find((step) => step.id === selectedStepId)
   const canReview = Boolean(previewCurrent && preview.valid && preview.affectedFiles.length > 0 && !previewQuery.isFetching)
@@ -606,6 +620,18 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
         onDiscard={discardDraft}
         onReview={onReview}
       />
+      <div className="workflow-actions">
+        <button
+          type="button"
+          className="btn pri"
+          onClick={() => {
+            setRehearsalOpen(true)
+            announce("Rehearse a run opened.")
+          }}
+        >
+          Rehearse a run
+        </button>
+      </div>
       <WorkflowNotices
         draft={draft}
         previewError={previewError}
@@ -630,6 +656,7 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
         onSet={onSetProperty}
         onReset={onResetProperty}
         announce={announce}
+        rehearsalHighlight={rehearsalHighlight}
       />
     </>
   )
@@ -639,6 +666,21 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
       <div className="workflow-live" role="status" aria-live="polite">{announcement}</div>
       {savedMessage ? <p className="workflow-saved" role="status">{savedMessage}</p> : null}
       {selectingShape ? creation : editor}
+      {rehearsalOpen ? (
+        <RehearsalDrawer
+          activeProjectId={activeProjectId}
+          repo={selectedRepo}
+          draft={rehearsalDraft}
+          draftRevision={rehearsalRevision}
+          fetchImpl={fetchImpl}
+          onClose={() => {
+            setRehearsalOpen(false)
+            setRehearsalHighlight(null)
+          }}
+          onOpenSetting={onOpenSetting}
+          onHighlightChange={setRehearsalHighlight}
+        />
+      ) : null}
       {draft.reviewOpen ? (
         <ConfigReviewModal
           preview={previewCurrent?.preview}
@@ -657,7 +699,7 @@ function WorkflowViewState({ activeProjectId, fetchImpl }: { readonly activeProj
   )
 }
 
-export function WorkflowView({ fetchImpl, activeProjectId, unavailableMessage }: WorkflowViewProps) {
+export function WorkflowView({ fetchImpl, activeProjectId, unavailableMessage, onOpenSetting }: WorkflowViewProps) {
   if (!activeProjectId) {
     return (
       <section className="view workflow-view" aria-labelledby="view-title">
@@ -665,5 +707,5 @@ export function WorkflowView({ fetchImpl, activeProjectId, unavailableMessage }:
       </section>
     )
   }
-  return <WorkflowViewState activeProjectId={activeProjectId} fetchImpl={fetchImpl} />
+  return <WorkflowViewState activeProjectId={activeProjectId} fetchImpl={fetchImpl} onOpenSetting={onOpenSetting} />
 }

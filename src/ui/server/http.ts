@@ -47,6 +47,7 @@ import type { DiagnosticsService } from "../../application/diagnostics.ts"
 import type { DiscoveryService } from "../../application/discovery.ts"
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
+import { handleRehearsalApi } from "./rehearsal-routes.ts"
 import type { FolderBrowser } from "./folders.ts"
 import type { UiHost } from "./host.ts"
 import type { ProjectService } from "./projects.ts"
@@ -214,6 +215,14 @@ async function handleAuthenticatedApi(
     return
   }
   if (await handleWorkflowApi(context, request, response, method, pathname)) return
+  if (await handleRehearsalApi({
+    configEdits: context.configEdits,
+    readBody,
+    sendJson,
+    sendError,
+    methodNotAllowed,
+    mapConfigScopeError,
+  }, request, response, method, pathname)) return
   if (await handleConfigApi(context, request, response, method, pathname)) return
   if (await handleDiscoveryApi(context, request, response, method, pathname)) return
   if (await handleDiagnosticsApi(context, request, response, method, pathname)) return

@@ -1150,7 +1150,6 @@ function creationShapes(): WorkflowCreation["shapes"] {
 
 function unavailableControls(): WorkflowUnavailable[] {
   return [
-    { id: "rehearsal", label: "Rehearse a run", reason: "Rehearsal simulation is out of scope in this slice: the view shows the real configuration without playing a scenario." },
     { id: "tracker-state-modes", label: "Tracker state modes (labels, project field, open/closed)", reason: "dev-rover maps logical states to tracker states (tracker.states); mockup-only state modes have no configuration key." },
     { id: "review-rounds", label: "Review rounds budget", reason: "No review-round key exists; run.max_dev_turns bounds all development and review-fix turns." },
     { id: "per-check-attempts", label: "Per-check fix attempts", reason: "No per-check fix budget exists; run.max_check_fixes is shared by every local check." },
@@ -1183,6 +1182,13 @@ function creationFor(status: ConfigStatus): WorkflowCreation {
     guidance: "This project has no .dev-rover/config.jsonc yet. Choose a shape, review its draft preview and save it; every shape writes only real configuration keys.",
   }
 }
+
+export {
+  buildRehearsalWorkflowGraph,
+  rehearsalDevNodeId,
+  rehearsalLoopEdgeId,
+  rehearsalStepNodeId,
+} from "./workflow-graph.ts"
 
 /** Builds the five-tab workflow model from the effective draft configuration and server metadata. */
 export function buildWorkflowModel(input: WorkflowModelInput): WorkflowModel {

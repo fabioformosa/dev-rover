@@ -16,6 +16,8 @@ import {
   InspectProjectResponseSchema,
   PROJECTS_PATH,
   ProjectsResponseSchema,
+  RehearsalCatalogResponseSchema,
+  RehearsalSimulateResponseSchema,
   RemoveProjectResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
@@ -30,6 +32,8 @@ import {
   projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
+  projectRehearsalCatalogPath,
+  projectRehearsalSimulatePath,
   projectWorkflowPath,
   projectWorkflowPreviewPath,
   type ActiveProjectState,
@@ -46,6 +50,10 @@ import {
   type FolderTargetRequest,
   type ProjectInspection,
   type ProjectsResponse,
+  type RehearsalCatalogRequest,
+  type RehearsalCatalogResponse,
+  type RehearsalSimulateRequest,
+  type RehearsalSimulateResponse,
   type RemoveProjectResponse,
   type StatusResponse,
   type SuggestionsResponse,
@@ -311,6 +319,40 @@ export function previewWorkflow(
     `${projectWorkflowPreviewPath(projectId)}${query}`,
     { method: "POST", body: JSON.stringify(request) },
     WorkflowResponseSchema,
+  )
+}
+
+/** Loads the rehearsal fixture and scenario catalogs computed from the current candidate draft. */
+export function fetchRehearsalCatalog(
+  projectId: string,
+  repo: string | undefined,
+  request: RehearsalCatalogRequest,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<RehearsalCatalogResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRehearsalCatalogPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request), ...(signal ? { signal } : {}) },
+    RehearsalCatalogResponseSchema,
+  )
+}
+
+/** Runs one deterministic, side-effect free rehearsal simulation for the candidate draft. */
+export function simulateRehearsal(
+  projectId: string,
+  repo: string | undefined,
+  request: RehearsalSimulateRequest,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<RehearsalSimulateResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRehearsalSimulatePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request), ...(signal ? { signal } : {}) },
+    RehearsalSimulateResponseSchema,
   )
 }
 
