@@ -1,11 +1,10 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { pathToFileURL } from "node:url"
 import { expect, test, type Browser } from "@playwright/test"
 import type { HostMcpServer, HostProvider, HostSkill, UiHost, UiRuntimeOptions } from "../../src/ui/server/index.ts"
 import { gitFixture } from "../support/git.ts"
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+import { missingBuildMessage, serverEntry, uiAssetRoot } from "./support.ts"
 
 interface BuiltRuntime {
   open(): Promise<{ url: string; port: number }>
@@ -30,8 +29,7 @@ function writeFile(dir: string, relative: string, content: unknown): void {
 }
 
 async function startFixture(browser: Browser): Promise<{ runtime: BuiltRuntime; page: import("@playwright/test").Page; environment: Environment; consoleErrors: string[] }> {
-  const serverEntry = path.join(ROOT, "dist", "src", "ui", "server", "index.js")
-  if (!existsSync(serverEntry)) throw new Error("run npm run build before test:e2e:web")
+  if (!existsSync(serverEntry)) throw new Error(missingBuildMessage)
   const built = await import(pathToFileURL(serverEntry).href) as BuiltServerModule
   const fx = gitFixture("app")
   const root = fx.root
@@ -72,7 +70,7 @@ async function startFixture(browser: Browser): Promise<{ runtime: BuiltRuntime; 
   const host: UiHost = {
     project: { name: "app", directory: app },
     version: "e2e-1.0.0",
-    assetRoot: path.join(ROOT, "dist", "ui"),
+    assetRoot: uiAssetRoot,
     openBrowser() {},
     registerDisposal(cleanup: () => void | Promise<void>) {
       disposals.add(cleanup)

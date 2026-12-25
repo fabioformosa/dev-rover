@@ -54,11 +54,12 @@
     "build:web": "vite build --config vite.web.config.ts",
     "dev:web": "vite --config vite.web.config.ts",
     "test:web": "vitest run --config vitest.web.config.ts",
-    "test:e2e:web": "npm run build && playwright test --config playwright.config.ts",
+    "test:e2e:web": "node scripts/e2e-build.ts && playwright test --config playwright.config.ts",
     "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json --noEmit",
     "docs:setup": "node scripts/setup-screens.ts",
     "lint": "eslint --config tooling/sonar/eslint.config.js .",
     "check": "npm run typecheck && npm test && npm run test:web && npm run lint",
+    "check:parallel": "node scripts/check-orchestrator.ts",
     "check:changed": "npm run typecheck && npm run test:changed",
     "check:budget": "npm run typecheck && npm run test:budget"
   },

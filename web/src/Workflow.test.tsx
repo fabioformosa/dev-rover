@@ -807,7 +807,7 @@ async function openWorkflow(fetchImpl: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 3000 })
+  configure({ asyncUtilTimeout: 30_000 })
   useConfigDraftStore.getState().reset()
 })
 

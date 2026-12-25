@@ -42,12 +42,14 @@ function StepCard({
   selected,
   provenance,
   lens,
+  rehearsalActive,
   onSelect,
 }: {
   readonly step: WorkflowStep
   readonly selected: boolean
   readonly provenance: ReadonlyMap<string, WorkflowProvenance>
   readonly lens: WorkflowLens
+  readonly rehearsalActive: boolean
   readonly onSelect: () => void
 }) {
   const matched = tabHasLensMatch(step, provenance, lens)
@@ -61,6 +63,7 @@ function StepCard({
           "workflow-step",
           `is-${step.state}`,
           selected ? "is-selected" : "",
+          rehearsalActive ? "is-rehearsal-active" : "",
           matched ? "" : "is-dimmed",
         ].filter(Boolean).join(" ")}
         aria-pressed={selected}
@@ -68,6 +71,7 @@ function StepCard({
         data-step-id={step.id}
         data-state={step.state}
         data-lens-match={matched ? "true" : "false"}
+        data-rehearsal-active={rehearsalActive ? "true" : "false"}
         onClick={onSelect}
       >
         <span className="workflow-step-heading">
@@ -206,9 +210,10 @@ export interface WorkflowDiagramProps {
   readonly onSelectStep: (stepId: string) => void
   readonly onCheckpointChange: (point: HumanReviewPoint) => void
   readonly announce: (message: string) => void
+  readonly rehearsalHighlight?: { readonly nodeIds: readonly string[]; readonly loopIds: readonly string[] } | null
 }
 
-export function WorkflowDiagram({ tab, provenance, lens, selectedStepId, onSelectStep, onCheckpointChange, announce }: WorkflowDiagramProps) {
+export function WorkflowDiagram({ tab, provenance, lens, selectedStepId, onSelectStep, onCheckpointChange, announce, rehearsalHighlight }: WorkflowDiagramProps) {
   const checkpoint = tab.checkpoint
   const [rejection, setRejection] = useState<string | undefined>(undefined)
 
@@ -256,6 +261,7 @@ export function WorkflowDiagram({ tab, provenance, lens, selectedStepId, onSelec
                     selected={selectedStepId === step.id}
                     provenance={provenance}
                     lens={lens}
+                    rehearsalActive={Boolean(rehearsalHighlight?.nodeIds.includes(step.id))}
                     onSelect={() => onSelectStep(step.id)}
                   />
                   {slotsAfter(step.id).map((slot) => (
@@ -267,7 +273,7 @@ export function WorkflowDiagram({ tab, provenance, lens, selectedStepId, onSelec
           </section>
         ))}
       </div>
-      {tab.loops.length > 0 ? <LoopList loops={tab.loops} /> : null}
+      {tab.loops.length > 0 ? <LoopList loops={tab.loops} activeLoopIds={rehearsalHighlight?.loopIds ?? []} /> : null}
     </div>
   )
 }
@@ -280,17 +286,26 @@ function loopDetail(loop: WorkflowLoop): string {
   return parts.join(" · ")
 }
 
-export function LoopList({ loops }: { readonly loops: readonly WorkflowLoop[] }) {
+export function LoopList({ loops, activeLoopIds = [] }: { readonly loops: readonly WorkflowLoop[]; readonly activeLoopIds?: readonly string[] }) {
   return (
     <section className="workflow-loops" aria-labelledby="workflow-loops-title">
       <h3 id="workflow-loops-title">Feedback loops</h3>
       <ul>
-        {loops.map((loop) => (
-          <li key={loop.id} data-loop-id={loop.id} data-loop-active={loop.active ? "true" : "false"} className={loop.active ? "is-active" : "is-inactive"}>
-            <b>{loop.label}</b>
-            <span>{loopDetail(loop)}</span>
-          </li>
-        ))}
+        {loops.map((loop) => {
+          const rehearsalActive = activeLoopIds.includes(loop.id)
+          return (
+            <li
+              key={loop.id}
+              data-loop-id={loop.id}
+              data-loop-active={loop.active ? "true" : "false"}
+              data-rehearsal-active={rehearsalActive ? "true" : "false"}
+              className={[loop.active ? "is-active" : "is-inactive", rehearsalActive ? "is-rehearsal-active" : ""].filter(Boolean).join(" ")}
+            >
+              <b>{loop.label}</b>
+              <span>{loopDetail(loop)}</span>
+            </li>
+          )
+        })}
       </ul>
     </section>
   )
