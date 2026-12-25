@@ -1,4 +1,4 @@
-import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type {
@@ -807,7 +807,6 @@ async function openWorkflow(fetchImpl: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 3000 })
   useConfigDraftStore.getState().reset()
 })
 

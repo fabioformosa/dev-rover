@@ -473,26 +473,6 @@ function repositoriesTarget(pathname: string): RepositoriesTarget | undefined {
   return { rawId, preview }
 }
 
-function parseRepoQuery(url: URL, response: ServerResponse): { ok: true; repo: string | undefined } | { ok: false } {
-  for (const key of new Set(url.searchParams.keys())) {
-    if (key !== "repo") {
-      sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
-      return { ok: false }
-    }
-  }
-  const repos = url.searchParams.getAll("repo")
-  if (repos.length > 1) {
-    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector.", [{ path: "repo", message: "Specify one repository selector." }])
-    return { ok: false }
-  }
-  const repo = repos[0]
-  if (repo !== undefined && repo.trim().length === 0) {
-    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector. Use a repository name, never a path.", [{ path: "repo", message: "Invalid repository selector. Use a repository name, never a path." }])
-    return { ok: false }
-  }
-  return { ok: true, repo }
-}
-
 /** `GET /api/projects/{projectId}/repositories` and `POST /api/projects/{projectId}/repositories/preview`. */
 async function handleRepositoriesApi(
   context: HttpServerContext,
@@ -511,7 +491,7 @@ async function handleRepositoriesApi(
   const id = decodedProjectId(target.rawId, response)
   if (id === undefined) return true
   const url = new URL(request.url ?? "/", "http://127.0.0.1")
-  const query = parseRepoQuery(url, response)
+  const query = parseRepoSelector(url, response)
   if (!query.ok) return true
   if (!target.preview) {
     const outcome = await context.repositories.list(id, query.repo)

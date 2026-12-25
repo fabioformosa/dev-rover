@@ -305,55 +305,22 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
       />
     )
   }
-  if (activeId === "workflow") {
-    return (
-      <WorkflowView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-      />
-    )
+  const activeProjectId = active?.state === "usable" ? active.project.id : null
+  const unavailableMessage = settingsUnavailableMessage(active, projectsPending)
+  switch (activeId) {
+    case "workflow":
+      return <WorkflowView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+    case "settings":
+      return <SettingsView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} focus={focus} />
+    case "repos":
+      return <RepositoriesView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+    case "connect":
+      return <ConnectView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+    case "doctor":
+      return <DoctorView fetchImpl={fetchImpl} activeProjectId={activeProjectId} revision={revision} unavailableMessage={unavailableMessage} onNavigate={onNavigate} />
+    default:
+      return <ActiveView sectionId={activeId} />
   }
-  if (activeId === "settings") {
-    return (
-      <SettingsView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-        focus={focus}
-      />
-    )
-  }
-  if (activeId === "repos") {
-    return (
-      <RepositoriesView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-      />
-    )
-  }
-  if (activeId === "connect") {
-    return (
-      <ConnectView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-      />
-    )
-  }
-  if (activeId === "doctor") {
-    return (
-      <DoctorView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        revision={revision}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-        onNavigate={onNavigate}
-      />
-    )
-  }
-  return <ActiveView sectionId={activeId} />
 }
 
 function ActiveView({ sectionId }: { readonly sectionId: string }) {
