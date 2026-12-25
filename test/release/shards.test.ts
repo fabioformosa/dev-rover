@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { balanceShards, SHARD_NAMES, shardLoads, SHARDS, type ShardName, shardsOf, testFiles, weightOf } from "../../scripts/test-shards.ts"
+import { balanceShards, SHARD_NAMES, shardLoads, type ShardName, shardsOf, testFiles, weightOf } from "../../scripts/test-shards.ts"
 import { TEST_DURATION_MS } from "../../scripts/test-shard-timings.ts"
 
 test("the three shards partition every test file exactly once", () => {
@@ -23,7 +23,8 @@ test("shards are balanced by measured duration", () => {
   const average = total / values.length
   const largest = Math.max(...values)
   assert.ok(average > 0)
-  assert.ok(largest <= average * 1.1, `shards are unbalanced: ${SHARD_NAMES.map((name) => `${name}=${Math.round(loads[name] / 1000)}s`).join(", ")}`)
+  const loadsSummary = SHARD_NAMES.map((name) => `${name}=${Math.round(loads[name] / 1000)}s`).join(", ")
+  assert.ok(largest <= average * 1.1, `shards are unbalanced: ${loadsSummary}`)
   for (const file of testFiles()) {
     assert.ok(weightOf(file) > 0, `${file} has a positive timing weight`)
   }

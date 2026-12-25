@@ -115,7 +115,9 @@ function runOne(
       if (timer) clearTimeout(timer)
       closeSync(fd)
       if (spawnError) writeFileSync(logFile, `\n# spawn error: ${spawnError.message}\n`, { flag: "a" })
-      const status: CheckStatus = timedOut ? "timed-out" : exitCode === 0 && signal === null && !spawnError ? "passed" : "failed"
+      let status: CheckStatus = "failed"
+      if (timedOut) status = "timed-out"
+      else if (exitCode === 0 && signal === null && !spawnError) status = "passed"
       const result: CheckResult = {
         id: check.id,
         run: check.run,
@@ -151,7 +153,7 @@ function runOne(
 function killTree(pid: number | undefined): void {
   if (pid === undefined) return
   if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+    spawnSync(resolveExecutable("taskkill"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
     return
   }
   try {
@@ -165,15 +167,22 @@ function killTree(pid: number | undefined): void {
   }
 }
 
+function statusLabel(status: CheckStatus): string {
+  if (status === "passed") return "PASS"
+  if (status === "timed-out") return "TIMEOUT"
+  return "FAIL"
+}
+
+function checkDetail(result: CheckResult): string {
+  if (result.status === "passed") return ""
+  if (result.signal) return `, signal ${result.signal}`
+  if (result.exitCode !== null) return `, exit ${result.exitCode}`
+  return ""
+}
+
 function formatCheckLine(result: CheckResult): string {
-  const label = result.status === "passed" ? "PASS" : result.status === "timed-out" ? "TIMEOUT" : "FAIL"
-  const detail = result.status === "passed"
-    ? ""
-    : result.signal
-      ? `, signal ${result.signal}`
-      : result.exitCode !== null
-        ? `, exit ${result.exitCode}`
-        : ""
+  const label = statusLabel(result.status)
+  const detail = checkDetail(result)
   return `${label.padEnd(7)} ${result.id.padEnd(16)} ${(result.durationMs / 1000).toFixed(1)}s${detail}  log: ${result.logFile}`
 }
 
@@ -183,7 +192,6 @@ export function formatSummary(summary: CheckRunSummary, includeHeader = true): s
     lines.push("check results:")
     for (const result of summary.results) lines.push(`  ${formatCheckLine(result)}`)
   }
-  const passed = summary.results.filter((result) => result.status === "passed").length
   if (summary.ok) {
     lines.push(`all ${summary.results.length} checks passed`)
   } else {

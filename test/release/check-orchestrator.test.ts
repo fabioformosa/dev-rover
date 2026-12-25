@@ -100,7 +100,7 @@ test("runs every check command exactly once with bounded parallelism and reports
   assert.equal(summary.ok, true, `failed: ${summary.failed.join(", ")}`)
   assert.deepEqual(summary.results.map((result) => result.id), ["one", "two", "three", "four"])
   assert.ok(summary.results.every((result) => result.status === "passed" && result.durationMs >= 250))
-  assert.deepEqual(readFileSync(path.join(dir, "runs.log"), "utf8").trim().split("\n").sort(), ["four", "one", "three", "two"])
+  assert.deepEqual(readFileSync(path.join(dir, "runs.log"), "utf8").trim().split("\n").sort((left, right) => left.localeCompare(right)), ["four", "one", "three", "two"])
 
   const events = checks
     .flatMap((check) => [
