@@ -1,0 +1,234 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { test } from "node:test"
+import { defaultConcurrency, formatSummary, runChecks, type CheckDefinition } from "../../scripts/check-orchestrator.ts"
+import { acquireSuiteLock } from "../../scripts/suite-lock.ts"
+import { cleanStale, tempDir } from "../support/temp.ts"
+import { git, gitFixture } from "../support/git.ts"
+
+const ORCHESTRATOR = fileURLToPath(new URL("../../scripts/check-orchestrator.ts", import.meta.url))
+const TEST_SUITE = fileURLToPath(new URL("../../scripts/test-suite.ts", import.meta.url))
+
+function quote(value: string): string {
+  return `"${value.replaceAll('"', '\\"')}"`
+}
+
+function command(script: string, ...args: string[]): string {
+  return [quote(process.execPath), quote(script), ...args.map(quote)].join(" ")
+}
+
+function cleanEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  delete env.DEV_ROVER_SUITE_TOKEN
+  delete env.DEV_ROVER_COVERAGE
+  delete env.DEV_ROVER_COVERAGE_FILE
+  delete env.DEV_ROVER_TESTS_ALLOW_RUN
+  for (const key of Object.keys(env)) if (key.startsWith("NODE_TEST_") || key.startsWith("NODE_CHANNEL_")) delete env[key]
+  return env
+}
+
+function writeWorker(dir: string): string {
+  const script = path.join(dir, "worker.mjs")
+  writeFileSync(script, [
+    'import { appendFileSync, writeFileSync } from "node:fs"',
+    "const [id, out, ms] = process.argv.slice(2)",
+    "writeFileSync(`${out}/${id}.started`, String(Date.now()))",
+    "const end = Date.now() + Number(ms)",
+    "while (Date.now() < end) {}",
+    "writeFileSync(`${out}/${id}.done`, String(Date.now()))",
+    "appendFileSync(`${out}/runs.log`, `${id}\\n`)",
+    "process.stdout.write(`output of ${id}\\n`)",
+    "",
+  ].join("\n"))
+  return script
+}
+
+function writeFailingCheck(dir: string): string {
+  const script = path.join(dir, "check.mjs")
+  writeFileSync(script, [
+    'const [mode, marker] = process.argv.slice(2)',
+    "process.stdout.write(`stdout ${marker}\\n`)",
+    "process.stderr.write(`stderr ${marker}\\n`)",
+    "process.exit(mode === 'fail' ? 1 : 0)",
+    "",
+  ].join("\n"))
+  return script
+}
+
+interface CliRun {
+  status: number | null
+  stdout: string
+  stderr: string
+}
+
+function runCli(cwd: string, plan: readonly CheckDefinition[], extraArgs: string[] = []): CliRun {
+  const dir = tempDir("dev-rover-check-plan-")
+  const planFile = path.join(dir, "plan.json")
+  writeFileSync(planFile, JSON.stringify(plan))
+  const result = spawnSync(process.execPath, [ORCHESTRATOR, "--plan", planFile, ...extraArgs], {
+    cwd,
+    env: cleanEnv(),
+    encoding: "utf8",
+    timeout: 120_000,
+  })
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" }
+}
+
+function keptLogDir(stdout: string): string {
+  const match = /check logs: kept for diagnosis at (.+)$/m.exec(stdout)
+  assert.ok(match, `no kept log dir in output:\n${stdout}`)
+  return match[1]!.trim()
+}
+
+test("default concurrency is bounded by the available CPUs", () => {
+  assert.equal(defaultConcurrency(1), 1)
+  assert.equal(defaultConcurrency(2), 2)
+  assert.equal(defaultConcurrency(32), 4)
+})
+
+test("runs every check command exactly once with bounded parallelism and reports durations", async () => {
+  const dir = tempDir("dev-rover-check-concurrency-")
+  const worker = writeWorker(dir)
+  const checks: CheckDefinition[] = ["one", "two", "three", "four"].map((id) => ({
+    id,
+    run: command(worker, id, dir, "300"),
+  }))
+  const summary = await runChecks(checks, { root: dir, concurrency: 2, tempRoot: dir, env: cleanEnv() })
+  assert.equal(summary.ok, true, `failed: ${summary.failed.join(", ")}`)
+  assert.deepEqual(summary.results.map((result) => result.id), ["one", "two", "three", "four"])
+  assert.ok(summary.results.every((result) => result.status === "passed" && result.durationMs >= 250))
+  assert.deepEqual(readFileSync(path.join(dir, "runs.log"), "utf8").trim().split("\n").sort(), ["four", "one", "three", "two"])
+
+  const events = checks
+    .flatMap((check) => [
+      { at: Number(readFileSync(path.join(dir, `${check.id}.started`), "utf8")), delta: 1 },
+      { at: Number(readFileSync(path.join(dir, `${check.id}.done`), "utf8")), delta: -1 },
+    ])
+    .sort((left, right) => left.at - right.at)
+  let active = 0
+  let maxActive = 0
+  for (const event of events) {
+    active += event.delta
+    maxActive = Math.max(maxActive, active)
+  }
+  assert.equal(maxActive, 2, "two checks ran at once and never more than the concurrency bound")
+  assert.equal(summary.logsRemoved, true)
+})
+
+test("green checks remove the run log directory and red checks keep one log per check", async () => {
+  const dir = tempDir("dev-rover-check-logs-")
+  const check = writeFailingCheck(dir)
+  const green = await runChecks([
+    { id: "unit", run: command(check, "pass", "green-unit") },
+    { id: "lint", run: command(check, "pass", "green-lint") },
+  ], { root: dir, concurrency: 2, tempRoot: dir, env: cleanEnv() })
+  assert.equal(green.ok, true)
+  assert.equal(green.logsRemoved, true)
+  assert.equal(existsSync(green.logDir), false, "the log directory is removed on green")
+  assert.deepEqual(green.results.map((result) => path.basename(result.logFile)), ["unit.log", "lint.log"])
+
+  const red = await runChecks([
+    { id: "unit", run: command(check, "pass", "red-unit") },
+    { id: "lint", run: command(check, "fail", "red-lint") },
+  ], { root: dir, concurrency: 2, tempRoot: dir, env: cleanEnv() })
+  try {
+    assert.equal(red.ok, false)
+    assert.equal(red.logsRemoved, false)
+    assert.deepEqual(red.failed, ["lint"])
+    assert.equal(existsSync(red.logDir), true, "the log directory is retained on red")
+    assert.equal(new Set(red.results.map((result) => result.logFile)).size, 2, "one distinct log file per check")
+    const unitLog = readFileSync(path.join(red.logDir, "unit.log"), "utf8")
+    const lintLog = readFileSync(path.join(red.logDir, "lint.log"), "utf8")
+    assert.match(unitLog, /stdout red-unit/)
+    assert.doesNotMatch(unitLog, /red-lint/)
+    assert.match(lintLog, /stdout red-lint/)
+    assert.match(lintLog, /stderr red-lint/)
+    assert.match(formatSummary(red), /1 of 2 checks failed: lint/)
+  } finally {
+    rmSync(red.logDir, { recursive: true, force: true })
+  }
+})
+
+test("the CLI runs checks once, prints per-check paths and durations, and exits non-zero on a failing child", () => {
+  const project = gitFixture("orchestrator-cli").project
+  const dir = tempDir("dev-rover-check-cli-")
+  const check = writeFailingCheck(dir)
+  const green = runCli(project, [
+    { id: "alpha", run: command(check, "pass", "alpha") },
+    { id: "beta", run: command(check, "pass", "beta") },
+  ], ["--concurrency", "2"])
+  assert.equal(green.status, 0, green.stdout + green.stderr)
+  assert.match(green.stdout, /PASS\s+alpha\s+[\d.]+s\s+log: .*alpha\.log/)
+  assert.match(green.stdout, /PASS\s+beta\s+[\d.]+s\s+log: .*beta\.log/)
+  assert.match(green.stdout, /all 2 checks passed/)
+  assert.match(green.stdout, /total: [\d.]+s/)
+  const greenDir = /check logs: removed on green \((.+)\)/.exec(green.stdout)?.[1]
+  assert.ok(greenDir)
+  assert.equal(existsSync(greenDir), false)
+
+  const red = runCli(project, [
+    { id: "alpha", run: command(check, "pass", "alpha") },
+    { id: "broken", run: command(check, "fail", "broken") },
+  ], ["--concurrency=2"])
+  assert.notEqual(red.status, 0)
+  assert.match(red.stdout, /FAIL\s+broken\s+[\d.]+s, exit 1\s+log: .*broken\.log/)
+  assert.match(red.stdout, /1 of 2 checks failed: broken/)
+  assert.match(red.stdout, /total: [\d.]+s/)
+  const retained = keptLogDir(red.stdout)
+  assert.match(path.basename(retained), /^dev-rover-\d+-checks-/)
+  assert.equal(existsSync(retained), true)
+  assert.equal(existsSync(path.join(retained, "alpha.log")), true)
+  assert.equal(existsSync(path.join(retained, "broken.log")), true)
+  assert.match(readFileSync(path.join(retained, "broken.log"), "utf8"), /stderr broken/)
+
+  // The retained run directory carries the orchestrator's pid, so once that process is gone the
+  // existing reaper removes it without waiting a day.
+  cleanStale()
+  assert.equal(existsSync(retained), false, "npm run test:clean reaps a retained run directory")
+})
+
+test("the CLI refuses an external suite lock and a dirty dev-rover worktree", () => {
+  const project = gitFixture("orchestrator-guard").project
+  const dir = tempDir("dev-rover-check-guard-")
+  const check = writeFailingCheck(dir)
+  const plan: CheckDefinition[] = [{ id: "ok", run: command(check, "pass", "ok") }]
+
+  const lock = acquireSuiteLock({ root: project })
+  assert.equal(lock.ok, true)
+  try {
+    const refused = runCli(project, plan)
+    assert.equal(refused.status, 2)
+    assert.match(refused.stderr, /checks refused: another suite is running in this checkout/)
+  } finally {
+    if (lock.ok) lock.release()
+  }
+
+  const linked = path.join(path.dirname(project), "run-dirty-orchestrator")
+  git(project, "worktree", "add", "--quiet", "-b", "dev-rover/dirty-orchestrator-check", linked)
+  writeFileSync(path.join(linked, "uncommitted.txt"), "the run is editing this file\n")
+  const dirty = runCli(project, plan)
+  assert.equal(dirty.status, 2)
+  assert.match(dirty.stderr, /checks refused: the run worktree .* has uncommitted changes: a dev-rover run is working there/)
+})
+
+test("an orchestrator lets its child shards run concurrently in the same checkout", () => {
+  const project = gitFixture("orchestrator-shards").project
+  writeFileSync(path.join(project, "fixture.test.ts"), [
+    'import assert from "node:assert/strict"',
+    'import { test } from "node:test"',
+    'test("shard fixture passes", () => assert.equal(1, 1))',
+    "",
+  ].join("\n"))
+  const shard = command(TEST_SUITE, "--reporter=tap", "fixture.test.ts")
+  const run = runCli(project, [
+    { id: "shard-a", run: shard },
+    { id: "shard-b", run: shard },
+  ], ["--concurrency", "2"])
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.match(run.stdout, /PASS\s+shard-a/)
+  assert.match(run.stdout, /PASS\s+shard-b/)
+  assert.match(run.stdout, /all 2 checks passed/)
+})

@@ -67,7 +67,7 @@ export default defineConfig(({ command }) => ({
   base: "/",
   plugins: [react(), ...(command === "serve" ? [devMockApi()] : [])],
   build: {
-    outDir: path.join(ROOT, "dist", "ui"),
+    outDir: process.env.DEV_ROVER_UI_OUT ?? path.join(ROOT, "dist", "ui"),
     emptyOutDir: true,
     sourcemap: false,
   },

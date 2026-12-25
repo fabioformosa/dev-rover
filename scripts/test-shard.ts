@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { SHARDS, type ShardName } from "./test-shards.ts"
 
 /**
@@ -6,12 +8,39 @@ import { SHARDS, type ShardName } from "./test-shards.ts"
  *
  * `node scripts/test-shard.ts plugin --reporter=tap`: any other argument is passed to
  * `scripts/test-suite.ts` as it is.
+ *
+ * With `DEV_ROVER_COVERAGE=1` every shard writes its own coverage file (`coverage/lcov-<shard>.info`)
+ * unless the caller named one, so parallel shards in one checkout never overwrite each other and CI
+ * can still merge the shard reports.
  */
-const args = process.argv.slice(2)
-const name = args[0] as ShardName | undefined
-if (!name || !Object.hasOwn(SHARDS, name)) {
-  console.error(`unknown shard "${name ?? ""}": one of ${Object.keys(SHARDS).join(", ")}`)
-  process.exit(2)
+export function coverageFileForShard(name: string, env: NodeJS.ProcessEnv = process.env, args: readonly string[] = []): string | undefined {
+  if (env.DEV_ROVER_COVERAGE !== "1") return undefined
+  if (env.DEV_ROVER_COVERAGE_FILE) return env.DEV_ROVER_COVERAGE_FILE
+  if (args.some((argument) => argument.startsWith("--coverage-file="))) return undefined
+  return `coverage/lcov-${name}.info`
 }
-const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...SHARDS[name]], { stdio: "inherit" })
-process.exit(result.status ?? 1)
+
+export function shardEnvironment(name: string, env: NodeJS.ProcessEnv = process.env, args: readonly string[] = []): NodeJS.ProcessEnv {
+  const result = { ...env }
+  const coverageFile = coverageFileForShard(name, env, args)
+  if (coverageFile && !result.DEV_ROVER_COVERAGE_FILE) result.DEV_ROVER_COVERAGE_FILE = coverageFile
+  return result
+}
+
+function main(): never {
+  const args = process.argv.slice(2)
+  const name = args[0] as ShardName | undefined
+  if (!name || !Object.hasOwn(SHARDS, name)) {
+    console.error(`unknown shard "${name ?? ""}": one of ${Object.keys(SHARDS).join(", ")}`)
+    process.exit(2)
+  }
+  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...SHARDS[name]], {
+    stdio: "inherit",
+    env: shardEnvironment(name, process.env, args),
+  })
+  process.exit(result.status ?? 1)
+}
+
+if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main()
+}

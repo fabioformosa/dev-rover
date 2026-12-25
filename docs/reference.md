@@ -417,10 +417,15 @@ a model turn.
   `dist/ui`) and excludes web sources, tests, dev files and mockup HTML.
 - **Developer scripts.** `npm run build:web` builds the app, `npm run dev:web` runs Vite HMR with a
   development-only mock API (never used in production), `npm run test:web` runs Vitest and React
-  Testing Library tests, and `npm run test:e2e:web` builds and runs the Playwright journeys
+  Testing Library tests, and `npm run test:e2e:web` builds the minimal isolated E2E artifact
+  (`dist-e2e/`: server and web UI only, never rewriting `dist/`) and runs the Playwright journeys
   (shell/settings, configuration edit/review/save, external-modification conflict and initial
-  configuration) against the built server. `npm run typecheck` and `npm run lint` cover `web/`, and
-  `npm run check` includes the frontend unit tests.
+  configuration) in parallel against the built server. The artifact stays in `dist-e2e/`, so a
+  direct `playwright test --config playwright.config.ts` run reuses it; `npm run test:e2e:web` builds
+  it once per invocation. `npm run check:parallel` runs every
+  repository check through `scripts/check-orchestrator.ts` with bounded parallelism and prints a
+  per-check status, duration and log path plus the total. `npm run typecheck` and `npm run lint`
+  cover `web/`, and `npm run check` includes the frontend unit tests.
 
 ### Contextual help in OpenCode Desktop
 
