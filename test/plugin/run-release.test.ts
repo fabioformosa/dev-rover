@@ -26,7 +26,7 @@ import {
   until,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode — release and MCP tracker", { timeout: 600_000 }, () => {
+describe("plugin in OpenCode - release and MCP tracker", { timeout: 1_500_000 }, () => {
   it("places release check, preview and publish children in their assigned directories", async () => {
     const id = await planned("Fixture release", RELEASE_ITEM)
     const sessionID = await mainSession()

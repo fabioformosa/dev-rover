@@ -155,9 +155,19 @@ export function reapLogs(options: { logDir?: string; ageMs?: number; max?: numbe
   const root = options.logDir ?? DEFAULT_CHECK_LOG_DIR
   const stale = staleLogs(root, options.ageMs ?? DAY_MS, Date.now())
   const batch = options.max === undefined ? stale : stale.slice(0, options.max)
-  for (const log of batch) rmSync(log, { force: true })
-  for (const dir of new Set(batch.map((log) => path.dirname(log)))) emptyTree(dir)
-  return batch.length
+  const removed: string[] = []
+  for (const log of batch) {
+    try {
+      // Another suite on the same machine may be deleting the same log: Windows answers EPERM until
+      // the first deletion completes, so retry briefly and otherwise leave it for a later run.
+      rmSync(log, { force: true, maxRetries: 5, retryDelay: 20 })
+      removed.push(log)
+    } catch {
+      // A log that cannot be removed now is reaped by a later run: never fail a suite for this.
+    }
+  }
+  for (const dir of new Set(removed.map((log) => path.dirname(log)))) emptyTree(dir)
+  return removed.length
 }
 
 /**

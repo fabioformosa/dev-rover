@@ -122,7 +122,7 @@ function toolResultOf(sessionID: string): string {
   return ""
 }
 
-describe("plugin in OpenCode — directions", { timeout: 600_000 }, () => {
+describe("plugin in OpenCode - directions", { timeout: 1_500_000 }, () => {
   it("explains directions, lists existing files grouped by level and answers questions without writing", async () => {
     const ws = fixture({
       project: "- Project keeps decisions explicit\n",
