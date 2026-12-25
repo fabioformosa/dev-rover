@@ -8,6 +8,7 @@ import {
   ConfigSaveResponseSchema,
   ConnectionTestRequestSchema,
   ConnectionTestResultSchema,
+  DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
   IntegrationCatalogSchema,
@@ -18,19 +19,28 @@ import {
   InspectProjectResponseSchema,
   PROJECTS_PATH,
   ProjectsResponseSchema,
+  RehearsalCatalogResponseSchema,
+  RehearsalSimulateResponseSchema,
   RemoveProjectResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
   SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
+  WorkflowResponseSchema,
   projectConfigPath,
   projectConfigPreviewPath,
   projectConfigSavePath,
+  projectDiagnosticsPath,
+  projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
   projectIntegrationCatalogPath,
   projectIntegrationTestPath,
+  projectRehearsalCatalogPath,
+  projectRehearsalSimulatePath,
+  projectWorkflowPath,
+  projectWorkflowPreviewPath,
   type ActiveProjectState,
   type AddProjectResponse,
   type BrowseResponse,
@@ -41,15 +51,21 @@ import {
   type ConfigSaveResponse,
   type ConnectionTestRequest,
   type ConnectionTestResult,
+  type DiagnosticsReport,
   type DiscoverySnapshot,
   type IntegrationCatalog,
   type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
   type ProjectsResponse,
+  type RehearsalCatalogRequest,
+  type RehearsalCatalogResponse,
+  type RehearsalSimulateRequest,
+  type RehearsalSimulateResponse,
   type RemoveProjectResponse,
   type StatusResponse,
   type SuggestionsResponse,
+  type WorkflowResponse,
 } from "../../src/ui/contracts/index.ts"
 import {
   sanitizeConnectionTestResult,
@@ -296,6 +312,62 @@ export function previewConfig(
   )
 }
 
+/** Reads the workflow model and preview for the current effective configuration. */
+export function fetchWorkflow(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<WorkflowResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectWorkflowPath(projectId)}${query}`, { method: "GET" }, WorkflowResponseSchema)
+}
+
+/** Previews the workflow model from the draft edits; never writes anything. */
+export function previewWorkflow(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<WorkflowResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkflowPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    WorkflowResponseSchema,
+  )
+}
+
+/** Loads the rehearsal fixture and scenario catalogs computed from the current candidate draft. */
+export function fetchRehearsalCatalog(
+  projectId: string,
+  repo: string | undefined,
+  request: RehearsalCatalogRequest,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<RehearsalCatalogResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRehearsalCatalogPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request), ...(signal ? { signal } : {}) },
+    RehearsalCatalogResponseSchema,
+  )
+}
+
+/** Runs one deterministic, side-effect free rehearsal simulation for the candidate draft. */
+export function simulateRehearsal(
+  projectId: string,
+  repo: string | undefined,
+  request: RehearsalSimulateRequest,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<RehearsalSimulateResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRehearsalSimulatePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request), ...(signal ? { signal } : {}) },
+    RehearsalSimulateResponseSchema,
+  )
+}
+
 /** Saves a draft with the expected base revisions for every affected file. */
 export function saveConfig(
   projectId: string,
@@ -326,6 +398,16 @@ export function fetchDiscovery(projectId: string, fetchImpl: FetchLike = fetch):
 /** Explicitly refreshes environment discovery: re-queries the host and returns a new snapshot. */
 export function refreshDiscovery(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiscoverySnapshot> {
   return requestJson(fetchImpl, projectDiscoveryRefreshPath(projectId), { method: "POST" }, DiscoverySnapshotSchema)
+}
+
+/** Reads the shared doctor diagnostics report and the discovery snapshot that fed it. */
+export function fetchDiagnostics(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiagnosticsReport> {
+  return requestJson(fetchImpl, projectDiagnosticsPath(projectId), { method: "GET" }, DiagnosticsReportSchema)
+}
+
+/** Explicitly re-runs discovery and then doctor, returning the fresh report and snapshot. */
+export function refreshDiagnostics(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiagnosticsReport> {
+  return requestJson(fetchImpl, projectDiagnosticsRefreshPath(projectId), { method: "POST" }, DiagnosticsReportSchema)
 }
 
 /** Reads the shared integration catalog (built-ins, discovered presets, fields and problems) for one project. */

@@ -1,0 +1,93 @@
+import { spawnSync } from "node:child_process"
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { verifyBuildOutput } from "./build-verify.ts"
+import { isStrictlyWithin, resolvedPath } from "./contained-path.ts"
+import { E2E_BUILD_MARKER, e2eBuildMarker, e2eOutDir, hasE2eBuildMarker, ROOT } from "./e2e-config.ts"
+
+/**
+ * The minimal artifact the Playwright E2E specs need, built once per `test:e2e:web` run into an
+ * isolated output (`dist-e2e/` by default).
+ *
+ * It compiles the server and copies the assets its schema and preset resolution read, then builds
+ * the web UI through `vite.web.config.ts` with `DEV_ROVER_UI_OUT` pointing at the isolated folder.
+ * It deliberately does not run `scripts/build.ts`: the full build also builds the TUI and rewrites
+ * `dist/` in place, which reloads the running plugin and aborts active runs.
+ */
+const ASSETS = ["templates", "skills", "presets", "schema"]
+
+/**
+ * Validates the isolated output, requires our marker before deleting an existing folder, then
+ * creates it and writes the marker so a later run can safely replace it.
+ */
+export function prepareE2eOutput(root = ROOT, env = process.env): string {
+  const out = e2eOutDir(root, env)
+  assertRemovableE2eOutput(root, out)
+  if (existsSync(out)) rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  mkdirSync(out, { recursive: true })
+  writeFileSync(path.join(out, E2E_BUILD_MARKER), e2eBuildMarker(root))
+  return out
+}
+
+function assertRemovableE2eOutput(root: string, out: string): void {
+  if (!isStrictlyWithin(resolvedPath(root), resolvedPath(out))) {
+    throw new Error(`refusing to remove "${out}": it is not strictly inside the repository`)
+  }
+  if (!existsSync(out)) return
+  if (lstatSync(out).isSymbolicLink()) {
+    throw new Error(`refusing to remove "${out}": the output folder is a symbolic link`)
+  }
+  if (!hasE2eBuildMarker(root, out)) {
+    throw new Error(`refusing to remove existing output "${out}": it does not carry the dev-rover E2E build marker (${E2E_BUILD_MARKER})`)
+  }
+}
+
+export function buildE2eArtifact(root = ROOT, env = process.env): void {
+  const out = prepareE2eOutput(root, env)
+  const tscPath = path.join(root, "node_modules", "typescript", "bin", "tsc")
+  const vitePath = path.join(root, "node_modules", "vite", "bin", "vite.js")
+
+  const tsc = spawnSync(process.execPath, [tscPath, "-p", "tsconfig.build.json", "--outDir", out], { cwd: root, env, stdio: "inherit" })
+  requireStatus(tsc, "tsc", "cannot run tsc")
+  const web = spawnSync(process.execPath, [vitePath, "build", "--config", "vite.web.config.ts"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...env, DEV_ROVER_UI_OUT: path.join(out, "ui") },
+  })
+  requireStatus(web, "the web UI build", "cannot build the web UI")
+
+  for (const asset of ASSETS) {
+    cpSync(path.join(root, asset), path.join(out, asset), {
+      recursive: true,
+      filter: (from) => !from.endsWith(".ts"),
+    })
+  }
+  cpSync(path.join(root, "src", "comms", "rules.md"), path.join(out, "src", "comms", "rules.md"))
+
+  const presets = path.join(out, "presets")
+  for (const file of readdirSync(presets, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile() || !file.name.endsWith(".jsonc")) continue
+    const full = path.join(file.parentPath, file.name)
+    const text = readFileSync(full, "utf8")
+    const emitted = text.replace(/("module"\s*:\s*"[^"]*)\.ts(")/g, "$1.js$2")
+    if (emitted !== text) writeFileSync(full, emitted)
+  }
+
+  verifyBuildOutput(out)
+  console.log(`e2e build: ${path.relative(root, out)} ready (server, web UI and assets; the full build and dist/ are untouched)`)
+}
+
+function requireStatus(result: ReturnType<typeof spawnSync>, label: string, errorMessage: string): void {
+  if (result.error) throw new Error(`${errorMessage}: ${result.error.message}`)
+  if (result.status !== 0) throw new Error(`${label} exited with status ${String(result.status)}`)
+}
+
+if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    buildE2eArtifact()
+  } catch (error) {
+    console.error(`e2e build: ${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+}

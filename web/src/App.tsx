@@ -1,17 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
-import type { ActiveProjectState, ProjectsResponse, StatusResponse } from "../../src/ui/contracts/index.ts"
+import type { ActiveProjectState, DiagnosticTarget, ProjectsResponse, StatusResponse } from "../../src/ui/contracts/index.ts"
 import { ApiError, bootstrapSession, type FetchLike } from "./api.ts"
 import { ConnectView } from "./components/ConnectView.tsx"
+import { DoctorView } from "./components/DoctorView.tsx"
 import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
+import { WorkflowView } from "./components/WorkflowView.tsx"
+import { useConfigurationRevision } from "./configuration-revision.ts"
+import { resolveDiagnosticTarget, type DiagnosticFocus, type ShellRouteState } from "./diagnostics-navigation.ts"
 import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
 import { errorMessage, staleReasonMessage } from "./errors.ts"
 import { SECTIONS } from "./navigation.ts"
-import { useProjects, useSelectActiveProject } from "./queries.ts"
+import { useDiagnostics, useProjects, useSelectActiveProject } from "./queries.ts"
 import { applyTheme, initialTheme, readStoredTheme, systemTheme, writeStoredTheme, type Theme } from "./theme.ts"
 
 type SessionState =
@@ -138,7 +142,8 @@ interface ShellProps {
 }
 
 function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
-  const [activeId, setActiveId] = useState(() => SECTIONS[0]!.id)
+  const revision = useConfigurationRevision()
+  const [route, setRoute] = useState<ShellRouteState>(() => ({ sectionId: SECTIONS[0]!.id }))
   const [pickerOpen, setPickerOpen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -148,13 +153,32 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
   const draftDirty = useConfigDraftStore((state) => draftHasPendingChanges(state))
   const projects = projectsQuery.data?.projects ?? []
   const active = projectsQuery.data?.active
+  const activeId = route.sectionId
   const section = SECTIONS.find((entry) => entry.id === activeId) ?? SECTIONS[0]!
+  const activeProjectId = active?.state === "usable" ? active.project.id : null
+  const diagnosticsQuery = useDiagnostics(activeProjectId, revision, fetchImpl)
+
+  const selectSection = (id: string) => {
+    setRoute({ sectionId: id })
+    setActionError(null)
+  }
+
+  const navigateTarget = (target: DiagnosticTarget) => {
+    const next = resolveDiagnosticTarget(target)
+    if (!next) return
+    setRoute(next)
+    setActionError(null)
+  }
 
   useEffect(() => {
     if (!toast) return undefined
     const timer = setTimeout(() => setToast(null), 4000)
     return () => clearTimeout(timer)
   }, [toast])
+
+  useEffect(() => () => {
+    useConfigDraftStore.getState().reset()
+  }, [])
 
   const notify = (message: string) => {
     setToast(message)
@@ -165,6 +189,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
     setActionError(null)
     try {
       await selectActive.mutateAsync(id)
+      setRoute((current) => ({ sectionId: current.sectionId }))
       setToast("Active project switched.")
     } catch (failure) {
       setActionError(errorMessage(failure, "The active project could not be switched."))
@@ -184,7 +209,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
         <p>{`“${active.project.name}” — ${staleReasonMessage(active.reason)} No other project was selected automatically. Restore the folder, remove it from Projects, or choose another project.`}</p>
       </div>
       {activeId !== "projects" ? (
-        <button type="button" className="btn sm" onClick={() => setActiveId("projects")}>Open Projects</button>
+        <button type="button" className="btn sm" onClick={() => selectSection("projects")}>Open Projects</button>
       ) : null}
     </div>
   ) : null
@@ -193,19 +218,24 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
     <>
       <a className="skip-link" href="#main-content" onClick={skipToMain}>Skip to main content</a>
       <div className="shell">
-        <NavigationRail activeId={activeId} onSelect={(id) => { setActiveId(id); setActionError(null) }} />
+        <NavigationRail activeId={activeId} onSelect={selectSection} />
         <main id="main-content" className="main" ref={mainRef} tabIndex={-1}>
           <TopBar
             status={status}
             sectionLabel={section.label}
             projects={projects}
             active={active}
+            health={{
+              projectId: activeProjectId,
+              report: diagnosticsQuery.data,
+              loading: Boolean(activeProjectId) && diagnosticsQuery.isPending,
+            }}
             theme={theme}
             dirty={dirty || draftDirty}
             onToggleTheme={onToggleTheme}
             onSelectProject={(id) => { void selectProject(id) }}
             onAddProject={() => setPickerOpen(true)}
-            onAllProjects={() => setActiveId("projects")}
+            onAllProjects={() => selectSection("projects")}
           />
           {staleNotice}
           {actionError ? <p className="alert-line" role="alert">{actionError}</p> : null}
@@ -216,10 +246,13 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
             projectsError={projectsQuery.error}
             projectsPending={projectsQuery.isPending}
             active={active}
+            revision={revision}
+            focus={route.focus}
+            onNavigate={navigateTarget}
             onRetry={() => { void projectsQuery.refetch() }}
             onOpenPicker={() => setPickerOpen(true)}
             onNotify={notify}
-            onOpenSettings={() => setActiveId("settings")}
+            onOpenSettings={() => selectSection("settings")}
           />
           {pickerOpen ? (
             <FolderPicker
@@ -250,13 +283,16 @@ interface ShellSectionProps {
   readonly projectsError: unknown
   readonly projectsPending: boolean
   readonly active: ActiveProjectState | undefined
+  readonly revision: number
+  readonly focus?: DiagnosticFocus
+  readonly onNavigate: (target: DiagnosticTarget) => void
   readonly onRetry: () => void
   readonly onOpenPicker: () => void
   readonly onNotify: (message: string) => void
   readonly onOpenSettings: () => void
 }
 
-function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, onRetry, onOpenPicker, onNotify, onOpenSettings }: ShellSectionProps) {
+function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, revision, focus, onNavigate, onRetry, onOpenPicker, onNotify, onOpenSettings }: ShellSectionProps) {
   if (activeId === "projects") {
     return (
       <ProjectsView
@@ -270,12 +306,23 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
       />
     )
   }
+  if (activeId === "workflow") {
+    return (
+      <WorkflowView
+        fetchImpl={fetchImpl}
+        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
+      />
+    )
+  }
   if (activeId === "settings") {
     return (
       <SettingsView
         fetchImpl={fetchImpl}
         activeProjectId={active?.state === "usable" ? active.project.id : null}
         unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        focus={focus}
       />
     )
   }
@@ -286,6 +333,17 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
         activeProjectId={active?.state === "usable" ? active.project.id : null}
         unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
         onOpenSettings={onOpenSettings}
+      />
+    )
+  }
+  if (activeId === "doctor") {
+    return (
+      <DoctorView
+        fetchImpl={fetchImpl}
+        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        revision={revision}
+        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        onNavigate={onNavigate}
       />
     )
   }

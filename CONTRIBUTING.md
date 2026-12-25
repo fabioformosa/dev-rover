@@ -17,6 +17,7 @@ npm run build         # dist/, the plugin and TUI bundle OpenCode loads
 npm run test:unit     # quick feedback: levels 1-3, seconds
 npm run test:changed  # while editing an adapter or the plugin: only the tests that cover the diff
 npm run check         # typecheck and full test suite
+npm run check:parallel # every repository check with bounded parallelism and per-check timing
 ```
 
 The Desktop contribution is the zero-build Psychoscript plugin folder `gui/`: `gui/plugin.toml`

@@ -400,6 +400,7 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
     undefined,
     draft.edits,
     draft.createInitial,
+    undefined,
     data?.revisions,
     fetchImpl,
   )

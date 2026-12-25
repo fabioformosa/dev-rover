@@ -14,7 +14,7 @@ import {
   until,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode — an allow and a deny rule", { timeout: 600_000 }, () => {
+describe("plugin in OpenCode — an allow and a deny rule", { timeout: 1_500_000 }, () => {
   it("proceeds under an allow rule, with no permission request and no approval line", async () => {
     // Nobody answers: a prompt would hold the command here instead of letting it write.
     const sessionID = await mainSession(fx.project, "Capture", false)

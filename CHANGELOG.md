@@ -9,6 +9,7 @@ release replaces the marker with its version and date.
 
 ### Added
 
+- **Doctor view with actionable findings and a header health badge.** The doctor rules now live in the shared application service (`src/application/doctor.ts`) used by `/dev-rover doctor`, setup diagnostics and the local UI, keeping CLI lines and the numbered **What do I do now?** rows unchanged while adding a structured `message` and an optional validated navigation `target` to each finding. `GET /api/projects/<projectId>/diagnostics` runs the shared rules over a fresh discovery snapshot (models, skills, MCP tools and capability probe statuses) and returns `{ generatedAt, findings, counts, discovery }`; findings carry severity, area, message, suggested action and an optional logical target (screen, section, configuration property, repository - never filesystem paths), counts come from doctor findings only, and all free text is redacted with resolved substitutions and credential-like values. `POST /api/projects/<projectId>/diagnostics/refresh` re-queries discovery before doctor. Unconfigured projects and configurations that fail to load return `200` with an actionable report from the existing project-failure rules instead of `5xx`; unknown or unavailable projects return `404`, malformed requests `400`, non-matching methods `405`, and the endpoints require the session cookie and Host/Origin checks. The Doctor screen matches the mockup with blocking errors separated from warnings, area labels, messages, suggested actions, a clean no-problems state, loading and error-with-retry states, a Re-run control, and two separate informational discovery panels for integration availability and missing prerequisites that never alter doctor findings or badge counts. Findings with a target navigate through the shared shell route and focus parameter: All settings focuses and expands the matching property (selecting the repository and Repo tab when applicable), while targets on the not-yet-built Connect, Repos, Workflow and Work items screens fall back to All settings focused on the same property; findings without a target show only their action text. The header health badge is visible across screens, shows a neutral/loading state until the shared revision-keyed TanStack Query diagnostics cache answers, then reflects the current error and warning counts, updates after Re-run, and refreshes after a configuration save through the post-save invalidation hook (`invalidateDiagnosticsAfterConfigSave`) without a page reload or background polling.
 - **Connect opens the Discovered in OpenCode panel with environment discovery.** `GET /api/projects/<projectId>/discovery` returns a fresh typed snapshot of MCP servers (neutral connection status, sign-in state only where the host reports it, tool names, required-by context and redacted errors), installed agent skills with required/missing flags, model providers/models with configured default drive-mode and router references marked offered or not, and structured prerequisite items with actionable guidance for adapter resolution, tracker/CI/forge/release MCP tools, required and release skills, drive-mode/router models and failed env/file substitutions. `POST /api/projects/<projectId>/discovery/refresh` re-queries the host and returns a new snapshot with an updated `generatedAt` without restarting the plugin; concurrent in-flight GET/refresh calls for one project coalesce into one host query run and the next call starts a new run. Missing or throwing host capabilities isolate per-section `unavailable`/`failed` states while other sections stay `ok`; a configuration load failure still returns the environment sections and reports `prerequisites` failed with redacted guidance; unknown projects return `404` and malformed requests `400`. Snapshot schemas are strict and minimal, never exposing MCP configuration, tokens, skill content/paths or provider settings, and all free text is redacted. The shared prerequisite evaluator now backs both discovery and `/dev-rover doctor` without changing doctor's existing report text, findings or tests, and discovery performs no subprocess or network probe (`gh auth status` stays in doctor). The panel shows MCP servers/status/tools/guidance, skills with install guidance, models with unavailable-model guidance, the missing-prerequisite list with actions, last-refreshed time and a Refresh button disabled while in flight; sign-in and credential controls stay in OpenCode `/mcps`, while Connect adds integration editing, badges and safe connection tests on top of this snapshot.
 - **Connect configures integrations from the shared catalog with safe connection tests.** The local UI's Connect screen shows Tracker, Forge / git hosting, CI and Release cards from `GET /api/projects/<projectId>/integrations/catalog`, which lists every built-in adapter and every preset discovered from `.dev-rover/adapters/`, configured `adapters` locations and the bundled presets; configured preset locations that are missing or unusable appear as read-only problems linking to All settings. Built-in and bundled option keys carry server-owned metadata (label, help, control, type, constraints, requiredness, preset default, credential/sensitive flags, conditionals, MCP server/tools and safe-test capability), while custom preset fields are inferred from its `preset.jsonc` options and description. Fields and conditionals render only from that catalog; switching adapter replaces fields immediately and resets that port's `options` in the shared draft as one undoable action when the project layer owns them (another layer's options block the switch with an inline link to All settings instead of carrying stale options over), reset-to-inherited removes the explicit project-layer option, nested redacted credential leaves stay untouched when their siblings are edited, and the always-available raw JSON editor edits only `tracker`, `forge`, `ci` and `release` `.adapter`/`.options` keys in project `.dev-rover/config.jsonc`. Validation and save preview use the existing config-edit candidate checks plus adapter resolution and option validators, reporting missing required options, invalid JSON, unknown keys and adapter failures inline without executing commands, scripts, modules or hooks; saves still go through review-and-save with atomic writes and `409` conflict handling. Credential-like values, references and resolved substitutions (including preset `{env:...}`/`{file:...}` values) are masked everywhere, validation issues and connection-test results included, and untouched values/substitutions are preserved across edits and raw JSON changes. `POST /api/projects/<projectId>/integrations/test` tests the unsaved draft in memory and runs only safe read-only checks: one work-item read for bundled `local-md`, `jira` or `github-issues` trackers without module/operations overrides (through the host's MCP tool caller wired from the OpenCode tool context, so bundled Jira and GitHub Issues reads reach only read tools), discovery MCP server/tool checks, GitHub origin plus fixed `gh auth status --hostname github.com` with `GH_PROMPT_DISABLED=1` and a 15 s timeout, and release-skill presence, otherwise validation-only guidance; results are redacted and never mutate external systems. Each card badge is derived from the shared discovery snapshot plus the draft-resolved adapter/server with the states Ready, Needs setup, MCP unavailable, Missing tools, Auth needed, Not configured and Unknown/unsupported, recomputed locally on draft changes; Refresh updates badges, the OpenCode discovery pane and last-refreshed time. The setup wizard and doctor share the same safe tracker-test guard and required-tool checks and keep their existing output and tests.
 - **All settings shows effective configuration, defaults and provenance read-only.** The local UI's All settings screen reads `GET /api/projects/<projectId>/config` (optional `?repo=<name>`, resolved server-side by repository name, never a path) and renders the four layer tabs Global, Project, Local and Repo as provenance lenses over the full grouped inventory. Every supported config and repository setting shows its effective value, default baseline, exact source, type, allowed values, constraints, consequences, deprecation note and conditional visibility evaluated by the server, plus whether it is explicitly configured, explicitly set to its default, inherited, removed by an explicit null or overridden by a higher-priority layer. Expanding a row shows the ordered provenance chain, examples and workflow relationships; search filters the active tab inventory. Projects without `.dev-rover/config.jsonc` still show the defaults inventory with setup guidance, hubs list their repositories and prompt for an explicit selection on the Repo tab (showing detected checks < hub override < repository file once chosen), secrets resolved from credentials or substitutions stay `[redacted]` in values, provenance and errors, and invalid files return `422` with redacted property-level issues while unknown projects/repositories return `404` and unsafe selectors `400`.
@@ -43,6 +44,72 @@ release replaces the marker with its version and date.
   contents. Nearby Git folder suggestions appear when the picker or a typed path parent supplies
   them. The top bar also renders an unsaved-changes indicator hook for upcoming configuration
   editing and a neutral health-badge placeholder.
+
+- **Workflow designer driven by the real configuration.** The local UI's Workflow screen reads
+  `GET /api/projects/<projectId>/workflow` and `POST /api/projects/<projectId>/workflow/preview`
+  (optional `?repo=<name>`) and draws the current draft across five tabs - Run, PR review, Plan,
+  Capture and Explore - with lanes, ordered and conditional/off steps, feedback loops, real
+  retry/budget values and validation messages from the existing loader. Selecting a step opens
+  metadata-driven controls for real configuration keys (`vcs.*`, `checks`, worktree hooks,
+  `run.*`, `release.*`, `ci.*`, `forge.*`, `plan.*`, `explore.*`, `tracker.states`,
+  `tracker.language`, `tracker.options.capture.fields`, `drive_mode.*`, `router.model`,
+  `escalation.*`), writing into the shared draft so side-panel and All settings edits, undo and redo
+  redraw immediately without saving; controls without a real key are read-only explained, and
+  unsupported mockup controls are absent or disabled with an explanation. Run shows branch/worktree
+  setup, development, local checks, independent reviewers, push, branch CI, the human checkpoint,
+  merge or pull request, target push, target CI, release and cleanup, with loops for failed local
+  checks, reviewer findings, branch CI failures and target CI recovery. The human checkpoint adds,
+  removes and moves `run.human_review_point` (`never`, `before-push`, `before-merge`) only among
+  valid positions - before-push requires local merge mode - highlights valid slots, rejects invalid
+  drops with the real reason and shows the multi-leg `run.legs` rules (`halt` gates every leg at
+  before-merge even when `never`; `nonstop` lets the first leg's answer cover the route). A
+  provenance lens distinguishes explicit, inherited, detected and default values from server
+  metadata and resetting removes the project override. Unconfigured projects start from local
+  branch (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed branch
+  (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
+  (`vcs.merge.mode: "pull-request"`, `vcs.push_branch: true`, `forge.adapter: "github"`), start from
+  defaults (only `$schema`, no project overrides, blocked until `tracker.adapter` is set) or blank
+  workflow (only `$schema`, blocked until `tracker.adapter` is set), all through draft preview and
+  save, including when a creation draft started in Workflow is completed from All settings; invalid
+  workflow combinations such as pull request without publishing or a PR-capable forge, or branch CI
+  without publishing, are explained and cannot be saved. Workflow responses keep credentials and
+  resolved substitutions `[redacted]` in capture fields, provenance and model summaries. Tabs,
+  steps and checkpoint moves are keyboard accessible with live announcements and reduced-motion
+  styling.
+- **Rehearse a run from the Workflow screen without starting a run.** A Rehearse a run drawer
+  simulates one work item from the current unsaved draft (`run.*`, `vcs.*`, `ci.*`, `forge.*`,
+  `release.*` included) and plays the result locally; it starts no run, calls no model, Git, forge,
+  tracker, CI or release service, writes or saves no file and persists no rehearsal result. The
+  local server adds `GET|POST /api/projects/<projectId>/rehearsal/catalog` and
+  `POST /api/projects/<projectId>/rehearsal/simulate` beside the workflow routes, reusing the
+  candidate-draft loader and `workflowProblem` validation with no fallback to persisted
+  configuration. Four in-memory route fixtures (`single-repo`, `multi-repo-leg`, `multi-leg-after`
+  with `(after ...)` fork and join, `release-leg`) and ten scenarios (`happy-path`,
+  `local-checks-fail`, `reviewer-findings`, `branch-ci-fail`, `target-ci-fail`, `approval-stop`,
+  `waiting-manual-pr-merge`, `budget-check-fixes`, `budget-dev-turns`,
+  `budget-target-ci-fixes`) are listed by the server. Each timeline uses discrete logical ticks
+  with no timestamps or wall-clock durations; one engine step or retry attempt occupies one tick,
+  parallel legs and repositories active together share a tick, active node and feedback-loop edge
+  ids match the workflow designer's model, and identical inputs return deeply equal timelines. The
+  simulation mirrors the engine: setup, development, local checks with their own
+  `run.max_check_fixes` budget, review with `run.review_gate` selecting 0/1/2 actionable findings,
+  branch CI sharing `run.max_dev_turns`, merge or pull request with manual agreement in ordinary
+  scenarios, target CI recovering only in local-merge mode with `run.ci.on_red_main: fix-forward`
+  and `run.ci.max_fix_turns`, `[release]` legs only with a configured `release.adapter`, gate
+  placement for single-leg, multi-leg `run.legs: halt` and `nonstop`, and stop propagation where
+  sibling legs finish the in-flight step. An invalid draft blocks rehearsal with property-level
+  `source`/`path`/`message` issues while keeping the catalogs visible, disabled and selected; an
+  inapplicable fixture, scenario or combination stays visible and disabled with a structured
+  reason and a link to the setting to fix (`release.adapter`, `run.local_checks`, `run.reviewers`,
+  `ci.adapter`, `run.ci.run_on`, `vcs.push_branch`, `forge.adapter`, `vcs.merge.mode`,
+  `run.human_review_point`, `run.legs`). The drawer loads the catalogs from the server, defaults to
+  `single-repo` and `happy-path` paused at tick 0, and offers keyboard-accessible Play, Pause,
+  Resume, Replay and Close with reduced-motion-safe playback, active-step and feedback-loop
+  highlighting on the diagram and in the timeline log (with leg and repository context), retry and
+  budget counters, and the final outcome: done, stopped with the engine reason, or waiting for a
+  manual pull-request merge. Editing the draft stops playback and marks the timeline stale; Replay
+  refreshes it from the current draft, and closing cancels playback, in-flight requests and local
+  state without touching the draft.
 
 ### Changed
 

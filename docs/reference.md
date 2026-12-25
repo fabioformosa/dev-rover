@@ -177,6 +177,17 @@ a model turn.
   select one, invalid existing files return `422` with `CONFIG_INVALID` and redacted
   property-level issues, unknown projects or repositories return `404`, unsafe or malformed
   selectors return `400`, and non-GET methods return `405` with `Allow: GET`.
+  `GET /api/projects/<projectId>/diagnostics` runs the shared doctor rules over a fresh discovery
+  snapshot and returns `{ generatedAt, findings, counts, discovery }`; each finding carries
+  `severity` (`error` or `warning`), `area`, structured `message`, `action` and an optional validated
+  `target` (`screen`, optional `section`, `property` and `repository`, all logical identifiers and
+  never filesystem paths), and `counts` is computed from those findings. `POST
+  /api/projects/<projectId>/diagnostics/refresh` re-queries the host discovery service first and then
+  runs doctor, returning the fresh report and snapshot. Both require the session cookie, Host/Origin
+  checks and a registry project id; unconfigured projects and configurations that fail to load return
+  `200` with an actionable report produced by the existing project-failure rules rather than `5xx`,
+  unknown/unavailable projects return `404`, malformed requests `400`, non-matching methods `405` and
+  all free text is redacted with resolved substitutions and credential-like values.
   `POST /api/projects/<projectId>/config/preview` (optional `?repo=<name>`) accepts an ordered
   list of property edits targeting a writable logical layer (`project`, `hub` or `repo`; never a
   path) plus an optional `createInitial` flag. It applies them with `jsonc-parser` to the original
@@ -198,14 +209,106 @@ a model turn.
   failure and reload/review guidance. Initial configuration reuses `projectScaffold` and
   `projectConfigText`, lists `.dev-rover/config.jsonc` and, only when needed, `.gitignore` (which is
   never editable through draft edits) and keeps user and local layers untouched.
+- **Workflow designer.** `GET /api/projects/<projectId>/workflow` (optional `?repo=<name>`) and
+  `POST /api/projects/<projectId>/workflow/preview` (same body as the configuration preview, plus
+  optional `createInitial` and `creationShape`) return `{ model, preview }`. The server-side model
+  derives the five tabs from the effective draft configuration and the real loader through
+  `buildWorkflowModel`: Run (lane steps for branch/worktree, development, local checks,
+  independent reviewers, push, branch CI, human checkpoint, merge or pull request, target push,
+  target CI, release and cleanup, plus feedback loops and real retry/budget values), PR review,
+  Plan, Capture and Explore. Steps carry state (`on`, `off` or `conditional`) with real reasons,
+  configured keys and read-only explanations only for fixed agent phases. Provenance entries
+  classify each property as explicit, inherited, detected or default from the configuration
+  service metadata and name the writable layer; the model reports lens counts and unsupported
+  mockup controls with explanations. The human checkpoint edits `run.human_review_point`
+  (`never`, `before-push`, `before-merge`): before-push is valid only in `local-merge` mode, the
+  before-merge label and explanation reflect pull-request mode, branch publishing, branch CI and
+  reviewers, and multi-leg `run.legs` rules are represented explicitly (with `halt` every leg gets
+  a gate at before-merge even when `human_review_point` is `never`; with `nonstop` only the first
+  leg has the configured gate and its answer covers the route). Invalid drops are rejected by the
+  UI with the slot reason. Workflow responses reuse the configuration service redaction, so
+  credential-named capture fields and resolved substitutions stay `[redacted]` in the synthetic
+  capture-fields property, its provenance and every model summary. Unconfigured projects also
+  receive five creation shapes with their exact real key edits: local branch
+  (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: false`), pushed branch
+  (`vcs.merge.mode: "local-merge"`, `vcs.push_branch: true`), pull request
+  (`vcs.merge.mode: "pull-request"`, `vcs.push_branch: true`, `forge.adapter: "github"`), start
+  from defaults (only `$schema`, no project overrides; every engine default stays inherited and
+  save is blocked until `tracker.adapter` is configured) and blank workflow (only `$schema`, no
+  materialised defaults; save is blocked until `tracker.adapter` is configured). All shapes go
+  through the existing draft preview and save, including when a draft started in Workflow is
+  completed from All settings, write through
+  `jsonc-parser` and are validated by the real loader; workflow constraints from
+  `src/config/workflow.ts` (pull request without publishing or PR-capable forge, branch CI without
+  publishing) are reported as validation issues and block saving. `POST /api/projects/<projectId>/config/preview`
+  and `/config/save` accept an optional `creationShape` with `createInitial` so shapes write their
+  exact base content and key edits. The view shares the configuration draft store with All
+  settings, so side-panel edits, All settings edits, undo and redo update the diagram live without
+  writing; review and save reuse the same confirmation dialog, conflict handling and post-save
+  diagnostics invalidation. Tabs and step/checkpoint controls are keyboard accessible with ARIA
+  names, live announcements and reduced-motion styling; valid checkpoint slots are highlighted and
+  drag alternatives are regular buttons.
+- **Rehearsal simulation.** `GET|POST /api/projects/<projectId>/rehearsal/catalog` and
+  `POST /api/projects/<projectId>/rehearsal/simulate` (optional `?repo=<name>`) accept the same
+  in-memory candidate-draft edits as the workflow preview plus `fixtureId` and `scenarioId`; they
+  reuse the existing loader, `workflowProblem` validation and redaction, never write files, never
+  call the tracker, and never fall back to the persisted configuration when the draft is invalid.
+  An invalid draft returns `valid: false` with property-level `source`/`path`/`message` issues and
+  a `blocked` simulation response (`reason: "invalid-draft"`, no timeline), while fixtures and
+  scenarios stay listed and disabled. The catalog contains four stable in-memory route fixtures
+  (`single-repo`, `multi-repo-leg` with synthetic repositories, `multi-leg-after` with a fork and
+  join, `release-leg` marked `[release]`) and ten scenarios (`happy-path`, `local-checks-fail`,
+  `reviewer-findings`, `branch-ci-fail`, `target-ci-fail`, `approval-stop`,
+  `waiting-manual-pr-merge`, `budget-check-fixes`, `budget-dev-turns`,
+  `budget-target-ci-fixes`). Applicability is computed from the effective draft per fixture and
+  per fixture/scenario combination: `release-leg` requires `release.adapter` other than `none`;
+  local-check scenarios require `run.local_checks: on`; reviewer scenarios require at least one
+  `run.reviewers` entry; branch CI needs `ci.adapter`, `run.ci.run_on` containing `branch` and
+  `vcs.push_branch: true`; target CI needs `ci.adapter` and `run.ci.run_on` containing `main`;
+  approval stop needs an effective gate point (single-leg `run.human_review_point`, multi-leg
+  `run.legs: halt` asking at every leg or `nonstop` only at the first leg); manual PR wait needs
+  `vcs.merge.mode: pull-request`, a PR-capable `forge.adapter` and `vcs.push_branch: true`; a
+  scenario without an eligible leg/repository target is inapplicable. Inapplicable entries stay
+  visible and disabled with structured reasons carrying the setting path and label. The simulation
+  is a pure deterministic function of the resolved draft, fixture, scenario and fault target: it
+  returns logical ticks only (no clock, randomness, timestamps or durations; identical inputs give
+  deeply equal output), one tick per engine step or retry attempt, with active node ids and
+  feedback-loop edge ids from the shared workflow graph (`buildRehearsalWorkflowGraph`, matching
+  the designer model ids on `single-repo`), leg/repository context, status, messages, retry/budget
+  counters and findings accounting. It mirrors engine rules: setup, development, local checks with
+  `run.max_check_fixes` check-fixer attempts outside the development budget, review findings
+  filtered by `run.review_gate` (`none` selects 0, `must-fix` selects MUST-FIX, `all` selects both)
+  within `run.max_dev_turns`, branch publication only when branch CI or a pull request needs it,
+  branch CI rework sharing `run.max_dev_turns`, human approval assumed in ordinary scenarios while
+  `approval-stop` refuses at the first effective gate, local merge or pull request (ordinary PR
+  scenarios assume the PR was merged and resumed; `waiting-manual-pr-merge` stops waiting), target
+  branch CI with `fix-forward` recovery bounded by `run.ci.max_fix_turns` only in local-merge mode
+  while `stop`, `revert` (currently a stop in the engine) and pull-request mode stop, release on
+  `[release]` legs only with a configured adapter (assumed successful, never called), then next
+  leg or close; multi-leg `(after ...)` dependencies, `run.parallel.legs` and
+  `run.parallel.repos` share ticks up to their widths, a stop prevents new steps while sibling
+  legs finish the step in flight, and faults target the first eligible leg and repository in route
+  order. The Workflow screen's Rehearse a run drawer loads the server catalog, defaults to
+  `single-repo` and `happy-path`, starts paused at tick 0, and exposes Play, Pause, Resume, Replay
+  and Close over a timeline played locally at a constant interval (no streaming); it highlights
+  active steps and feedback loops in the drawer graph and on the workflow diagram, shows the
+  timeline log with leg/repository context, retry/budget accounting and the final outcome (done,
+  stopped with the engine reason, or waiting for a manual pull-request merge), and keeps blocked
+  states visible with their reasons and setting links that open the setting in All settings. Draft
+  edits stop playback and mark the existing timeline stale; Replay refreshes from the current
+  draft, a selection that becomes inapplicable is blocked with its reason until fixed or changed,
+  and closing cancels playback and in-flight requests while discarding local rehearsal state. The
+  simulator has no I/O ports and nothing is persisted or mutated; live run monitoring, starting
+  runs, saving configuration and multi-work-item container scheduling are out of scope.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
   Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the four integration
   cards and the Discovered in OpenCode panel, All settings opens the configuration editor with live
-  draft preview, and the other sections open placeholders that say the feature arrives in a later
-  slice. Sessions and Inbox are
-  visible but
+  draft preview, Workflow opens the configuration-driven five-tab workflow designer, Doctor opens
+  the Doctor view with blocking errors, warnings, suggested actions and separate discovery panels,
+  and Work items and Repos open placeholders that say the feature arrives in a later slice. Sessions
+  and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
   follow the system preference by default, can be toggled, and persist the choice locally. The
@@ -266,8 +369,9 @@ a model turn.
   never read or returned). The top-bar switcher lists the registry with a filter by name or path,
   marks the active entry, and switches it by registry id; selecting a row or switcher entry persists
   the active project. The top bar also exposes a pending-changes indicator accepting a `dirty` flag
-  (rendering an unsaved-changes marker only while dirty) and a neutral health-badge placeholder
-  until real doctor counts arrive.
+  (rendering an unsaved-changes marker only while dirty) and a header health badge fed by the
+  shared diagnostics query: neutral/loading until the report arrives, then the error and warning
+  count from doctor findings only, updating after Re-run and after a configuration save revision.
 - **Personal project registry.** The registry is `projects.json` in the same per-user config
   directory as `config.jsonc`: `$XDG_CONFIG_HOME/dev-rover/projects.json` when `XDG_CONFIG_HOME` is
   set, otherwise `~/.config/dev-rover/projects.json`. It stores a schema version, project entries
@@ -375,6 +479,28 @@ a model turn.
   management and server sign-in) are hidden and explained by the panel note; sign-in and connection
   status stay in OpenCode's `/mcps`. The frontend imports only shared contracts and never the
   OpenCode SDK.
+- **Doctor view and actionable findings.** The doctor rules live once in
+  `src/application/doctor.ts`: `/dev-rover doctor`, the setup wizard diagnostics and the web
+  diagnostics service all call that shared `doctor()`/`projectFailure()` implementation, keeping the
+  CLI lines and **What do I do now?** rows unchanged while adding a structured `message` (problem
+  text without status icon or label padding) and an optional typed navigation `target` to each
+  finding. The Doctor screen matches the mockup card and circular status markers: blocking errors and
+  warnings are separated, each finding shows its area, message and suggested action, a clean project
+  shows **No problems found by doctor.**, and loading, error-with-retry and Re-run controls are
+  present. Discovery availability and missing prerequisites appear in two separate informational
+  panels built from the snapshot that fed doctor; they never change doctor findings or header badge
+  counts, and Re-run refreshes discovery before doctor. A finding with a target navigates through the
+  shared shell route and focus parameter to the property or section: All settings focuses and expands
+  the matching row (selecting the repository and Repo tab when a repository is given), while targets
+  on the not-yet-built Connect, Repos, Workflow and Work items screens fall back to All settings
+  focused on the same property with a note saying the screen arrives in a later slice. Findings whose
+  fix is not a dev-rover configuration property (missing MCP tools/authentication, missing skills,
+  missing git origin, OpenCode permission gates) carry no target and show only their action text; an
+  unresolvable target yields no link. The shell keeps one TanStack Query diagnostics cache keyed by
+  project and configuration revision, shared by the header badge and Doctor view; the post-save hook
+  `invalidateDiagnosticsAfterConfigSave` bumps the revision and invalidates the diagnostics and
+  discovery caches so both update without a page reload, and there is no polling or background
+  monitoring.
 - **Host seam and packaging.** The server depends on a small host port supplying project name and
   directory, package version, browser-open action, static asset root and disposal registration,
   plus optional host-neutral environment capabilities for MCP servers, MCP tools grouped by server,
@@ -387,10 +513,15 @@ a model turn.
   `dist/ui`) and excludes web sources, tests, dev files and mockup HTML.
 - **Developer scripts.** `npm run build:web` builds the app, `npm run dev:web` runs Vite HMR with a
   development-only mock API (never used in production), `npm run test:web` runs Vitest and React
-  Testing Library tests, and `npm run test:e2e:web` builds and runs the Playwright journeys
+  Testing Library tests, and `npm run test:e2e:web` builds the minimal isolated E2E artifact
+  (`dist-e2e/`: server and web UI only, never rewriting `dist/`) and runs the Playwright journeys
   (shell/settings, configuration edit/review/save, external-modification conflict and initial
-  configuration) against the built server. `npm run typecheck` and `npm run lint` cover `web/`, and
-  `npm run check` includes the frontend unit tests.
+  configuration) in parallel against the built server. The artifact stays in `dist-e2e/`, so a
+  direct `playwright test --config playwright.config.ts` run reuses it; `npm run test:e2e:web` builds
+  it once per invocation. `npm run check:parallel` runs every
+  repository check through `scripts/check-orchestrator.ts` with bounded parallelism and prints a
+  per-check status, duration and log path plus the total. `npm run typecheck` and `npm run lint`
+  cover `web/`, and `npm run check` includes the frontend unit tests.
 
 ### Contextual help in OpenCode Desktop
 
@@ -780,9 +911,12 @@ configured separately.
 Use `doctor` after setup or a configuration change to check settings, integrations, and
 prerequisites before starting a run. After the detailed report, **What do I do now?** lists one
 numbered row per problem, with the severity icon (⚠️ warning, 🟥 error) and the action to take.
-`setup` includes the same report and rows after saving. It also warns when the project's and the
-global `opencode.json(c)` declare no `dev-rover.*` permission: the gates would then proceed without
-asking — see [Permissions](#permissions).
+`setup` includes the same report and rows after saving. The local UI Doctor screen and its header
+health badge call this same shared doctor implementation over a fresh discovery snapshot, showing
+the same findings with actionable navigation and separate discovery panels - see
+[Local UI](#local-ui). It also warns when the project's and the global `opencode.json(c)` declare no
+`dev-rover.*` permission: the gates would then proceed without asking - see
+[Permissions](#permissions).
 
 | Arguments | Flags |
 |---|---|

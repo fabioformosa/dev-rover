@@ -34,12 +34,31 @@ export {
   type ConfigReadServiceOptions,
 } from "./config-service.ts"
 export {
+  areaLabel,
+  doctor,
+  doctorFailure,
+  projectFailure,
+  type DoctorFailureOptions,
+  type DoctorFinding,
+  type DoctorInput,
+  type DoctorProject,
+  type DoctorRenderableReport,
+  type DoctorRenderedFinding,
+  type DoctorReport,
+} from "./doctor.ts"
+export {
   buildDiscoverySnapshot,
   DiscoveryService,
   PREREQUISITE_CAPABILITIES,
   type BuildSnapshotOptions,
   type DiscoveryOutcome,
 } from "./discovery.ts"
+export {
+  DiagnosticsService,
+  doctorDiscoveryInputs,
+  type DiagnosticsOutcome,
+  type DiagnosticsServiceOptions,
+} from "./diagnostics.ts"
 export {
   ConfigEditService,
   type ConfigCandidateOutcome,

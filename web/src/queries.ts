@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 import type {
   ConfigDoctorReport,
   ConfigPreviewRequest,
@@ -11,11 +11,15 @@ import {
   addProject,
   browseFolders,
   fetchConfig,
+  fetchDiagnostics,
   fetchDiscovery,
   fetchIntegrationCatalog,
   fetchProjects,
+  fetchWorkflow,
   inspectProject,
   previewConfig,
+  previewWorkflow,
+  refreshDiagnostics,
   refreshDiscovery,
   removeProject,
   saveConfig,
@@ -24,6 +28,7 @@ import {
   testIntegrationConnection,
   type FetchLike,
 } from "./api.ts"
+import { recordConfigurationSaved } from "./configuration-revision.ts"
 
 export const queryKeys = {
   projects: ["projects"] as const,
@@ -34,7 +39,16 @@ export const queryKeys = {
   configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
+  workflow: (projectId: string | null, repo?: string) => ["workflow", projectId ?? "", repo ?? ""] as const,
+  workflowPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["workflow-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  rehearsalCatalog: (projectId: string | null, repo: string | undefined, draftRevision: string, fixtureId: string, scenarioId: string) =>
+    ["rehearsal-catalog", projectId ?? "", repo ?? "", draftRevision, fixtureId, scenarioId] as const,
+  rehearsalTimeline: (projectId: string | null, repo: string | undefined, revision: string, fixtureId: string, scenarioId: string, nonce: number) =>
+    ["rehearsal-timeline", projectId ?? "", repo ?? "", revision, fixtureId, scenarioId, nonce] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
+  diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
+  diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
   integrationCatalog: (projectId: string | null) => ["integration-catalog", projectId ?? ""] as const,
 }
 
@@ -125,6 +139,29 @@ export function useConfigPreview(
   })
 }
 
+export function useWorkflow(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.workflow(projectId, repo),
+    queryFn: () => fetchWorkflow(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useWorkflowPreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.workflowPreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewWorkflow(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
 export function useSaveConfig(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
   return useMutation({
     mutationFn: (request: ConfigSaveRequest) => saveConfig(projectId!, repo, request, fetchImpl),
@@ -179,8 +216,43 @@ export function useIntegrationCatalog(projectId: string | null, fetchImpl?: Fetc
   })
 }
 
+/** One shared diagnostics query, keyed by project and configuration revision for the badge and Doctor view. */
+export function useDiagnostics(projectId: string | null, revision: number, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.diagnostics(projectId, revision),
+    queryFn: () => fetchDiagnostics(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
 export function useTestConnection(projectId: string | null, fetchImpl?: FetchLike) {
   return useMutation({
     mutationFn: (request: ConnectionTestRequest) => testIntegrationConnection(projectId!, request, fetchImpl),
   })
+}
+
+/** Re-run: refreshes discovery before doctor on the server, then updates the shared query and discovery caches. */
+export function useRerunDiagnostics(projectId: string | null, revision: number, fetchImpl?: FetchLike) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => refreshDiagnostics(id, fetchImpl),
+    onSuccess: (report, id) => {
+      client.setQueryData(queryKeys.diagnostics(id, revision), report)
+      client.setQueryData(queryKeys.discovery(id), report.discovery)
+    },
+    onError: (_error, id) => {
+      void client.invalidateQueries({ queryKey: queryKeys.diagnostics(id, revision) })
+    },
+  })
+}
+
+/**
+ * Post-save hook: a successful configuration save calls this so the revision-keyed diagnostics
+ * query (header badge and Doctor view) and the shared discovery cache refresh without a reload.
+ */
+export function invalidateDiagnosticsAfterConfigSave(client: QueryClient, projectId: string | null): void {
+  recordConfigurationSaved()
+  if (!projectId) return
+  void client.invalidateQueries({ queryKey: queryKeys.diagnosticsPrefix(projectId) })
+  void client.invalidateQueries({ queryKey: queryKeys.discovery(projectId) })
 }

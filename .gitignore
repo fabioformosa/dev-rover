@@ -1,6 +1,7 @@
 node_modules/
 coverage/
 dist/
+dist-e2e/
 playwright-report/
 test-results/
 .dev-rover/config.local.jsonc

@@ -2,6 +2,7 @@ import { create } from "zustand"
 import type {
   ConfigPropertyEdit,
   ConfigTabId,
+  CreationShapeId,
   WritableConfigLayer,
 } from "../../src/ui/contracts/index.ts"
 
@@ -19,6 +20,7 @@ export interface DraftState {
   /** Number of edits in each redo action, parallel to redoStack. */
   redoGroups: number[]
   createInitial: boolean
+  creationShape: CreationShapeId | undefined
   selectedRepo: string | undefined
   activeTabId: ConfigTabId
   editTarget: WritableConfigLayer
@@ -39,6 +41,7 @@ export interface DraftState {
   redo(): void
   discard(): void
   startInitial(): void
+  startCreation(shape: CreationShapeId): void
   openReview(): void
   closeReview(): void
   setConfirmed(confirmed: boolean): void
@@ -51,7 +54,7 @@ export interface DraftState {
 
 function initial(scope = ""): Pick<
   DraftState,
-  "scope" | "edits" | "redoStack" | "historyGroups" | "redoGroups" | "createInitial" | "selectedRepo" | "activeTabId" |
+  "scope" | "edits" | "redoStack" | "historyGroups" | "redoGroups" | "createInitial" | "creationShape" | "selectedRepo" | "activeTabId" |
   "editTarget" | "search" | "reviewOpen" | "confirmed" | "conflict" | "reapplyNotice"
 > {
   return {
@@ -61,6 +64,7 @@ function initial(scope = ""): Pick<
     historyGroups: [],
     redoGroups: [],
     createInitial: false,
+    creationShape: undefined,
     selectedRepo: undefined,
     activeTabId: "project",
     editTarget: "repo",
@@ -72,13 +76,14 @@ function initial(scope = ""): Pick<
   }
 }
 
-function clearDraft(): Pick<DraftState, "edits" | "redoStack" | "historyGroups" | "redoGroups" | "createInitial" | "reviewOpen" | "confirmed" | "conflict" | "reapplyNotice"> {
+function clearDraft(): Pick<DraftState, "edits" | "redoStack" | "historyGroups" | "redoGroups" | "createInitial" | "creationShape" | "reviewOpen" | "confirmed" | "conflict" | "reapplyNotice"> {
   return {
     edits: [],
     redoStack: [],
     historyGroups: [],
     redoGroups: [],
     createInitial: false,
+    creationShape: undefined,
     reviewOpen: false,
     confirmed: false,
     conflict: undefined,
@@ -214,6 +219,13 @@ export const useConfigDraftStore = create<DraftState>((set, get) => ({
     set({
       ...clearDraft(),
       createInitial: true,
+    })
+  },
+  startCreation(shape) {
+    set({
+      ...clearDraft(),
+      createInitial: true,
+      creationShape: shape,
     })
   },
   openReview() {

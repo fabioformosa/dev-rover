@@ -10,10 +10,14 @@ import { mergeLayer } from "../config/merge.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { pinRepoSettings } from "../config/pin.ts"
 import { isCredentialPath } from "../config/redact.ts"
-import type { ConfigIssue, DevRoverConfig, DiscoveryConfig } from "../config/index.ts"
+import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
+import { CONFIG_SCHEMA, ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
+import { workflowProblems } from "../config/workflow.ts"
+import type { DevRoverConfig } from "../config/types.ts"
+import { augmentWorkflowProperties, buildWorkflowModel } from "./workflow-model.ts"
+import { buildRehearsalCatalog, buildRehearsalSimulation } from "./rehearsal/catalog.ts"
 import { buildIntegrationCatalog, configuredAdapterPackages } from "./integrations/catalog.ts"
 import { validateIntegrationConfiguration } from "./integrations/validate.ts"
-import { ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
 import type {
   ConfigContext,
   ConfigFileChange,
@@ -29,10 +33,17 @@ import type {
   ConfigSensitiveChange,
   ConfigStatus,
   ConfigValidationIssue,
+  CreationShapeId,
+  RehearsalCatalogRequest,
+  RehearsalCatalogResponse,
+  RehearsalDraftIssue,
+  RehearsalSimulateRequest,
+  RehearsalSimulateResponse,
+  WorkflowResponse,
 } from "../ui/contracts/index.ts"
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
 import { PRESENTATION } from "./config-catalog.ts"
-import { readConfigProvenance, type ConfigReadInput, type ConfigReadResolution } from "./config-provenance.ts"
+import { readConfigProvenance, type ConfigReadInput, type ConfigReadResolution, type ConfigReadSuccess } from "./config-provenance.ts"
 import { buildConfigProperties, unconfiguredGuidance } from "./config-service.ts"
 import { runConfigDoctor, type ConfigDoctorContext } from "./config-doctor.ts"
 import { readTextIfExists, revisionOfFile, revisionOfText, textDiff } from "./config-files.ts"
@@ -58,6 +69,21 @@ export type ConfigScopeError =
 
 export type ConfigPreviewOutcome =
   | { kind: "response"; response: ConfigPreviewResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type WorkflowOutcome =
+  | { kind: "response"; response: WorkflowResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type RehearsalCatalogOutcome =
+  | { kind: "response"; response: RehearsalCatalogResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type RehearsalSimulationOutcome =
+  | { kind: "response"; response: RehearsalSimulateResponse }
   | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
 
@@ -168,7 +194,7 @@ export class ConfigEditService {
     const scope = scopeOutcome.scope
     try {
       const files = this.readFiles(scope)
-      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
+      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape)
       const resolution = this.resolveCandidate(scope, built.fileContents)
       return { kind: "response", response: this.previewResponse(scope, built, resolution, request.edits) }
     } catch (error) {
@@ -187,7 +213,7 @@ export class ConfigEditService {
     const scope = scopeOutcome.scope
     try {
       const files = this.readFiles(scope)
-      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
+      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape)
       return {
         kind: "candidate",
         projectDir: scope.projectDir,
@@ -198,6 +224,98 @@ export class ConfigEditService {
     } catch (error) {
       if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
       throw error
+    }
+  }
+
+  /** Builds the five-tab workflow model and its preview from the draft without writing anything. */
+  async workflow(projectId: string, selector: string | undefined, request?: ConfigPreviewRequest): Promise<WorkflowOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const files = this.readFiles(scope)
+      const edits = request?.edits ?? []
+      const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape)
+      const resolution = this.resolveCandidate(scope, built.fileContents)
+      const preview = this.previewResponse(scope, built, resolution, edits)
+      const effective = resolution.kind === "invalid" ? undefined : resolution.effective
+      const substitutions = resolution.kind === "invalid" ? [] : resolution.substitutions
+      const properties = resolution.kind === "invalid" ? [] : augmentWorkflowProperties(preview.properties, effective!, substitutions)
+      const augmented: ConfigPreviewResponse = { ...preview, properties }
+      const model = buildWorkflowModel({
+        status: augmented.status,
+        context: augmented.context,
+        effective,
+        properties,
+        valid: augmented.valid,
+        issues: augmented.issues,
+        substitutions,
+      })
+      return { kind: "response", response: { model, preview: augmented } }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Builds the rehearsal catalog from the candidate draft; never writes and never falls back. */
+  async rehearsalCatalog(projectId: string, selector: string | undefined, request?: RehearsalCatalogRequest): Promise<RehearsalCatalogOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const draft = this.resolveRehearsalDraft(scope, request)
+      const response = buildRehearsalCatalog({
+        effective: draft.effective,
+        valid: draft.valid,
+        issues: draft.issues,
+        ...(request?.fixtureId ? { selectedFixtureId: request.fixtureId } : {}),
+      })
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Simulates one fixture/scenario from the candidate draft; pure simulation, no writes or fallback. */
+  async rehearsalSimulate(projectId: string, selector: string | undefined, request: RehearsalSimulateRequest): Promise<RehearsalSimulationOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const draft = this.resolveRehearsalDraft(scope, request)
+      const response = buildRehearsalSimulation({
+        effective: draft.effective,
+        valid: draft.valid,
+        issues: draft.issues,
+        request,
+      })
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  private resolveRehearsalDraft(
+    scope: EditScope,
+    request: { edits: readonly ConfigPropertyEdit[]; createInitial?: boolean; creationShape?: CreationShapeId } | undefined,
+  ): { effective: Record<string, unknown> | undefined; valid: boolean; issues: RehearsalDraftIssue[] } {
+    const files = this.readFiles(scope)
+    const edits = request?.edits ?? []
+    const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape)
+    const resolution = this.resolveCandidate(scope, built.fileContents)
+    const preview = this.previewResponse(scope, built, resolution, edits)
+    const issues: RehearsalDraftIssue[] = preview.issues.map((issue) => ({
+      source: issue.source,
+      path: issue.path ?? "config",
+      message: issue.message,
+    }))
+    return {
+      effective: resolution.kind === "invalid" ? undefined : resolution.effective,
+      valid: preview.valid && resolution.kind !== "invalid",
+      issues,
     }
   }
 
@@ -219,6 +337,8 @@ export class ConfigEditService {
     if (prepared.kind === "outcome") return prepared.outcome
     const resolution = this.resolveCandidate(scope, prepared.fileContents)
     if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
+    const workflowIssues = workflowIssuesFor(resolution)
+    if (workflowIssues.length > 0) return { kind: "invalid", issues: workflowIssues }
     const integrationIssues = validateIntegrationConfiguration(
       resolution.effective as unknown as DevRoverConfig,
       scope.projectDir,
@@ -264,7 +384,7 @@ export class ConfigEditService {
     let built: CandidateBuild
     try {
       files = this.readFiles(scope)
-      built = this.buildCandidate(scope, files, request.edits, request.createInitial === true)
+      built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape)
     } catch (error) {
       if (!(error instanceof EditRequestError)) throw error
       if (error.code === "initial-exists") {
@@ -429,10 +549,10 @@ export class ConfigEditService {
     }
   }
 
-  private buildCandidate(scope: EditScope, files: FileState[], edits: readonly ConfigPropertyEdit[], createInitial: boolean): CandidateBuild {
+  private buildCandidate(scope: EditScope, files: FileState[], edits: readonly ConfigPropertyEdit[], createInitial: boolean, creationShape?: CreationShapeId): CandidateBuild {
     const project = files.find((file) => file.id === "project")!
     const gitignore = files.find((file) => file.id === "gitignore")!
-    if (createInitial) this.applyInitialCandidate(scope, files, project, gitignore, edits)
+    if (createInitial) this.applyInitialCandidate(scope, files, project, gitignore, edits, creationShape)
     for (const edit of edits) this.applyEditToFiles(scope, files, edit)
     const changes = collectChanges(files)
     const fileContents = new Map<string, string>()
@@ -442,8 +562,10 @@ export class ConfigEditService {
     return { files, changes, fileContents }
   }
 
-  private applyInitialCandidate(scope: EditScope, files: readonly FileState[], project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[]): void {
-    const scaffold = projectConfigText(projectScaffold(scope.projectDir))
+  private applyInitialCandidate(scope: EditScope, files: readonly FileState[], project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[], creationShape?: CreationShapeId): void {
+    const scaffold = creationShape !== undefined
+      ? creationBaseText(creationShape)
+      : projectConfigText(projectScaffold(scope.projectDir))
     const ignored = gitignore.original ?? ""
     const updated = ignoreLocalConfig(ignored)
     if (project.original !== undefined) {
@@ -515,8 +637,9 @@ export class ConfigEditService {
         resolution.substitutions,
         this.env,
       )
-    const valid = resolution.kind !== "invalid" && integrationIssues.length === 0
-    const issues = [...validationIssuesOf(resolution), ...integrationIssues]
+    const workflowIssues = resolution.kind === "invalid" ? [] : workflowIssuesFor(resolution).map((issue) => ({ source: issue.source, ...(issue.path !== undefined ? { path: issue.path } : {}), message: issue.message }))
+    const valid = resolution.kind !== "invalid" && integrationIssues.length === 0 && workflowIssues.length === 0
+    const issues = [...validationIssuesOf(resolution), ...integrationIssues, ...workflowIssues]
     const properties = resolution.kind === "invalid" ? [] : buildConfigProperties(resolution)
     const status = previewStatus(scope, resolution)
     const affectedFiles = built.changes.map((change) => previewFileChange(change))
@@ -648,6 +771,30 @@ function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit
     text = applyPropertyEdit(text, edit, contextFor(text))
   }
   return text
+}
+
+function creationBaseText(shape: CreationShapeId): string {
+  if (shape === "blank" || shape === "defaults") {
+    return `${JSON.stringify({ $schema: CONFIG_SCHEMA }, null, 2)}\n`
+  }
+  return `${JSON.stringify({ $schema: CONFIG_SCHEMA, tracker: { adapter: "local-md" } }, null, 2)}\n`
+}
+
+function workflowIssuePath(problem: string): string {
+  if (problem.includes("vcs.push_branch")) return "vcs.push_branch"
+  if (problem.includes("forge.adapter")) return "forge.adapter"
+  return "workflow"
+}
+
+function workflowIssuesFor(resolution: ConfigReadSuccess): ConfigIssue[] {
+  return workflowProblems(resolution.effective as unknown as DevRoverConfig).map((problem) => {
+    const workflowPath = workflowIssuePath(problem)
+    return {
+      source: resolution.sources[workflowPath] ?? ".dev-rover/config.jsonc",
+      path: workflowPath,
+      message: problem,
+    }
+  })
 }
 
 function errorMessage(error: unknown): string {

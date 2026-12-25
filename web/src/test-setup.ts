@@ -2,8 +2,9 @@ import "@testing-library/jest-dom/vitest"
 import { cleanup, configure } from "@testing-library/react"
 import { afterEach } from "vitest"
 
-// Under the loaded check shard a React update can land seconds after the 1 s default.
-configure({ asyncUtilTimeout: 15_000 })
+// One async budget for every web suite: the default 1-4 s expires while sibling check shards load
+// the machine, even though the UI settles in well under a second on an idle CPU.
+configure({ asyncUtilTimeout: 30_000 })
 
 afterEach(() => {
   cleanup()

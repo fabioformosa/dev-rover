@@ -57,7 +57,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.shard }}
-          path: coverage/lcov.info
+          path: coverage/lcov-${{ matrix.shard }}.info
           if-no-files-found: error
 
   check:
@@ -83,7 +83,7 @@ jobs:
           path: coverage-shards
       - run: npm ci --ignore-scripts
       - run: npm run test:web
-      - run: node scripts/merge-lcov.ts coverage/lcov.info coverage-shards/*/lcov.info coverage/web/lcov.info
+      - run: node scripts/merge-lcov.ts coverage/lcov.info coverage-shards/*/lcov-*.info coverage/web/lcov.info
       - uses: actions/upload-artifact@v4
         with:
           name: coverage

@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, rmdirSync, statSync, type Dirent } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync, rmdirSync, statSync, type Dirent } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { DEFAULT_CHECK_LOG_DIR } from "../../src/adapters/checks.ts"
@@ -157,17 +157,27 @@ export function reapLogs(options: { logDir?: string; ageMs?: number; max?: numbe
   const batch = options.max === undefined ? stale : stale.slice(0, options.max)
   const removed: string[] = []
   for (const log of batch) {
-    try {
-      // Another suite on the same machine may be deleting the same log: Windows answers EPERM until
-      // the first deletion completes, so retry briefly and otherwise leave it for a later run.
-      rmSync(log, { force: true, maxRetries: 5, retryDelay: 20 })
-      removed.push(log)
-    } catch {
-      // A log that cannot be removed now is reaped by a later run: never fail a suite for this.
-    }
+    if (removeLog(log)) removed.push(log)
   }
   for (const dir of new Set(removed.map((log) => path.dirname(log)))) emptyTree(dir)
   return removed.length
+}
+
+/**
+ * Parallel shards and other checkouts share the log folder: a file another process is removing or
+ * still holds makes rm fail with EPERM on Windows. Retry briefly, then leave it for the next run.
+ */
+function removeLog(log: string): boolean {
+  try {
+    rmSync(log, { force: true, maxRetries: 5, retryDelay: 20 })
+    return true
+  } catch {
+    try {
+      return !existsSync(log)
+    } catch {
+      return false
+    }
+  }
 }
 
 /**

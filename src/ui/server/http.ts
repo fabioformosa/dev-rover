@@ -16,6 +16,7 @@ import {
   ConfigResponseSchema,
   ConfigSaveRequestSchema,
   ConfigSaveResponseSchema,
+  DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ERROR_CODES,
   ErrorDetailSchema,
@@ -38,15 +39,19 @@ import {
   TokenExchangeRequestSchema,
   TokenExchangeResponseSchema,
   SetActiveProjectRequestSchema,
+  WorkflowResponseSchema,
+  type ConfigPreviewRequest,
   type ErrorCode,
   type ErrorDetail,
 } from "../contracts/index.ts"
 import type { ConfigEditService } from "../../application/config-edit-service.ts"
 import type { ConfigReadService } from "../../application/config-service.ts"
+import type { DiagnosticsService } from "../../application/diagnostics.ts"
 import type { DiscoveryService } from "../../application/discovery.ts"
 import type { IntegrationService } from "../../application/integrations/connection-test.ts"
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
+import { handleRehearsalApi } from "./rehearsal-routes.ts"
 import type { FolderBrowser } from "./folders.ts"
 import type { UiHost } from "./host.ts"
 import type { ProjectService } from "./projects.ts"
@@ -79,6 +84,7 @@ export interface HttpServerContext {
   readonly configEdits: ConfigEditService
   readonly discoveries: DiscoveryService
   readonly integrations: IntegrationService
+  readonly diagnostics: DiagnosticsService
   /** Actual loopback authority, `127.0.0.1:<port>`, known once the OS assigned the port. */
   readonly authority: () => string | undefined
   readonly origin: () => string | undefined
@@ -213,9 +219,19 @@ async function handleAuthenticatedApi(
     sendJson(response, 200, status)
     return
   }
+  if (await handleWorkflowApi(context, request, response, method, pathname)) return
+  if (await handleRehearsalApi({
+    configEdits: context.configEdits,
+    readBody,
+    sendJson,
+    sendError,
+    methodNotAllowed,
+    mapConfigScopeError,
+  }, request, response, method, pathname)) return
   if (await handleConfigApi(context, request, response, method, pathname)) return
   if (await handleIntegrationApi(context, request, response, method, pathname)) return
   if (await handleDiscoveryApi(context, request, response, method, pathname)) return
+  if (await handleDiagnosticsApi(context, request, response, method, pathname)) return
   if (await handleProjectsApi(context, request, response, method, pathname)) return
   if (await handleFoldersApi(context, request, response, method, pathname)) return
   sendError(response, 404, "NOT_FOUND", "Not found.")
@@ -290,6 +306,91 @@ function configInvalidError(issues: ReadonlyArray<{ source?: string; path?: stri
     path: issue.path ?? "config",
     message: issue.message,
   })))
+}
+
+interface ParsedWorkflowRoute {
+  readonly id: string
+  readonly repo: string | undefined
+  readonly preview: boolean
+}
+
+function parseRepoSelector(url: URL, response: ServerResponse): { ok: true; repo: string | undefined } | { ok: false } {
+  for (const key of new Set(url.searchParams.keys())) {
+    if (key !== "repo") {
+      sendError(response, 400, "VALIDATION_ERROR", "Unsupported query parameter.", [{ path: key, message: "Unsupported query parameter." }])
+      return { ok: false }
+    }
+  }
+  const repos = url.searchParams.getAll("repo")
+  if (repos.length > 1) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector.", [{ path: "repo", message: "Specify one repository selector." }])
+    return { ok: false }
+  }
+  const repo = repos[0]
+  if (repo !== undefined && repo.trim().length === 0) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid repository selector. Use a repository name, never a path.", [{ path: "repo", message: "Invalid repository selector. Use a repository name, never a path." }])
+    return { ok: false }
+  }
+  return { ok: true, repo }
+}
+
+function parseWorkflowRoute(pathname: string, url: URL, response: ServerResponse):
+  | { kind: "not-workflow" }
+  | { kind: "sent" }
+  | { kind: "route"; route: ParsedWorkflowRoute } {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return { kind: "not-workflow" }
+  const rest = pathname.slice(prefix.length)
+  const match = /^([^/]+)\/workflow(?:\/(preview))?$/.exec(rest)
+  if (!match) return { kind: "not-workflow" }
+  let id: string
+  try {
+    id = decodeURIComponent(match[1]!)
+  } catch {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return { kind: "sent" }
+  }
+  if (!ProjectIdSchema.safeParse(id).success) {
+    sendError(response, 400, "VALIDATION_ERROR", "Invalid project identifier.", [{ path: "id", message: "Invalid project identifier." }])
+    return { kind: "sent" }
+  }
+  const query = parseRepoSelector(url, response)
+  if (!query.ok) return { kind: "sent" }
+  return { kind: "route", route: { id, repo: query.repo, preview: match[2] === "preview" } }
+}
+
+/** `GET /api/projects/{projectId}/workflow` and `POST .../workflow/preview`: the model of the draft. */
+async function handleWorkflowApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1")
+  const parsed = parseWorkflowRoute(pathname, url, response)
+  if (parsed.kind === "not-workflow") return false
+  if (parsed.kind === "sent") return true
+  const route = parsed.route
+  const allow = route.preview ? "POST" : "GET"
+  if (method !== allow) {
+    methodNotAllowed(response, allow)
+    return true
+  }
+  let body: ConfigPreviewRequest | undefined
+  if (route.preview) {
+    body = await readBody(request, response, ConfigPreviewRequestSchema)
+    if (!body) return true
+  }
+  const outcome = await context.configEdits.workflow(route.id, route.repo, body)
+  if (outcome.kind === "response") {
+    sendJson(response, 200, WorkflowResponseSchema.parse(outcome.response))
+    return true
+  }
+  if (outcome.kind === "request-invalid") {
+    throw new UiServiceError(400, "VALIDATION_ERROR", outcome.message, [{ path: outcome.path, message: outcome.message }])
+  }
+  mapConfigScopeError(outcome)
 }
 
 /** Configuration read, preview and save endpoints share the same server-side project and repository resolution. */
@@ -505,6 +606,54 @@ async function handleDiscoveryApi(
   switch (outcome.kind) {
     case "snapshot":
       sendJson(response, 200, DiscoverySnapshotSchema.parse(outcome.snapshot))
+      return true
+    case "unknown-project":
+      throw notFoundError("Project not found.")
+    case "project-unavailable":
+      throw notFoundError("Project is not available.")
+  }
+}
+
+interface DiagnosticsTarget {
+  readonly rawId: string
+  readonly refresh: boolean
+}
+
+function diagnosticsTarget(pathname: string): DiagnosticsTarget | undefined {
+  const prefix = `${PROJECTS_PATH}/`
+  if (!pathname.startsWith(prefix)) return undefined
+  const rest = pathname.slice(prefix.length)
+  const refresh = rest.endsWith("/diagnostics/refresh")
+  if (!refresh && !rest.endsWith("/diagnostics")) return undefined
+  const suffix = refresh ? "/diagnostics/refresh" : "/diagnostics"
+  const rawId = rest.slice(0, -suffix.length)
+  if (rawId.length === 0 || rawId.includes("/")) return undefined
+  return { rawId, refresh }
+}
+
+/** `GET /api/projects/{projectId}/diagnostics` and `POST /api/projects/{projectId}/diagnostics/refresh`. */
+async function handleDiagnosticsApi(
+  context: HttpServerContext,
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  pathname: string,
+): Promise<boolean> {
+  const target = diagnosticsTarget(pathname)
+  if (!target) return false
+  const allow = target.refresh ? "POST" : "GET"
+  if (method !== allow) {
+    methodNotAllowed(response, allow)
+    return true
+  }
+  const id = decodedProjectId(target.rawId, response)
+  if (id === undefined) return true
+  if (rejectUnsupportedQuery(request, response)) return true
+  if (target.refresh && await rejectRefreshBody(request, response)) return true
+  const outcome = await context.diagnostics.diagnose(id, context.host)
+  switch (outcome.kind) {
+    case "report":
+      sendJson(response, 200, DiagnosticsReportSchema.parse(outcome.report))
       return true
     case "unknown-project":
       throw notFoundError("Project not found.")

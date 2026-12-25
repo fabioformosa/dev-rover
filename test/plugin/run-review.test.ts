@@ -24,7 +24,7 @@ import {
   until,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode - review and rework", { timeout: 1_500_000 }, () => {
+describe("plugin in OpenCode — review and rework", { timeout: 1_500_000 }, () => {
   it("denies a build in a review session with the verified evidence, and lets it read the diff", async () => {
     const id = await planned("Review the evidence")
     const sessionID = await mainSession(fx.project, "main")

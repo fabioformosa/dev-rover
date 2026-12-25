@@ -11,7 +11,7 @@ import { parse } from "jsonc-parser"
 import { pinRepoSettings } from "../config/pin.ts"
 import { availableTemplates, templateProblem, templateProblems, type TemplateProblem } from "../template/index.ts"
 import { detectMainBranch, type OfferedModel } from "./init.ts"
-import { projectFailure, renderDoctorReport, type DoctorReport } from "./doctor.ts"
+import { projectFailure, renderDoctorReport, type DoctorRenderableReport } from "./doctor.ts"
 import { SetupDraft } from "./setup-draft.ts"
 
 type Choice = readonly [label: string, description: string]
@@ -27,7 +27,7 @@ interface SetupInput {
   dir: string
   userFile: string
   ask(questions: SetupQuestion[]): Promise<string[][] | undefined>
-  diagnose(draft?: SetupDraft): Promise<DoctorReport>
+  diagnose(draft?: SetupDraft): Promise<DoctorRenderableReport>
   validate(draft: SetupDraft): void
   testTracker(draft: SetupDraft, id: string): Promise<string>
   models: OfferedModel[]
@@ -358,7 +358,7 @@ async function finishSetup(input: SetupInput, draft: SetupDraft, migrated: strin
   const files = draft.save()
   const problems = savedProblems(draft)
   const errors = failures.filter((message) => !problems.some(({ reason }) => message.includes(reason)))
-  let diagnostics: DoctorReport
+  let diagnostics: DoctorRenderableReport
   try {
     diagnostics = await input.diagnose()
   } catch (error) {
@@ -417,7 +417,7 @@ class Wizard {
   }
 
   async warnings(): Promise<Section[]> {
-    let report: DoctorReport
+    let report: DoctorRenderableReport
     try {
       report = await this.input.diagnose(this.draft)
     } catch (error) {

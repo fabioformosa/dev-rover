@@ -35,7 +35,7 @@ import {
   until,
 } from "../support/plugin-host.ts"
 
-describe("plugin in OpenCode - run pipeline", { timeout: 1_500_000 }, () => {
+describe("plugin in OpenCode — run pipeline", { timeout: 1_500_000 }, () => {
   it("runs a planned work item: confirmation, worker sessions, merge gate, push, done", async () => {
     const { id } = await tracker.create({ title: "Say hello", description: WORK_ITEM })
     await tracker.transition(id, "ready")

@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import type { ConfigPreviewRequest, ConfigResponse } from "../../src/ui/contracts/index.ts"
+import type { ConfigPreviewRequest, ConfigResponse, CreationShapeId } from "../../src/ui/contracts/index.ts"
 import type { FetchLike } from "./api.ts"
 import { useConfigPreview, useDebouncedValue } from "./queries.ts"
 
@@ -9,14 +9,19 @@ export function useDraftPreview(
   selectedRepo: string | undefined,
   edits: ConfigPreviewRequest["edits"],
   createInitial: boolean,
+  creationShape: CreationShapeId | undefined,
   revisions: ConfigResponse["revisions"] | undefined,
   fetchImpl: FetchLike | undefined,
 ) {
   const previewRequest = useMemo<ConfigPreviewRequest | null>(() => {
     if (!activeProjectId) return null
     if (edits.length === 0 && !createInitial) return null
-    return { edits, ...(createInitial ? { createInitial: true } : {}) }
-  }, [activeProjectId, edits, createInitial])
+    return {
+      edits,
+      ...(createInitial ? { createInitial: true } : {}),
+      ...(createInitial && creationShape ? { creationShape } : {}),
+    }
+  }, [activeProjectId, edits, createInitial, creationShape])
   const requestKey = previewRequest ? JSON.stringify(previewRequest) : ""
   const debouncedRequest = useDebouncedValue(previewRequest, 120)
   const debouncedRequestKey = debouncedRequest ? JSON.stringify(debouncedRequest) : ""

@@ -338,7 +338,7 @@ function settingCell(row: HTMLElement, label: "Effective" | "Default" | "Source"
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 15_000 })
+  configure({ asyncUtilTimeout: 30_000 })
   useConfigDraftStore.getState().reset()
 })
 
