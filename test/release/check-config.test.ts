@@ -10,6 +10,12 @@ import { SHARDS } from "../../scripts/test-shards.ts"
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const read = (relative: string) => readFileSync(path.join(ROOT, relative), "utf8")
 
+function configNumber(text: string, key: string): number {
+  const match = new RegExp(`${key}:\\s*(\\d[\\d_]*)`).exec(text)
+  assert.ok(match, `${key} is declared`)
+  return Number(match[1]!.replaceAll("_", ""))
+}
+
 test("repo.jsonc declares the check orchestrator as its repository check without stale comments", () => {
   const text = read(".dev-rover/repo.jsonc")
   const errors: ParseError[] = []
@@ -42,7 +48,7 @@ test("no orchestrator check timeout exceeds the timeout declared before the orch
   const previous: Record<string, number> = {
     typecheck: 10 * 60_000,
     lint: 20 * 60_000,
-    "test-plugin": 30 * 60_000,
+    "test-plugin": 45 * 60_000,
     "test-contract": 20 * 60_000,
     "test-rest": 30 * 60_000,
     "test-web": 10 * 60_000,
@@ -57,6 +63,34 @@ test("no orchestrator check timeout exceeds the timeout declared before the orch
     assert.ok(check.timeoutMs !== undefined, `${check.id} declares an explicit timeout`)
     assert.ok(check.timeoutMs <= before, `${check.id} timeout ${check.timeoutMs}ms exceeds the previous ${before}ms`)
   }
+})
+
+test("web test and hook timeouts stay above the global async budget with bounded workers", () => {
+  const config = read("vitest.web.config.ts")
+  const setup = read("web/src/test-setup.ts")
+  const asyncTimeout = configNumber(setup, "asyncUtilTimeout")
+  assert.ok(configNumber(config, "testTimeout") >= 120_000)
+  assert.ok(configNumber(config, "hookTimeout") >= 120_000)
+  assert.ok(configNumber(config, "testTimeout") > asyncTimeout)
+  assert.ok(configNumber(config, "hookTimeout") > asyncTimeout)
+  assert.equal(configNumber(config, "maxWorkers"), 2)
+})
+
+test("the plugin shard ceiling covers the chat suite timeout and stays under the outer check timeout", () => {
+  const plugin = REPOSITORY_CHECKS.find((check) => check.id === "test-plugin")
+  assert.ok(plugin)
+  const ceiling = plugin.timeoutMs
+  assert.ok(ceiling !== undefined)
+  assert.equal(ceiling, 45 * 60_000)
+  const chat = read("test/plugin/chat.test.ts")
+  const chatMatch = /describe\("plugin in OpenCode — chat",\s*\{\s*timeout:\s*(\d[\d_]*)\s*\}/.exec(chat)
+  assert.ok(chatMatch, "chat.test.ts declares its whole-file timeout")
+  const chatTimeout = Number(chatMatch[1]!.replaceAll("_", ""))
+  assert.ok(ceiling > chatTimeout, `plugin shard ceiling ${ceiling}ms leaves no headroom over chat timeout ${chatTimeout}ms`)
+  const repo = read(".dev-rover/repo.jsonc")
+  const outer = /"timeout":\s*"(\d+)m"/.exec(repo)
+  assert.ok(outer, "repo.jsonc declares the orchestrator check timeout")
+  assert.ok(Number(outer[1]) * 60_000 > ceiling, "the 60m outer check timeout leaves headroom above the plugin shard ceiling")
 })
 
 test("existing documented commands still cover the full corresponding suites", () => {

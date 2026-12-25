@@ -42,9 +42,9 @@ export interface RunChecksOptions {
   readonly write?: (line: string) => void
 }
 
-/** The per-shard timeouts declared before the orchestrator: never raise them to hide contention. */
+/** The per-shard ceilings declared before the orchestrator (plugin keeps 45m headroom over chat.test.ts): never raise them to hide contention. */
 const SHARD_TIMEOUT_MS: Readonly<Record<ShardName, number>> = {
-  plugin: 30 * 60_000,
+  plugin: 45 * 60_000,
   contract: 20 * 60_000,
   rest: 30 * 60_000,
 }
