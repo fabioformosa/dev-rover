@@ -75,6 +75,40 @@ release replaces the marker with its version and date.
   resolved substitutions `[redacted]` in capture fields, provenance and model summaries. Tabs,
   steps and checkpoint moves are keyboard accessible with live announcements and reduced-motion
   styling.
+- **Rehearse a run from the Workflow screen without starting a run.** A Rehearse a run drawer
+  simulates one work item from the current unsaved draft (`run.*`, `vcs.*`, `ci.*`, `forge.*`,
+  `release.*` included) and plays the result locally; it starts no run, calls no model, Git, forge,
+  tracker, CI or release service, writes or saves no file and persists no rehearsal result. The
+  local server adds `GET|POST /api/projects/<projectId>/rehearsal/catalog` and
+  `POST /api/projects/<projectId>/rehearsal/simulate` beside the workflow routes, reusing the
+  candidate-draft loader and `workflowProblem` validation with no fallback to persisted
+  configuration. Four in-memory route fixtures (`single-repo`, `multi-repo-leg`, `multi-leg-after`
+  with `(after ...)` fork and join, `release-leg`) and ten scenarios (`happy-path`,
+  `local-checks-fail`, `reviewer-findings`, `branch-ci-fail`, `target-ci-fail`, `approval-stop`,
+  `waiting-manual-pr-merge`, `budget-check-fixes`, `budget-dev-turns`,
+  `budget-target-ci-fixes`) are listed by the server. Each timeline uses discrete logical ticks
+  with no timestamps or wall-clock durations; one engine step or retry attempt occupies one tick,
+  parallel legs and repositories active together share a tick, active node and feedback-loop edge
+  ids match the workflow designer's model, and identical inputs return deeply equal timelines. The
+  simulation mirrors the engine: setup, development, local checks with their own
+  `run.max_check_fixes` budget, review with `run.review_gate` selecting 0/1/2 actionable findings,
+  branch CI sharing `run.max_dev_turns`, merge or pull request with manual agreement in ordinary
+  scenarios, target CI recovering only in local-merge mode with `run.ci.on_red_main: fix-forward`
+  and `run.ci.max_fix_turns`, `[release]` legs only with a configured `release.adapter`, gate
+  placement for single-leg, multi-leg `run.legs: halt` and `nonstop`, and stop propagation where
+  sibling legs finish the in-flight step. An invalid draft blocks rehearsal with property-level
+  `source`/`path`/`message` issues while keeping the catalogs visible, disabled and selected; an
+  inapplicable fixture, scenario or combination stays visible and disabled with a structured
+  reason and a link to the setting to fix (`release.adapter`, `run.local_checks`, `run.reviewers`,
+  `ci.adapter`, `run.ci.run_on`, `vcs.push_branch`, `forge.adapter`, `vcs.merge.mode`,
+  `run.human_review_point`, `run.legs`). The drawer loads the catalogs from the server, defaults to
+  `single-repo` and `happy-path` paused at tick 0, and offers keyboard-accessible Play, Pause,
+  Resume, Replay and Close with reduced-motion-safe playback, active-step and feedback-loop
+  highlighting on the diagram and in the timeline log (with leg and repository context), retry and
+  budget counters, and the final outcome: done, stopped with the engine reason, or waiting for a
+  manual pull-request merge. Editing the draft stops playback and marks the timeline stale; Replay
+  refreshes it from the current draft, and closing cancels playback, in-flight requests and local
+  state without touching the draft.
 
 ### Changed
 

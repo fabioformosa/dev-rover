@@ -39,6 +39,10 @@ export const queryKeys = {
   workflow: (projectId: string | null, repo?: string) => ["workflow", projectId ?? "", repo ?? ""] as const,
   workflowPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["workflow-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  rehearsalCatalog: (projectId: string | null, repo: string | undefined, draftRevision: string, fixtureId: string, scenarioId: string) =>
+    ["rehearsal-catalog", projectId ?? "", repo ?? "", draftRevision, fixtureId, scenarioId] as const,
+  rehearsalTimeline: (projectId: string | null, repo: string | undefined, revision: string, fixtureId: string, scenarioId: string, nonce: number) =>
+    ["rehearsal-timeline", projectId ?? "", repo ?? "", revision, fixtureId, scenarioId, nonce] as const,
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
   diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
   diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
