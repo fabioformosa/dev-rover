@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WorkflowView } from "../../../components/WorkflowView.tsx"
 import { useConfigDraftStore } from "../../../draftStore.ts"
-import { makeRehearsalTestServer, type RehearsalTestServer } from "./rehearsal-test-server.ts"
+import { makeRehearsalTestServer, type RehearsalTestServer } from "../../../../test/rehearsal-test-server.ts"
 
 function renderWorkflowScreen(server: RehearsalTestServer, onOpenSetting = vi.fn()) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

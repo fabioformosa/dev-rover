@@ -1,5 +1,5 @@
-import { buildRehearsalCatalog, buildRehearsalSimulation } from "../../../../../src/application/rehearsal/catalog.ts"
-import { defaults } from "../../../../../src/config/defaults.ts"
+import { buildRehearsalCatalog, buildRehearsalSimulation } from "../../src/application/rehearsal/catalog.ts"
+import { defaults } from "../../src/config/defaults.ts"
 import type {
   ConfigContext,
   ConfigLayer,
@@ -14,8 +14,8 @@ import type {
   WorkflowResponse,
   WorkflowStep,
   WorkflowTab,
-} from "../../../../../src/ui/contracts/index.ts"
-import type { FetchLike } from "../../../api.ts"
+} from "../../src/ui/contracts/index.ts"
+import type { FetchLike } from "../src/api.ts"
 
 export interface RecordedRequest {
   readonly kind: "catalog" | "simulate" | "workflow" | "workflow-preview" | "save" | "other"

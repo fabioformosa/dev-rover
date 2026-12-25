@@ -3,7 +3,7 @@ import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } f
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { RehearsalDraftRequest } from "../../../../../src/ui/contracts/index.ts"
-import { makeRehearsalTestServer, type RehearsalTestServer } from "./rehearsal-test-server.ts"
+import { makeRehearsalTestServer, type RehearsalTestServer } from "../../../../test/rehearsal-test-server.ts"
 import { RehearsalDrawer } from "./RehearsalDrawer.tsx"
 import type { RehearsalHighlight } from "./useRehearsal.ts"
 
