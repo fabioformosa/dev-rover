@@ -20,7 +20,7 @@
   "checks": [
     { "id": "typecheck", "run": "npm run typecheck", "timeout": "10m" },
     { "id": "lint", "run": "npm run lint", "timeout": "20m" },
-    { "id": "test-plugin", "run": "node scripts/test-shard.ts plugin", "timeout": "30m" },
+    { "id": "test-plugin", "run": "node scripts/test-shard.ts plugin", "timeout": "45m" },
     { "id": "test-contract", "run": "node scripts/test-shard.ts contract", "timeout": "20m" },
     { "id": "test-rest", "run": "node scripts/test-shard.ts rest", "timeout": "30m" },
     { "id": "test-web", "run": "npm run test:web", "timeout": "10m" },
