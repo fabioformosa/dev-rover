@@ -22,6 +22,7 @@ import { hash } from "./suite-lock.ts"
 const args = process.argv.slice(2)
 const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"
 const reporter = args.find((argument) => argument.startsWith("--reporter="))
+const concurrency = args.find((argument) => argument.startsWith("--test-concurrency="))
 const coverage = process.env.DEV_ROVER_COVERAGE === "1"
 const globs = args.filter((argument) => !argument.startsWith("--"))
 const root = process.cwd()
@@ -56,7 +57,7 @@ if (coverage) {
 }
 const result = spawnSync(
   process.execPath,
-  ["--test", "--no-warnings", ...reporters, ...globs],
+  ["--test", "--no-warnings", ...(concurrency ? [concurrency] : []), ...reporters, ...globs],
   { cwd: root, stdio: "inherit" },
 )
 process.exit(result.status ?? 1)

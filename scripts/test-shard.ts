@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { availableParallelism } from "node:os"
 import { SHARDS, type ShardName } from "./test-shards.ts"
 
 /**
@@ -13,5 +14,8 @@ if (!name || !Object.hasOwn(SHARDS, name)) {
   console.error(`unknown shard "${name ?? ""}": one of ${Object.keys(SHARDS).join(", ")}`)
   process.exit(2)
 }
-const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...SHARDS[name]], { stdio: "inherit" })
+// Plugin tests spend their time waiting on OpenCode hosts, so starting every heavy file together
+// keeps the shard well under its check ceiling on a machine with enough cores.
+const extra = name === "plugin" && availableParallelism() >= 8 ? ["--test-concurrency=20"] : []
+const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...extra, ...SHARDS[name]], { stdio: "inherit" })
 process.exit(result.status ?? 1)
