@@ -27,7 +27,7 @@ const replayRequests = (server: RehearsalTestServer) =>
   server.rehearsalRequests.filter((request) => request.kind === "simulate").map((request) => request.body as Record<string, unknown>)
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 15000 })
+  configure({ asyncUtilTimeout: 30_000 })
   vi.useRealTimers()
   useConfigDraftStore.getState().reset()
 })

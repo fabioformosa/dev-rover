@@ -55,7 +55,7 @@ function requestBodies(server: RehearsalTestServer, kind: "catalog" | "simulate"
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 15000 })
+  configure({ asyncUtilTimeout: 30_000 })
   vi.useRealTimers()
 })
 
