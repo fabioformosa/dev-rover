@@ -8,7 +8,9 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./web/src/test-setup.ts"],
     include: ["web/src/**/*.test.{ts,tsx}"],
-    testTimeout: 15000,
+    // The web shard runs alongside the other dev-rover checks on a loaded machine; a test that
+    // takes seconds alone has taken over 15 s there, so the budget keeps headroom.
+    testTimeout: 60000,
     css: false,
     coverage: {
       enabled: true,

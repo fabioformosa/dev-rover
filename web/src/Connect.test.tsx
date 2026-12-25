@@ -550,7 +550,7 @@ function card(name: string): HTMLElement {
 }
 
 beforeEach(() => {
-  configure({ asyncUtilTimeout: 5000 })
+  configure({ asyncUtilTimeout: 15_000 })
   useConfigDraftStore.getState().reset()
 })
 

@@ -864,7 +864,10 @@ function parentContainersPresent(root: unknown, segments: readonly PropertyPathS
   for (let index = 0; index < segments.length - 1; index++) {
     const segment = segments[index]!
     if (typeof segment === "number") {
-      if (!Array.isArray(current) || segment >= current.length) return false
+      if (!Array.isArray(current)) return false
+      // The array itself lives in the project file, so extending it at its next index needs no
+      // materialisation from defaults (which would copy inherited credential-bearing siblings).
+      if (segment >= current.length) return true
       current = current[segment]
     } else {
       if (!isPlainObject(current) || !Object.hasOwn(current, segment)) return false
