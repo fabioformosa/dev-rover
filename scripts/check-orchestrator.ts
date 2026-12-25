@@ -5,7 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
-import { SHARDS } from "./test-shards.ts"
+import { SHARDS, type ShardName } from "./test-shards.ts"
 
 export interface CheckDefinition {
   readonly id: string
@@ -42,6 +42,13 @@ export interface RunChecksOptions {
   readonly write?: (line: string) => void
 }
 
+/** The per-shard timeouts declared before the orchestrator: never raise them to hide contention. */
+const SHARD_TIMEOUT_MS: Readonly<Record<ShardName, number>> = {
+  plugin: 30 * 60_000,
+  contract: 20 * 60_000,
+  rest: 30 * 60_000,
+}
+
 /** The repository checks, in the order their results are reported. */
 export const REPOSITORY_CHECKS: readonly CheckDefinition[] = [
   { id: "typecheck", run: "npm run typecheck", timeoutMs: 10 * 60_000 },
@@ -49,7 +56,7 @@ export const REPOSITORY_CHECKS: readonly CheckDefinition[] = [
   ...Object.keys(SHARDS).map((shard) => ({
     id: `test-${shard}`,
     run: `node scripts/test-shard.ts ${shard}`,
-    timeoutMs: 30 * 60_000,
+    timeoutMs: SHARD_TIMEOUT_MS[shard as ShardName],
   })),
   { id: "test-web", run: "npm run test:web", timeoutMs: 10 * 60_000 },
   { id: "test-e2e-web", run: "npm run test:e2e:web", timeoutMs: 30 * 60_000 },

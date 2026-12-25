@@ -38,6 +38,27 @@ test("the orchestrator's default plan runs every repository check command exactl
   for (const shard of Object.keys(SHARDS)) assert.ok(runs.includes(`node scripts/test-shard.ts ${shard}`))
 })
 
+test("no orchestrator check timeout exceeds the timeout declared before the orchestrator", () => {
+  const previous: Record<string, number> = {
+    typecheck: 10 * 60_000,
+    lint: 20 * 60_000,
+    "test-plugin": 30 * 60_000,
+    "test-contract": 20 * 60_000,
+    "test-rest": 30 * 60_000,
+    "test-web": 10 * 60_000,
+    "test-e2e-web": 30 * 60_000,
+  }
+  assert.deepEqual(
+    REPOSITORY_CHECKS.map((check) => check.id).sort((left, right) => left.localeCompare(right)),
+    Object.keys(previous).sort((left, right) => left.localeCompare(right)),
+  )
+  for (const check of REPOSITORY_CHECKS) {
+    const before = previous[check.id]!
+    assert.ok(check.timeoutMs !== undefined, `${check.id} declares an explicit timeout`)
+    assert.ok(check.timeoutMs <= before, `${check.id} timeout ${check.timeoutMs}ms exceeds the previous ${before}ms`)
+  }
+})
+
 test("existing documented commands still cover the full corresponding suites", () => {
   const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> }
   assert.equal(pkg.scripts["test"], 'node scripts/test-suite.ts "test/**/*.test.ts"')

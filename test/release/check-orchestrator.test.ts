@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
-import { defaultConcurrency, formatSummary, runChecks, type CheckDefinition } from "../../scripts/check-orchestrator.ts"
+import { defaultConcurrency, formatSummary, REPOSITORY_CHECKS, runChecks, type CheckDefinition } from "../../scripts/check-orchestrator.ts"
 import { acquireSuiteLock } from "../../scripts/suite-lock.ts"
 import { cleanStale, tempDir } from "../support/temp.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -56,6 +56,45 @@ function writeFailingCheck(dir: string): string {
     "",
   ].join("\n"))
   return script
+}
+
+function writeDefaultPlanFixture(project: string): void {
+  writeFileSync(path.join(project, "stub.mjs"), [
+    'import { appendFileSync, writeFileSync } from "node:fs"',
+    "const [id, rawMs] = process.argv.slice(2)",
+    "const ms = Number(rawMs)",
+    "writeFileSync(`${id}.started`, String(Date.now()))",
+    "const end = Date.now() + ms",
+    "while (Date.now() < end) {}",
+    "writeFileSync(`${id}.done`, String(Date.now()))",
+    "appendFileSync(\"runs.log\", `${id}\\n`)",
+    "process.stdout.write(`output of ${id}\\n`)",
+    "",
+  ].join("\n"))
+  writeFileSync(path.join(project, "package.json"), JSON.stringify({
+    name: "dev-rover-orchestrator-fixture",
+    private: true,
+    type: "module",
+    scripts: {
+      typecheck: "node stub.mjs typecheck 500",
+      lint: "node stub.mjs lint 500",
+      "test:web": "node stub.mjs test-web 500",
+      "test:e2e:web": "node stub.mjs test-e2e-web 500",
+    },
+  }))
+  mkdirSync(path.join(project, "scripts"), { recursive: true })
+  writeFileSync(path.join(project, "scripts", "test-shard.ts"), [
+    'import { appendFileSync, writeFileSync } from "node:fs"',
+    "const id = `test-${process.argv[2]}`",
+    "const ms = 500",
+    "writeFileSync(`${id}.started`, String(Date.now()))",
+    "const end = Date.now() + ms",
+    "while (Date.now() < end) {}",
+    "writeFileSync(`${id}.done`, String(Date.now()))",
+    "appendFileSync(\"runs.log\", `${id}\\n`)",
+    "process.stdout.write(`output of ${id}\\n`)",
+    "",
+  ].join("\n"))
 }
 
 interface CliRun {
@@ -188,6 +227,39 @@ test("the CLI runs checks once, prints per-check paths and durations, and exits 
   // existing reaper removes it without waiting a day.
   cleanStale()
   assert.equal(existsSync(retained), false, "npm run test:clean reaps a retained run directory")
+})
+
+test("the CLI without --plan runs every declared repository check once with bounded overlap", () => {
+  const project = gitFixture("orchestrator-default-plan").project
+  writeDefaultPlanFixture(project)
+  const result = spawnSync(process.execPath, [ORCHESTRATOR, "--concurrency", "2"], {
+    cwd: project,
+    env: cleanEnv(),
+    encoding: "utf8",
+    timeout: 120_000,
+  })
+  const stdout = result.stdout ?? ""
+  assert.equal(result.status, 0, stdout + (result.stderr ?? ""))
+  const expected = REPOSITORY_CHECKS.map((check) => check.id)
+  const runs = readFileSync(path.join(project, "runs.log"), "utf8").trim().split(/\r?\n/)
+  assert.equal(runs.length, expected.length, `unexpected command runs: ${runs.join(", ")}`)
+  for (const id of expected) {
+    assert.equal(runs.filter((run) => run === id).length, 1, `${id} ran exactly once`)
+    assert.match(stdout, new RegExp(`PASS\\s+${id}\\b`))
+  }
+  const events = expected
+    .flatMap((id) => [
+      { at: Number(readFileSync(path.join(project, `${id}.started`), "utf8")), delta: 1 },
+      { at: Number(readFileSync(path.join(project, `${id}.done`), "utf8")), delta: -1 },
+    ])
+    .sort((left, right) => left.at - right.at)
+  let active = 0
+  let maxActive = 0
+  for (const event of events) {
+    active += event.delta
+    maxActive = Math.max(maxActive, active)
+  }
+  assert.equal(maxActive, 2, "checks overlap within the requested concurrency bound")
 })
 
 test("the CLI refuses an external suite lock and a dirty dev-rover worktree", () => {

@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs"
 import path from "node:path"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
+import { isStrictlyWithin, resolvedPath } from "./contained-path.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, isOrchestratorChild } from "./suite-lock.ts"
 
 /**
@@ -29,7 +30,7 @@ const coverage = process.env.DEV_ROVER_COVERAGE === "1"
 const globs = args.filter((argument) => !argument.startsWith("--"))
 const root = process.cwd()
 const gitExecutable = resolveExecutable("git")
-const coverageFile = coverageFileArg?.slice("--coverage-file=".length) ?? process.env.DEV_ROVER_COVERAGE_FILE ?? "coverage/lcov.info"
+const requestedCoverageFile = coverageFileArg?.slice("--coverage-file=".length) ?? process.env.DEV_ROVER_COVERAGE_FILE ?? "coverage/lcov.info"
 
 const { removed, remaining, logs } = reapStale()
 if (removed > 0) console.log(`reaped ${removed} temp folders left by an interrupted run`)
@@ -56,10 +57,11 @@ if (!orchestrated) {
   }
 }
 
-if (coverage) mkdirSync(path.dirname(path.resolve(root, coverageFile)), { recursive: true })
 let reporters: string[] = []
 if (coverage) {
-  reporters = ["--experimental-test-coverage", `--test-reporter=${reporter?.slice("--reporter=".length) ?? "spec"}`, "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${coverageFile}`]
+  const coverageDestination = resolveCoverageDestination(root, requestedCoverageFile)
+  mkdirSync(path.dirname(coverageDestination), { recursive: true })
+  reporters = ["--experimental-test-coverage", `--test-reporter=${reporter?.slice("--reporter=".length) ?? "spec"}`, "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${coverageDestination}`]
 } else if (reporter) {
   reporters = [`--test-reporter=${reporter.slice("--reporter=".length)}`]
 }
@@ -69,6 +71,22 @@ const result = spawnSync(
   { cwd: root, stdio: "inherit" },
 )
 process.exit(result.status ?? 1)
+
+function resolveCoverageDestination(root: string, requested: string): string {
+  let rootReal: string
+  let coverageRoot: string
+  let candidateReal: string
+  try {
+    rootReal = resolvedPath(root)
+    coverageRoot = resolvedPath(path.join(root, "coverage"))
+    candidateReal = resolvedPath(path.resolve(root, requested))
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error))
+  }
+  if (!isStrictlyWithin(rootReal, coverageRoot)) fail(`the coverage directory ${path.join(root, "coverage")} escapes the checkout`)
+  if (!isStrictlyWithin(coverageRoot, candidateReal)) fail(`coverage destination "${requested}" must be strictly inside ${path.join(root, "coverage")}`)
+  return candidateReal
+}
 
 function fail(message: string): never {
   console.error(`tests refused: ${message}`)
