@@ -19,3 +19,8 @@ export class ConfigError extends Error {
 function format(issue: ConfigIssue): string {
   return issue.path ? `${issue.source}: ${issue.path}: ${issue.message}` : `${issue.source}: ${issue.message}`
 }
+
+/** Validation issues on one line, for a stop message that names them all. */
+export function formatConfigIssues(issues: readonly ConfigIssue[]): string {
+  return issues.map(format).join("; ")
+}

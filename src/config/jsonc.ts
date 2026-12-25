@@ -14,8 +14,17 @@ export interface ReadContext {
 /** Reads a JSONC config file. Returns undefined when the file does not exist. */
 export function readLayer(file: string, label: string, context: ReadContext, contents?: string): Record<string, unknown> | undefined {
   if (contents === undefined && !existsSync(file)) return undefined
+  let text = contents
+  if (text === undefined) {
+    try {
+      text = readFileSync(file, "utf8")
+    } catch (error) {
+      context.issues.push({ source: label, message: `cannot read the file: ${error instanceof Error ? error.message : String(error)}` })
+      return undefined
+    }
+  }
   const errors: ParseError[] = []
-  const value: unknown = parse(contents ?? readFileSync(file, "utf8"), errors, { allowTrailingComma: true, disallowComments: false })
+  const value: unknown = parse(text, errors, { allowTrailingComma: true, disallowComments: false })
   if (errors.length > 0) {
     for (const error of errors) {
       context.issues.push({ source: label, message: `invalid JSONC (${printParseErrorCode(error.error)} at offset ${error.offset})` })

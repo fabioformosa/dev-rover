@@ -1,6 +1,6 @@
-import { mkdirSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync } from "node:fs"
 import path from "node:path"
-import type { CheckConfig, DevRoverConfig } from "../../src/config/index.ts"
+import { resolveWorktreeChecks, type CheckConfig, type DevRoverConfig } from "../../src/config/index.ts"
 import { defaults } from "../../src/config/defaults.ts"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import type { EngineDeps } from "../../src/engine/engine.ts"
@@ -11,8 +11,9 @@ import type {
   PlanEvent, Publication, PushResult, ReleaseInput, ReleasePort, RepoRef, RouteDecision, RouteRequest, RouterPort, RunEvent, RunState, SessionRecord, StorePort, Task,
   TrackerPort, WorkerInput, WorkerPort, WorkerRole, Workspace, PullCheckout, PullRecord, WorktreeHookPort,
 } from "../../src/engine/types.ts"
-import { HookRejected } from "../../src/engine/types.ts"
+import { DEFAULT_REPO, HookRejected } from "../../src/engine/types.ts"
 import { acceptanceCriteria, loadTemplate, loadTemplates, type DescriptionFormat } from "../../src/template/index.ts"
+import { tempDir } from "./temp.ts"
 
 const WORK_ITEM = loadTemplate("builtin:work-item", ".")
 
@@ -203,7 +204,9 @@ export class FakeGit implements GitPort {
     this.journal.push("restore")
     if (!this.workspaceRoot) return { ...workspace, path: `/other-machine${workspace.path}` }
     const restored = path.join(this.workspaceRoot, "restored", path.basename(workspace.path))
-    mkdirSync(restored, { recursive: true })
+    // The restored worktree holds the branch content of the original, including its check file.
+    if (existsSync(workspace.path)) cpSync(workspace.path, restored, { recursive: true })
+    else mkdirSync(restored, { recursive: true })
     return { ...workspace, path: restored }
   }
 
@@ -598,6 +601,8 @@ interface HarnessOptions {
   repoConfig?: (repo: string) => DevRoverConfig
   /** Check readiness per repository: a blocking result stops before the worktree. */
   readiness?: (repo: string) => CheckReadiness
+  /** Worktree check resolution; defaults to the real layering with the harness configuration as the main checkout. */
+  worktreeChecks?: NonNullable<EngineDeps["worktreeChecks"]>
   /** The project/hub root the recon role reads. */
   directory?: string
   /** A workspace hub: a work item without a route discovers its repositories. */
@@ -616,6 +621,50 @@ interface HarnessOptions {
 
 function repoRefs(repos: Array<string | RepoRef> | undefined): RepoRef[] {
   return (repos ?? []).map((repo) => (typeof repo === "string" ? { name: repo } : repo))
+}
+
+let harnessProjectDir: string | undefined
+
+/** A synthetic main project directory for the harness resolver: nothing is read from the repository running the tests. */
+function syntheticProjectDir(): string {
+  harnessProjectDir ??= tempDir("dev-rover-harness-project-")
+  return harnessProjectDir
+}
+
+/** The harness configuration as a project layer: effective-only repository keys do not belong there. */
+function projectConfigText(config: DevRoverConfig): string {
+  const project = structuredClone(config) as unknown as Record<string, unknown>
+  delete project.checks
+  delete project.worktree
+  delete project.directions_group
+  const vcs = project.vcs as Record<string, unknown>
+  delete vcs.main_branch
+  return JSON.stringify(project)
+}
+
+/**
+ * The harness's real worktree check resolver. The harness configuration stays the main checkout's
+ * baseline (through a synthetic hub layer, which the repository layer replaces when present), while
+ * derived checks and `.dev-rover/repo.jsonc` are read from the worktree on disk.
+ */
+function harnessWorktreeChecks(base: DevRoverConfig, repoConfig: ((repo: string) => DevRoverConfig) | undefined): NonNullable<EngineDeps["worktreeChecks"]> {
+  const projectDir = syntheticProjectDir()
+  const projectText = projectConfigText(base)
+  const checksFor = (repo: string) => ((repo !== DEFAULT_REPO ? repoConfig?.(repo) : undefined) ?? base).checks
+  return (repo, worktree) => {
+    const repoName = repo === DEFAULT_REPO ? "project" : repo
+    const fileContents = new Map<string, string>([[path.join(projectDir, ".dev-rover", "config.jsonc"), projectText]])
+    const baseline = checksFor(repo)
+    if (baseline.length > 0) fileContents.set(path.join(projectDir, ".dev-rover", "repos", `${repoName}.jsonc`), JSON.stringify({ checks: baseline }))
+    return resolveWorktreeChecks({
+      projectDir,
+      worktree,
+      repoName,
+      env: {},
+      userConfigPath: path.join(projectDir, "no-user-config.jsonc"),
+      fileContents,
+    })
+  }
 }
 
 export function harness(options: HarnessOptions = {}) {
@@ -643,6 +692,7 @@ export function harness(options: HarnessOptions = {}) {
     config, tracker, git, checks, ci, gate, store, worker, sessionId, directory: options.directory ?? ".", hub: options.hub ?? false, templates, release,
     repos: repoRefs(options.repos),
     ...(options.repoConfig ? { repoConfig: options.repoConfig } : {}),
+    worktreeChecks: options.worktreeChecks ?? harnessWorktreeChecks(config, options.repoConfig),
     ...(options.readiness ? { readiness: options.readiness } : {}),
     ...(options.worktreeHooks ? { worktreeHooks: options.worktreeHooks } : {}),
     ...(options.mainWorktree ? { mainWorktree: options.mainWorktree } : {}),

@@ -1053,10 +1053,11 @@ export interface ReviewRound {
   evidence?: string
   reports: Array<{ role: WorkerRole; report: ReviewReport }>
   /**
-   * The evidence under review, per repository: the fingerprint the ledger keys on and the head the
-   * reviewers saw. Kept in the round, so a resume reuses the same `verified` entries.
+   * The evidence under review, per repository: the fingerprint the ledger keys on, the head the
+   * reviewers saw and the declared checks resolved from the worktree. Kept in the round, so a resume
+   * reuses the same `verified` entries.
    */
-  repos?: Record<string, { fingerprint: string; head?: string }>
+  repos?: Record<string, { fingerprint: string; head?: string; checks?: CheckConfig[] }>
 }
 
 /**

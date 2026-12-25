@@ -1685,6 +1685,7 @@ export class DevRover {
       ...(project.release ? { release: project.release } : {}),
       templates: project.templates,
       repoConfig: project.repoConfig,
+      worktreeChecks: (repo, worktree) => project.worktreeChecks(repo, worktree),
       readiness: (repo) => this.readiness(project, repo),
       repos: project.repos,
       store,
@@ -1762,7 +1763,7 @@ export class DevRover {
         ...(checkTimeoutFlag !== undefined ? { checkTimeoutFlag } : {}),
         ...(project.ci ? { ci: project.ci } : {}), ...(project.release ? { release: project.release } : {}),
         forgeFor: (repo) => project.forgeFor(repo, child.signal),
-        templates: project.templates, repoConfig: project.repoConfig, readiness: (repo) => this.readiness(project, repo), repos: project.repos, store, sessionId: sessionID, directory: project.dir, mainWorktree: (repo) => project.repoDir(repo), worktreeHooks: this.hooks, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
+        templates: project.templates, repoConfig: project.repoConfig, worktreeChecks: (repo, worktree) => project.worktreeChecks(repo, worktree), readiness: (repo) => this.readiness(project, repo), repos: project.repos, store, sessionId: sessionID, directory: project.dir, mainWorktree: (repo) => project.repoDir(repo), worktreeHooks: this.hooks, hub: project.discovered.some((hit) => path.resolve(hit.path) !== path.resolve(project.dir)), signal: child.signal, worker, router,
         gate: this.gate({
           sessionID, source, signal: child.signal, announce: (text) => notifier.say(text),
           asking: (action) => notifier.beacon(id, "waiting", `${taskId} ${gateDetail(action)}`),

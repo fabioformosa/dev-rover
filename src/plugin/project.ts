@@ -8,7 +8,7 @@ import { createCi, createForge, createRelease, createTracker, type AdapterContex
 import { ReleaseByRepo, type SkillRunner } from "../adapters/release.ts"
 import { resolveEffectiveConfig } from "../application/config-provenance.ts"
 import { discoverRepositories, indexRepositories } from "../application/project-context.ts"
-import { positiveDuration, type DevRoverConfig, type LoadOptions, type Sources } from "../config/index.ts"
+import { positiveDuration, resolveWorktreeChecks, type DevRoverConfig, type LoadOptions, type Sources, type WorktreeChecksResolution } from "../config/index.ts"
 import type { ChecksPort, CiPort, ForgePort, GitPort, ReleasePort, RepoRef, TrackerPort } from "../engine/types.ts"
 import { DEFAULT_REPO } from "../engine/types.ts"
 import { normalize, type RepoHit } from "../repos/index.ts"
@@ -32,6 +32,8 @@ export interface Project {
   discovered: RepoHit[]
   repoDir(repo: string): string
   repoConfig(repo: string): DevRoverConfig
+  /** Effective checks of a repository read from a task worktree working tree through the normal layering. */
+  worktreeChecks(repo: string, worktree: string): WorktreeChecksResolution
   /** Where each value of a repository's settings comes from: a file, `detected: …`, or the project. */
   repoSources(repo: string): Sources
   tracker: TrackerPort
@@ -72,6 +74,10 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     return found
   }
   const repoConfig = (repo: string) => repoResolved(repo).config
+  const worktreeChecks = (repo: string, worktree: string): WorktreeChecksResolution => {
+    const repoName = repo === DEFAULT_REPO ? undefined : hitOf(repo).name
+    return resolveWorktreeChecks({ ...base, worktree, ...(repoName ? { repoName } : {}) })
+  }
 
   const templates = loadTemplates(config.plan.templates, { projectDir: dir, requireAcceptanceCriteria: config.tracker.require_acceptance_criteria })
   const exploreTemplates = { container: loadTemplate(config.explore.templates.container, dir), item: loadTemplate(config.explore.templates.item, dir) }
@@ -104,6 +110,7 @@ export function openProject(dir: string, options: OpenOptions = {}): Project {
     discovered,
     repoDir,
     repoConfig,
+    worktreeChecks,
     repoSources: (repo) => repoResolved(repo).sources,
     tracker: createTracker(context),
     git: new GitCli({ repoDir, worktreeRoot: path.resolve(dir, config.vcs.worktrees), ...(options.signal ? { signal: options.signal } : {}) }),

@@ -23,6 +23,20 @@ describe("green ledger", () => {
     assert.equal(ledger.green("other", "npm test", "tree1"), undefined)
   })
 
+  it("refreshes the declared checks and prunes the greens no longer declared", () => {
+    const greens: Greens = {}
+    const ledger = new GreenLedger(greens, () => "", () => [{ id: "test", run: "npm test" }, { id: "lint", run: "npm run lint" }])
+    ledger.record(".", "npm test", "tree1")
+    ledger.record(".", "npm run lint", "tree1")
+
+    ledger.declareChecks(".", [{ id: "test", run: "npm test" }, { id: "e2e", run: "npm run e2e" }])
+
+    assert.equal(ledger.isCheck(".", "npm run lint"), false, "a removed check is no longer declared")
+    assert.equal(ledger.isCheck(".", "npm run e2e"), true, "a newly declared check is recognized")
+    assert.equal(greens["."]?.[normalizeCommand("npm run lint")], undefined, "its green was pruned")
+    assert.ok(greens["."]?.[normalizeCommand("npm test")], "a still declared green stays")
+  })
+
   it("makes every green stale when what the content does not show changes", () => {
     let artifacts = "billing-model 2.1.0-SNAPSHOT"
     const ledger = new GreenLedger({}, () => artifacts, () => [])

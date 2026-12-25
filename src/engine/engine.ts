@@ -1,6 +1,6 @@
 import path from "node:path"
 import { formatWorktreeHookFailure, sharedWorktreeHooks } from "../adapters/worktree-hook.ts"
-import { allowedLayers, ConfigError, driveModeProblem, duration, formatDuration, layerModel, limitViolation, positiveDuration, type CheckConfig, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef } from "../config/index.ts"
+import { allowedLayers, ConfigError, driveModeProblem, duration, formatConfigIssues, formatDuration, layerModel, limitViolation, positiveDuration, type CheckConfig, type ConfigOverride, type DevRoverConfig, type DriveLayer, type HumanReviewPoint, type LogicalState, type ModelRef, type WorktreeChecksResolution } from "../config/index.ts"
 import { workflowProblem } from "../config/workflow.ts"
 import type { CheckReadiness } from "./check-readiness.ts"
 import { dependsOn, routeOf, templateFor, type Templates } from "../template/index.ts"
@@ -8,7 +8,7 @@ import { routeBoard, routeBoardNotice } from "./board.ts"
 import { fromCheckpoint, frozenConfig, latestCheckpoint, restoreTurnNo, runStatus, toCheckpoint } from "./checkpoint.ts"
 import { demoteReopenedNotes, describeFinding, describeTally, findingPath, mergeReviewFindings, tallyOf } from "./findings.ts"
 import { changedLineRanges, integrityFindings, type LineRange } from "./integrity.ts"
-import { GreenLedger, type GreenEntry, type Greens } from "./ledger.ts"
+import { GreenLedger, normalizeCommand, type GreenEntry, type Greens } from "./ledger.ts"
 import { trackerMarkerHeader } from "./presentation.ts"
 import { hasCommentSource, MalformedReportError, OMIT_ANSWERS_NOTE, parseReviewReport, parseWorkReport } from "./reports.ts"
 import { bindSession, checkSession, WorkerPlacementError } from "./sessions.ts"
@@ -47,6 +47,11 @@ export interface EngineDeps {
   templates?: Templates
   /** Effective configuration of a repository of the route, with its repo.jsonc. Defaults to `config`. */
   repoConfig?: (repo: string) => DevRoverConfig
+  /**
+   * Resolves a repository's effective `checks` from its task worktree working tree, with the project
+   * directory still the main project root. Absent keeps the startup configuration's checks.
+   */
+  worktreeChecks?: (repo: string, worktree: string) => WorktreeChecksResolution | Promise<WorktreeChecksResolution>
   /** Whether a repository may enter the run, checked on its main checkout before the worktree. */
   readiness?: (repo: string) => CheckReadiness
   /** The repositories the project found on disk: what a Route can name. */
@@ -649,13 +654,17 @@ class Run {
 
   /** The checks already green, shared by every loop of the run and by its workers. */
   private readonly ledger: GreenLedger
+  /** The declared checks of each repository, as the last worktree resolution read them. */
+  private readonly resolvedChecks = new Map<string, CheckConfig[]>()
+  /** Repositories whose launch answers were already reported as superseded by a worktree file. */
+  private readonly supersededAnswers = new Set<string>()
 
   constructor(deps: EngineDeps, state: RunState, leg?: number) {
     this.deps = deps
     this.state = state
     this.fixedLeg = leg
     this.s = leg === undefined ? state : legRunOf(state, leg)
-    this.ledger = new GreenLedger(greensOf(state), () => (this.multiLeg ? JSON.stringify(this.upstream()) : ""), (repo) => this.repoConfig(repo).checks)
+    this.ledger = new GreenLedger(greensOf(state), () => (this.multiLeg ? JSON.stringify(this.upstream()) : ""), (repo) => this.resolvedChecks.get(repo) ?? this.repoConfig(repo).checks)
   }
 
   private get at(): number {
@@ -819,6 +828,65 @@ class Run {
     const config = configFor(this.deps, repo)
     const checks = this.state.answers?.[repo]?.checks
     return checks ? { ...config, checks } : config
+  }
+
+  /**
+   * Resolves the effective checks of a repository from its task worktree working tree and refreshes
+   * the ledger for them (pruning greens no longer declared). A worktree `.dev-rover/repo.jsonc` is
+   * the source of truth after preflight: launch answers for checks apply only when the worktree has
+   * no `.dev-rover/repo.jsonc` layer at all, and differing answers are ignored with a warning when
+   * the file exists. A missing file has no repository layer: normal layering falls through to
+   * project/derived checks. An unreadable, malformed or invalid file stops the run before any check
+   * runs or any reviewer/coordinator is called, naming the repository, file and validation issues.
+   * Undefined means the run stopped.
+   */
+  private async resolveRepoChecks(repo: string): Promise<CheckConfig[] | undefined> {
+    const workspace = this.workspace(repo)
+    const fallbackFile = path.join(workspace.path, ".dev-rover", "repo.jsonc")
+    const callback = this.deps.worktreeChecks
+    let resolved: WorktreeChecksResolution
+    if (!callback) {
+      resolved = { ok: true, checks: this.repoConfig(repo).checks, hasRepositoryFile: false, file: fallbackFile, warnings: [] }
+    } else {
+      try {
+        resolved = await callback(repo, workspace.path)
+      } catch (error) {
+        resolved = { ok: false, file: fallbackFile, issues: [{ source: fallbackFile, message: error instanceof Error ? error.message : String(error) }] }
+      }
+    }
+    if (!resolved.ok) {
+      const named = repo === DEFAULT_REPO ? `the project (${DEFAULT_REPO})` : repo
+      await this.stop(`${named}: the worktree check file ${resolved.file} is invalid: ${formatConfigIssues(resolved.issues)}`)
+      return undefined
+    }
+    const answers = this.state.answers?.[repo]?.checks
+    let checks = resolved.checks
+    if (!resolved.hasRepositoryFile && answers !== undefined) {
+      checks = answers
+    } else if (resolved.hasRepositoryFile && answers !== undefined && !sameChecks(answers, resolved.checks)) {
+      this.warnAnswersSuperseded(repo, resolved.file)
+    }
+    this.resolvedChecks.set(repo, checks)
+    this.ledger.declareChecks(repo, checks)
+    return checks
+  }
+
+  /** Resolves every repository of a round before any check runs or any reviewer is called. */
+  private async resolveRoundChecks(repos: string[]): Promise<Map<string, CheckConfig[]> | undefined> {
+    const resolved = new Map<string, CheckConfig[]>()
+    for (const repo of repos) {
+      const checks = await this.resolveRepoChecks(repo)
+      if (!checks) return undefined
+      resolved.set(repo, checks)
+    }
+    return resolved
+  }
+
+  private warnAnswersSuperseded(repo: string, file: string): void {
+    if (this.supersededAnswers.has(repo)) return
+    this.supersededAnswers.add(repo)
+    const named = repo === DEFAULT_REPO ? `the project (${DEFAULT_REPO})` : repo
+    this.emit({ type: "warning", message: `${named}: the checks in ${file} superseded the checks answered at launch; the launch answers were ignored` })
   }
 
   /** The pipelines a human named at launch, when the project's rule did not find them. */
@@ -1052,13 +1120,16 @@ class Run {
   }
 
   private async checks() {
+    const repos = this.developmentRepos()
+    const checks = await this.resolveRoundChecks(repos)
+    if (!checks) return
     if (this.config.run.local_checks !== "off") {
-      for (const repo of this.developmentRepos()) {
-        const green = await this.runChecks(repo, this.repoConfig(repo).checks)
+      for (const repo of repos) {
+        const green = await this.runChecks(repo, checks.get(repo)!)
         if (!green) return
       }
     }
-    const integrity = (await Promise.all(this.developmentRepos().map(async (repo) => {
+    const integrity = (await Promise.all(repos.map(async (repo) => {
       const found = integrityFindings(await this.deps.git.diff(this.workspace(repo), this.diffBase(repo)))
       return found.map((f) => (repo === DEFAULT_REPO ? f : { ...f, location: `${repo}: ${f.location}` }))
     }))).flat()
@@ -1070,6 +1141,7 @@ class Run {
     await this.transition("in_review")
     const roles = this.config.run.reviewers.map((kind) => `reviewer.${kind}` as WorkerRole)
     const round = await this.reviewRound()
+    if (!round) return
     const known = round.reports.length
     const reports = await Promise.all(roles.map((role) => this.reviewOf(round, role)))
     if (this.state.status !== "active") return
@@ -1244,12 +1316,16 @@ class Run {
    * keyed on and the head seen here: the brief's `verified` reads the former, the next review's delta
    * starts from the latter.
    */
-  private async reviewRound(): Promise<ReviewRound> {
+  private async reviewRound(): Promise<ReviewRound | undefined> {
     const repos = this.developmentRepos()
     const ledger = this.proofLedger()
     const devEvidence = JSON.stringify(this.s.devEvidence ?? [])
+    // The resolved checks are read from the worktree before anything else: an invalid check file
+    // stops the run before any reviewer or coordinator is called.
+    const resolved = await this.resolveRoundChecks(repos)
+    if (!resolved) return undefined
     // Without a fingerprint there is no way to tell one content from another: nothing is reused.
-    const evidence: Record<string, { fingerprint: string; head?: string }> = {}
+    const evidence: Record<string, { fingerprint: string; head?: string; checks: CheckConfig[] }> = {}
     const parts: string[] = []
     for (const repo of repos) {
       const fingerprint = await this.fingerprint(this.workspace(repo), "the review is asked again")
@@ -1259,7 +1335,7 @@ class Run {
       }
       parts.push(`${repo}:${fingerprint}`)
       const head = await this.headOf(repo)
-      evidence[repo] = { fingerprint, ...(head ? { head } : {}) }
+      evidence[repo] = { fingerprint, ...(head ? { head } : {}), checks: resolved.get(repo)! }
     }
     const content = parts.length === 0 ? "none" : parts.join("|")
     // A checkpoint written before the round carried the evidence reads as no evidence: same reports on resume.
@@ -1267,7 +1343,8 @@ class Run {
     if (this.s.reviews?.content !== content || this.s.reviews?.ledger !== ledger || previousEvidence !== devEvidence) {
       this.s.reviews = { content, ledger, evidence: devEvidence, reports: [], repos: evidence }
     }
-    // A round written before the brief carried the green checks recomputes them: same entries on resume.
+    // Keep the resolved checks in the round's evidence: the brief's verified and a resume read the
+    // same snapshot the gate used.
     else this.s.reviews.repos = evidence
     return this.s.reviews
   }
@@ -1305,9 +1382,10 @@ class Run {
     return this.developmentRepos().flatMap((repo) => this.verifiedChecksOf(repo, repos[repo]))
   }
 
-  private verifiedChecksOf(repo: string, evidence: { fingerprint: string; head?: string } | undefined): VerifiedCheck[] {
+  private verifiedChecksOf(repo: string, evidence: { fingerprint: string; head?: string; checks?: CheckConfig[] } | undefined): VerifiedCheck[] {
     if (!evidence) return []
-    return this.repoConfig(repo).checks.flatMap((check) => {
+    const checks = evidence.checks ?? this.resolvedChecks.get(repo) ?? this.repoConfig(repo).checks
+    return checks.flatMap((check) => {
       const green = this.ledger.green(repo, check.run, evidence.fingerprint)
       return green ? [verifiedCheck(repo, check, evidence.head, green)] : []
     })
@@ -1423,7 +1501,9 @@ class Run {
     }
     let mergedSha = result.sha
     if (result.kind === "merge-commit" && this.config.run.local_checks !== "off") {
-      if (!(await this.runChecks(repo, this.repoConfig(repo).checks))) return false
+      const checks = await this.resolveRepoChecks(repo)
+      if (!checks) return false
+      if (!(await this.runChecks(repo, checks))) return false
       // A check-fixer turn commits its fix on the branch: push the branch head, not the pre-fix merge commit.
       mergedSha = (await this.headOf(repo, "the pre-fix merge commit is pushed instead")) ?? result.sha
     }
@@ -2398,6 +2478,19 @@ function namesRepo(finding: Finding, repo: string): boolean {
 /** Two conflict file sets name the same files, in any order. */
 function sameFileSet(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((file) => b.includes(file))
+}
+
+/** Whether two check lists declare the same checks, normalized for commands and defaulted fields. */
+function sameChecks(left: readonly CheckConfig[], right: readonly CheckConfig[]): boolean {
+  const canonical = (check: CheckConfig) => JSON.stringify({
+    id: check.id,
+    run: normalizeCommand(check.run),
+    targeted: check.targeted ?? null,
+    when: check.when ?? null,
+    blocking: check.blocking ?? true,
+    timeout: check.timeout ?? null,
+  })
+  return left.length === right.length && left.every((check, index) => canonical(check) === canonical(right[index]!))
 }
 
 function selectActionable(findings: Finding[], gate: DevRoverConfig["run"]["review_gate"]): Finding[] {

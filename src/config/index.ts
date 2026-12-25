@@ -1,4 +1,4 @@
-export { ConfigError, type ConfigIssue } from "./errors.ts"
+export { ConfigError, formatConfigIssues, type ConfigIssue } from "./errors.ts"
 export { duration, formatDuration, positiveDuration } from "./duration.ts"
 export {
   configSourceLabel,
@@ -23,3 +23,4 @@ export {
 } from "./load.ts"
 export { allowedLayers, DRIVE_LAYERS, driveModeProblem, formatModelRef, layerModel, parseModelRef, routerModel, type ModelRef } from "./models.ts"
 export type * from "./types.ts"
+export { resolveWorktreeChecks, type WorktreeChecksInput, type WorktreeChecksResolution } from "./worktree.ts"

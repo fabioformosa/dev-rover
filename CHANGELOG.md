@@ -81,6 +81,17 @@ release replaces the marker with its version and date.
 - **`run.max_dev_turns` now accepts up to 20** instead of 10, so long review-driven rework cycles can
   be configured without a project limit.
 
+### Fixed
+
+- **Declared checks are read from the task branch under review** on every check and review round,
+  instead of the main checkout's list read once at startup. A branch, or an alignment merge with
+  main, that adds, changes or removes a check in `.dev-rover/repo.jsonc` now runs, records and
+  verifies that branch's list: removed or replaced commands leave no green entry behind, an
+  unreadable, malformed or invalid check file stops the run before any check or review names the
+  file and its validation issues, and launch answers for checks are used only when the branch has
+  no check file (otherwise the file wins and a warning says the answers were ignored). Runs whose
+  branch declared a different check list from main were affected.
+
 ## [0.13.0] - 2026-12-22
 
 ### Added

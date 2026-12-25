@@ -31,6 +31,8 @@ export class GreenLedger {
   private readonly greens: Greens
   private readonly salt: () => string
   private readonly checksOf: (repo: string) => CheckConfig[]
+  /** The checks declared for each repository, as the last worktree refresh resolved them. */
+  private readonly declared = new Map<string, readonly CheckConfig[]>()
 
   /**
    * `salt`: what the content does not show but the checks build against, e.g. the artifacts the
@@ -45,7 +47,23 @@ export class GreenLedger {
   /** Whether the command is one of the repository's checks: only those are looked up. */
   isCheck(repo: string, command: string): boolean {
     const wanted = normalizeCommand(command)
-    return this.checksOf(repo).some((check) => normalizeCommand(check.run) === wanted)
+    const checks = this.declared.get(repo) ?? this.checksOf(repo)
+    return checks.some((check) => normalizeCommand(check.run) === wanted)
+  }
+
+  /**
+   * Refreshes the checks declared for a repository and prunes the greens whose normalized command
+   * is no longer among them: a removed or modified check leaves nothing behind.
+   */
+  declareChecks(repo: string, checks: readonly CheckConfig[]): void {
+    this.declared.set(repo, [...checks])
+    const entries = this.greens[repo]
+    if (!entries) return
+    const declared = new Set(checks.map((check) => normalizeCommand(check.run)))
+    for (const command of Object.keys(entries)) {
+      if (!declared.has(command)) delete entries[command]
+    }
+    if (Object.keys(entries).length === 0) delete this.greens[repo]
   }
 
   green(repo: string, command: string, tree: string): GreenEntry | undefined {
