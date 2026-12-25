@@ -3,28 +3,22 @@
 // The npm "build" script is a deliberate human act (scripts/build.ts) and must not run inside a
 // dev-rover run, so the checks are declared here instead of taking the derived `npm run build`.
 //
-// Separate checks, not one `npm run check`: a red then names the step that failed, and the
-// check-fixer re-runs only that step — the lint in seconds, instead of the whole suite.
+// One check runs `scripts/check-orchestrator.ts`, which runs every repository check command once
+// with bounded parallelism, writes one log per check under the temp folder, and prints per-check
+// status/duration plus the total. A red still names the failing check id in that summary and keeps
+// the run's log directory for diagnosis; a green removes it.
 //
-// The test checks are the three Node shards (`.github/workflows/ci.yml`), with the same
-// `node scripts/test-shard.ts <shard>` command, plus the frontend unit tests and the Playwright
-// smoke suite. A red names the shard or suite that failed. CI sets `DEV_ROVER_COVERAGE=1`; the
-// gate does not (a check command has no portable way to prefix an environment variable), so
-// coverage stays a CI-only difference.
+// The orchestrator owns the checkout suite lock for its child shards, so the Node shards run in
+// parallel in one workspace. CI sets `DEV_ROVER_COVERAGE=1` and each shard writes its own
+// `coverage/lcov-<shard>.info` before CI merges them with the web coverage report.
 //
-// The declared runs do not match the derived ones (`npm run build`, `npm run typecheck`,
+// The declared run does not match the derived ones (`npm run build`, `npm run typecheck`,
 // `npm run lint`, `npm test`), so the set is CUSTOM and not STALE: a subset of the derived set
 // stops the run before the worktree (src/engine/check-readiness.ts).
 {
   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [
-    { "id": "typecheck", "run": "npm run typecheck", "timeout": "10m" },
-    { "id": "lint", "run": "npm run lint", "timeout": "20m" },
-    { "id": "test-plugin", "run": "node scripts/test-shard.ts plugin", "timeout": "30m" },
-    { "id": "test-contract", "run": "node scripts/test-shard.ts contract", "timeout": "20m" },
-    { "id": "test-rest", "run": "node scripts/test-shard.ts rest", "timeout": "30m" },
-    { "id": "test-web", "run": "npm run test:web", "timeout": "10m" },
-    { "id": "test-e2e-web", "run": "npm run test:e2e:web", "timeout": "30m" }
+    { "id": "checks", "run": "node scripts/check-orchestrator.ts", "timeout": "60m" }
   ],
   "worktree": {
     "run": "node .dev-rover/worktree-setup.mjs",

@@ -309,7 +309,14 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
   const unavailableMessage = settingsUnavailableMessage(active, projectsPending)
   switch (activeId) {
     case "workflow":
-      return <WorkflowView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+      return (
+        <WorkflowView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+          onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
+        />
+      )
     case "settings":
       return <SettingsView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} focus={focus} />
     case "repos":

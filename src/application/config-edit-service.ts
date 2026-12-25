@@ -14,6 +14,7 @@ import { CONFIG_SCHEMA, ignoreLocalConfig, projectConfigText, projectScaffold } 
 import { workflowProblems } from "../config/workflow.ts"
 import type { DevRoverConfig } from "../config/types.ts"
 import { augmentWorkflowProperties, buildWorkflowModel } from "./workflow-model.ts"
+import { buildRehearsalCatalog, buildRehearsalSimulation } from "./rehearsal/catalog.ts"
 import type {
   ConfigContext,
   ConfigFileChange,
@@ -30,6 +31,11 @@ import type {
   ConfigStatus,
   ConfigValidationIssue,
   CreationShapeId,
+  RehearsalCatalogRequest,
+  RehearsalCatalogResponse,
+  RehearsalDraftIssue,
+  RehearsalSimulateRequest,
+  RehearsalSimulateResponse,
   WorkflowResponse,
 } from "../ui/contracts/index.ts"
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
@@ -66,6 +72,16 @@ export type ConfigPreviewOutcome =
 
 export type WorkflowOutcome =
   | { kind: "response"; response: WorkflowResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type RehearsalCatalogOutcome =
+  | { kind: "response"; response: RehearsalCatalogResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type RehearsalSimulationOutcome =
+  | { kind: "response"; response: RehearsalSimulateResponse }
   | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
 
@@ -229,6 +245,67 @@ export class ConfigEditService {
     } catch (error) {
       if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
       throw error
+    }
+  }
+
+  /** Builds the rehearsal catalog from the candidate draft; never writes and never falls back. */
+  async rehearsalCatalog(projectId: string, selector: string | undefined, request?: RehearsalCatalogRequest): Promise<RehearsalCatalogOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const draft = this.resolveRehearsalDraft(scope, request)
+      const response = buildRehearsalCatalog({
+        effective: draft.effective,
+        valid: draft.valid,
+        issues: draft.issues,
+        ...(request?.fixtureId ? { selectedFixtureId: request.fixtureId } : {}),
+      })
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Simulates one fixture/scenario from the candidate draft; pure simulation, no writes or fallback. */
+  async rehearsalSimulate(projectId: string, selector: string | undefined, request: RehearsalSimulateRequest): Promise<RehearsalSimulationOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const draft = this.resolveRehearsalDraft(scope, request)
+      const response = buildRehearsalSimulation({
+        effective: draft.effective,
+        valid: draft.valid,
+        issues: draft.issues,
+        request,
+      })
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  private resolveRehearsalDraft(
+    scope: EditScope,
+    request: { edits: readonly ConfigPropertyEdit[]; createInitial?: boolean; creationShape?: CreationShapeId } | undefined,
+  ): { effective: Record<string, unknown> | undefined; valid: boolean; issues: RehearsalDraftIssue[] } {
+    const files = this.readFiles(scope)
+    const edits = request?.edits ?? []
+    const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape)
+    const resolution = this.resolveCandidate(scope, built.fileContents)
+    const preview = this.previewResponse(scope, built, resolution, edits)
+    const issues: RehearsalDraftIssue[] = preview.issues.map((issue) => ({
+      source: issue.source,
+      path: issue.path ?? "config",
+      message: issue.message,
+    }))
+    return {
+      effective: resolution.kind === "invalid" ? undefined : resolution.effective,
+      valid: preview.valid && resolution.kind !== "invalid",
+      issues,
     }
   }
 
