@@ -14,12 +14,16 @@ import { redactCredentialFields, redactSubstitutions } from "../config/redact.ts
 import { routeBoard } from "../engine/board.ts"
 import { capture } from "../engine/capture.ts"
 import { checkReadiness, type CheckReadiness } from "../engine/check-readiness.ts"
-import { applyDirectionsChange, directionsOpening, listDirections, loadDirections } from "../directions/index.ts"
+import { applyDirectionsChange, directionsOpening, listDirections, loadDirections, type DirectionsEntry } from "../directions/index.ts"
 import { planContainer, runContainer, type ContainerEvent, type ContainerOutcome, type ContainerPlan } from "../engine/container.ts"
 import { PLUGIN_RELOADED, resumeRun, startRun, STOPPED_BY_HUMAN, TURN_INTERRUPTED, type EngineDeps } from "../engine/engine.ts"
 import { startExplore, submitExplore, type ExploreDeps, type ExploreOutcome } from "../engine/explore.ts"
 import { startPlan, submitPlan, validatePlanDraft, type PlanDeps, type PlanOutcome } from "../engine/plan.ts"
-import { advanceAutoPlan, newAutoPlanRecord, renderAutoPlanSummary, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
+import { advanceAutoPlan, newAutoPlanRecord, renderAutoPlanSummary, stopAutoPlanRecord, type AutoPlanParent, type AutoPlanToolInput } from "../engine/auto-plan.ts"
+import {
+  batchActivate, batchComplete, batchNextChild, batchPlanned, batchStopped, newAutoPlanBatch, planContainerAuto,
+  renderAutoPlanBatchOpening, renderAutoPlanBatchReport, type AutoPlanBatchRecord,
+} from "../engine/plan-container.ts"
 import { nextPullRecord, PULL_STEP_ACTIONS, pullActionLabel, pullExplainBrief, pullReport, pullStepBrief, resolvePullStepAction, shortSha, type PullAction, type PullStep, type PullStepAction } from "../engine/pull.ts"
 import { conversationPrompt, converseReplies, converseTexts, parseDrafts } from "../engine/pull-converse.ts"
 import { developPull } from "../engine/pull-develop.ts"
@@ -960,10 +964,11 @@ export class DevRover {
   }
 
   /**
-   * `/dev-rover plan <ID> --auto`: validate and load directions before any child session opens, open
-   * the one questioner and one answerer as read-only native children of this plan session, persist
-   * the state, then hand the main session the auto-plan playbook. The work item is written only by
-   * the unchanged `dev_rover_plan` path after the human approves.
+   * `/dev-rover plan <ID> --auto`: validate and load directions before any preflight or child session,
+   * then either open the one questioner and one answerer as read-only native children of this plan
+   * session or propagate the automatic plan to a container's eligible direct sub-issues one after
+   * another in the same session. The work item is written only by the unchanged `dev_rover_plan` path
+   * after the human approves.
    */
   private async startAutoPlan(sessionID: string, id: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
     await ack.step("resolving the project")
@@ -980,6 +985,51 @@ export class DevRover {
       throw new Refusal(`automatic plan cannot start: ${describeError(error)}`)
     }
     await ack.step("reading the work item")
+    const target = await planContainerAuto(this.planDeps(project, sessionID), id)
+    if (target.kind === "single") {
+      return this.startSingleAutoPlan({ project, sessionID, id, directions: directions.entries, ack, delivery })
+    }
+    const store = this.store(project)
+    const batch = newAutoPlanBatch({
+      containerId: target.container.id,
+      planSessionId: sessionID,
+      eligible: target.eligible.map((task) => ({ id: task.id, title: task.title })),
+      skipped: target.skipped,
+      directions: directions.entries,
+    })
+    await this.postBatchNotice(sessionID, renderAutoPlanBatchOpening(batch))
+    if (target.eligible.length === 0) return
+    await bindSession(this.store(project), sessionID, "plan")
+    await store.saveAutoPlanBatch(batch)
+    await ack.step("opening the automatic planner")
+    const planSkills = await this.phaseSkills("plan", project.dir)
+    const first = target.eligible[0]!
+    try {
+      await this.activateBatchChild({ project, sessionID, batch, childId: first.id, planSkills })
+    } catch (error) {
+      const reason = describeError(error)
+      const stopped = batchStopped(batch, first.id, reason)
+      await this.closeBatch(project, sessionID, stopped, { summaryChild: first.id, stopRecord: { childId: first.id, reason } })
+      return
+    }
+    await ack.step("starting the plan turn")
+    await this.ctx.session.prompt({
+      sessionID,
+      text: `/dev-rover plan ${id} --auto: start the automatic plan of its sub-issue ${first.id}. Follow the dev-rover auto-plan playbook in the dev-rover context; advance with the dev_rover_auto_plan tool and deliver the validated draft with the unchanged dev_rover_plan tool.`,
+      ...(delivery ? { delivery } : {}),
+    })
+  }
+
+  /** The ordinary single-item automatic plan: the work item, its parent context and its own helper pair. */
+  private async startSingleAutoPlan(input: {
+    project: Project
+    sessionID: string
+    id: string
+    directions: DirectionsEntry[]
+    ack: Acknowledgement
+    delivery?: "steer" | "queue"
+  }) {
+    const { project, sessionID, id, directions, ack, delivery } = input
     const brief = await startPlan(this.planDeps(project, sessionID), id)
     const parentTask = brief.parent?.task
     const parent: AutoPlanParent | undefined = parentTask
@@ -995,13 +1045,13 @@ export class DevRover {
       questionerSessionId: children.questionerSessionId,
       answererSessionId: children.answererSessionId,
       brief,
-      directions: directions.entries,
+      directions,
       ...(parent ? { parent } : {}),
     }))
     await this.ctx.session.instructions.entry.put({
       sessionID,
       key: AUTO_PLAN_KEY,
-      value: autoPlanContext({ brief, directions: directions.entries.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, planSkills, project.config.chat.language),
+      value: autoPlanContext({ brief, directions: directions.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })) }, planSkills, project.config.chat.language),
     })
     await ack.step("starting the plan turn")
     await this.ctx.session.prompt({
@@ -1009,6 +1059,78 @@ export class DevRover {
       text: `/dev-rover plan ${id} --auto: start the automatic plan of this work item. Follow the dev-rover auto-plan playbook in the dev-rover context; advance with the dev_rover_auto_plan tool and deliver the validated draft with the unchanged dev_rover_plan tool.`,
       ...(delivery ? { delivery } : {}),
     })
+  }
+
+  /** Binds one eligible child of a container batch in the same plan session with a fresh read-only helper pair. */
+  private async activateBatchChild(input: {
+    project: Project
+    sessionID: string
+    batch: AutoPlanBatchRecord
+    childId: string
+    planSkills: string
+  }): Promise<AutoPlanBatchRecord> {
+    const { project, sessionID, batch, childId } = input
+    const brief = await startPlan(this.planDeps(project, sessionID), childId)
+    const parentTask = brief.parent?.task
+    const parent: AutoPlanParent | undefined = parentTask
+      ? { id: parentTask.id, title: parentTask.title, description: parentTask.description, acceptanceCriteria: parentTask.acceptanceCriteria }
+      : undefined
+    const children = await openAutoPlanChildren(this.ctx, { mainSessionID: sessionID, directory: project.dir, taskId: childId, skills: input.planSkills })
+    const store = this.store(project)
+    await store.saveAutoPlan(newAutoPlanRecord({
+      taskId: childId,
+      planSessionId: sessionID,
+      questionerSessionId: children.questionerSessionId,
+      answererSessionId: children.answererSessionId,
+      brief,
+      directions: batch.directions,
+      ...(parent ? { parent } : {}),
+    }))
+    const active = batchActivate(batch, childId)
+    await store.saveAutoPlanBatch(active)
+    await this.ctx.session.instructions.entry.put({
+      sessionID,
+      key: AUTO_PLAN_KEY,
+      value: autoPlanContext({
+        brief,
+        directions: batch.directions.map((entry) => ({ scope: entry.scope, target: entry.target, path: entry.path })),
+        batch: { containerId: batch.containerId, position: active.planned.length + 1, total: active.eligible.length, child: childId },
+      }, input.planSkills, project.config.chat.language),
+    })
+    return active
+  }
+
+  /** Posts one engine-rendered batch notice: read-only, visible to the human, never in a model request or turn. */
+  private async postBatchNotice(sessionID: string, text: string): Promise<void> {
+    await this.ctx.session.synthetic({
+      sessionID, text, description: text, resume: false,
+      metadata: { [BACKGROUND_NOTICE_KEY]: true, [AUTO_PLAN_TRANSCRIPT_KEY]: true },
+    })
+  }
+
+  /** Clears the active plan of a batch session without changing its plan binding. */
+  private async clearActivePlan(sessionID: string): Promise<void> {
+    const sessions = this.sessionStore()
+    const record = await sessions.loadSession(sessionID)
+    if (!record?.activePlan) return
+    delete record.activePlan
+    await sessions.saveSession(record)
+  }
+
+  /** Ends a container batch: persists its state, clears the active plan and auto-plan context, shows the per-child summary and the final report. */
+  private async closeBatch(
+    project: Project,
+    sessionID: string,
+    batch: AutoPlanBatchRecord,
+    options: { summaryChild?: string; stopRecord?: { childId: string; reason: string } } = {},
+  ): Promise<void> {
+    const store = this.store(project)
+    await store.saveAutoPlanBatch(batch)
+    if (options.stopRecord) await stopAutoPlanRecord(store, options.stopRecord.childId, sessionID, options.stopRecord.reason)
+    await this.clearActivePlan(sessionID)
+    await this.ctx.session.instructions.entry.remove({ sessionID, key: AUTO_PLAN_KEY }).catch(() => {})
+    if (options.summaryChild) await this.showAutoPlanSummary(project, sessionID, options.summaryChild)
+    await this.postBatchNotice(sessionID, renderAutoPlanBatchReport(batch))
   }
 
   private async startPlan(sessionID: string, id: string, ack: Acknowledgement, delivery?: "steer" | "queue") {
@@ -1073,31 +1195,114 @@ export class DevRover {
     }
   }
 
-  /** The dev_rover_plan tool: validation, the human gate, the write. */
+  /** The dev_rover_plan tool: validation, the human gate, the write, and a container batch's next sub-issue or final report. */
   async planTool(input: unknown, call: { sessionID: string } & ToolSource): Promise<string> {
+    let project: Project | undefined
+    let batch: AutoPlanBatchRecord | undefined
+    let currentChildId: string | undefined
     try {
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_plan cannot run in a dev-rover worker or child session: only the main plan session writes a plan."
       }
       const bound = await this.sessionStore().loadSession(call.sessionID)
-      const project = await this.project(call.sessionID)
+      project = await this.project(call.sessionID)
+      const store = this.store(project)
+      const loadedBatch = await store.loadAutoPlanBatch(call.sessionID)
+      if (loadedBatch?.status === "active" && bound?.activePlan && loadedBatch.current === bound.activePlan.id) {
+        batch = loadedBatch
+        currentChildId = bound.activePlan.id
+      }
       const outcome = await submitPlan(this.planDeps(project, call.sessionID, call), input)
-      if (outcome.status === "written") {
-        await this.ctx.session.instructions.entry.remove({ sessionID: call.sessionID, key: AUTO_PLAN_KEY }).catch(() => {})
-      }
-      if ((outcome.status === "written" || outcome.status === "not-approved") && bound?.activePlan) {
-        await this.showAutoPlanSummary(project, call.sessionID, bound.activePlan.id)
-      }
-      return describePlan(outcome)
+      if (!batch || !currentChildId) return await this.finishSinglePlanTool(project, call.sessionID, outcome, bound?.activePlan?.id)
+      const activeBatch = batch
+      const childId = currentChildId
+      batch = undefined
+      currentChildId = undefined
+      return await this.finishBatchPlanTool({ project, sessionID: call.sessionID, batch: activeBatch, childId, outcome })
     } catch (error) {
-      return describeError(error)
+      return await this.planToolError(error, call.sessionID, project, batch, currentChildId)
     }
   }
 
-  /** The dev_rover_auto_plan tool: advances the opted-in dialogue by one call. */
+  private async finishSinglePlanTool(project: Project, sessionID: string, outcome: PlanOutcome, activePlanId?: string): Promise<string> {
+    if (outcome.status === "written") {
+      await this.ctx.session.instructions.entry.remove({ sessionID, key: AUTO_PLAN_KEY }).catch(() => {})
+    }
+    if ((outcome.status === "written" || outcome.status === "not-approved") && activePlanId) {
+      await this.showAutoPlanSummary(project, sessionID, activePlanId)
+    }
+    return describePlan(outcome)
+  }
+
+  private async finishBatchPlanTool(input: {
+    project: Project
+    sessionID: string
+    batch: AutoPlanBatchRecord
+    childId: string
+    outcome: PlanOutcome
+  }): Promise<string> {
+    const { project, sessionID, batch, childId, outcome } = input
+    if (outcome.status === "rejected") return describePlan(outcome)
+    if (outcome.status === "not-approved") {
+      await this.stopBatchChild(project, sessionID, batch, childId, "the approval gate was declined", true)
+      return `${describePlan(outcome)} Automatic plan stopped: no later sub-issue starts.`
+    }
+    const planned = batchPlanned(batch, childId)
+    await this.showAutoPlanSummary(project, sessionID, childId)
+    const next = batchNextChild(planned)
+    if (!next) {
+      await this.closeBatch(project, sessionID, batchComplete(planned))
+      return `${describePlan(outcome)} Automatic plan batch complete.`
+    }
+    try {
+      const planSkills = await this.phaseSkills("plan", project.dir)
+      await this.activateBatchChild({ project, sessionID, batch: planned, childId: next.id, planSkills })
+      return `${describePlan(outcome)} Next sub-issue: ${next.id}. Continue with dev_rover_auto_plan for it now; no new human command is needed.`
+    } catch (error) {
+      const reason = describeError(error)
+      await this.stopBatchChild(project, sessionID, planned, next.id, reason, true)
+      return `${reason} Automatic plan stopped: no later sub-issue starts.`
+    }
+  }
+
+  private async stopBatchChild(
+    project: Project,
+    sessionID: string,
+    batch: AutoPlanBatchRecord,
+    childId: string,
+    reason: string,
+    stopRecord: boolean,
+  ): Promise<void> {
+    const stopped = batchStopped(batch, childId, reason)
+    await this.closeBatch(project, sessionID, stopped, {
+      summaryChild: childId,
+      ...(stopRecord ? { stopRecord: { childId, reason } } : {}),
+    })
+  }
+
+  private async planToolError(
+    error: unknown,
+    sessionID: string,
+    project: Project | undefined,
+    batch: AutoPlanBatchRecord | undefined,
+    currentChildId: string | undefined,
+  ): Promise<string> {
+    const reason = describeError(error)
+    if (project && batch?.status === "active" && currentChildId) {
+      try {
+        await this.stopBatchChild(project, sessionID, batch, currentChildId, reason, true)
+      } catch (closeError) {
+        console.error(`[dev-rover] could not close the automatic plan batch of session ${sessionID}: ${String(closeError)}`)
+      }
+    }
+    return reason
+  }
+
+  /** The dev_rover_auto_plan tool: advances the opted-in dialogue by one call, and closes a container batch at its first stop. */
   async autoPlanTool(input: unknown, call: { sessionID: string; signal?: AbortSignal } & Partial<ToolSource>): Promise<string> {
     let project: Project | undefined
     let taskId: string | undefined
+    let batch: AutoPlanBatchRecord | undefined
     try {
       if (await isWorkerSession(this.ctx, call.sessionID)) {
         return "dev_rover_auto_plan cannot run in a dev-rover worker or child session: only the main plan session drives the automatic plan."
@@ -1113,6 +1318,7 @@ export class DevRover {
       const loadedProject = await this.project(call.sessionID)
       project = loadedProject
       const store = this.store(loadedProject)
+      batch = await store.loadAutoPlanBatch(call.sessionID)
       const record = await store.loadAutoPlan(session.activePlan.id, call.sessionID)
       if (!record) return `No automatic plan is in progress in this session for ${session.activePlan.id}: start one with \`/dev-rover plan ${session.activePlan.id} --auto\` in a new session.`
       const children = createAutoPlanChildPort(this.ctx, {
@@ -1141,13 +1347,37 @@ export class DevRover {
         input: parsed.input,
       })
       if (result.status === "error" || result.status === "stopped") {
-        await this.showAutoPlanSummary(loadedProject, call.sessionID, record.taskId)
+        const reason = result.status === "stopped" ? result.message : result.error
+        batch = await this.stopAutoPlanTool(loadedProject, call.sessionID, batch, record.taskId, reason)
       }
       return JSON.stringify(result)
     } catch (error) {
-      if (project && taskId) await this.showAutoPlanSummary(project, call.sessionID, taskId)
-      return describeError(error)
+      const reason = describeError(error)
+      if (project && taskId) {
+        try {
+          batch = await this.stopAutoPlanTool(project, call.sessionID, batch, taskId, reason)
+        } catch (closeError) {
+          console.error(`[dev-rover] could not close the automatic plan batch of session ${call.sessionID}: ${String(closeError)}`)
+        }
+      }
+      return reason
     }
+  }
+
+  private async stopAutoPlanTool(
+    project: Project,
+    sessionID: string,
+    batch: AutoPlanBatchRecord | undefined,
+    taskId: string,
+    reason: string,
+  ): Promise<AutoPlanBatchRecord | undefined> {
+    if (batch?.status === "active" && batch.current === taskId) {
+      const stopped = batchStopped(batch, taskId, reason)
+      await this.closeBatch(project, sessionID, stopped, { summaryChild: taskId })
+      return stopped
+    }
+    await this.showAutoPlanSummary(project, sessionID, taskId)
+    return batch
   }
 
   /**

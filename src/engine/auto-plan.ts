@@ -985,6 +985,27 @@ function pendingResult(record: AutoPlanRecord): AutoPlanToolResult {
   }
 }
 
+/**
+ * Ends one automatic plan as stopped with its reason and one terminal log entry, when the flow itself
+ * did not record the stop (a declined approval gate). A record already stopped or failed keeps its
+ * terminal entry.
+ */
+export async function stopAutoPlanRecord(
+  store: AutoPlanStorePort,
+  taskId: string,
+  planSessionId: string,
+  reason: string,
+): Promise<void> {
+  const record = await store.loadAutoPlan(taskId, planSessionId)
+  if (!record || record.status === "stopped" || record.status === "failed") return
+  const now = new Date().toISOString()
+  record.status = "stopped"
+  record.error = reason
+  record.updatedAt = now
+  await store.saveAutoPlan(record)
+  await store.appendAutoPlanLog(taskId, planSessionId, { at: now, type: "stopped", message: reason })
+}
+
 /** The opening record of an opted-in plan, before the first exchange. */
 export function newAutoPlanRecord(input: {
   taskId: string

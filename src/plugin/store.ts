@@ -1,4 +1,5 @@
 import type { AutoPlanLogEntry, AutoPlanRecord, AutoPlanStorePort } from "../engine/auto-plan.ts"
+import type { AutoPlanBatchRecord } from "../engine/plan-container.ts"
 import type { PullRecord, RunState, SessionRecord, StorePort } from "../engine/types.ts"
 
 /** The part of the plugin storage dev-rover uses. */
@@ -18,6 +19,7 @@ export class PluginStore implements StorePort, AutoPlanStorePort {
   private readonly pulls: string
   private readonly autoPlans: string
   private readonly autoPlanLogs: string
+  private readonly autoPlanBatches: string
 
   constructor(storage: KeyValue, projectKey: string) {
     this.storage = storage
@@ -25,6 +27,7 @@ export class PluginStore implements StorePort, AutoPlanStorePort {
     this.pulls = `projects/${projectKey}/prs/`
     this.autoPlans = `projects/${projectKey}/auto-plan/`
     this.autoPlanLogs = `projects/${projectKey}/auto-plan-log/`
+    this.autoPlanBatches = `projects/${projectKey}/auto-plan-batch/`
   }
 
   async load(taskId: string): Promise<RunState | undefined> {
@@ -85,6 +88,19 @@ export class PluginStore implements StorePort, AutoPlanStorePort {
   /** `projects/<projectKey>/auto-plan-log/<taskId>/<planSessionId>`: the exchange log, never in the tracker or repository. */
   private autoPlanLogKey(taskId: string, planSessionId: string): string {
     return `${this.autoPlanLogs}${encodeURIComponent(taskId)}/${encodeURIComponent(planSessionId)}`
+  }
+
+  /** The persisted state of one container automatic-plan batch, keyed to its plan session. */
+  async loadAutoPlanBatch(planSessionId: string): Promise<AutoPlanBatchRecord | undefined> {
+    return ((await this.storage.get(this.autoPlanBatchKey(planSessionId))) ?? undefined) as AutoPlanBatchRecord | undefined
+  }
+
+  async saveAutoPlanBatch(record: AutoPlanBatchRecord): Promise<void> {
+    await this.storage.set(this.autoPlanBatchKey(record.planSessionId), JSON.parse(JSON.stringify(record)) as never)
+  }
+
+  private autoPlanBatchKey(planSessionId: string): string {
+    return `${this.autoPlanBatches}${encodeURIComponent(planSessionId)}`
   }
 
   /** Every run of the project this machine knows. */

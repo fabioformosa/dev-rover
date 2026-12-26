@@ -541,7 +541,7 @@ export default Plugin.define({
       })
       editor.add({
         name: AUTO_PLAN_TOOL,
-        description: "Advance the opted-in automatic planning dialogue of /dev-rover plan <ID> --auto by one step: returns one concrete blocking question for the human, or the validated finished draft. Call again with the human's answer or leaveOpen to resume the same questioner and answerer sessions.",
+        description: "Advance the opted-in automatic planning dialogue of /dev-rover plan <ID> --auto by one step: returns one concrete blocking question for the human, or the validated finished draft. Call again with the human's answer or leaveOpen to resume the same questioner and answerer sessions. On a container, after dev_rover_plan writes a sub-issue, call this again for the next sub-issue named in its result without waiting for a new human command.",
         input: AUTO_PLAN_INPUT,
         options: { codemode: false },
         execute: async (input, context) => ({ content: await rover.autoPlanTool(input, { sessionID: context.sessionID, messageID: context.messageID, id: context.id, ...(context.signal ? { signal: context.signal } : {}) }) }),

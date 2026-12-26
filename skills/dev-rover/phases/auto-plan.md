@@ -37,6 +37,20 @@ When the tool returns `{"status":"draft","draft":{…}}`, show the human the dra
 `dev_rover_plan` exactly as a normal plan does: the same approval gate, repository and readiness
 checks and write path. Do not edit the draft, invent requirements, or call the tracker yourself.
 
+## 4. Continue a container batch
+
+When `/dev-rover plan <container> --auto` plans the container's eligible direct sub-issues one after
+another in this same session, the engine posts a read-only opening list before the first dialogue
+and a read-only final report when the batch ends. Each sub-issue has its own fresh questioner and
+answerer pair and its own state; the container itself is never planned, drafted, transitioned or
+commented on.
+
+After `dev_rover_plan` writes a sub-issue, its result names the next sub-issue and asks you to
+continue: call `dev_rover_auto_plan` for it immediately, without waiting for a new human command.
+When the result says the batch stopped, or `dev_rover_auto_plan` returns `stopped` or `error`, no
+later sub-issue starts: do not call `dev_rover_auto_plan` or `dev_rover_plan` again for the
+remaining ones, and show the human the result and the final report.
+
 ## Guardrails
 
 - Nothing is written to the tracker except through `dev_rover_plan`, after the human's approval.
