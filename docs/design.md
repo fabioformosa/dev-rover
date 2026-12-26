@@ -2070,6 +2070,14 @@ Three things keep that table honest instead of aspirational:
   runs) and records only green runs that left the tree untouched; `scripts/test-shard.ts` derives its
   file concurrency from available CPUs (or `DEV_ROVER_TEST_CONCURRENCY`).
 
+Measured on the same 10-logical-CPU Windows laptop and load with a fresh `DEV_ROVER_CACHE_DIR` (no facet
+reused): baseline (ba2a630) `npm run check:parallel`: total 1034.1s — typecheck 12.5s, lint 275.8s,
+test-plugin 727.8s, test-contract 749.2s, test-rest 1021.6s, test-web 219.8s, test-e2e-web 81.2s;
+post-change `npm run check:parallel`: total 950.0s — typecheck 13.2s, lint 272.4s, test-plugin 920.0s,
+test-contract 935.0s, test-rest 940.0s, test-web 245.8s, test-e2e-web 128.6s. Targeted per-file
+improvements: `test/ui/distribution.test.ts` 67.8s -> 60.3s and `test/plugin/chat.test.ts` 60.6s -> 59.2s; after the timing-table refresh, untimed files carry `DEFAULT_WEIGHT_MS` and the
+rebalanced shards remove the stale underestimated weight that left the rest shard on the critical path.
+
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.
 The full check logs the product writes there (`%TEMP%\dev-rover\logs`, one folder per branch) carry no
