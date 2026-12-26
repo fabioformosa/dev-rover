@@ -76,7 +76,7 @@ export function defaultConcurrency(cpus: number = availableParallelism()): numbe
  * lint do not oversubscribe the cores.
  */
 export function shardConcurrencyFor(cpus: number, concurrency: number): number {
-  return Math.max(1, Math.min(Math.min(4, cpus), Math.floor(cpus / Math.max(1, concurrency))))
+  return Math.max(1, Math.min(Math.min(4, cpus), Math.floor(cpus / (Math.max(1, concurrency) + 1))))
 }
 
 export async function runChecks(checks: readonly CheckDefinition[], options: RunChecksOptions = {}): Promise<CheckRunSummary> {

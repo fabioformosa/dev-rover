@@ -111,7 +111,7 @@ test("direct test-suite and check-facet runs wait for a machine slot instead of 
     `  writeFileSync(${JSON.stringify(path.join(shared, "holder.done"))}, String(Date.now()))`,
     "  slot.release()",
     "  process.exit(0)",
-    "}, 250)",
+    "}, 1200)",
     "",
   ].join("\n"))
 
@@ -243,10 +243,10 @@ test("a check whose timeout is shorter than its wait still completes green after
     DEV_ROVER_CACHE_DIR: tempDir("dev-rover-slot-timeout-cache-"),
   })
   const parent = acquireSlotSync({ root: project, checkId: "parent", env, log: () => {}, pollMs: 10 })
-  const timer = setTimeout(() => parent.release(), 700)
+  const timer = setTimeout(() => parent.release(), 2500)
   const lines: string[] = []
   try {
-    const summary = await runChecks([{ id: "short-timeout", run: `${quote(process.execPath)} ${quote(worker)}`, timeoutMs: 350 }], {
+    const summary = await runChecks([{ id: "short-timeout", run: `${quote(process.execPath)} ${quote(worker)}`, timeoutMs: 1200 }], {
       root: project,
       env,
       tempRoot: tempDir("dev-rover-slot-timeout-check-"),

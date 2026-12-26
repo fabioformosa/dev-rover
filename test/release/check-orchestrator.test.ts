@@ -140,7 +140,7 @@ test("default concurrency is bounded by the available CPUs", () => {
   assert.equal(defaultConcurrency(1), 1)
   assert.equal(defaultConcurrency(2), 2)
   assert.equal(defaultConcurrency(32), 4)
-  assert.equal(shardConcurrencyFor(12, 4), 3, "shards split the cores across active checks")
+  assert.equal(shardConcurrencyFor(12, 4), 2, "shards split the cores across active checks and leave room for lint")
   assert.equal(shardConcurrencyFor(4, 4), 1)
   assert.equal(shardConcurrencyFor(16, 2), 4, "never above the shard cap")
 })
