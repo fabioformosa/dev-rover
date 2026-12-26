@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser"
@@ -11,8 +11,13 @@ export interface ReadContext {
   onSubstitution?: (value: string) => void
 }
 
+export interface ReadLayerOptions {
+  /** When set, `${file:...}` references may only resolve to files inside this directory. */
+  fileRoot?: string
+}
+
 /** Reads a JSONC config file. Returns undefined when the file does not exist. */
-export function readLayer(file: string, label: string, context: ReadContext, contents?: string): Record<string, unknown> | undefined {
+export function readLayer(file: string, label: string, context: ReadContext, contents?: string, options?: ReadLayerOptions): Record<string, unknown> | undefined {
   if (contents === undefined && !existsSync(file)) return undefined
   let text = contents
   if (text === undefined) {
@@ -35,12 +40,12 @@ export function readLayer(file: string, label: string, context: ReadContext, con
     context.issues.push({ source: label, message: "the file must contain a JSON object" })
     return undefined
   }
-  return substitute(value, path.dirname(file), label, context) as Record<string, unknown>
+  return substitute(value, path.dirname(file), label, context, options?.fileRoot) as Record<string, unknown>
 }
 
 const VARIABLE = /\{(env|file):([^}]+)\}/g
 
-function substitute(value: unknown, baseDir: string, label: string, context: ReadContext): unknown {
+function substitute(value: unknown, baseDir: string, label: string, context: ReadContext, fileRoot?: string): unknown {
   if (typeof value === "string") {
     return value.replace(VARIABLE, (_, kind: string, name: string) => {
       if (kind === "env") {
@@ -50,8 +55,16 @@ function substitute(value: unknown, baseDir: string, label: string, context: Rea
         return resolved ?? ""
       }
       const file = resolvePath(name, baseDir)
+      if (fileRoot !== undefined && !isInside(fileRoot, file)) {
+        context.warnings.push(`${label}: file ${name} is outside the worktree and was not read`)
+        return ""
+      }
       if (!existsSync(file)) {
         context.warnings.push(`${label}: file ${name} does not exist`)
+        return ""
+      }
+      if (fileRoot !== undefined && escapesRoot(fileRoot, file)) {
+        context.warnings.push(`${label}: file ${name} is outside the worktree and was not read`)
         return ""
       }
       const resolved = readFileSync(file, "utf8").trimEnd()
@@ -59,11 +72,25 @@ function substitute(value: unknown, baseDir: string, label: string, context: Rea
       return resolved
     })
   }
-  if (Array.isArray(value)) return value.map((item) => substitute(item, baseDir, label, context))
+  if (Array.isArray(value)) return value.map((item) => substitute(item, baseDir, label, context, fileRoot))
   if (isPlainObject(value)) {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, substitute(item, baseDir, label, context)]))
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, substitute(item, baseDir, label, context, fileRoot)]))
   }
   return value
+}
+
+function isInside(root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate))
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+}
+
+/** True when an existing file under the root resolves through a symlink to a target outside it. */
+function escapesRoot(root: string, file: string): boolean {
+  try {
+    return !isInside(realpathSync(root), realpathSync(file))
+  } catch {
+    return false
+  }
 }
 
 function resolvePath(name: string, baseDir: string): string {

@@ -28,6 +28,8 @@ export interface LoadOptions {
   onSubstitution?: (value: string) => void
   /** Unsaved JSONC by absolute file path, for validation before an interactive save. */
   fileContents?: ReadonlyMap<string, string>
+  /** Confines `${file:...}` references of the repository layer to files under this directory. */
+  confineRepositoryFilesTo?: string
 }
 
 export interface ResolvedConfig {
@@ -191,7 +193,7 @@ export function readConfigLayers(options: LoadOptions, context: ReadContext): { 
     project: readValidated(projectFile, label(projectFile), "config", context, options.fileContents?.get(projectFile)),
     local: readValidated(localFile, label(localFile), "config", context),
     hub: hubFile ? readValidated(hubFile, label(hubFile), "repo", context, options.fileContents?.get(hubFile)) : undefined,
-    repo: repoFile ? readValidated(repoFile, label(repoFile), "repo", context, options.fileContents?.get(repoFile)) : undefined,
+    repo: repoFile ? readValidated(repoFile, label(repoFile), "repo", context, options.fileContents?.get(repoFile), options.confineRepositoryFilesTo) : undefined,
   }
   return { layers, files: { user: userPath, project: projectFile, local: localFile, hub: hubFile, repo: repoFile } }
 }
@@ -313,8 +315,8 @@ function deprecateLocalPush(merged: Record<string, unknown>, sources: Sources, c
   setPath(merged, "vcs.merge.mode", "local-merge", source, sources)
 }
 
-function readValidated(file: string, source: string, kind: "config" | "repo", context: ReadContext, contents?: string) {
-  const layer = readLayer(file, source, context, contents)
+function readValidated(file: string, source: string, kind: "config" | "repo", context: ReadContext, contents?: string, fileRoot?: string) {
+  const layer = readLayer(file, source, context, contents, fileRoot !== undefined ? { fileRoot } : undefined)
   if (!layer) return undefined
   // An old shape gets the name of its migration, not the schema's "unknown key".
   const legacy = legacyIssues(layer, kind, source)

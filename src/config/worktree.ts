@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import type { ConfigIssue } from "./errors.ts"
 import { evaluateConfig, type LoadOptions } from "./load.ts"
+import { redactIssueMessage, redactSubstitutions } from "./redact.ts"
 import type { CheckConfig } from "./types.ts"
 
 /** What resolving a repository's checks from a task worktree answers. */
@@ -45,21 +46,34 @@ export interface WorktreeChecksInput extends Omit<LoadOptions, "repoDir" | "repo
  * differing launch answers are ignored with a warning emitted by the run. A missing
  * `.dev-rover/repo.jsonc` simply means no repository layer: normal layering falls through to
  * project/derived checks. An unreadable, malformed or invalid file returns `ok: false` with the
- * file and validation issues, never a silent fallback to the main checkout's list.
+ * file and validation issues, never a silent fallback to the main checkout's list. Because the
+ * worktree file is branch content, resolved env and file substitution values are redacted from
+ * returned issues and warnings, and `${file:...}` references are confined to files under the
+ * worktree.
  */
 export function resolveWorktreeChecks(input: WorktreeChecksInput): WorktreeChecksResolution {
   const file = path.join(input.worktree, ".dev-rover", "repo.jsonc")
   const hasRepositoryFile = existsSync(file) || input.fileContents?.has(file) === true
+  const substitutions = new Set<string>()
   const evaluated = evaluateConfig({
     projectDir: input.projectDir,
     ...(input.overrides ? { overrides: input.overrides } : {}),
     ...(input.userConfigPath !== undefined ? { userConfigPath: input.userConfigPath } : {}),
     ...(input.env ? { env: input.env } : {}),
-    ...(input.onSubstitution ? { onSubstitution: input.onSubstitution } : {}),
     ...(input.fileContents ? { fileContents: input.fileContents } : {}),
+    onSubstitution: (value) => {
+      if (value) substitutions.add(value)
+      input.onSubstitution?.(value)
+    },
     repoDir: input.worktree,
+    confineRepositoryFilesTo: input.worktree,
     ...(input.repoName ? { repoName: input.repoName } : {}),
   })
-  if (!evaluated.ok) return { ok: false, file: evaluated.files.repo ?? file, issues: evaluated.issues }
-  return { ok: true, checks: evaluated.config.checks, hasRepositoryFile, file: evaluated.files.repo ?? file, warnings: evaluated.warnings }
+  const values = [...substitutions]
+  if (!evaluated.ok) {
+    const issues = evaluated.issues.map((issue) => ({ ...issue, message: redactIssueMessage(issue, values) }))
+    return { ok: false, file: evaluated.files.repo ?? file, issues }
+  }
+  const warnings = evaluated.warnings.map((warning) => redactSubstitutions(warning, values))
+  return { ok: true, checks: evaluated.config.checks, hasRepositoryFile, file: evaluated.files.repo ?? file, warnings }
 }
