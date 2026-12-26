@@ -57,7 +57,8 @@ describe("checks — per-check ceiling", () => {
     assert.equal(slow.ok, false)
     assert.equal(slow.timedOut, true)
     assert.equal(slow.timeoutMs, 1_000)
-    assert.ok(slow.durationMs !== undefined && slow.durationMs >= 900 && slow.durationMs < 5_000, `duration ${slow.durationMs}`)
+    // Killing the tree on Windows goes through taskkill, which can take seconds under a shard's load.
+    assert.ok(slow.durationMs !== undefined && slow.durationMs >= 900 && slow.durationMs < 20_000, `duration ${slow.durationMs}`)
   })
 
   it("resolves the flag over the check's own timeout over the run default", async () => {

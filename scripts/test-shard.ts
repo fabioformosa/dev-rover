@@ -34,7 +34,9 @@ function main(): never {
     console.error(`unknown shard "${name ?? ""}": one of ${Object.keys(SHARDS).join(", ")}`)
     process.exit(2)
   }
-  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...SHARDS[name]], {
+  // The orchestrator runs several shards and web/E2E checks side by side; bounding each shard's
+  // file concurrency keeps those parallel checks from starving each other on a loaded machine.
+  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...SHARDS[name], "--test-concurrency=2"], {
     stdio: "inherit",
     env: shardEnvironment(name, process.env, args),
   })
