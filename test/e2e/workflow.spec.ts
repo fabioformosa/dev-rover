@@ -96,6 +96,22 @@ async function openWorkflow(browser: Browser, setup: (projectDir: string) => voi
 
 const CONFIG = `${JSON.stringify({ tracker: { adapter: "local-md" } }, null, 2)}\n`
 
+/**
+ * Holds the first workflow preview responses so a creation banner assertion cannot race the
+ * debounced preview request. Returning the release function resumes previews normally.
+ */
+function holdWorkflowPreview(page: Page): () => void {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  void page.route("**/workflow/preview", async (route) => {
+    await gate
+    await route.continue()
+  })
+  return release
+}
+
 test("workflow view edits the real draft live, updates from All settings, moves the checkpoint by keyboard and has no console errors", async ({ browser }) => {
   const fixture = await openWorkflow(browser, (projectDir) => {
     writeFile(projectDir, ".dev-rover/config.jsonc", CONFIG)
@@ -171,8 +187,13 @@ test("unconfigured project previews and saves the pull-request creation shape wi
   })
   try {
     const shapes = page.getByRole("list", { name: "Creation shapes" })
+    const releasePreview = holdWorkflowPreview(page)
     await shapes.getByRole("button", { name: "Choose Pull request" }).click()
-    await expect(page.getByText("Creation draft: Pull request")).toBeVisible()
+    try {
+      await expect(page.getByText("Creation draft: Pull request")).toBeVisible()
+    } finally {
+      releasePreview()
+    }
     await expect.poll(() => previewBodies.some((body) => body.creationShape === "pull-request")).toBe(true)
     const shapePreview = previewBodies.find((body) => body.creationShape === "pull-request")!
     expect(shapePreview.createInitial).toBe(true)
@@ -208,8 +229,13 @@ test("completing a blank creation draft from All settings keeps only $schema and
   const { page } = fixture
   try {
     const shapes = page.getByRole("list", { name: "Creation shapes" })
+    const releasePreview = holdWorkflowPreview(page)
     await shapes.getByRole("button", { name: "Choose Blank workflow" }).click()
-    await expect(page.getByText("Creation draft: Blank workflow")).toBeVisible()
+    try {
+      await expect(page.getByText("Creation draft: Blank workflow")).toBeVisible()
+    } finally {
+      releasePreview()
+    }
 
     const nav = page.getByRole("navigation", { name: "Main navigation" })
     await nav.getByRole("button", { name: "All settings" }).click()
@@ -246,8 +272,13 @@ test("unconfigured project creates a blank workflow: blocked until tracker.adapt
     const shapes = page.getByRole("list", { name: "Creation shapes" })
     await expect(shapes.getByRole("button")).toHaveCount(5)
     await expect(shapes).toContainText("Set tracker.adapter before this configuration can validate and be saved.")
+    const releasePreview = holdWorkflowPreview(page)
     await shapes.getByRole("button", { name: "Choose Blank workflow" }).click()
-    await expect(page.getByText("Creation draft: Blank workflow")).toBeVisible()
+    try {
+      await expect(page.getByText("Creation draft: Blank workflow")).toBeVisible()
+    } finally {
+      releasePreview()
+    }
     await expect(page.getByRole("alert").filter({ hasText: "Validation failed: save is blocked" })).toContainText("tracker.adapter")
     const review = page.getByRole("button", { name: "Review and save" })
     await expect(review).toBeDisabled()

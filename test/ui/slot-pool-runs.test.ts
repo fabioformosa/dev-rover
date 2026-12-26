@@ -31,12 +31,15 @@ interface AsyncRun {
   stderr: string
 }
 
-function runAsync(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<AsyncRun> {
+function runAsync(cwd: string, args: string[], env: NodeJS.ProcessEnv, onStdout?: (stdout: string) => void): Promise<AsyncRun> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     let stdout = ""
     let stderr = ""
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk
+      onStdout?.(stdout)
+    })
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
     child.on("close", (status) => resolve({ status, stdout, stderr }))
   })
@@ -102,16 +105,17 @@ test("direct test-suite and check-facet runs wait for a machine slot instead of 
   const slots = tempDir("dev-rover-slot-direct-")
   const shared = tempDir("dev-rover-slot-direct-shared-")
   const holder = path.join(shared, "holder.mjs")
+  const releaseFile = path.join(shared, "holder.release")
   writeFileSync(holder, [
     `import { acquireSlot } from ${JSON.stringify(SLOT_POOL_URL)}`,
-    'import { writeFileSync } from "node:fs"',
+    'import { existsSync, writeFileSync } from "node:fs"',
     "const slot = await acquireSlot({ root: process.cwd(), checkId: 'holder', env: process.env })",
     `writeFileSync(${JSON.stringify(path.join(shared, "holder.started"))}, String(Date.now()))`,
-    "setTimeout(() => {",
-    `  writeFileSync(${JSON.stringify(path.join(shared, "holder.done"))}, String(Date.now()))`,
-    "  slot.release()",
-    "  process.exit(0)",
-    "}, 1200)",
+    "const deadline = Date.now() + 30_000",
+    `while (Date.now() < deadline && !existsSync(${JSON.stringify(releaseFile)})) await new Promise((resolve) => setTimeout(resolve, 10))`,
+    `writeFileSync(${JSON.stringify(path.join(shared, "holder.done"))}, String(Date.now()))`,
+    "slot.release()",
+    "process.exit(0)",
     "",
   ].join("\n"))
 
@@ -154,11 +158,24 @@ test("direct test-suite and check-facet runs wait for a machine slot instead of 
     if (Date.now() > deadline) throw new Error("holder did not start")
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
+  let released = false
+  const releaseHolder = (): void => {
+    if (released) return
+    released = true
+    writeFileSync(releaseFile, String(Date.now()))
+  }
+  const releaseWhenWaiting = (stdout: string): void => {
+    if (stdout.includes("waiting for a check slot")) releaseHolder()
+  }
+  const fallbackRelease = setTimeout(releaseHolder, 25_000)
   const [holderResult, suiteResult, facetResult] = await Promise.all([
     holderRun,
-    runAsync(suiteFixture, [TEST_SUITE, "--force", "--reporter=tap", "test/fixture.test.ts"], env),
-    runAsync(facetFixture, [CHECK_FACET, "typecheck"], env),
-  ])
+    runAsync(suiteFixture, [TEST_SUITE, "--force", "--reporter=tap", "test/fixture.test.ts"], env, releaseWhenWaiting),
+    runAsync(facetFixture, [CHECK_FACET, "typecheck"], env, releaseWhenWaiting),
+  ]).finally(() => {
+    clearTimeout(fallbackRelease)
+    releaseHolder()
+  })
   assert.equal(holderResult.status, 0, holderResult.stdout + holderResult.stderr)
   assert.equal(suiteResult.status, 0, suiteResult.stdout + suiteResult.stderr)
   assert.equal(facetResult.status, 0, facetResult.stdout + facetResult.stderr)

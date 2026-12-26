@@ -58,6 +58,33 @@ function writeTypecheckStub(project: string, body = 'if (process.argv.includes("
   ].join("\n"))
 }
 
+/** Prepends a fixture shim directory to PATH without dropping the existing key casing on Windows. */
+function withPrependingPath(env: NodeJS.ProcessEnv, directory: string): NodeJS.ProcessEnv {
+  if (env.PATH) return { ...env, PATH: `${directory}${path.delimiter}${env.PATH}` }
+  if (env.Path) return { ...env, Path: `${directory}${path.delimiter}${env.Path}` }
+  return { ...env, PATH: directory }
+}
+
+/**
+ * A tiny npm shim for timeout fixtures: it writes the marker and hangs immediately, so the
+ * simulated check timeout measures the orchestrator's kill and cache behavior instead of npm's
+ * startup time under machine load.
+ */
+function writeNpmShimEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const directory = tempDir("dev-rover-facet-npm-shim-")
+  if (process.platform === "win32") {
+    writeFileSync(path.join(directory, "npm.cmd"), [
+      "@echo off",
+      'echo hang>>"%MARKER%"',
+      "ping -n 60 127.0.0.1 >nul",
+      "",
+    ].join("\r\n"))
+  } else {
+    writeFileSync(path.join(directory, "npm"), "#!/bin/sh\nprintf 'hang\\n' >> \"$MARKER\"\nsleep 60\n", { mode: 0o755 })
+  }
+  return withPrependingPath(env, directory)
+}
+
 function writeScriptProject(name: string, options: { markerBody?: string; packageScripts?: Record<string, string> } = {}) {
   const fixture = gitFixture(name)
   const project = fixture.project
@@ -212,7 +239,7 @@ test("the orchestrator never caches a failing or timed-out canonical check", asy
     type: "module",
     scripts: { typecheck: "node hang.mjs" },
   }))
-  const hangEnv = isolatedEnv(hangMarker)
+  const hangEnv = writeNpmShimEnv(isolatedEnv(hangMarker))
   const hangCheck = [{ id: "typecheck", run: "npm run typecheck", timeoutMs: 2_000 }]
   const timeoutFirst = await runChecks(hangCheck, { root: hangProject, env: hangEnv, tempRoot: tempDir("dev-rover-facet-check-") })
   assert.equal(timeoutFirst.ok, false)

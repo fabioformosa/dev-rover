@@ -79,14 +79,18 @@ function commandForStep(step: readonly string[], root: string): { command: strin
   if (program === undefined) return { command: "", args: [] }
   if (program === process.execPath) return { command: program, args: rest }
   if (program === "node") return { command: process.execPath, args: rest }
-  const script: Record<string, string> = {
-    tsc: path.join(root, "node_modules", "typescript", "bin", "tsc"),
-    eslint: path.join(root, "tooling", "sonar", "node_modules", "eslint", "bin", "eslint.js"),
-    vitest: path.join(root, "node_modules", "vitest", "vitest.mjs"),
-    playwright: path.join(root, "node_modules", "@playwright", "test", "cli.js"),
+  // Workspaces may be hoisted to the checkout root or stay under tooling/sonar/node_modules, so every
+  // CLI entry point is resolved from the JS file directly (spawning a bare name fails on Windows).
+  const sonarModules = path.join(root, "tooling", "sonar", "node_modules")
+  const rootModules = path.join(root, "node_modules")
+  const scripts: Record<string, readonly string[]> = {
+    tsc: [path.join(rootModules, "typescript", "bin", "tsc"), path.join(sonarModules, "typescript", "bin", "tsc")],
+    eslint: [path.join(sonarModules, "eslint", "bin", "eslint.js"), path.join(rootModules, "eslint", "bin", "eslint.js")],
+    vitest: [path.join(rootModules, "vitest", "vitest.mjs"), path.join(sonarModules, "vitest", "vitest.mjs")],
+    playwright: [path.join(rootModules, "@playwright", "test", "cli.js"), path.join(sonarModules, "@playwright", "test", "cli.js")],
   }
-  const target = script[program]
-  if (target !== undefined && existsSync(target)) return { command: process.execPath, args: [target, ...rest] }
+  const target = scripts[program]?.find((candidate) => existsSync(candidate))
+  if (target !== undefined) return { command: process.execPath, args: [target, ...rest] }
   return { command: program, args: rest }
 }
 
