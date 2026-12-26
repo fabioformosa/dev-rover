@@ -6,9 +6,12 @@ import {
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveResponseSchema,
+  ConnectionTestRequestSchema,
+  ConnectionTestResultSchema,
   DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
+  IntegrationCatalogSchema,
   FOLDERS_BROWSE_PATH,
   FOLDERS_SUGGESTIONS_PATH,
   FolderTargetRequestSchema,
@@ -33,6 +36,8 @@ import {
   projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
+  projectIntegrationCatalogPath,
+  projectIntegrationTestPath,
   projectRehearsalCatalogPath,
   projectRehearsalSimulatePath,
   projectRepositoriesPath,
@@ -47,8 +52,11 @@ import {
   type ConfigResponse,
   type ConfigSaveRequest,
   type ConfigSaveResponse,
+  type ConnectionTestRequest,
+  type ConnectionTestResult,
   type DiagnosticsReport,
   type DiscoverySnapshot,
+  type IntegrationCatalog,
   type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
@@ -63,6 +71,10 @@ import {
   type SuggestionsResponse,
   type WorkflowResponse,
 } from "../../src/ui/contracts/index.ts"
+import {
+  sanitizeConnectionTestResult,
+  sanitizeIntegrationCatalog,
+} from "./redaction.ts"
 
 /** A structured error returned by the local server. */
 export class ApiError extends Error {
@@ -422,4 +434,25 @@ export function fetchDiagnostics(projectId: string, fetchImpl: FetchLike = fetch
 /** Explicitly re-runs discovery and then doctor, returning the fresh report and snapshot. */
 export function refreshDiagnostics(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiagnosticsReport> {
   return requestJson(fetchImpl, projectDiagnosticsRefreshPath(projectId), { method: "POST" }, DiagnosticsReportSchema)
+}
+
+/** Reads the shared integration catalog (built-ins, discovered presets, fields and problems) for one project. */
+export function fetchIntegrationCatalog(projectId: string, fetchImpl: FetchLike = fetch): Promise<IntegrationCatalog> {
+  return requestJson(fetchImpl, projectIntegrationCatalogPath(projectId), { method: "GET" }, IntegrationCatalogSchema)
+    .then(sanitizeIntegrationCatalog)
+}
+
+/** Runs a read-only connection test of the unsaved config-edit candidate draft for one port. */
+export function testIntegrationConnection(
+  projectId: string,
+  request: ConnectionTestRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<ConnectionTestResult> {
+  const body = ConnectionTestRequestSchema.parse(request)
+  return requestJson(
+    fetchImpl,
+    projectIntegrationTestPath(projectId),
+    { method: "POST", body: JSON.stringify(body) },
+    ConnectionTestResultSchema,
+  ).then(sanitizeConnectionTestResult)
 }

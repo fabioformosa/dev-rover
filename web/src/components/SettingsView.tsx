@@ -11,7 +11,6 @@ import type {
   ConfigTab,
   ConfigTabId,
   ConfigValidationIssue,
-  CreationShapeId,
   WritableConfigLayer,
 } from "../../../src/ui/contracts/index.ts"
 import { ApiError, conflictFilesOf, type FetchLike } from "../api.ts"
@@ -21,11 +20,10 @@ import { errorMessage } from "../errors.ts"
 import {
   invalidateDiagnosticsAfterConfigSave,
   useConfig,
-  useConfigPreview,
-  useDebouncedValue,
   usePostSaveDoctor,
   useSaveConfig,
 } from "../queries.ts"
+import { useDraftPreview } from "../useDraftPreview.ts"
 import { ConfigReviewModal } from "./ConfigReviewModal.tsx"
 import { SettingRow, type SettingRowEditor } from "./SettingRow.tsx"
 
@@ -305,38 +303,6 @@ function rowEditorFor(
     onSet: (value) => appendEdit({ kind: "set", layer: target, path: property.path, value: value as ConfigSetEdit["value"] }),
     onReset: () => appendEdit({ kind: "remove", layer: target, path: property.path }),
   }
-}
-
-function useDraftPreview(
-  activeProjectId: string | null,
-  selectedRepo: string | undefined,
-  edits: ConfigPreviewRequest["edits"],
-  createInitial: boolean,
-  creationShape: CreationShapeId | undefined,
-  revisions: ConfigResponse["revisions"] | undefined,
-  fetchImpl: FetchLike | undefined,
-) {
-  const previewRequest = useMemo<ConfigPreviewRequest | null>(() => {
-    if (!activeProjectId) return null
-    if (edits.length === 0 && !createInitial) return null
-    return {
-      edits,
-      ...(createInitial ? { createInitial: true } : {}),
-      ...(createInitial && creationShape ? { creationShape } : {}),
-    }
-  }, [activeProjectId, edits, createInitial, creationShape])
-  const requestKey = previewRequest ? JSON.stringify(previewRequest) : ""
-  const debouncedRequest = useDebouncedValue(previewRequest, 120)
-  const debouncedRequestKey = debouncedRequest ? JSON.stringify(debouncedRequest) : ""
-  const baseKey = revisions
-    ? [revisions.project, revisions.hub, revisions.repo, revisions.gitignore].map((value) => value ?? "null").join("|")
-    : ""
-  const activeRequest = debouncedRequestKey === requestKey ? debouncedRequest : null
-  const previewQuery = useConfigPreview(activeProjectId, selectedRepo, activeRequest, debouncedRequestKey, baseKey, fetchImpl)
-  const previewCurrent = previewQuery.data && debouncedRequestKey === requestKey && !previewQuery.isFetching && activeRequest !== null
-    ? previewQuery.data
-    : undefined
-  return { previewRequest, previewQuery, previewCurrent }
 }
 
 function DraftToolbar({

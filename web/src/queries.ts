@@ -4,6 +4,7 @@ import type {
   ConfigDoctorReport,
   ConfigPreviewRequest,
   ConfigSaveRequest,
+  ConnectionTestRequest,
   FolderTargetRequest,
 } from "../../src/ui/contracts/index.ts"
 import {
@@ -12,6 +13,7 @@ import {
   fetchConfig,
   fetchDiagnostics,
   fetchDiscovery,
+  fetchIntegrationCatalog,
   fetchProjects,
   fetchRepositories,
   fetchWorkflow,
@@ -25,6 +27,7 @@ import {
   saveConfig,
   selectActiveProject,
   suggestFolders,
+  testIntegrationConnection,
   type FetchLike,
 } from "./api.ts"
 import { recordConfigurationSaved } from "./configuration-revision.ts"
@@ -51,6 +54,7 @@ export const queryKeys = {
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
   diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
   diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
+  integrationCatalog: (projectId: string | null) => ["integration-catalog", projectId ?? ""] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -232,12 +236,26 @@ export function useRefreshDiscovery(fetchImpl?: FetchLike) {
   })
 }
 
+export function useIntegrationCatalog(projectId: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.integrationCatalog(projectId),
+    queryFn: () => fetchIntegrationCatalog(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
 /** One shared diagnostics query, keyed by project and configuration revision for the badge and Doctor view. */
 export function useDiagnostics(projectId: string | null, revision: number, fetchImpl?: FetchLike) {
   return useQuery({
     queryKey: queryKeys.diagnostics(projectId, revision),
     queryFn: () => fetchDiagnostics(projectId!, fetchImpl),
     enabled: Boolean(projectId),
+  })
+}
+
+export function useTestConnection(projectId: string | null, fetchImpl?: FetchLike) {
+  return useMutation({
+    mutationFn: (request: ConnectionTestRequest) => testIntegrationConnection(projectId!, request, fetchImpl),
   })
 }
 

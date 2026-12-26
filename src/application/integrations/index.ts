@@ -1,0 +1,7 @@
+export { buildIntegrationCatalog, configuredAdapterPackages, integrationConditionVisible } from "./catalog.ts"
+export { ConnectionTestResultSchema, IntegrationCatalogSchema } from "../../ui/contracts/integrations.ts"
+export { IntegrationService, type ConnectionTestOutcome, type GhAuthProbe, type GhAuthStatus, type IntegrationCatalogOutcome, type IntegrationServiceOptions } from "./connection-test.ts"
+export { BUNDLED_PRESET_METADATA, BUILT_IN_METADATA, PORT_PRESENTATION, commandInfluencingOption, humanizeOptionKey, type CuratedAdapter, type CuratedField } from "./metadata.ts"
+export { adapterRequirements, type AdapterRequirements } from "./requirements.ts"
+export { safeTrackerTest, type SafeTrackerTest } from "./safe-tracker.ts"
+export { validateIntegrationConfiguration } from "./validate.ts"

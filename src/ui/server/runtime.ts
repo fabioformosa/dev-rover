@@ -5,7 +5,9 @@ import { ConfigEditService } from "../../application/config-edit-service.ts"
 import { ConfigReadService } from "../../application/config-service.ts"
 import { DiagnosticsService } from "../../application/diagnostics.ts"
 import { DiscoveryService } from "../../application/discovery.ts"
+import { IntegrationService, type GhAuthProbe } from "../../application/integrations/connection-test.ts"
 import { RepositoriesService } from "../../application/repositories-service.ts"
+import type { ToolCaller } from "../../adapters/invokers.ts"
 import { AuthStore } from "./auth.ts"
 import { FolderBrowser, type BrowseRootInput } from "./folders.ts"
 import { createUiHttpServer } from "./http.ts"
@@ -30,6 +32,10 @@ export interface UiRuntimeOptions {
   readonly generateProjectId?: () => string
   /** Test seam for failure injection in atomic configuration replacement. */
   readonly replaceConfigFile?: (temp: string, target: string) => Promise<void>
+  /** Test seam for the fixed `gh auth status --hostname github.com` call of safe forge tests. */
+  readonly ghAuthStatus?: GhAuthProbe
+  /** Test seam for MCP tools used by safe jira/github-issues tracker fetch tests. */
+  readonly toolCaller?: ToolCaller
 }
 
 export interface UiOpenResult {
@@ -165,6 +171,7 @@ export class UiRuntime {
       home,
       ...(this.options.now ? { now: this.options.now } : {}),
     })
+    const integrations = this.integrationsFor(registryPath, env, home)
     const diagnostics = new DiagnosticsService({
       registryPath,
       env,
@@ -185,6 +192,7 @@ export class UiRuntime {
       configEdits,
       repositories,
       discoveries,
+      integrations,
       diagnostics,
       authority,
       origin,
@@ -234,6 +242,21 @@ export class UiRuntime {
     this.unregisterDisposal = this.host.registerDisposal(() => this.dispose())
     if (this.disposed) throw new Error("dev-rover UI is not running")
     return running
+  }
+
+  private integrationsFor(registryPath: string, env: Record<string, string | undefined>, home: string): IntegrationService {
+    const options: {
+      registryPath: string
+      env: Record<string, string | undefined>
+      home: string
+      now?: () => number
+      ghAuthStatus?: GhAuthProbe
+      toolCaller?: ToolCaller
+    } = { registryPath, env, home }
+    if (this.options.now) options.now = this.options.now
+    if (this.options.ghAuthStatus) options.ghAuthStatus = this.options.ghAuthStatus
+    if (this.options.toolCaller) options.toolCaller = this.options.toolCaller
+    return new IntegrationService(options)
   }
 
   private openBrowserBestEffort(url: string): void {

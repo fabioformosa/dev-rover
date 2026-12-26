@@ -114,7 +114,7 @@ describe("workflow HTTP API", () => {
     const ws = makeWorkspace()
     const dir = path.join(ws.work, "configured")
     mkdirSync(path.join(dir, ".git"), { recursive: true })
-    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "local-md" } }))
+    writeFile(dir, ".dev-rover/config.jsonc", JSON.stringify({ tracker: { adapter: "script", options: { module: "./tracker.ts" } } }))
     writeRegistry(ws, [{ id: "p_single", name: "configured", path: dir, kind: "single" }])
     const runtime = runtimeFor(ws)
     try {

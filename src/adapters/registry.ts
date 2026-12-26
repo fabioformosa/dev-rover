@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { parse } from "jsonc-parser"
 import type { DevRoverConfig, PortConfig } from "../config/index.ts"
 import { captureFields } from "../config/capture-fields.ts"
 import { isPlainObject, readLayer } from "../config/jsonc.ts"
@@ -14,7 +15,7 @@ import { OperationForge } from "./forge-ops.ts"
 import { GitLabForge } from "./gitlab-forge.ts"
 import { GITHUB_ISSUES_CAPTURE_FIELDS } from "./github-issues.ts"
 import { CommandInvoker, McpInvoker, type ToolCaller } from "./invokers.ts"
-import { LocalMdTracker } from "./local-md.ts"
+import { LOCAL_MD_OPTIONS, LocalMdTracker } from "./local-md.ts"
 import type { Invoker } from "./operations.ts"
 import { CommandRelease, OperationRelease, SkillRelease, type SkillRunner } from "./release.ts"
 import { OperationTracker } from "./tracker-ops.ts"
@@ -30,14 +31,21 @@ export const BUILT_IN: Record<Port, readonly string[]> = {
 }
 
 /** What a preset may extend: the generic adapters. */
-const EXTENDABLE: Record<Port, readonly string[]> = {
+export const EXTENDABLE: Record<Port, readonly string[]> = {
   tracker: ["mcp", "command", "script"],
   ci: ["mcp", "command", "script"],
   release: ["command", "skill", "mcp", "script"],
   forge: ["mcp", "script"],
 }
 
+/** Transport options every built-in adapter reads: the MCP server or the script module. */
+export const ADAPTER_TRANSPORT_OPTIONS = {
+  server: "server",
+  module: "module",
+} as const
+
 const BUILT_IN_PRESETS = fileURLToPath(new URL("../../presets/", import.meta.url))
+const GITHUB_ISSUES_MODULE = fileURLToPath(new URL("./github-issues.ts", import.meta.url))
 
 export interface ResolvedAdapter {
   /** The name in the configuration. */
@@ -63,7 +71,16 @@ export class AdapterError extends Error {
  * `<project>/.dev-rover/adapters/<name>/`, in the locations listed in `adapters` (directories
  * relative to the project, or npm packages with a `presets/` folder), and in dev-rover's `presets/`.
  */
-export function resolveAdapter(port: Port, config: PortConfig, where: { projectDir: string; packages: readonly string[] }): ResolvedAdapter {
+export interface AdapterResolutionEnvironment {
+  readonly env?: Record<string, string | undefined>
+  readonly onSubstitution?: (value: string) => void
+}
+
+export function resolveAdapter(
+  port: Port,
+  config: PortConfig,
+  where: { projectDir: string; packages: readonly string[] } & AdapterResolutionEnvironment,
+): ResolvedAdapter {
   const name = config.adapter
   const options = isPlainObject(config.options) ? config.options : {}
   if (BUILT_IN[port].includes(name)) return { name, base: name, options, source: "built-in" }
@@ -71,7 +88,7 @@ export function resolveAdapter(port: Port, config: PortConfig, where: { projectD
   for (const root of roots) {
     const file = path.join(root, name, "preset.jsonc")
     if (!existsSync(file)) continue
-    const preset = readPreset(file, port, name)
+    const preset = readPreset(file, port, name, where)
     const merged = deepMerge(preset.options ?? {}, options)
     const missing = Object.keys(preset.options ?? {}).filter((key) => preset.options![key] === null && (merged[key] === null || merged[key] === undefined))
     if (missing.length > 0) {
@@ -86,22 +103,42 @@ export function resolveAdapter(port: Port, config: PortConfig, where: { projectD
   throw new AdapterError(`${port} adapter "${name}" not found: it is not built in (${BUILT_IN[port].join(", ")}) and no ${name}/preset.jsonc is in ${roots.join(", ")}`)
 }
 
+/** One configured adapter preset location, resolved to its preset root directory. */
+export function resolvePresetLocation(projectDir: string, entry: string): string {
+  if (entry.startsWith(".") || path.isAbsolute(entry)) return path.resolve(projectDir, entry)
+  try {
+    const manifest = createRequire(path.join(projectDir, "package.json")).resolve(`${entry}/package.json`)
+    return path.join(path.dirname(manifest), "presets")
+  } catch {
+    throw new AdapterError(`adapters: the npm package "${entry}" is not installed in ${projectDir}`)
+  }
+}
+
 export function presetRoots(projectDir: string, packages: readonly string[]): string[] {
   const roots = [path.join(projectDir, ".dev-rover", "adapters")]
-  for (const entry of packages) {
-    if (entry.startsWith(".") || path.isAbsolute(entry)) {
-      roots.push(path.resolve(projectDir, entry))
-      continue
-    }
-    try {
-      const manifest = createRequire(path.join(projectDir, "package.json")).resolve(`${entry}/package.json`)
-      roots.push(path.join(path.dirname(manifest), "presets"))
-    } catch {
-      throw new AdapterError(`adapters: the npm package "${entry}" is not installed in ${projectDir}`)
-    }
-  }
+  for (const entry of packages) roots.push(resolvePresetLocation(projectDir, entry))
   roots.push(BUILT_IN_PRESETS)
   return roots
+}
+
+/** Directory holding dev-rover's bundled presets. */
+export function bundledPresetsDir(): string {
+  return BUILT_IN_PRESETS
+}
+
+/** File of one bundled preset; a custom preset with the same name has another path. */
+export function bundledPresetFile(name: string): string {
+  return path.join(BUILT_IN_PRESETS, name, "preset.jsonc")
+}
+
+/** Whether a resolved adapter is the bundled preset of that exact name. */
+export function isBundledPreset(resolved: ResolvedAdapter, name: string): boolean {
+  return resolved.name === name && resolved.source === bundledPresetFile(name)
+}
+
+/** Whether a resolved tracker adapter is the bundled GitHub Issues script adapter. */
+export function isGithubIssuesAdapter(port: Port, resolved: ResolvedAdapter): boolean {
+  return port === "tracker" && resolved.base === "script" && sameModule(resolved.options.module, GITHUB_ISSUES_MODULE)
 }
 
 /**
@@ -113,17 +150,41 @@ export function sameModule(configured: unknown, module: string): boolean {
   return typeof configured === "string" && stem(configured) === stem(module)
 }
 
-interface Preset {
+export interface Preset {
   port: Port
   extends: string
   description?: string
   options?: Record<string, unknown>
 }
 
-function readPreset(file: string, port: Port, name: string): Preset {
-  const context = { env: process.env, issues: [] as Array<{ message: string }>, warnings: [] as string[] }
+/** Reads and validates one preset.jsonc file with substitutions; used by adapter resolution. */
+export function readPresetFile(file: string, port: Port, name: string, environment: AdapterResolutionEnvironment = {}): Preset {
+  return readPreset(file, port, name, environment)
+}
+
+/**
+ * Reads and validates one preset.jsonc without resolving `{env:}` or `{file:}` substitutions, so the
+ * integration catalog can list preset defaults and descriptions without ever touching secret values.
+ */
+export function readRawPresetFile(file: string, port: Port, name: string): Preset {
+  const raw = parse(readFileSync(file, "utf8"), [], { allowTrailingComma: true, disallowComments: false }) as unknown
+  if (!isPlainObject(raw)) throw new AdapterError(`preset ${file}: the file must contain a JSON object`)
+  return validatePreset(raw, file, port, name)
+}
+
+function readPreset(file: string, port: Port, name: string, environment: AdapterResolutionEnvironment = {}): Preset {
+  const context = {
+    env: environment.env ?? process.env,
+    issues: [] as Array<{ message: string }>,
+    warnings: [] as string[],
+    ...(environment.onSubstitution ? { onSubstitution: environment.onSubstitution } : {}),
+  }
   const value = readLayer(file, file, context as never)
   if (!value) throw new AdapterError(`preset ${file}: ${context.issues.map((i) => i.message).join("; ") || "unreadable"}`)
+  return validatePreset(value, file, port, name)
+}
+
+function validatePreset(value: Record<string, unknown>, file: string, port: Port, name: string): Preset {
   const problems: string[] = []
   if (value.port !== port) problems.push(`"port" is ${JSON.stringify(value.port)}, but "${name}" is configured as a ${port} adapter`)
   if (typeof value.extends !== "string" || !EXTENDABLE[port].includes(value.extends)) problems.push(`"extends" must be one of: ${EXTENDABLE[port].join(", ")}`)
@@ -200,10 +261,10 @@ function trackerFor(resolved: ResolvedAdapter, context: AdapterContext): Tracker
         throw new AdapterError(`tracker adapter "${resolved.name}": options.capture.fields is not supported: Markdown work items have no sprint or assignee to place them with`)
       }
       return new LocalMdTracker({
-        dir: path.resolve(context.projectDir, typeof options.dir === "string" ? options.dir : "tasks"),
-        prefix: typeof options.prefix === "string" ? options.prefix : "DR",
+        dir: path.resolve(context.projectDir, typeof options[LOCAL_MD_OPTIONS.dir] === "string" ? options[LOCAL_MD_OPTIONS.dir] as string : "tasks"),
+        prefix: typeof options[LOCAL_MD_OPTIONS.prefix] === "string" ? options[LOCAL_MD_OPTIONS.prefix] as string : "DR",
         templates: context.templates,
-        ...(typeof options.initial_status === "string" ? { initialStatus: options.initial_status } : {}),
+        ...(typeof options[LOCAL_MD_OPTIONS.initialStatus] === "string" ? { initialStatus: options[LOCAL_MD_OPTIONS.initialStatus] as string } : {}),
       })
     }
     case "script": {
@@ -280,7 +341,7 @@ export function createForge(context: AdapterContext, config: DevRoverConfig, rep
     })
   }
   // A module configured directly uses the project-relative path; a module shipped in a preset is absolute.
-  const module = resolved.options.module
+  const module = resolved.options[ADAPTER_TRANSPORT_OPTIONS.module]
   if (typeof module !== "string" || !module) throw new AdapterError(`forge adapter "${resolved.name}" needs options.module`)
   return lazyPort<ForgePort>(
     { ...resolved, options: { ...resolved.options, module: path.resolve(context.projectDir, module) } },
@@ -301,10 +362,11 @@ function identityOf(repoDir: string): RepoIdentity {
 
 function invokerFor(resolved: ResolvedAdapter, context: AdapterContext, cwd: string): Invoker {
   if (resolved.base === "mcp") {
-    if (typeof resolved.options.server !== "string" || !resolved.options.server) {
+    const server = resolved.options[ADAPTER_TRANSPORT_OPTIONS.server]
+    if (typeof server !== "string" || !server) {
       throw new AdapterError(`adapter "${resolved.name}": options.server must name the MCP server configured in OpenCode`)
     }
-    return new McpInvoker(context.tools, resolved.options.server)
+    return new McpInvoker(context.tools, server)
   }
   return new CommandInvoker(cwd, context.signal)
 }
@@ -325,8 +387,9 @@ export interface ScriptContext {
  * first use.
  */
 function lazyPort<T extends object>(resolved: ResolvedAdapter, context: AdapterContext, methods: string[], optional: readonly string[] = []): T {
-  if (typeof resolved.options.module !== "string") throw new AdapterError(`adapter "${resolved.name}": options.module must be the path of the module`)
-  const file = path.resolve(context.projectDir, resolved.options.module)
+  const configuredModule = resolved.options[ADAPTER_TRANSPORT_OPTIONS.module]
+  if (typeof configuredModule !== "string") throw new AdapterError(`adapter "${resolved.name}": options.module must be the path of the module`)
+  const file = path.resolve(context.projectDir, configuredModule)
   let loaded: Promise<Record<string, unknown>> | undefined
   const load = () => (loaded ??= (async () => {
     if (!existsSync(file)) throw new AdapterError(`adapter "${resolved.name}": module ${file} does not exist`)

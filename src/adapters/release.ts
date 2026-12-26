@@ -18,6 +18,33 @@ interface Operation {
  *   (`{ "status": "published", "summary": "…", "artifacts": [{ "name": "…", "version": "…" }] }`);
  *   a non-zero exit is a failed publication.
  */
+/** Option keys CommandRelease reads from release.options. */
+export const COMMAND_RELEASE_OPTIONS = {
+  publish: "publish",
+  check: "check",
+  preview: "preview",
+} as const
+
+export const COMMAND_RELEASE_OPTION_KEYS: readonly string[] = Object.values(COMMAND_RELEASE_OPTIONS)
+
+/** Option keys SkillRelease reads from release.options. */
+export const SKILL_RELEASE_OPTIONS = {
+  skill: "skill",
+  model: "model",
+  timeout: "timeout",
+  check: "check",
+  preview: "preview",
+} as const
+
+export const SKILL_RELEASE_OPTION_KEYS: readonly string[] = Object.values(SKILL_RELEASE_OPTIONS)
+
+/** Option keys OperationRelease reads from release.options. */
+export const RELEASE_OPERATION_OPTIONS = {
+  operations: "operations",
+} as const
+
+export const RELEASE_OPERATION_OPTION_KEYS: readonly string[] = Object.values(RELEASE_OPERATION_OPTIONS)
+
 export class CommandRelease implements ReleasePort {
   private readonly operations: { check?: Operation; preview?: Operation; publish: Operation }
   private readonly cwd: (repo: string) => string
@@ -31,9 +58,9 @@ export class CommandRelease implements ReleasePort {
       if (typeof value === "object" && value !== null && typeof (value as Operation).run === "string") return value as Operation
       throw new Error(`release adapter "command": options.${name} must be a command, or { "run": "<command>" }`)
     }
-    const check = operation("check", false)
-    const preview = operation("preview", false)
-    this.operations = { publish: operation("publish", true)!, ...(check ? { check } : {}), ...(preview ? { preview } : {}) }
+    const check = operation(COMMAND_RELEASE_OPTIONS.check, false)
+    const preview = operation(COMMAND_RELEASE_OPTIONS.preview, false)
+    this.operations = { publish: operation(COMMAND_RELEASE_OPTIONS.publish, true)!, ...(check ? { check } : {}), ...(preview ? { preview } : {}) }
     this.cwd = repoDir
     this.signal = signal
   }
@@ -107,14 +134,17 @@ export class SkillRelease implements ReleasePort {
   private readonly repoDir: (repo: string) => string
 
   constructor(options: Record<string, unknown>, runner: SkillRunner | undefined, repoDir: (repo: string) => string) {
-    if (typeof options.skill !== "string" || !options.skill) throw new Error(`release adapter "skill": options.skill must name the skill, e.g. "pnb-library-release"`)
-    if (options.model !== undefined && typeof options.model !== "string") throw new Error(`release adapter "skill": options.model must be "provider/model#variant"`)
-    if (options.timeout !== undefined && (typeof options.timeout !== "number" || options.timeout <= 0)) throw new Error(`release adapter "skill": options.timeout is in minutes`)
-    this.skill = options.skill
-    this.model = options.model
-    this.timeout = ((options.timeout as number | undefined) ?? 60) * 60_000
-    this.withCheck = options.check !== false
-    this.withPreview = options.preview !== false
+    const skill = options[SKILL_RELEASE_OPTIONS.skill]
+    const model = options[SKILL_RELEASE_OPTIONS.model]
+    const timeout = options[SKILL_RELEASE_OPTIONS.timeout]
+    if (typeof skill !== "string" || !skill) throw new Error(`release adapter "skill": options.skill must name the skill, e.g. "pnb-library-release"`)
+    if (model !== undefined && typeof model !== "string") throw new Error(`release adapter "skill": options.model must be "provider/model#variant"`)
+    if (timeout !== undefined && (typeof timeout !== "number" || timeout <= 0)) throw new Error(`release adapter "skill": options.timeout is in minutes`)
+    this.skill = skill
+    this.model = model as string | undefined
+    this.timeout = ((timeout as number | undefined) ?? 60) * 60_000
+    this.withCheck = options[SKILL_RELEASE_OPTIONS.check] !== false
+    this.withPreview = options[SKILL_RELEASE_OPTIONS.preview] !== false
     this.runner = runner
     this.repoDir = repoDir
   }
@@ -186,7 +216,7 @@ export class OperationRelease implements ReleasePort {
   private readonly repoDir: (repo: string) => string
 
   constructor(input: { adapter: string; options: Record<string, unknown>; invoker: Invoker; repoDir: (repo: string) => string }) {
-    const operations = input.options.operations as Record<string, OperationSpec> | undefined
+    const operations = input.options[RELEASE_OPERATION_OPTIONS.operations] as Record<string, OperationSpec> | undefined
     if (!operations?.publish) throw new Error(`release adapter "${input.adapter}": options.operations.publish is missing`)
     this.operations = operations
     this.options = input.options

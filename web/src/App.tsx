@@ -253,6 +253,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
             onRetry={() => { void projectsQuery.refetch() }}
             onOpenPicker={() => setPickerOpen(true)}
             onNotify={notify}
+            onOpenSettings={() => selectSection("settings")}
           />
           {pickerOpen ? (
             <FolderPicker
@@ -289,9 +290,10 @@ interface ShellSectionProps {
   readonly onRetry: () => void
   readonly onOpenPicker: () => void
   readonly onNotify: (message: string) => void
+  readonly onOpenSettings: () => void
 }
 
-function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, revision, focus, onNavigate, onRetry, onOpenPicker, onNotify }: ShellSectionProps) {
+function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, revision, focus, onNavigate, onRetry, onOpenPicker, onNotify, onOpenSettings }: ShellSectionProps) {
   if (activeId === "projects") {
     return (
       <ProjectsView
@@ -322,7 +324,14 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
     case "repos":
       return <RepositoriesView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
     case "connect":
-      return <ConnectView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+      return (
+        <ConnectView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+          onOpenSettings={onOpenSettings}
+        />
+      )
     case "doctor":
       return <DoctorView fetchImpl={fetchImpl} activeProjectId={activeProjectId} revision={revision} unavailableMessage={unavailableMessage} onNavigate={onNavigate} />
     default:

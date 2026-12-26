@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs"
-import { fileURLToPath } from "node:url"
 import { absentActions, bitbucketOrigin, capabilityTools, forgeActions, forgeCapabilities } from "../adapters/forge-ops.ts"
 import { gitlabOrigin } from "../adapters/gitlab-forge.ts"
-import { GITHUB_ISSUES_MCP_SETUP, GITHUB_ISSUES_TOOLS } from "../adapters/github-issues.ts"
-import { resolveAdapter, sameModule, toolsOf, type ResolvedAdapter } from "../adapters/registry.ts"
+import { GITHUB_ISSUES_MCP_SETUP } from "../adapters/github-issues.ts"
+import { resolveAdapter, type ResolvedAdapter } from "../adapters/registry.ts"
+import { adapterRequirements } from "./integrations/requirements.ts"
 import {
   allowedLayers,
   ConfigError,
@@ -139,12 +139,6 @@ function item(input: Omit<PrerequisiteItem, "message"> & { message?: string }): 
 function adapterMetadata(resolved: ResolvedAdapter): Pick<PrerequisiteItem, "adapter" | "adapterChain" | "adapterSource"> {
   const chain = resolved.base !== resolved.name ? [resolved.name, resolved.base] : [resolved.name]
   return { adapter: resolved.name, adapterChain: chain, adapterSource: resolved.source }
-}
-
-/** Whether a script tracker is the GitHub Issues adapter, whose tools come through an MCP server. */
-function isGithubIssues(port: AdapterPort, resolved: ResolvedAdapter): boolean {
-  return port === "tracker" && resolved.base === "script"
-    && sameModule(resolved.options.module, fileURLToPath(new URL("../adapters/github-issues.ts", import.meta.url)))
 }
 
 /** The line that names an adapter: where it comes from, and the preset it resolves through. */
@@ -321,14 +315,15 @@ async function evaluateAdapter(input: {
 }): Promise<PrerequisiteItem> {
   const { port, id, scope, label, resolved, options } = input
   const doctorArea = input.doctorArea ?? port
-  const githubIssues = isGithubIssues(port as AdapterPort, resolved)
+  const requirements = adapterRequirements(port as AdapterPort, resolved)
+  const githubIssues = requirements.githubIssues
   const head = adapterHead(label, resolved)
   const base: AdapterBase = { id, port, ...(scope ? { scope } : {}), ...adapterMetadata(resolved), doctorArea }
   if (resolved.base !== "mcp" && !githubIssues) {
     return item({ ...base, status: "ok", doctorLine: head })
   }
   const server = typeof resolved.options.server === "string" ? resolved.options.server : ""
-  const needed = githubIssues ? [...GITHUB_ISSUES_TOOLS] : toolsOf(resolved)
+  const needed = requirements.requiredTools
   const probe = options.serverFor?.(server)
   if (probe && probe.status !== "connected") {
     return serverStatusItem({ port, id, ...(scope ? { scope } : {}), resolved, server, head, probe, requiredTools: needed })
@@ -441,7 +436,7 @@ function forgeParts(input: {
   const declaredActions = actions.join(", ") || "none"
   const notOffered = notOfferedList(resolved.options.operations, unavailable)
   const declared = notOffered.length > 0 ? `actions ${declaredActions} · not offered: ${notOffered}` : `actions ${declaredActions}`
-  const needed = toolsOf(resolved)
+  const needed = adapterRequirements("forge", resolved).requiredTools
   const metas = [...new Set(needed)].filter((tool) => tool.startsWith("execute"))
   const base: AdapterBase = {
     id, port: "forge", ...(scope ? { scope } : {}), doctorArea: "forge", ...adapterMetadata(resolved),

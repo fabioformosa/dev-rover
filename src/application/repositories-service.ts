@@ -104,7 +104,7 @@ export class RepositoriesService {
 
   async preview(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<RepositoriesPreviewOutcome> {
     const candidate = await this.configEdits.candidate(projectId, selector, request)
-    if (candidate.kind !== "files") return candidate
+    if (candidate.kind !== "candidate") return candidate
     return this.build(projectId, selector, candidate.fileContents)
   }
 

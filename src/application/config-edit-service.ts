@@ -5,8 +5,9 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { applyEdits, createScanner, findNodeAtLocation, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
 import { defaultUserConfigPath, hubRepoFile } from "../config/load.ts"
+import { defaults } from "../config/defaults.ts"
+import { mergeLayer } from "../config/merge.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { getPath } from "../config/merge.ts"
 import { pinRepoSettings } from "../config/pin.ts"
 import { isCredentialPath } from "../config/redact.ts"
 import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
@@ -15,6 +16,8 @@ import { workflowProblems } from "../config/workflow.ts"
 import type { DevRoverConfig } from "../config/types.ts"
 import { augmentWorkflowProperties, buildWorkflowModel } from "./workflow-model.ts"
 import { buildRehearsalCatalog, buildRehearsalSimulation } from "./rehearsal/catalog.ts"
+import { buildIntegrationCatalog, configuredAdapterPackages } from "./integrations/catalog.ts"
+import { validateIntegrationConfiguration } from "./integrations/validate.ts"
 import type {
   ConfigContext,
   ConfigFileChange,
@@ -91,6 +94,19 @@ export type ConfigSaveOutcome =
   | { kind: "conflict"; files: string[]; message: string }
   | { kind: "invalid"; issues: ConfigIssue[] }
   | { kind: "unchanged" }
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type ConfigCandidateOutcome =
+  | {
+    kind: "candidate"
+    projectDir: string
+    projectKind: "single" | "hub"
+    repoDir?: string
+    repoName?: string
+    fileContents: ReadonlyMap<string, string>
+    revisions: ConfigRevisions
+  }
+  | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
 
 interface ProjectEntryLike {
@@ -190,12 +206,12 @@ export class ConfigEditService {
     }
   }
 
-  /** Builds the in-memory candidate files for a draft without writing, for the repositories scan. */
-  async candidate(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<
-    | { kind: "files"; projectDir: string; projectKind: "single" | "hub"; repoDir?: string; repoName?: string; fileContents: Map<string, string>; revisions: ConfigRevisions }
-    | ConfigScopeError
-    | { kind: "request-invalid"; message: string; path: string }
-  > {
+  /**
+   * Builds the unsaved candidate file contents in memory for read-only consumers such as the
+   * repositories scan and connection-test service. It never writes and never executes commands,
+   * modules or hooks.
+   */
+  async candidate(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<ConfigCandidateOutcome> {
     const scopeOutcome = await this.resolveScope(projectId, selector)
     if (scopeOutcome.kind !== "scope") return scopeOutcome
     const scope = scopeOutcome.scope
@@ -203,7 +219,7 @@ export class ConfigEditService {
       const files = this.readFiles(scope)
       const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape)
       return {
-        kind: "files",
+        kind: "candidate",
         projectDir: scope.projectDir,
         projectKind: scope.kind,
         ...(scope.repoDir ? { repoDir: scope.repoDir } : {}),
@@ -329,6 +345,14 @@ export class ConfigEditService {
     if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
     const workflowIssues = workflowIssuesFor(resolution)
     if (workflowIssues.length > 0) return { kind: "invalid", issues: workflowIssues }
+    const integrationIssues = validateIntegrationConfiguration(
+      resolution.effective as unknown as DevRoverConfig,
+      scope.projectDir,
+      configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
+      resolution.substitutions,
+      this.env,
+    )
+    if (integrationIssues.length > 0) return { kind: "invalid", issues: integrationIssues }
     if (this.beforeRevisionRecheck) await this.beforeRevisionRecheck()
     const current = this.revisionsOf(scope)
     const changedSinceRead = prepared.changes.filter((change) => current[change.file.id] !== change.previousRevision)
@@ -500,8 +524,8 @@ export class ConfigEditService {
   private buildCandidate(scope: EditScope, files: FileState[], edits: readonly ConfigPropertyEdit[], createInitial: boolean, creationShape?: CreationShapeId): CandidateBuild {
     const project = files.find((file) => file.id === "project")!
     const gitignore = files.find((file) => file.id === "gitignore")!
-    if (createInitial) this.applyInitialCandidate(scope, project, gitignore, edits, creationShape)
-    for (const edit of edits) this.applyEditToFiles(files, edit)
+    if (createInitial) this.applyInitialCandidate(scope, files, project, gitignore, edits, creationShape)
+    for (const edit of edits) this.applyEditToFiles(scope, files, edit)
     const changes = collectChanges(files)
     const fileContents = new Map<string, string>()
     for (const change of changes) {
@@ -510,7 +534,7 @@ export class ConfigEditService {
     return { files, changes, fileContents }
   }
 
-  private applyInitialCandidate(scope: EditScope, project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[], creationShape?: CreationShapeId): void {
+  private applyInitialCandidate(scope: EditScope, files: readonly FileState[], project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[], creationShape?: CreationShapeId): void {
     const scaffold = creationShape !== undefined
       ? creationBaseText(creationShape)
       : projectConfigText(projectScaffold(scope.projectDir))
@@ -522,7 +546,7 @@ export class ConfigEditService {
       if (updated === ignored) {
         throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
       }
-      const expected = initialProjectText(scaffold, edits)
+      const expected = initialProjectText(scaffold, edits, (projectText) => this.editContext(scope, files, { id: "project", text: projectText }))
       if (project.original !== expected) {
         throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
       }
@@ -533,7 +557,7 @@ export class ConfigEditService {
     if (updated !== ignored) gitignore.candidate = updated
   }
 
-  private applyEditToFiles(files: readonly FileState[], edit: ConfigPropertyEdit): void {
+  private applyEditToFiles(scope: EditScope, files: readonly FileState[], edit: ConfigPropertyEdit): void {
     const target = files.find((file) => file.id === edit.layer)
     if (!target || !target.editable) throw new EditRequestError(`Layer ${edit.layer} is not writable.`, edit.layer)
     if (edit.layer === "project" && target.candidate === undefined) {
@@ -541,7 +565,26 @@ export class ConfigEditService {
     }
     if (edit.kind === "remove" && target.candidate === undefined) return
     const text = target.candidate ?? starterText(edit.layer)
-    target.candidate = applyPropertyEdit(text, edit)
+    target.candidate = applyPropertyEdit(text, edit, this.editContext(scope, files, { id: edit.layer, text }))
+  }
+
+  /** Raw effective layers for shape resolution, never resolving environment or file substitutions. */
+  private editContext(scope: EditScope, files: readonly FileState[], target: { id: ConfigFileId; text: string | undefined }): PropertyEditContext {
+    const candidateText = (id: ConfigFileId): string | undefined => {
+      if (id === target.id) return target.text
+      return files.find((file) => file.id === id)?.candidate
+    }
+    const userPath = this.userConfigPath ?? defaultUserConfigPath(this.env, this.home)
+    return {
+      projectDir: scope.projectDir,
+      effective: mergeRawConfigLayers([
+        readTextIfExists(userPath),
+        candidateText("project"),
+        readTextIfExists(path.join(scope.projectDir, ".dev-rover", "config.local.jsonc")),
+        candidateText("hub"),
+        candidateText("repo"),
+      ]),
+    }
   }
 
   private resolveCandidate(scope: EditScope, fileContents: ReadonlyMap<string, string>): ConfigReadResolution {
@@ -557,9 +600,18 @@ export class ConfigEditService {
   }
 
   private previewResponse(scope: EditScope, built: CandidateBuild, resolution: ConfigReadResolution, edits: readonly ConfigPropertyEdit[]): ConfigPreviewResponse {
+    const integrationIssues = resolution.kind === "invalid"
+      ? []
+      : validateIntegrationConfiguration(
+        resolution.effective as unknown as DevRoverConfig,
+        scope.projectDir,
+        configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
+        resolution.substitutions,
+        this.env,
+      )
     const workflowIssues = resolution.kind === "invalid" ? [] : workflowIssuesFor(resolution).map((issue) => ({ source: issue.source, ...(issue.path !== undefined ? { path: issue.path } : {}), message: issue.message }))
-    const valid = resolution.kind !== "invalid" && workflowIssues.length === 0
-    const issues = [...validationIssuesOf(resolution), ...workflowIssues]
+    const valid = resolution.kind !== "invalid" && integrationIssues.length === 0 && workflowIssues.length === 0
+    const issues = [...validationIssuesOf(resolution), ...integrationIssues, ...workflowIssues]
     const properties = resolution.kind === "invalid" ? [] : buildConfigProperties(resolution)
     const status = previewStatus(scope, resolution)
     const affectedFiles = built.changes.map((change) => previewFileChange(change))
@@ -684,11 +736,11 @@ function previewFileChange(change: CandidateChange): ConfigFileChange {
   }
 }
 
-function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit[]): string {
+function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit[], contextFor: (text: string) => PropertyEditContext): string {
   let text = scaffold
   for (const edit of edits) {
     if (edit.layer !== "project") continue
-    text = applyPropertyEdit(text, edit)
+    text = applyPropertyEdit(text, edit, contextFor(text))
   }
   return text
 }
@@ -779,12 +831,13 @@ function singleRepository(projectDir: string, discovery: DiscoveryConfig): Resol
   return { name, path: resolvedDir, names: [name] }
 }
 
+function ownValue(target: unknown, key: string): unknown {
+  return isPlainObject(target) && Object.hasOwn(target, key) ? target[key] : undefined
+}
+
 function propertyValue(target: Record<string, unknown>, dotted: string): unknown {
   let current: unknown = target
-  for (const part of dotted.split(".")) {
-    if (!isPlainObject(current)) return undefined
-    current = current[part]
-  }
+  for (const part of dotted.split(".")) current = ownValue(current, part)
   return current
 }
 
@@ -855,22 +908,251 @@ function formattingOptionsOf(text: string): { insertSpaces: boolean; tabSize: nu
   return { insertSpaces: true, tabSize: 2, eol }
 }
 
-function applyPropertyEdit(text: string, edit: ConfigPropertyEdit): string {
+type PropertyPathSegment = string | number
+
+function isArrayIndexSegment(segment: string): boolean {
+  return /^(?:0|[1-9]\d*)$/.test(segment)
+}
+
+const INTEGRATION_PORT_NAMES: readonly string[] = ["tracker", "forge", "ci", "release"]
+
+interface EditOptionShape {
+  readonly shape: Record<string, unknown>
+  readonly defaults: Record<string, unknown>
+  readonly actual: Record<string, unknown>
+}
+
+interface PropertyEditContext {
+  readonly projectDir: string
+  readonly effective: Record<string, unknown>
+}
+
+function parseConfigLayerText(text: string | undefined): Record<string, unknown> | undefined {
+  if (text === undefined) return undefined
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (errors.length > 0 || !isPlainObject(parsed)) return undefined
+  return parsed
+}
+
+/** Raw layer merge with the loader's precedence and adapter-reset rules, without resolving substitutions. */
+function mergeRawConfigLayers(layerTexts: ReadonlyArray<string | undefined>): Record<string, unknown> {
+  const merged = structuredClone(defaults())
+  const sources: Record<string, string> = {}
+  for (const text of layerTexts) {
+    const layer = parseConfigLayerText(text)
+    if (layer) mergeLayer(merged, layer, "layer", sources)
+  }
+  return merged
+}
+
+/**
+ * Curated/preset defaults and effective option values for the integration adapter resolved from all
+ * configuration layers, shaped like the configuration document so numeric edit-path segments can
+ * resolve to array indices inside defaults and effective arrays.
+ */
+function defaultShapeForEdit(projectDir: string, effective: Record<string, unknown>, editPath: string): EditOptionShape | undefined {
+  const parts = editPath.split(".")
+  const port = parts[0]
+  if (!port || !INTEGRATION_PORT_NAMES.includes(port) || parts[1] !== "options") return undefined
+  if (!parts.slice(3).some(isArrayIndexSegment)) return undefined
+  const portConfig = ownValue(effective, port)
+  const adapterRaw = ownValue(portConfig, "adapter")
+  const adapterName = typeof adapterRaw === "string" ? adapterRaw : undefined
+  const defaults: Record<string, unknown> = {}
+  if (adapterName !== undefined) {
+    const adaptersRaw = ownValue(effective, "adapters")
+    const packages = Array.isArray(adaptersRaw)
+      ? adaptersRaw.filter((entry): entry is string => typeof entry === "string")
+      : configuredAdapterPackages(projectDir)
+    const catalog = buildIntegrationCatalog(projectDir, packages)
+    const adapter = catalog.ports.find((entry) => entry.port === port)?.adapters.find((entry) => entry.name === adapterName)
+    for (const field of adapter?.fields ?? []) {
+      if (field.hasDefault && field.defaultValue !== undefined) defaults[field.key] = field.defaultValue
+    }
+  }
+  const options = ownValue(portConfig, "options")
+  const actual = isPlainObject(options) ? options : {}
+  const merged = mergeDefaultValue(defaults, actual)
+  return {
+    shape: { [port]: { options: isPlainObject(merged) ? merged : {} } },
+    defaults,
+    actual,
+  }
+}
+
+function nextPathPointer(value: unknown, pointer: PropertyPathSegment): unknown {
+  if (typeof pointer === "number") return Array.isArray(value) ? value[pointer] : undefined
+  return ownValue(value, pointer)
+}
+
+function isArrayPathStep(current: unknown, shape: unknown, part: string): boolean {
+  if (!isArrayIndexSegment(part)) return false
+  if (Array.isArray(current)) return true
+  return current === undefined && Array.isArray(shape)
+}
+
+/**
+ * Resolves dotted edit paths against parsed JSON, turning numeric segments into array indices inside
+ * arrays. When the project file does not have an intermediate container yet, the adapter/preset
+ * default shape tells whether the next container is an array, so inserted values stay arrays.
+ */
+function editPathSegments(root: unknown, dotted: string, shapeRoot?: unknown): PropertyPathSegment[] {
+  const segments: PropertyPathSegment[] = []
+  let current: unknown = root
+  let shape: unknown = shapeRoot
+  for (const part of dotted.split(".")) {
+    const pointer: PropertyPathSegment = isArrayPathStep(current, shape, part) ? Number(part) : part
+    segments.push(pointer)
+    current = nextPathPointer(current, pointer)
+    shape = nextPathPointer(shape, pointer)
+  }
+  return segments
+}
+
+function valueAtSegments(root: unknown, segments: readonly PropertyPathSegment[]): unknown {
+  let current = root
+  for (const segment of segments) {
+    if (typeof segment === "number") {
+      if (!Array.isArray(current)) return undefined
+      current = current[segment]
+    } else {
+      current = ownValue(current, segment)
+    }
+  }
+  return current
+}
+
+function parentContainersPresent(root: unknown, segments: readonly PropertyPathSegment[]): boolean {
+  let current = root
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index]!
+    if (typeof segment === "number") {
+      if (!Array.isArray(current)) return false
+      // The array itself lives in the project file, so extending it at its next index needs no
+      // materialisation from defaults (which would copy inherited credential-bearing siblings).
+      if (segment >= current.length) return true
+      current = current[segment]
+    } else {
+      if (!isPlainObject(current) || !Object.hasOwn(current, segment)) return false
+      current = current[segment]
+    }
+  }
+  return true
+}
+
+function mergeDefaultValue(base: unknown, override: unknown): unknown {
+  if (override === undefined) return structuredClone(base)
+  if (isPlainObject(base) && isPlainObject(override)) {
+    const merged: Record<string, unknown> = structuredClone(base)
+    for (const [key, value] of Object.entries(override)) {
+      merged[key] = mergeDefaultValue(ownValue(base, key), value)
+    }
+    return merged
+  }
+  return structuredClone(override)
+}
+
+function setValueAtSegments(root: unknown, segments: readonly PropertyPathSegment[], value: unknown): unknown {
+  if (segments.length === 0) return structuredClone(value)
+  const head = segments[0]!
+  const rest = segments.slice(1)
+  if (typeof head === "number") {
+    const copy: unknown[] = Array.isArray(root) ? [...root] : []
+    copy[head] = rest.length === 0 ? structuredClone(value) : setValueAtSegments(copy[head], rest, value)
+    return copy
+  }
+  const copy: Record<string, unknown> = isPlainObject(root) ? { ...root } : {}
+  copy[head] = rest.length === 0 ? structuredClone(value) : setValueAtSegments(ownValue(copy, head), rest, value)
+  return copy
+}
+
+function containsRedactedPlaceholder(value: unknown): boolean {
+  if (value === "[redacted]") return true
+  if (Array.isArray(value)) return value.some(containsRedactedPlaceholder)
+  if (isPlainObject(value)) return Object.values(value).some(containsRedactedPlaceholder)
+  return false
+}
+
+/** Whether any key in the value names a credential, such as `targets.0.token`. */
+function containsCredentialPath(value: unknown, at: string): boolean {
+  if (isCredentialPath(at)) return true
+  if (Array.isArray(value)) return value.some((item, index) => containsCredentialPath(item, `${at}.${index}`))
+  if (isPlainObject(value)) {
+    return Object.entries(value).some(([key, item]) => containsCredentialPath(item, at ? `${at}.${key}` : key))
+  }
+  return false
+}
+
+/**
+ * A nested edit below an option key whose parent containers are absent from the project file must
+ * start from the adapter/preset default value: arrays replace on merge, so writing only the edited
+ * element would drop the default siblings. Returns the whole-field value to store, or undefined
+ * when normal path modification already applies.
+ */
+function materialisedDefaultEdit(
+  parsed: Record<string, unknown>,
+  edit: ConfigPropertyEdit,
+  optionShape: EditOptionShape | undefined,
+  segments: readonly PropertyPathSegment[],
+): { edit: ConfigPropertyEdit; segments: readonly string[] } | undefined {
+  if (edit.kind !== "set") return undefined
+  const parts = edit.path.split(".")
+  const [port, section, key] = parts
+  if (!port || section !== "options" || !key || parts.length <= 3) return undefined
+  if (parentContainersPresent(parsed, segments)) return undefined
+  if (!optionShape) return undefined
+  const defaultValue = ownValue(optionShape.defaults, key)
+  const actualValue = ownValue(optionShape.actual, key)
+  if (defaultValue === undefined && actualValue === undefined) return undefined
+  if (containsRedactedPlaceholder(defaultValue)) {
+    throw new EditRequestError(`Cannot edit ${edit.path} because its default value contains redacted credentials; replace the credential explicitly instead.`, edit.path)
+  }
+  const effectiveBase = mergeDefaultValue(defaultValue, actualValue)
+  const wholePath = `${port}.options.${key}`
+  if (containsCredentialPath(effectiveBase, key)) {
+    throw new EditRequestError(`Cannot edit ${edit.path} because the inherited ${wholePath} value contains credentials; set ${wholePath} explicitly to replace it.`, edit.path)
+  }
+  const relativeSegments = editPathSegments(effectiveBase, parts.slice(3).join("."), defaultValue)
+  const wholeValue = setValueAtSegments(effectiveBase, relativeSegments, edit.value)
+  return {
+    edit: { kind: "set", layer: edit.layer, path: wholePath, value: wholeValue as Extract<ConfigPropertyEdit, { kind: "set" }>["value"] },
+    segments: [port, section, key],
+  }
+}
+
+interface PreparedPropertyEdit {
+  readonly parsed: unknown
+  readonly edit: ConfigPropertyEdit
+  readonly segments: PropertyPathSegment[]
+}
+
+function preparePropertyEdit(text: string, edit: ConfigPropertyEdit, context?: PropertyEditContext): PreparedPropertyEdit {
   const parsed = parse(text, [], { allowTrailingComma: true, disallowComments: false })
-  const current = isPlainObject(parsed) ? getPath(parsed, edit.path) : undefined
-  if (edit.kind === "set" && isDeepStrictEqual(current, edit.value)) return text
-  if (edit.kind === "remove" && current === undefined) return text
-  const segments = edit.path.split(".")
+  if (!isPlainObject(parsed)) return { parsed, edit, segments: edit.path.split(".") }
+  const optionShape = context === undefined ? undefined : defaultShapeForEdit(context.projectDir, context.effective, edit.path)
+  const segments = editPathSegments(parsed, edit.path, optionShape?.shape)
+  if (context === undefined) return { parsed, edit, segments }
+  const materialised = materialisedDefaultEdit(parsed, edit, optionShape, segments)
+  if (!materialised) return { parsed, edit, segments }
+  return { parsed, edit: materialised.edit, segments: [...materialised.segments] }
+}
+
+function applyPropertyEdit(text: string, edit: ConfigPropertyEdit, context?: PropertyEditContext): string {
+  const prepared = preparePropertyEdit(text, edit, context)
+  const current = isPlainObject(prepared.parsed) ? valueAtSegments(prepared.parsed, prepared.segments) : undefined
+  if (prepared.edit.kind === "set" && isDeepStrictEqual(current, prepared.edit.value)) return text
+  if (prepared.edit.kind === "remove" && current === undefined) return text
   const formattingOptions = formattingOptionsOf(text)
-  if (edit.kind === "set" && current === undefined) {
-    const inserted = insertProperty(text, segments, edit.value, formattingOptions)
+  if (prepared.edit.kind === "set" && current === undefined && prepared.segments.every((segment) => typeof segment === "string")) {
+    const inserted = insertProperty(text, prepared.segments, prepared.edit.value, formattingOptions)
     if (inserted !== undefined) return inserted
   }
-  const edits = modify(text, segments, edit.kind === "set" ? edit.value : undefined, {
+  const edits = modify(text, prepared.segments, prepared.edit.kind === "set" ? prepared.edit.value : undefined, {
     formattingOptions,
   })
   const result = applyEdits(text, edits)
-  if (edit.kind === "set" && result === text) {
+  if (prepared.edit.kind === "set" && result === text) {
     throw new EditRequestError(`Could not apply the edit to ${edit.path}.`, edit.path)
   }
   return result
