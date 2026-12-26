@@ -643,23 +643,26 @@ function projectConfigText(config: DevRoverConfig): string {
 }
 
 /**
- * The harness's real worktree check resolver. The harness configuration stays the main checkout's
- * baseline (through a synthetic hub layer, which the repository layer replaces when present), while
- * derived checks and `.dev-rover/repo.jsonc` are read from the worktree on disk.
+ * The harness's real worktree check resolver. The configured checks are modeled as the worktree's
+ * own `.dev-rover/repo.jsonc` layer when the fake worktree has no check-declaring files (so tests
+ * without a real workspace still have the configured checks), never as a lower layer of the
+ * resolution. A worktree on disk with `.dev-rover/repo.jsonc` or `package.json` resolves through the
+ * normal layering untouched, as production does.
  */
 function harnessWorktreeChecks(base: DevRoverConfig, repoConfig: ((repo: string) => DevRoverConfig) | undefined): NonNullable<EngineDeps["worktreeChecks"]> {
   const projectDir = syntheticProjectDir()
   const projectText = projectConfigText(base)
   const checksFor = (repo: string) => ((repo !== DEFAULT_REPO ? repoConfig?.(repo) : undefined) ?? base).checks
   return (repo, worktree) => {
-    const repoName = repo === DEFAULT_REPO ? "project" : repo
     const fileContents = new Map<string, string>([[path.join(projectDir, ".dev-rover", "config.jsonc"), projectText]])
     const baseline = checksFor(repo)
-    if (baseline.length > 0) fileContents.set(path.join(projectDir, ".dev-rover", "repos", `${repoName}.jsonc`), JSON.stringify({ checks: baseline }))
+    const repoFile = path.join(worktree, ".dev-rover", "repo.jsonc")
+    const hasWorktreeChecks = existsSync(repoFile) || existsSync(path.join(worktree, "package.json"))
+    if (baseline.length > 0 && !hasWorktreeChecks) fileContents.set(repoFile, JSON.stringify({ checks: baseline }))
     return resolveWorktreeChecks({
       projectDir,
       worktree,
-      repoName,
+      ...(repo !== DEFAULT_REPO ? { repoName: repo } : {}),
       env: {},
       userConfigPath: path.join(projectDir, "no-user-config.jsonc"),
       fileContents,

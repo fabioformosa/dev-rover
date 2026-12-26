@@ -34,7 +34,10 @@ export interface WorktreeChecksInput extends Omit<LoadOptions, "repoDir" | "repo
  * Effective checks of a repository, read from a task worktree's working tree with the normal
  * configuration layering: the project, local and hub layers still come from the main project
  * directory, while derived checks and `.dev-rover/repo.jsonc` come from the worktree (uncommitted
- * edits included: the same content the fingerprint and the reviewers see).
+ * edits included: the same content the fingerprint and the reviewers see). Checks merge by id
+ * across detected, hub and repository layers exactly as `evaluateConfig` resolves them, and only
+ * the validated effective entries are returned: a shadowed duplicate id or an over-ceiling timeout
+ * never reaches the run.
  *
  * Precedence for checks after preflight: the worktree's `.dev-rover/repo.jsonc` is the single
  * source of truth. Launch answers (`state.answers[repo].checks`) apply only when the worktree has
@@ -58,10 +61,5 @@ export function resolveWorktreeChecks(input: WorktreeChecksInput): WorktreeCheck
     ...(input.repoName ? { repoName: input.repoName } : {}),
   })
   if (!evaluated.ok) return { ok: false, file: evaluated.files.repo ?? file, issues: evaluated.issues }
-  // Once the worktree declares its own checks list, that layer is the repository's complete declared
-  // list: lower layers must not add back checks the branch removed or renamed (main merges normal
-  // config layers by check id). A repository file without a `checks` key keeps normal layering.
-  const repositoryChecks = evaluated.layers.repo?.checks
-  const checks = Array.isArray(repositoryChecks) ? structuredClone(repositoryChecks as CheckConfig[]) : evaluated.config.checks
-  return { ok: true, checks, hasRepositoryFile, file: evaluated.files.repo ?? file, warnings: evaluated.warnings }
+  return { ok: true, checks: evaluated.config.checks, hasRepositoryFile, file: evaluated.files.repo ?? file, warnings: evaluated.warnings }
 }
