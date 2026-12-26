@@ -8,7 +8,7 @@ export interface NavSection {
 export const SECTIONS: readonly NavSection[] = [
   { id: "projects", label: "Projects", description: "The project registry, folder picker and project switching arrive in a later slice." },
   { id: "workflow", label: "Workflow", description: "The five-tab workflow designer derived from the effective configuration." },
-  { id: "work-items", label: "Work items", description: "Work-item templates and inspection arrive in a later slice." },
+  { id: "work-items", label: "Work items", description: "Map the six logical lifecycle states to tracker states and manage the work-item templates." },
   { id: "connect", label: "Connect", description: "Configure integrations, run safe connection tests and discover the OpenCode environment." },
   { id: "repos", label: "Repos", description: "Repository configuration arrives in a later slice." },
   { id: "settings", label: "All settings", description: "Effective values, defaults, sources and provenance across the configuration layers." },

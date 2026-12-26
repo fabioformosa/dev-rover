@@ -52,6 +52,7 @@ import type { IntegrationService } from "../../application/integrations/connecti
 import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
 import { handleRehearsalApi } from "./rehearsal-routes.ts"
+import { handleWorkItemsApi } from "./work-items-routes.ts"
 import type { FolderBrowser } from "./folders.ts"
 import type { UiHost } from "./host.ts"
 import type { ProjectService } from "./projects.ts"
@@ -220,6 +221,14 @@ async function handleAuthenticatedApi(
     return
   }
   if (await handleWorkflowApi(context, request, response, method, pathname)) return
+  if (await handleWorkItemsApi({
+    configEdits: context.configEdits,
+    readBody,
+    sendJson,
+    sendError,
+    methodNotAllowed,
+    mapConfigScopeError,
+  }, request, response, method, pathname)) return
   if (await handleRehearsalApi({
     configEdits: context.configEdits,
     readBody,

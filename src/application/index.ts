@@ -66,7 +66,22 @@ export {
   type ConfigPreviewOutcome,
   type ConfigSaveOutcome,
   type ConfigScopeError,
+  type TemplateActionOutcome,
+  type TemplateInventoryOutcome,
+  type TemplatePreviewOutcome,
+  type WorkItemsLifecycleOutcome,
 } from "./config-edit-service.ts"
+export { buildWorkItemsLifecycle, type LifecycleBuildInput } from "./work-items-lifecycle.ts"
+export {
+  buildTemplateInventory,
+  candidateTemplateIssues,
+  canonicalTemplateRef,
+  canonicalTemplateName,
+  isCanonicalTemplateRef,
+  isSafeTemplateRef,
+  previewTemplateContent,
+  templateReferences,
+} from "./work-items-templates.ts"
 export {
   BUNDLED_PRESET_METADATA,
   BUILT_IN_METADATA,

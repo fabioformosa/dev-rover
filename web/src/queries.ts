@@ -6,6 +6,7 @@ import type {
   ConfigSaveRequest,
   ConnectionTestRequest,
   FolderTargetRequest,
+  TemplatePreviewRequest,
 } from "../../src/ui/contracts/index.ts"
 import {
   addProject,
@@ -15,9 +16,14 @@ import {
   fetchDiscovery,
   fetchIntegrationCatalog,
   fetchProjects,
+  fetchTemplateInventory,
+  fetchWorkItemsLifecycle,
   fetchWorkflow,
   inspectProject,
+  loadTemplateInventory,
   previewConfig,
+  previewTemplateContent,
+  previewWorkItemsLifecycle,
   previewWorkflow,
   refreshDiagnostics,
   refreshDiscovery,
@@ -50,6 +56,14 @@ export const queryKeys = {
   diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
   diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
   integrationCatalog: (projectId: string | null) => ["integration-catalog", projectId ?? ""] as const,
+  workItemsLifecycle: (projectId: string | null, repo?: string) => ["work-items-lifecycle", projectId ?? "", repo ?? ""] as const,
+  workItemsLifecyclePreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["work-items-lifecycle-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  templateInventory: (projectId: string | null, repo?: string) => ["template-inventory", projectId ?? "", repo ?? ""] as const,
+  templateInventoryDraft: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["template-inventory-draft", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  templatePreview: (projectId: string | null, repo: string | undefined, requestKey: string) =>
+    ["template-preview", projectId ?? "", repo ?? "", requestKey] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -165,6 +179,66 @@ export function useWorkflowPreview(
 export function useSaveConfig(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
   return useMutation({
     mutationFn: (request: ConfigSaveRequest) => saveConfig(projectId!, repo, request, fetchImpl),
+  })
+}
+
+export function useWorkItemsLifecycle(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.workItemsLifecycle(projectId, repo),
+    queryFn: () => fetchWorkItemsLifecycle(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useWorkItemsLifecyclePreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.workItemsLifecyclePreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewWorkItemsLifecycle(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useTemplateInventory(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.templateInventory(projectId, repo),
+    queryFn: () => fetchTemplateInventory(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useTemplateInventoryDraft(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.templateInventoryDraft(projectId, repo, baseKey, requestKey),
+    queryFn: () => loadTemplateInventory(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useTemplatePreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: TemplatePreviewRequest | null,
+  requestKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.templatePreview(projectId, repo, requestKey),
+    queryFn: () => previewTemplateContent(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
   })
 }
 

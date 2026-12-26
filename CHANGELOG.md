@@ -110,6 +110,38 @@ release replaces the marker with its version and date.
   manual pull-request merge. Editing the draft stops playback and marks the timeline stale; Replay
   refreshes it from the current draft, and closing cancels playback, in-flight requests and local
   state without touching the draft.
+- **Work items configures lifecycle state mapping and work-item templates in the local UI.** The
+  new Work items screen has Lifecycle and Templates tabs over the shared draft. Lifecycle maps the
+  six real logical states (`draft`, `ready`, `in_progress`, `in_review`, `done`, `blocked`) to
+  tracker state names, showing explicit `null` as comment-only and distinguishing inherited values,
+  with separate controls for `tracker.entry_states`, `tracker.finished_states`,
+  `explore.target_state`, `plan.entry_states` and `plan.target_state`, read-only `explored` and
+  `planned` derived steps, free-text inputs that suggest the configured `tracker.states` values,
+  an explicit note that the selected integration cannot enumerate statuses, the effective tracker
+  adapter explained from the shared catalog, and disabled mockup-only modes with reasons. Loader
+  errors (`plan.target_state` outside `tracker.entry_states`, `explore.target_state` outside
+  `plan.entry_states`, blank `tracker.states.done` or no usable done/finished state) appear per
+  property and block save until fixed. Templates lists the eight shipped built-ins read-only and
+  every project Markdown file under `.dev-rover/` (including files outside `templates/`) with paths,
+  usage and revisions, previews draft Markdown server-side with the real parser (preamble and
+  section guidance, order, required/optional, acceptance-criteria and route markers, `TemplateError`
+  and missing-acceptance-criteria errors), and creates new templates only at
+  `.dev-rover/templates/<safe-name>.md`, rejecting traversal, symlink escapes and collisions.
+  Override copies a built-in to the project and re-points every referencing `plan.templates` or
+  `explore.templates` key in the same preview and diff; reset re-points keys back and deletes only
+  unreferenced files, keeping still-referenced ones and listing their references; deleting a
+  referenced custom template is refused. Assignment controls edit the real `plan.templates` keys
+  (including the required `*` fallback, type-specific `null` removal and reset) and
+  `explore.templates.container|item` without materialising defaults, preserving JSONC comments and
+  unrelated keys. The config-edit preview and save APIs accept template file additions,
+  modifications and deletions with per-file revisions: review shows every affected JSONC and
+  Markdown file with exact diffs, requires explicit confirmation, validates the whole candidate
+  through the loader and parser before writing, writes atomically and serially, returns HTTP 409
+  naming a stale config or template file while preserving the draft for reload and reapply, and
+  reloads effective configuration plus doctor after saving. It never changes shipped templates or
+  mutates the tracker. New endpoints: `GET /api/projects/<projectId>/work-items/lifecycle`,
+  `POST .../work-items/lifecycle/preview`, `GET|POST .../work-items/templates`, `POST
+  .../work-items/templates/preview`, `.../override`, `.../reset` and `.../remove`.
 
 ### Changed
 

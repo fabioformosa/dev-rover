@@ -27,6 +27,12 @@ import {
   SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
+  TemplateInventorySchema,
+  TemplateOverrideResponseSchema,
+  TemplatePreviewSchema,
+  TemplateRemoveResponseSchema,
+  TemplateResetResponseSchema,
+  WorkItemsLifecycleResponseSchema,
   WorkflowResponseSchema,
   projectConfigPath,
   projectConfigPreviewPath,
@@ -39,6 +45,13 @@ import {
   projectIntegrationTestPath,
   projectRehearsalCatalogPath,
   projectRehearsalSimulatePath,
+  projectWorkItemsLifecyclePath,
+  projectWorkItemsLifecyclePreviewPath,
+  projectWorkItemsTemplatesPath,
+  projectWorkItemsTemplatesPreviewPath,
+  projectWorkItemsTemplateOverridePath,
+  projectWorkItemsTemplateRemovePath,
+  projectWorkItemsTemplateResetPath,
   projectWorkflowPath,
   projectWorkflowPreviewPath,
   type ActiveProjectState,
@@ -65,6 +78,16 @@ import {
   type RemoveProjectResponse,
   type StatusResponse,
   type SuggestionsResponse,
+  type TemplateInventory,
+  type TemplateOverrideRequest,
+  type TemplateOverrideResponse,
+  type TemplatePreview,
+  type TemplatePreviewRequest,
+  type TemplateRemoveRequest,
+  type TemplateRemoveResponse,
+  type TemplateResetRequest,
+  type TemplateResetResponse,
+  type WorkItemsLifecycleResponse,
   type WorkflowResponse,
 } from "../../src/ui/contracts/index.ts"
 import {
@@ -365,6 +388,114 @@ export function simulateRehearsal(
     `${projectRehearsalSimulatePath(projectId)}${query}`,
     { method: "POST", body: JSON.stringify(request), ...(signal ? { signal } : {}) },
     RehearsalSimulateResponseSchema,
+  )
+}
+
+/** Reads the Work items lifecycle model and configuration preview from the current effective configuration. */
+export function fetchWorkItemsLifecycle(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<WorkItemsLifecycleResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectWorkItemsLifecyclePath(projectId)}${query}`, { method: "GET" }, WorkItemsLifecycleResponseSchema)
+}
+
+/** Previews the Work items lifecycle model and validation from the draft edits; never writes. */
+export function previewWorkItemsLifecycle(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<WorkItemsLifecycleResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsLifecyclePreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    WorkItemsLifecycleResponseSchema,
+  )
+}
+
+/** Reads the template inventory and assignments from the persisted project configuration. */
+export function fetchTemplateInventory(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<TemplateInventory> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectWorkItemsTemplatesPath(projectId)}${query}`, { method: "GET" }, TemplateInventorySchema)
+}
+
+/** Builds the template inventory, usage and assignments from the draft config and template files. */
+export function loadTemplateInventory(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateInventory> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplatesPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateInventorySchema,
+  )
+}
+
+/** Runs the server-side template parser and acceptance-criteria check over draft Markdown. */
+export function previewTemplateContent(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplatePreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplatePreview> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplatesPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplatePreviewSchema,
+  )
+}
+
+/** Computes the atomic draft action creating an override of a built-in template. */
+export function overrideTemplate(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplateOverrideRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateOverrideResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplateOverridePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateOverrideResponseSchema,
+  )
+}
+
+/** Computes the reset action for a built-in override, keeping still-referenced files. */
+export function resetTemplate(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplateResetRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateResetResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplateResetPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateResetResponseSchema,
+  )
+}
+
+/** Computes the removal action for an unreferenced custom template, reporting remaining references. */
+export function removeTemplate(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplateRemoveRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateRemoveResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplateRemovePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateRemoveResponseSchema,
   )
 }
 

@@ -10,6 +10,7 @@ import { ProjectsView } from "./components/ProjectsView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
 import { WorkflowView } from "./components/WorkflowView.tsx"
+import { WorkItemsView } from "./components/WorkItemsView.tsx"
 import { useConfigurationRevision } from "./configuration-revision.ts"
 import { resolveDiagnosticTarget, type DiagnosticFocus, type ShellRouteState } from "./diagnostics-navigation.ts"
 import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
@@ -293,6 +294,8 @@ interface ShellSectionProps {
 }
 
 function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, revision, focus, onNavigate, onRetry, onOpenPicker, onNotify, onOpenSettings }: ShellSectionProps) {
+  const activeProjectId = active?.state === "usable" ? active.project.id : null
+  const unavailableMessage = settingsUnavailableMessage(active, projectsPending)
   if (activeId === "projects") {
     return (
       <ProjectsView
@@ -310,9 +313,18 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
     return (
       <WorkflowView
         fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        activeProjectId={activeProjectId}
+        unavailableMessage={unavailableMessage}
         onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
+      />
+    )
+  }
+  if (activeId === "work-items") {
+    return (
+      <WorkItemsView
+        fetchImpl={fetchImpl}
+        activeProjectId={activeProjectId}
+        unavailableMessage={unavailableMessage}
       />
     )
   }
@@ -320,8 +332,8 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
     return (
       <SettingsView
         fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        activeProjectId={activeProjectId}
+        unavailableMessage={unavailableMessage}
         focus={focus}
       />
     )
@@ -330,8 +342,8 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
     return (
       <ConnectView
         fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        activeProjectId={activeProjectId}
+        unavailableMessage={unavailableMessage}
         onOpenSettings={onOpenSettings}
       />
     )
@@ -340,9 +352,9 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
     return (
       <DoctorView
         fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
+        activeProjectId={activeProjectId}
         revision={revision}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
+        unavailableMessage={unavailableMessage}
         onNavigate={onNavigate}
       />
     )

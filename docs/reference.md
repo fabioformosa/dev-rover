@@ -300,14 +300,66 @@ a model turn.
   and closing cancels playback and in-flight requests while discarding local rehearsal state. The
   simulator has no I/O ports and nothing is persisted or mutated; live run monitoring, starting
   runs, saving configuration and multi-work-item container scheduling are out of scope.
+- **Work items: lifecycle mapping and template editing.** The Work items screen has Lifecycle and
+  Templates tabs over the shared configuration draft. `GET /api/projects/<projectId>/work-items/lifecycle`
+  and `POST .../work-items/lifecycle/preview` (optional `?repo=<name>`) return `{ lifecycle, preview }`
+  derived from the shared configuration services without any tracker request or mutation. The model
+  lists exactly the six real `LogicalState` values (`draft`, `ready`, `in_progress`, `in_review`,
+  `done`, `blocked`) with their effective tracker state names, explicit `null` presented as
+  comment-only, and explicit project, inherited and default sources distinguished; separate
+  controls expose `tracker.entry_states`, `tracker.finished_states`, `explore.target_state`,
+  `plan.entry_states` and `plan.target_state`, while read-only `explored` and `planned` derived steps
+  show the real target/entry relationships. Tracker state fields are free-text inputs whose
+  suggestions come from the currently configured `tracker.states` values; the effective tracker
+  adapter or preset is identified through the shared integration catalog with an explicit note that
+  no adapter exposes a status-listing capability and that the view never reads or changes tracker
+  statuses. Mockup-only controls (extra stages, transition automation, status/board creation) stay
+  hidden or disabled with an explanation. Candidate lifecycle values are validated through the real
+  loader, so `plan.target_state` outside `tracker.entry_states`, `explore.target_state` outside
+  `plan.entry_states`, blank `tracker.states.done` and a missing usable done/finished state surface
+  the loader's property-level errors and block save until fixed. `GET|POST
+  /api/projects/<projectId>/work-items/templates` list every built-in from `builtinTemplates()` as
+  read-only and every Markdown file from `projectTemplates()` (including files outside
+  `.dev-rover/templates/`) with its path, assignment usage and revision, plus the real
+  `plan.templates` and `explore.templates.container|item` assignments; `POST
+  .../work-items/templates/preview` parses draft Markdown with `parseTemplate`, returning preamble
+  and section guidance in order, required/optional, acceptance-criteria and route markers,
+  `TemplateError` messages and the loader's missing-acceptance-criteria error while
+  `tracker.require_acceptance_criteria` is enabled, never rendering a synthetic work item. Running
+  the preview with draft edits applies the same acceptance rule and shows the resulting inventory
+  live. Override, reset and removal are atomic draft actions prepared by
+  `POST .../work-items/templates/override`, `.../reset` and `.../remove`: an override copies the
+  built-in Markdown to `.dev-rover/templates/<name>.md` and re-points every `plan.templates.<type>`
+  and `explore.templates.container|item` key that referenced the built-in in the same preview and
+  review; a reset re-points every referencing key back to its built-in and schedules deleting the
+  file only when no reference remains, otherwise keeping it and reporting the remaining references;
+  deleting a referenced custom template is refused and unreferenced custom removal is offered only
+  when unreferenced. Template file creation is limited to the canonical safe slug path
+  `.dev-rover/templates/<safe-name>.md`; traversal, absolute escapes, symlink escapes and silent
+  overwrites of existing files are rejected, while existing discovered project files elsewhere under
+  `.dev-rover/` stay editable. The configuration preview and save requests accept an optional
+  `templateFiles` list (`path`, `content` or `null` for deletion, optional `create`) and
+  `expectedRevisions.templates` keyed by project-relative source: affected files include every
+  JSONC config and template Markdown addition, modification or deletion with base/new SHA-256
+  revisions and exact diffs (absence marker for creates), candidate validation runs the real loader
+  and parser over in-memory template contents, includes acceptance-criteria rules, unresolved
+  references and referenced-delete refusals, and writes only after every revision check passes
+  through the same serialized atomic save queue. A stale config or template file returns HTTP 409
+  `CONFIG_CONFLICT` naming the changed file while preserving the draft; reloading latest files and
+  confirming again re-applies it. Assignment controls edit only the real `plan.templates` keys
+  (including the required `*` fallback, type-specific `null` removal and resets) and
+  `explore.templates.container|item` in the project layer, preserving JSONC comments and unrelated
+  properties; reset removes explicit overrides without materialising defaults. Successful saves
+  reload effective configuration and run doctor, and no tracker or built-in template is mutated.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
   Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the four integration
   cards and the Discovered in OpenCode panel, All settings opens the configuration editor with live
-  draft preview, Workflow opens the configuration-driven five-tab workflow designer, Doctor opens
-  the Doctor view with blocking errors, warnings, suggested actions and separate discovery panels,
-  and Work items and Repos open placeholders that say the feature arrives in a later slice. Sessions
+  draft preview, Workflow opens the configuration-driven five-tab workflow designer, Work items
+  opens the Lifecycle and Templates tabs, Doctor opens the Doctor view with blocking errors,
+  warnings, suggested actions and separate discovery panels, and Repos opens a placeholder that
+  says the feature arrives in a later slice. Sessions
   and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
@@ -492,7 +544,7 @@ a model turn.
   counts, and Re-run refreshes discovery before doctor. A finding with a target navigates through the
   shared shell route and focus parameter to the property or section: All settings focuses and expands
   the matching row (selecting the repository and Repo tab when a repository is given), while targets
-  on the not-yet-built Connect, Repos, Workflow and Work items screens fall back to All settings
+  on the Connect, Repos, Workflow and Work items targets fall back to All settings
   focused on the same property with a note saying the screen arrives in a later slice. Findings whose
   fix is not a dev-rover configuration property (missing MCP tools/authentication, missing skills,
   missing git origin, OpenCode permission gates) carry no target and show only their action text; an
