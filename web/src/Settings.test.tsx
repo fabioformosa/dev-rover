@@ -153,7 +153,6 @@ function baseFetch(project: ProjectEntry, configHandler: (url: string) => Respon
     if (url === "/api/session") return response({ authenticated: true })
     if (url === "/api/status") return response(STATUS)
     if (url === "/api/projects") return response({ projects: [project], active: { state: "usable", project } })
-    if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     if (url.startsWith(`/api/projects/${project.id}/config`)) return configHandler(url)
     return response({ error: { code: "NOT_FOUND", message: "Not found." } }, 404)
   })

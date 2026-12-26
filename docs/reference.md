@@ -152,17 +152,25 @@ a model turn.
 - **Contracts and API.** Shared zod schemas and inferred DTOs in `src/ui/contracts/` validate
   requests and shape responses. Errors use one envelope,
   `{ error: { code, message, details?: [{ path, message }] } }`, with `400` validation, `401`
-  unauthenticated, `403` Host/Origin, `404` unknown, `405` method, `500` corrupt-registry or generic
-  failure without stack traces, filesystem paths or internal details. All API routes except the
-  token exchange require a valid session cookie; unknown API routes return structured `404` and
-  unsupported methods `405`. Authenticated `GET /api/status` returns
-  `{ project: { name, directory }, server: { version } }` resolved by the host from the running
-  plugin's project context and installed package; request data never chooses a project path. The
-  project and folder endpoints are `GET /api/projects` (`{ projects, active }`),
+  unauthenticated, `403` Host/Origin, `404` unknown, `405` method, `409` picker busy, `500`
+  corrupt-registry or generic failure, and `503` picker unavailable, without stack traces, filesystem
+  paths or internal details. All API routes except the token exchange require a valid session
+  cookie; unknown API routes return structured `404` and unsupported methods `405`. Authenticated
+  `GET /api/status` returns `{ project: { name, directory }, server: { version } }` resolved by the
+  host from the running plugin's project context and installed package; request data never chooses
+  a project path. The project and folder endpoints are `GET /api/projects` (`{ projects, active }`),
   `GET /api/projects/active` (`{ active }`), `POST /api/projects` and `POST /api/projects/inspect`
-  (`{ path }` or `{ folderId }`), `PUT /api/projects/active` (`{ id }`),
-  `DELETE /api/projects/<id>`, `GET /api/folders/browse` (optional `?id=`), and
-  `POST /api/folders/suggestions` (`{ path }`). Clients select and mutate the active project only by
+  (`{ path }` only; a `folderId` target is rejected as invalid input), `PUT /api/projects/active`
+  (`{ id }`), `DELETE /api/projects/<id>`, and `POST /api/folders/pick` (no request body or query
+  parameters). The retired `GET /api/folders/browse` and `POST /api/folders/suggestions` routes are
+  removed and answer the structured unknown-route `404`. `POST /api/folders/pick` requires the
+  session cookie and exact Host/Origin, rejects a concurrent call with `409`/`PICKER_BUSY` and an
+  unsupported, headless, missing-helper or failing dialog with `503`/`PICKER_UNAVAILABLE`, invokes
+  the host OS folder dialog with fixed, non-shell arguments (Windows PowerShell/Windows Forms
+  FolderBrowserDialog, macOS `osascript` choose folder, Linux `zenity` or `kdialog`), accepts no
+  path or command input from the request, returns `{ status: "selected", path }` for a chosen
+  absolute path or `{ status: "cancelled" }` for cancellation, and terminates any open child dialog
+  when the server disposes. Clients select and mutate the active project only by
   registry id, never by directory path. `GET /api/projects/<projectId>/config` (optional
   `?repo=<name>`) is read-only: it resolves the project from the registry and, in a hub, the
   repository by name through discovery (never a path), returns ordered layer descriptors, grouped
@@ -432,8 +440,13 @@ a model turn.
   `POST /api/projects/<projectId>/discovery/refresh` and updates badges, the read-only Discovered in
   OpenCode pane (MCP servers/status/tools, skills, models, prerequisites) and the last-refreshed time.
 - **Projects home and top-bar switcher.** The Projects screen matches the mockup: an empty state
-  with a typed-path form and a Choose a folder action, a filterable personal list of projects, a
-  confirmation before removal, and feedback for structured inspection errors. Each row shows
+  with the typed-path fallback and a Choose a folder action, a filterable personal list of projects,
+  a confirmation before removal, and feedback for structured inspection errors. The Add-project
+  modal offers Choose folder, calls `POST /api/folders/pick`, inspects the chosen path, shows its
+  canonical path, single-repository versus hub kind, repository count, maximum depth and
+  configuration presence, and writes only when the user confirms with Add project; Cancel changes
+  nothing, a cancelled native dialog is a no-op, and a structured inspection or add error keeps the
+  modal open with an inline alert while the typed-path form remains usable. Each row shows
   whether the folder is a single Git repository or a multi-repository hub, its repository count,
   maximum discovered depth and whether `.dev-rover/config.jsonc` exists (presence only; the file is
   never read or returned). The top-bar switcher lists the registry with a filter by name or path,
@@ -451,14 +464,17 @@ a model turn.
   overwritten. Reads and updates are serialised through one queue and updates are written atomically
   through a sibling temporary file and rename. Duplicate additions compare canonical paths, refresh
   the existing entry after revalidation and return it with `created: false`.
-- **Project inspection.** Inspection reuses `scanRepos` defaults (root `.`, depth 8, default skipped
-  names, no descent into repositories). A folder with its own `.git` entry is a single repository
-  even if it contains nested clones; a non-Git folder whose scan finds at least one nested
-  repository is a hub; a folder with neither is rejected. Inspection reports kind, repository count,
-  maximum depth and configuration presence. Missing, non-directory, unreadable, non-Git, relative,
-  traversing and invalid paths return structured `400` client errors; typed paths resolve `~` and
-  `~/…` against the host home and are canonicalised with `realpath`, and stored entries keep that
-  canonical path.
+- **Project inspection.** Inspection reuses the `scanRepos` defaults (root `.`, depth 8, default
+  skipped names, no descent into repositories) inside a bounded worker thread off the OpenCode
+  plugin event loop, with a default entry budget and deadline plus cancellation on server disposal,
+  so adding or revalidating any folder returns either a normal response or a structured `400`
+  `VALIDATION_ERROR` without crashing or reloading the plugin or disposing its `/dev-rover`
+  command. A folder with its own `.git` entry is a single repository even if it contains nested
+  clones; a non-Git folder whose scan finds at least one nested repository is a hub; a folder with
+  neither is rejected. Inspection reports kind, repository count, maximum depth and configuration
+  presence. Missing, non-directory, unreadable, non-Git, too-large, relative, traversing and invalid
+  paths return structured `400` client errors; typed paths resolve `~` and `~/…` against the host
+  home and are canonicalised with `realpath`, and stored entries keep that canonical path.
 - **Active project.** The active project id is persisted in the registry, resolved and re-validated
   server-side on every read and selection (canonical path exists, is a directory and is still a Git
   repository or valid hub). A stale active entry is returned with `state: "stale"` and an explicit
@@ -466,16 +482,22 @@ a model turn.
   server never substitutes another entry, and the UI reports the stale project and asks the user to
   switch or remove it. Selecting a stale project is rejected without changing the active selection.
   Removing the active entry clears the active selection.
-- **Folder picker and nearby suggestions.** The picker starts from explicit host roots (the user
-  home and filesystem roots) and addresses directories only by opaque server-issued identifiers
-  bound to canonical directories; identifiers with separators or traversal, forged or unknown ids,
-  and directories changed on disk are rejected with structured errors. Responses expose only
-  directory names, server-issued ids, breadcrumbs and Git/hub markers, never file names or
-  contents. Symlinks resolving outside the browse root are returned as non-navigable entries with
-  no id; links pointing inside the root remain navigable. Nearby Git/hub suggestions come from the
-  picker's current directory or from the parent of a typed path through the same inspection and are
-  hidden when unavailable. Removing a project changes only the registry and never deletes, moves
-  or modifies files on disk.
+- **Native folder picker.** The in-browser folder browser, its `GET /api/folders/browse` and
+  `POST /api/folders/suggestions` APIs, folder-id targeting, browse/suggestion schemas and nearby
+  suggestions were removed; inspect and add accept a path only. Choose folder calls the
+  authenticated loopback picker endpoint, which opens one native OS dialog with fixed non-shell
+  command arguments and no request-supplied path or command, and returns either the selected path or
+  a cancelled result. When no dialog can open (unsupported or headless platform, missing helper,
+  helper failure, or another dialog already open) the endpoint returns a structured error and the
+  modal shows an inline alert while the typed-path form remains usable. Removing a project changes
+  only the registry and never deletes, moves or modifies files on disk.
+- **Server-unavailable recovery.** On a bootstrap failure or when any later API query or mutation
+  fails with `NETWORK_ERROR`, the React shell replaces the interactive shell with a full-screen
+  `role="alert"` state headed `Local server unavailable`, explaining that the local server stopped
+  or the OpenCode plugin reloaded, instructing the user to run `/dev-rover-ui` again in OpenCode
+  and open the fresh sign-in link, with a Retry button that re-runs session bootstrap; no
+  interactive shell or stale data stays visible as live, while the `401` session-expired state and
+  message stay unchanged.
 - **All settings: editing, preview and save.** The All settings screen renders four layer tabs —
   Global (the user file), Project (`.dev-rover/config.jsonc`), Local
   (`.dev-rover/config.local.jsonc`) and Repo (the ordered stack of auto-detected repository checks <

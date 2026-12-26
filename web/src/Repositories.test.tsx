@@ -392,7 +392,6 @@ function makeServer(options: {
     if (url === "/api/session") return response({ authenticated: true })
     if (url === "/api/status") return response(STATUS)
     if (url === "/api/projects") return response({ projects: [project], active: { state: "usable", project } })
-    if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     const parsed = new URL(url, "http://127.0.0.1")
     const base = `/api/projects/${project.id}`
     const selector = parsed.searchParams.get("repo") ?? ""

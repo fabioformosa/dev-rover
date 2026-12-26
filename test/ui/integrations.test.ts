@@ -55,7 +55,6 @@ function runtimeFor(ws: WorkspaceFixture, extra: ConstructorParameters<typeof Ui
   return new UiRuntime(host, {
     env: ws.env,
     home: ws.home,
-    browseRoots: [{ label: "Home", kind: "home", path: ws.home }],
     registryPath: ws.registryPath,
     ...extra,
   })

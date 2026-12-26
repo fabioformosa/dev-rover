@@ -10,6 +10,8 @@ import {
   DiagnosticsReportSchema,
   ERROR_CODES,
   ErrorEnvelopeSchema,
+  FolderTargetRequestSchema,
+  PickFolderResponseSchema,
   StatusResponseSchema,
   TokenExchangeRequestSchema,
   TokenExchangeResponseSchema,
@@ -69,13 +71,27 @@ describe("UI transport contracts", () => {
       FORBIDDEN: 403,
       NOT_FOUND: 404,
       METHOD_NOT_ALLOWED: 405,
+      PICKER_BUSY: 409,
       REGISTRY_CORRUPT: 500,
       INTERNAL_ERROR: 500,
+      PICKER_UNAVAILABLE: 503,
     })
     const envelope = { error: { code: "VALIDATION_ERROR", message: "Invalid request body.", details: [{ path: "token", message: "Invalid input" }] } }
     assert.deepEqual(ErrorEnvelopeSchema.parse(envelope), envelope)
     assert.equal(ErrorEnvelopeSchema.safeParse({ error: { code: "UNKNOWN", message: "x" } }).success, false)
     assert.equal(ErrorEnvelopeSchema.safeParse({ error: { code: "NOT_FOUND", message: "x" }, extra: 1 }).success, true)
+  })
+
+  it("accepts only a path target and validates the native picker response", () => {
+    assert.deepEqual(FolderTargetRequestSchema.parse({ path: "~/dev/alpha" }), { path: "~/dev/alpha" })
+    assert.equal(FolderTargetRequestSchema.safeParse({ folderId: "d_repo" }).success, false)
+    assert.equal(FolderTargetRequestSchema.safeParse({ path: "~/dev/alpha", folderId: "d_repo" }).success, false)
+    assert.equal(FolderTargetRequestSchema.safeParse({ path: "~/dev/alpha", extra: true }).success, false)
+    assert.equal(PickFolderResponseSchema.parse({ status: "selected", path: "/projects/repo" }).status, "selected")
+    assert.deepEqual(PickFolderResponseSchema.parse({ status: "cancelled" }), { status: "cancelled" })
+    assert.equal(PickFolderResponseSchema.safeParse({ status: "selected", path: "" }).success, false)
+    assert.equal(PickFolderResponseSchema.safeParse({ status: "selected", path: "/projects/repo", extra: true }).success, false)
+    assert.equal(PickFolderResponseSchema.safeParse({ status: "cancelled", path: "/projects/repo" }).success, false)
   })
 
   it("validates diagnostic navigation targets as logical identifiers, never filesystem paths", () => {

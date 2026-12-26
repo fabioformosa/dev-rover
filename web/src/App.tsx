@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import type { ActiveProjectState, DiagnosticTarget, ProjectsResponse, StatusResponse } from "../../src/ui/contracts/index.ts"
 import { ApiError, bootstrapSession, type FetchLike } from "./api.ts"
+import { AddProjectDialog } from "./components/AddProjectDialog.tsx"
 import { ConnectView } from "./components/ConnectView.tsx"
 import { DoctorView } from "./components/DoctorView.tsx"
-import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
 import { RepositoriesView } from "./components/RepositoriesView.tsx"
@@ -24,9 +24,12 @@ type SessionState =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly status: StatusResponse }
   | { readonly kind: "expired"; readonly message: string }
+  | { readonly kind: "unavailable" }
   | { readonly kind: "error"; readonly message: string }
 
 const SESSION_EXPIRED_MESSAGE = "Your session is missing or expired. Run /dev-rover-ui again to open a fresh sign-in link."
+const SERVER_UNAVAILABLE_EXPLANATION = "The local dev-rover server is unreachable because it stopped or the OpenCode plugin reloaded."
+const SERVER_UNAVAILABLE_INSTRUCTION = "Run /dev-rover-ui in OpenCode again and open the fresh sign-in link."
 
 export interface AppProps {
   readonly fetchImpl?: FetchLike
@@ -34,24 +37,39 @@ export interface AppProps {
   readonly dirty?: boolean
 }
 
+function isNetworkError(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "NETWORK_ERROR"
+}
+
 function failureState(error: unknown): SessionState {
   if (error instanceof ApiError) {
     if (error.status === 401 || error.code === "UNAUTHENTICATED") {
       return { kind: "expired", message: SESSION_EXPIRED_MESSAGE }
     }
+    if (isNetworkError(error)) return { kind: "unavailable" }
     return { kind: "error", message: error.message }
   }
   return { kind: "error", message: "The dev-rover UI could not reach its local server. Reload to try again." }
 }
 
 export function App({ fetchImpl, dirty = false }: AppProps) {
+  const [session, setSession] = useState<SessionState>({ kind: "loading" })
   const [queryClient] = useState(() => new QueryClient({
     defaultOptions: {
       queries: { retry: false, refetchOnWindowFocus: false },
       mutations: { retry: false },
     },
+    queryCache: new QueryCache({
+      onError: (error) => {
+        if (isNetworkError(error)) setSession({ kind: "unavailable" })
+      },
+    }),
+    mutationCache: new MutationCache({
+      onError: (error) => {
+        if (isNetworkError(error)) setSession({ kind: "unavailable" })
+      },
+    }),
   }))
-  const [session, setSession] = useState<SessionState>({ kind: "loading" })
   const [explicitTheme, setExplicitTheme] = useState(() => readStoredTheme() !== null)
   const [theme, setTheme] = useState<Theme>(() => initialTheme())
 
@@ -79,6 +97,10 @@ export function App({ fetchImpl, dirty = false }: AppProps) {
       active = false
     }
   }, [fetchImpl])
+
+  useEffect(() => {
+    if (session.kind !== "ready") queryClient.clear()
+  }, [session.kind, queryClient])
 
   useEffect(() => {
     applyTheme(theme)
@@ -116,6 +138,15 @@ export function App({ fetchImpl, dirty = false }: AppProps) {
           <h1>Session expired</h1>
           <p>{session.message}</p>
           <button type="button" className="primary-button" onClick={() => { void load() }}>Try again</button>
+        </div>
+      )}
+      {session.kind === "unavailable" && (
+        <div className="status-screen" role="alert">
+          <p className="status-kicker">dev-rover</p>
+          <h1>Local server unavailable</h1>
+          <p>{SERVER_UNAVAILABLE_EXPLANATION}</p>
+          <p>{SERVER_UNAVAILABLE_INSTRUCTION}</p>
+          <button type="button" className="primary-button" onClick={() => { void load() }}>Retry</button>
         </div>
       )}
       {session.kind === "error" && (
@@ -257,7 +288,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
             onOpenSettings={() => selectSection("settings")}
           />
           {pickerOpen ? (
-            <FolderPicker
+            <AddProjectDialog
               fetchImpl={fetchImpl}
               onClose={() => setPickerOpen(false)}
               onAdded={(result) => {

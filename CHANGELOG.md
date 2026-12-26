@@ -29,22 +29,19 @@ release replaces the marker with its version and date.
   denial and safe static serving from the packaged `dist/ui`; plugin disposal closes the server and
   invalidates tokens and sessions. No configuration is needed to open the shell.
 - **Projects home, personal project registry and top-bar project switcher.** The Projects screen
-  opens on an empty state with a typed-path form and a folder picker over your home and filesystem
-  roots, lists your local Git repositories and multi-repository hub folders with a filter by name
-  or path, shows single-repository versus hub details (repository count, maximum discovery depth
-  and whether `.dev-rover/config.jsonc` exists — presence only, never its contents), and removes
-  entries after a confirmation without touching files on disk. The personal list lives in
-  `$XDG_CONFIG_HOME/dev-rover/projects.json` (`~/.config/dev-rover/projects.json` when
+  opens on an empty state with a typed-path form and a Choose a folder action backed by the host's
+  native folder dialog, lists your local Git repositories and multi-repository hub folders with a
+  filter by name or path, shows single-repository versus hub details (repository count, maximum
+  discovery depth and whether `.dev-rover/config.jsonc` exists — presence only, never its contents),
+  and removes entries after a confirmation without touching files on disk. The personal list lives
+  in `$XDG_CONFIG_HOME/dev-rover/projects.json` (`~/.config/dev-rover/projects.json` when
   `XDG_CONFIG_HOME` is unset), is written atomically, survives server restarts and browser reloads,
   and avoids duplicates by canonical path; a malformed registry reports an explicit error instead
   of being overwritten. The active project is persisted in the registry, selected only by registry
   id, and re-validated server-side on every use: a stale or missing folder is reported explicitly
-  without silently switching to another project, and removing it clears the selection. Folder
-  picker identifiers are server-issued; traversals, unknown ids and links escaping the browse root
-  are rejected, and the picker exposes only directory names and Git/hub markers, never file
-  contents. Nearby Git folder suggestions appear when the picker or a typed path parent supplies
-  them. The top bar also renders an unsaved-changes indicator hook for upcoming configuration
-  editing and a neutral health-badge placeholder.
+  without silently switching to another project, and removing it clears the selection. The top bar
+  also renders an unsaved-changes indicator hook for upcoming configuration editing and a neutral
+  health-badge placeholder.
 
 - **Workflow designer driven by the real configuration.** The local UI's Workflow screen reads
   `GET /api/projects/<projectId>/workflow` and `POST /api/projects/<projectId>/workflow/preview`
@@ -152,6 +149,7 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
+- **Local UI adding a project no longer crashes or reloads the plugin, and the native folder dialog replaces the in-browser picker.** Project inspection now runs in a bounded worker thread off the OpenCode plugin event loop with entry and time budgets plus cancellation on disposal, so adding a valid single repository or hub, a missing or non-directory path, an unreadable or non-repository folder, or a huge/deep tree returns either a normal add response or a structured `400 VALIDATION_ERROR` while the UI server stays reachable and `/dev-rover` remains registered and undisposed; the regression suite covers the blocking scan, bounded large/deep trees and plugin lifetime. The in-browser folder list, `GET /api/folders/browse`, `POST /api/folders/suggestions`, folder-id targeting and their schemas/tests were removed (both routes now answer the structured unknown-route `404`, and inspect/add accept `{ path }` only). The Add-project modal offers Choose folder through the new authenticated loopback `POST /api/folders/pick` endpoint, which requires the session cookie and exact Host/Origin, accepts no path or command input, allows one dialog at a time (`409 PICKER_BUSY`), opens fixed non-shell OS dialogs (Windows PowerShell/Windows Forms FolderBrowserDialog, macOS `osascript` choose folder, Linux `zenity` or `kdialog`), returns a selected absolute path or a cancelled result, rejects unsupported/headless/missing-helper/failing environments with `503 PICKER_UNAVAILABLE`, and terminates an open child dialog on server disposal; after selection the modal shows the existing inspection details and waits for explicit Add project confirmation, while Cancel changes nothing and the typed-path fallback stays usable with inline alerts. On bootstrap failure or any later API query or mutation failing with `NETWORK_ERROR`, the React shell replaces the interactive shell with a full-screen `role="alert"` `Local server unavailable` state explaining that the server stopped or the OpenCode plugin reloaded, instructing the user to run `/dev-rover-ui` again and open the fresh sign-in link, with a Retry button that re-runs session bootstrap and never leaves stale data presented as live, while the `401` session-expired state stays unchanged.
 - **Declared checks are read from the task branch under review** on every check and review round,
   instead of the main checkout's list read once at startup. A branch, or an alignment merge with
   main, that adds, changes or removes a check in `.dev-rover/repo.jsonc` now runs, records and

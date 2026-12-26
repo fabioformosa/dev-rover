@@ -43,7 +43,6 @@ function runtimeFor(workspace: WorkspaceFixture): UiRuntime {
   return new UiRuntime(fakeHost(), {
     env: workspace.env,
     home: workspace.home,
-    browseRoots: [{ label: "Home", kind: "home", path: workspace.home }],
     registryPath: workspace.registryPath,
   })
 }

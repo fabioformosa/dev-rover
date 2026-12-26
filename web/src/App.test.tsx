@@ -23,7 +23,6 @@ function readyFetch() {
   return vi.fn(async (url: string) => {
     if (url === "/api/session") return response({ authenticated: true })
     if (url === "/api/projects") return response(EMPTY_PROJECTS)
-    if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     return response(STATUS)
   })
 }
@@ -53,7 +52,6 @@ describe("authenticated shell", () => {
       calls.push({ url, init, hash: window.location.hash })
       if (url === "/api/session") return response({ authenticated: true })
       if (url === "/api/projects") return response(EMPTY_PROJECTS)
-      if (url === "/api/folders/suggestions") return response({ suggestions: [] })
       return response(STATUS)
     })
 
@@ -81,14 +79,13 @@ describe("authenticated shell", () => {
         return response({ authenticated: true })
       }
       if (url === "/api/projects") return response(EMPTY_PROJECTS)
-      if (url === "/api/folders/suggestions") return response({ suggestions: [] })
       return response(STATUS)
     })
     const user = userEvent.setup()
     render(<App fetchImpl={fetchImpl} />)
 
     expect(await screen.findByRole("heading", { name: "Session expired" })).toBeInTheDocument()
-    expect(screen.getByText(/\/dev-rover-ui/)).toBeInTheDocument()
+    expect(screen.getByText(/Your session is missing or expired\. Run \/dev-rover-ui again to open a fresh sign-in link\./)).toBeInTheDocument()
     expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument()
     expect(window.location.hash).toBe("")
 
@@ -96,22 +93,62 @@ describe("authenticated shell", () => {
     expect(await screen.findByText("demo-project")).toBeInTheDocument()
   })
 
-  it("shows a recoverable error state when the network fails and retries", async () => {
+  it("shows the full-screen Local server unavailable state when bootstrap cannot reach the server and retries", async () => {
     let attempts = 0
     const fetchImpl = vi.fn(async (url: string) => {
       attempts++
       if (attempts === 1) throw new TypeError("fetch failed")
       if (url === "/api/session") return response({ authenticated: true })
       if (url === "/api/projects") return response(EMPTY_PROJECTS)
-      if (url === "/api/folders/suggestions") return response({ suggestions: [] })
       return response(STATUS)
     })
     const user = userEvent.setup()
     render(<App fetchImpl={fetchImpl} />)
 
-    expect(await screen.findByRole("heading", { name: "Could not load the UI" })).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: "Retry" }))
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByRole("heading", { name: "Local server unavailable" })).toBeInTheDocument()
+    expect(alert).toHaveTextContent("The local dev-rover server is unreachable because it stopped or the OpenCode plugin reloaded.")
+    expect(alert).toHaveTextContent("Run /dev-rover-ui in OpenCode again and open the fresh sign-in link.")
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument()
+    expect(screen.queryByText("demo-project")).not.toBeInTheDocument()
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }))
     expect(await screen.findByText("demo-project")).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
+  it("shows Local server unavailable when a later API request fails with NETWORK_ERROR and Retry reruns bootstrap", async () => {
+    let statusCalls = 0
+    let projectsCalls = 0
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url === "/api/session") return response({ authenticated: true })
+      if (url === "/api/status") {
+        statusCalls++
+        return response(STATUS)
+      }
+      if (url === "/api/projects") {
+        projectsCalls++
+        if (projectsCalls === 1) throw new TypeError("fetch failed")
+        return response(EMPTY_PROJECTS)
+      }
+      return response(STATUS)
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={fetchImpl} />)
+
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByRole("heading", { name: "Local server unavailable" })).toBeInTheDocument()
+    expect(alert).toHaveTextContent("stopped or the OpenCode plugin reloaded")
+    expect(alert).toHaveTextContent("/dev-rover-ui")
+    expect(alert).toHaveTextContent("fresh sign-in link")
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument()
+    expect(screen.queryByText("demo-project")).not.toBeInTheDocument()
+    expect(statusCalls).toBe(1)
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }))
+    expect(await screen.findByRole("heading", { level: 2, name: "Add your first project" })).toBeInTheDocument()
+    expect(statusCalls).toBe(2)
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 })
 

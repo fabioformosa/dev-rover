@@ -1,24 +1,6 @@
 import { useRef, type ReactNode } from "react"
 import { useModalFocus } from "./useModalFocus.ts"
 
-export function FolderGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d="M3 6h6l2 2h10v11H3z" />
-      <path d="M12 11v5M9.5 13.5h5" />
-    </svg>
-  )
-}
-
-export function RepoGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <rect x="4" y="4" width="16" height="16" rx="2" />
-      <path d="M8 9h8M8 13h5" />
-    </svg>
-  )
-}
-
 export interface ConfirmDialogProps {
   readonly title: string
   readonly message: ReactNode

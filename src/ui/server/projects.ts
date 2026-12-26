@@ -11,13 +11,14 @@ import type {
   StaleReason,
 } from "../contracts/index.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError, validationError } from "./errors.ts"
-import { FolderBrowser, suggestNearbyProjects } from "./folders.ts"
 import {
   FolderInspectionError,
-  inspectCanonicalFolder,
-  inspectFolderPath,
-  revalidateActivePath,
+  inspectCanonicalFolderAsync,
+  inspectFolderPathAsync,
+  revalidateActivePathAsync,
   type ActivePathValidation,
+  type AsyncInspectFolderOptions,
+  type InspectionLimits,
 } from "./inspect.ts"
 import { ProjectsRegistryStore, type ProjectsRegistry } from "./registry.ts"
 
@@ -25,9 +26,10 @@ const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 export interface ProjectServiceOptions {
   readonly registryPath: string
-  readonly folders: FolderBrowser
   readonly home?: string
   readonly generateId?: () => string
+  readonly inspectionLimits?: Partial<InspectionLimits>
+  readonly signal?: AbortSignal
 }
 
 const STALE_MESSAGES: Record<StaleReason, string> = {
@@ -41,27 +43,30 @@ const STALE_MESSAGES: Record<StaleReason, string> = {
 /**
  * Project registry and inspection service. Every operation reads or mutates `projects.json` through
  * the serialised store; active projects are re-resolved and re-validated on every read or switch,
- * and a stale active entry is reported as stale rather than silently replaced.
+ * and a stale active entry is reported as stale rather than silently replaced. Filesystem inspection
+ * runs asynchronously and bounded so no request can block the plugin event loop.
  */
 export class ProjectService {
   private readonly store: ProjectsRegistryStore
-  private readonly folders: FolderBrowser
   private readonly home: string
+  private readonly limits: Partial<InspectionLimits> | undefined
+  private readonly signal: AbortSignal | undefined
 
   constructor(options: ProjectServiceOptions) {
     this.store = new ProjectsRegistryStore({
       filePath: options.registryPath,
       ...(options.generateId ? { generateId: options.generateId } : {}),
     })
-    this.folders = options.folders
     this.home = options.home ?? homedir()
+    this.limits = options.inspectionLimits
+    this.signal = options.signal
   }
 
   async list(): Promise<ProjectsResponse> {
     const registry = await this.store.read()
     return {
       projects: registry.projects.map(cloneEntry),
-      active: this.activeState(registry),
+      active: await this.activeState(registry),
     }
   }
 
@@ -70,13 +75,13 @@ export class ProjectService {
     return this.activeState(registry)
   }
 
-  inspect(target: FolderTargetRequest): ProjectInspection {
+  async inspect(target: FolderTargetRequest): Promise<ProjectInspection> {
     return this.inspectTarget(target)
   }
 
   async add(target: FolderTargetRequest): Promise<AddProjectResponse> {
-    const inspection = this.inspectTarget(target)
-    return this.store.update((registry) => {
+    const inspection = await this.inspectTarget(target)
+    return this.store.update(async (registry) => {
       const key = canonicalKey(inspection.canonicalPath)
       const existing = registry.projects.find((project) => canonicalKey(project.path) === key)
       if (existing) return this.refreshExisting(registry, existing)
@@ -96,10 +101,10 @@ export class ProjectService {
 
   async select(id: string): Promise<ActiveProjectState> {
     assertProjectId(id)
-    return this.store.update((registry) => {
+    return this.store.update(async (registry) => {
       const project = registry.projects.find((entry) => entry.id === id)
       if (!project) throw notFoundError("Project not found.")
-      const outcome = revalidateActivePath(project.path)
+      const outcome = await revalidateActivePathAsync(project.path, this.inspectOptions())
       if (!outcome.ok) throw validationError(STALE_MESSAGES[outcome.reason], "id")
       project.name = outcome.inspection.name
       project.kind = outcome.inspection.kind
@@ -111,44 +116,26 @@ export class ProjectService {
 
   async remove(id: string): Promise<RemoveProjectResponse> {
     assertProjectId(id)
-    return this.store.update((registry) => {
+    return this.store.update(async (registry) => {
       const index = registry.projects.findIndex((entry) => entry.id === id)
       if (index === -1) throw notFoundError("Project not found.")
       registry.projects.splice(index, 1)
       if (registry.activeProjectId === id) registry.activeProjectId = null
-      return { removedId: id, active: this.activeState(registry) }
+      return { removedId: id, active: await this.activeState(registry) }
     })
   }
 
-  suggestions(rawPath: string): ProjectInspection[] {
+  private async inspectTarget(target: FolderTargetRequest): Promise<ProjectInspection> {
     try {
-      return suggestNearbyProjects(rawPath, { home: this.home })
+      return await inspectFolderPathAsync(target.path, this.inspectOptions())
     } catch (error) {
       if (error instanceof FolderInspectionError) throw validationError(error.message, "path")
       throw error
     }
   }
 
-  private inspectTarget(target: FolderTargetRequest): ProjectInspection {
-    if ("path" in target) {
-      try {
-        return inspectFolderPath(target.path, { home: this.home })
-      } catch (error) {
-        if (error instanceof FolderInspectionError) throw validationError(error.message, "path")
-        throw error
-      }
-    }
-    const canonical = this.folders.resolveFolderId(target.folderId, "folderId")
-    try {
-      return inspectCanonicalFolder(canonical)
-    } catch (error) {
-      if (error instanceof FolderInspectionError) throw validationError(error.message, "folderId")
-      throw error
-    }
-  }
-
-  private refreshExisting(registry: ProjectsRegistry, existing: ProjectEntry): AddProjectResponse {
-    const fresh = this.revalidateExisting(existing)
+  private async refreshExisting(registry: ProjectsRegistry, existing: ProjectEntry): Promise<AddProjectResponse> {
+    const fresh = await this.revalidateExisting(existing)
     existing.name = fresh.name
     existing.path = fresh.canonicalPath
     existing.kind = fresh.kind
@@ -157,12 +144,20 @@ export class ProjectService {
     return { project: cloneEntry(existing), created: false }
   }
 
-  private revalidateExisting(existing: ProjectEntry): ProjectInspection {
+  private async revalidateExisting(existing: ProjectEntry): Promise<ProjectInspection> {
     try {
-      return inspectCanonicalFolder(existing.path)
+      return await inspectCanonicalFolderAsync(existing.path, this.inspectOptions())
     } catch (error) {
       if (error instanceof FolderInspectionError) throw validationError(error.message, "path")
       throw error
+    }
+  }
+
+  private inspectOptions(): AsyncInspectFolderOptions {
+    return {
+      home: this.home,
+      ...(this.limits ? { limits: this.limits } : {}),
+      ...(this.signal ? { signal: this.signal } : {}),
     }
   }
 
@@ -174,11 +169,11 @@ export class ProjectService {
     throw new UiServiceError(500, "INTERNAL_ERROR", "Internal server error.")
   }
 
-  private activeState(registry: ProjectsRegistry): ActiveProjectState {
+  private async activeState(registry: ProjectsRegistry): Promise<ActiveProjectState> {
     if (registry.activeProjectId === null) return { state: "none" }
     const project = registry.projects.find((entry) => entry.id === registry.activeProjectId)
     if (!project) throw new RegistryCorruptError()
-    const outcome: ActivePathValidation = revalidateActivePath(project.path)
+    const outcome: ActivePathValidation = await revalidateActivePathAsync(project.path, this.inspectOptions())
     if (outcome.ok) return { state: "usable", project: cloneEntry(project) }
     return { state: "stale", project: cloneEntry(project), reason: outcome.reason }
   }

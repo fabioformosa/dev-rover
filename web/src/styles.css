@@ -667,71 +667,6 @@ a {
   text-align: left;
 }
 
-.sugg {
-  margin-top: 28px;
-  text-align: left;
-}
-
-.sugg h4,
-.picker-suggestions h4 {
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 0 0 6px;
-  font-weight: 600;
-}
-
-.sugg button {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  text-align: left;
-}
-
-.sugg button:hover:not(:disabled) {
-  background: var(--surface);
-}
-
-.sugg-icon {
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-
-.sugg-icon svg {
-  width: 20px;
-  height: 20px;
-  stroke: var(--muted);
-  fill: none;
-  stroke-width: 1.6;
-}
-
-.sugg-text {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.sugg-text small {
-  color: var(--muted);
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.sugg .add {
-  margin-left: auto;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 500;
-}
-
 .srch {
   border: 1px solid var(--hair);
   border-radius: 6px;
@@ -1000,176 +935,18 @@ a {
   max-width: none;
 }
 
-.path-add-block .sugg {
-  margin-top: 12px;
-  max-height: 170px;
-  overflow: auto;
+.picker-modal {
+  width: min(620px, 100%);
+}
+
+.picker-actions {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
 }
 
 .picker-status {
   padding: 18px 0;
-}
-
-.picker {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  min-height: 420px;
-}
-
-.picker .left {
-  border-right: 1px solid var(--hair);
-  padding-right: 18px;
-  min-width: 0;
-}
-
-.picker .right {
-  padding-left: 20px;
-  min-width: 0;
-}
-
-.root-switch {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.root-switch button {
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--hair);
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-.root-switch button.is-active {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  font-weight: 600;
-}
-
-.crumbs {
-  display: flex;
-  gap: 2px;
-  flex-wrap: wrap;
-  font: 13px ui-monospace, "Cascadia Code", Consolas, monospace;
-  margin: 6px 0 10px;
-  align-items: center;
-}
-
-.crumb-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.crumbs button {
-  padding: 3px 6px;
-  border-radius: 4px;
-  color: var(--muted);
-}
-
-.crumbs button:hover {
-  background: var(--bg);
-}
-
-.crumbs .last {
-  color: var(--text);
-}
-
-.fl {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: 320px;
-  overflow: auto;
-}
-
-.fl button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 6px;
-  text-align: left;
-  font-size: 14px;
-}
-
-.fl button:hover:not(:disabled) {
-  background: var(--bg);
-}
-
-.fl button.sel {
-  background: var(--accent-soft);
-}
-
-.fl button:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-
-.entry-icon {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  display: grid;
-  place-items: center;
-}
-
-.entry-icon svg {
-  width: 18px;
-  height: 18px;
-  stroke: var(--muted);
-  fill: none;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.entry-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fl .tag,
-.picker-suggestions .tag {
-  margin-left: auto;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.fl .tag.warn {
-  margin-left: 0;
-  background: #fee2e2;
-  color: #991b1b;
-}
-
-.picker-suggestions {
-  margin-top: 14px;
-}
-
-.picker-suggestions button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 6px 8px;
-  border-radius: 6px;
-  text-align: left;
-  font-size: 13px;
-}
-
-.picker-suggestions button:hover,
-.picker-suggestions button.sel {
-  background: var(--accent-soft);
 }
 
 .insp h3 {
@@ -1292,22 +1069,6 @@ a {
 
   .main {
     padding: 16px;
-  }
-
-  .picker {
-    grid-template-columns: 1fr;
-  }
-
-  .picker .left {
-    border-right: 0;
-    padding-right: 0;
-    border-bottom: 1px solid var(--hair);
-    padding-bottom: 14px;
-  }
-
-  .picker .right {
-    padding-left: 0;
-    padding-top: 14px;
   }
 
   .prow-open {

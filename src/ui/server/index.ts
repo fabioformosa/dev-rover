@@ -1,11 +1,17 @@
 export { AuthStore, DEFAULT_SESSION_TTL_MS, DEFAULT_TOKEN_TTL_MS } from "./auth.ts"
 export { REGISTRY_CORRUPT_MESSAGE, RegistryCorruptError, UiServiceError } from "./errors.ts"
 export {
-  defaultBrowseRoots,
-  filesystemRoots,
-  FolderBrowser,
-  suggestNearbyProjects,
-  type BrowseRootInput,
+  createSystemFolderPicker,
+  linuxDialogInvocations,
+  MACOS_DIALOG_INVOCATION,
+  SystemFolderPicker,
+  WINDOWS_DIALOG_INVOCATION,
+  type DialogChild,
+  type DialogInvocation,
+  type DialogSpawn,
+  type DialogSpawnOptions,
+  type FolderPickerPort,
+  type SystemFolderPickerOptions,
 } from "./folders.ts"
 export { CONTENT_SECURITY_POLICY, createUiHttpServer } from "./http.ts"
 export type {
@@ -18,13 +24,19 @@ export type {
   UiHost,
 } from "./host.ts"
 export {
+  DEFAULT_INSPECTION_LIMITS,
   expandUserPath,
   FolderInspectionError,
   inspectCanonicalFolder,
+  inspectCanonicalFolderAsync,
   inspectFolderPath,
+  inspectFolderPathAsync,
   revalidateActivePath,
+  revalidateActivePathAsync,
   type ActivePathValidation,
+  type AsyncInspectFolderOptions,
   type FolderFailureReason,
+  type InspectionLimits,
   type InspectFolderOptions,
 } from "./inspect.ts"
 export { ProjectService, type ProjectServiceOptions } from "./projects.ts"

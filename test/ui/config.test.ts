@@ -39,7 +39,6 @@ function runtimeFor(workspace: WorkspaceFixture): UiRuntime {
   return new UiRuntime(fakeHost(), {
     env: workspace.env,
     home: workspace.home,
-    browseRoots: [{ label: "Home", kind: "home", path: workspace.home }],
     registryPath: workspace.registryPath,
   })
 }
@@ -165,7 +164,6 @@ describe("GET /api/projects/{projectId}/config", () => {
     const runtime = new UiRuntime(fakeHost(), {
       env: {},
       home: ws.home,
-      browseRoots: [{ label: "Home", kind: "home", path: ws.home }],
       registryPath: ws.registryPath,
     })
     try {

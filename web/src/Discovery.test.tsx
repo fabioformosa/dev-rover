@@ -105,7 +105,6 @@ function baseFetch(discoveryHandler: (url: string, init?: RequestInit) => Promis
     if (url === "/api/session") return response({ authenticated: true })
     if (url === "/api/status") return response(STATUS)
     if (url === "/api/projects") return response({ projects: [PROJECT], active: { state: "usable", project: PROJECT } })
-    if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     if (url === "/api/projects/p_single/integrations/catalog") return response(EMPTY_CATALOG)
     if (url === "/api/projects/p_single/config") return response(emptyConfig())
     if (url === "/api/projects/p_single/discovery" && (init?.method ?? "GET") === "GET") return discoveryHandler(url, init)

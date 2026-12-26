@@ -4,10 +4,8 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { defaultUserConfigDir, defaultUserConfigPath } from "../../src/config/load.ts"
 import {
-  defaultBrowseRoots,
   defaultProjectsRegistryPath,
   expandUserPath,
-  filesystemRoots,
   FolderInspectionError,
   inspectFolderPath,
   parseRegistry,
@@ -62,7 +60,6 @@ function runtimeFor(workspace: WorkspaceFixture, extra: Partial<UiRuntimeOptions
   return new UiRuntime(fakeHost(), {
     env: workspace.env,
     home: workspace.home,
-    browseRoots: [{ label: "Home", kind: "home", path: workspace.home }],
     ...extra,
   })
 }
@@ -533,6 +530,7 @@ describe("projects API", () => {
       assert.equal((await request({ port, method: "POST", path: "/api/projects/inspect", body: { path: "~" } })).status, 401)
       assert.equal((await request({ port, path: "/api/folders/browse" })).status, 401)
       assert.equal((await request({ port, method: "POST", path: "/api/folders/suggestions", body: { path: "~" } })).status, 401)
+      assert.equal((await request({ port, method: "POST", path: "/api/folders/pick" })).status, 401)
       const foreignOrigin = await request({
         port,
         method: "POST",
@@ -545,212 +543,37 @@ describe("projects API", () => {
       await runtime.dispose()
     }
   })
-})
 
-describe("folder picker API", () => {
-  it("starts from explicit host roots and exposes only directory names and Git/hub metadata", async () => {
+  it("removes the browse and suggestion routes as structured unknown-route 404s and accepts paths only", async () => {
     const workspace = makeWorkspace()
-    const repo = path.join(workspace.work, "alpha-repo")
-    makeGitRepo(repo, SECRET_CONFIG)
-    const hub = path.join(workspace.work, "beta-hub")
-    makeGitRepo(path.join(hub, "one"))
-    makeGitRepo(path.join(hub, "two"))
-    const plain = path.join(workspace.work, "plain-folder")
-    mkdirSync(plain)
-    const secretFile = path.join(workspace.work, "private-notes.txt")
-    writeFileSync(secretFile, "TOP-SECRET-FILE-CONTENT")
-
+    const single = path.join(workspace.work, "alpha-repo")
+    makeGitRepo(single)
     const runtime = runtimeFor(workspace)
     try {
       const api = await connect(runtime)
       const browse = await api.get("/api/folders/browse")
-      assert.equal(browse.status, 200)
-      const body = browse.json<{
-        roots: Array<{ id: string; label: string; kind: string }>
-        current: { id: string; name: string; marker: string | null }
-        crumbs: Array<{ id: string; name: string }>
-        entries: Array<{ id: string | null; name: string; marker: string | null; navigable: boolean }>
-        suggestions: Array<{ name: string }>
-      }>()
-      assert.deepEqual(body.roots.map((root) => ({ label: root.label, kind: root.kind })), [{ label: "Home", kind: "home" }])
-      assert.equal(body.current.name, "~")
-      assert.equal(body.current.marker, "hub", "a home containing nested repositories is itself a hub folder")
-      assert.deepEqual(body.crumbs.map((crumb) => crumb.name), ["~"])
-      assert.deepEqual(body.entries.map((entry) => [entry.name, entry.marker]), [["dev", "hub"]])
-      assert.equal(body.entries.every((entry) => entry.navigable && typeof entry.id === "string"), true)
-      assert.ok(!browse.body.includes("private-notes.txt"), "file names are never exposed")
-      assert.ok(!browse.body.includes("TOP-SECRET-FILE-CONTENT"), "file contents are never exposed")
-      assert.ok(!browse.body.includes("SECRET_CONFIG_CONTENT_MUST_NOT_LEAK"))
-
-      const top = body.entries.find((entry) => entry.name === "dev")
-      assert.ok(top?.id)
-      const dev = await api.get(`/api/folders/browse?id=${top!.id}`)
-      assert.equal(dev.status, 200)
-      const devBody = dev.json<{ current: { name: string; marker: string | null }; crumbs: Array<{ name: string }>; entries: Array<{ id: string | null; name: string; marker: string | null }>; suggestions: Array<{ name: string }> }>()
-      assert.equal(devBody.current.name, "dev")
-      assert.equal(devBody.current.marker, "hub")
-      assert.deepEqual(devBody.crumbs.map((crumb) => crumb.name), ["~", "dev"])
-      assert.deepEqual(devBody.entries.map((entry) => [entry.name, entry.marker]), [
-        ["alpha-repo", "git"],
-        ["beta-hub", "hub"],
-        ["plain-folder", null],
-      ])
-      assert.deepEqual(devBody.suggestions.map((entry) => entry.name), ["alpha-repo", "beta-hub"])
-      assert.equal(devBody.entries.some((entry) => entry.marker === null && entry.name === "plain-folder"), true)
-      assert.ok(!dev.body.includes("private-notes.txt"))
-      assert.ok(!dev.body.includes("TOP-SECRET-FILE-CONTENT"))
-
-      const hubEntry = devBody.entries.find((entry) => entry.name === "beta-hub")!
-      const inspected = await api.post("/api/projects/inspect", { folderId: hubEntry.id })
-      assert.equal(inspected.status, 200)
-      const inspectedBody = inspected.json<{ inspection: { canonicalPath: string; kind: string; repositoryCount: number; maxDepth: number; hasConfig: boolean } }>().inspection
-      assert.equal(inspectedBody.kind, "hub")
-      assert.equal(inspectedBody.repositoryCount, 2)
-      assert.equal(inspectedBody.canonicalPath, realpathSync(hub))
-
-      const addedByFolder = await api.post("/api/projects", { folderId: hubEntry.id })
-      assert.equal(addedByFolder.status, 201)
-      assert.equal(addedByFolder.json<{ project: { path: string; kind: string } }>().project.path, realpathSync(hub))
-      const stored = JSON.parse(readFileSync(workspace.registryPath, "utf8")) as { projects: Array<{ path: string }> }
-      assert.equal(stored.projects[0]!.path, realpathSync(hub))
-    } finally {
-      await runtime.dispose()
-    }
-  })
-
-  it("lists both home and filesystem roots and rejects traversal or unknown folder identifiers", async () => {
-    const workspace = makeWorkspace()
-    const otherRoot = path.join(workspace.root, "other-root")
-    mkdirSync(otherRoot, { recursive: true })
-    const runtime = runtimeFor(workspace, {
-      browseRoots: [
-        { label: "Home", kind: "home", path: workspace.home },
-        { label: "Other", kind: "filesystem", path: otherRoot },
-      ],
-    })
-    try {
-      const api = await connect(runtime)
-      const browse = await api.get("/api/folders/browse")
-      const roots = browse.json<{ roots: Array<{ id: string; kind: string }> }>().roots
-      assert.deepEqual(roots.map((root) => root.kind), ["home", "filesystem"])
-      const other = await api.get(`/api/folders/browse?id=${roots[1]!.id}`)
-      assert.equal(other.status, 200)
-      assert.equal(other.json<{ current: { name: string } }>().current.name, "Other")
-
-      for (const bad of ["../escape", "a/b", "..%2Fescape", "abc", "id.with.dots", "a\\b"]) {
-        const response = await api.get(`/api/folders/browse?id=${encodeURIComponent(bad)}`)
-        assert.equal(response.status, 400, bad)
+      assert.equal(browse.status, 404)
+      assert.equal(errorEnvelope(browse).code, "NOT_FOUND")
+      const suggestions = await api.post("/api/folders/suggestions", { path: "~/dev" })
+      assert.equal(suggestions.status, 404)
+      assert.equal(errorEnvelope(suggestions).code, "NOT_FOUND")
+      for (const [route, body] of [
+        ["/api/projects/inspect", { folderId: "d_repo" }],
+        ["/api/projects", { folderId: "d_repo" }],
+        ["/api/projects/inspect", { path: "~/dev/alpha-repo", folderId: "d_repo" }],
+        ["/api/projects", { path: "~/dev/alpha-repo", folderId: "d_repo" }],
+      ] as const) {
+        const response = await api.post(route, body)
+        assert.equal(response.status, 400, `${route} ${JSON.stringify(body)}`)
         assert.equal(errorEnvelope(response).code, "VALIDATION_ERROR")
+        assert.ok(errorEnvelope(response).details?.some((detail) => detail.path === "folderId" || detail.path === "path"), JSON.stringify(errorEnvelope(response)))
       }
-      const emptyId = await api.get("/api/folders/browse?id=")
-      assert.equal(emptyId.status, 400)
-      const unknown = await api.get("/api/folders/browse?id=ds_does_not_exist")
-      assert.equal(unknown.status, 404)
-      assert.equal(errorEnvelope(unknown).code, "NOT_FOUND")
-      const unknownInspect = await api.post("/api/projects/inspect", { folderId: "ds_missing_folder" })
-      assert.equal(unknownInspect.status, 404)
-      const traversalInspect = await api.post("/api/projects/inspect", { folderId: "../escape" })
-      assert.equal(traversalInspect.status, 400)
-      assert.equal(errorEnvelope(traversalInspect).code, "VALIDATION_ERROR")
+      assert.equal(existsSync(workspace.registryPath), false, "invalid targets write no registry")
+      const added = await api.post("/api/projects", { path: "~/dev/alpha-repo" })
+      assert.equal(added.status, 201)
+      assert.equal(added.json<{ project: { path: string } }>().project.path, realpathSync(single))
     } finally {
       await runtime.dispose()
     }
-  })
-
-  it("shows links resolving outside the browse root as non-navigable without inspecting their targets", async () => {
-    const workspace = makeWorkspace()
-    const outside = path.join(workspace.root, "outside-folder")
-    makeGitRepo(outside, SECRET_CONFIG)
-    writeFileSync(path.join(outside, "outside-secret.txt"), "OUTSIDE_SECRET_CONTENT")
-    const link = path.join(workspace.work, "escaping-link")
-    makeDirLink(outside, link)
-    const insideRepo = path.join(workspace.work, "inside-repo")
-    makeGitRepo(insideRepo)
-    const runtime = runtimeFor(workspace)
-    try {
-      const api = await connect(runtime)
-      const root = (await api.get("/api/folders/browse")).json<{ entries: Array<{ id: string | null; name: string; marker: string | null; navigable: boolean }>; suggestions: Array<{ name: string }> }>()
-      const dev = root.entries.find((entry) => entry.name === "dev")!
-      const devBrowse = (await api.get(`/api/folders/browse?id=${dev.id}`)).json<{ entries: Array<{ id: string | null; name: string; marker: string | null; navigable: boolean; reason?: string }>; suggestions: Array<{ name: string }> }>()
-      const escaping = devBrowse.entries.find((entry) => entry.name === "escaping-link")!
-      assert.equal(escaping.navigable, false)
-      assert.equal(escaping.id, null)
-      assert.equal(escaping.marker, null)
-      assert.ok(escaping.reason)
-      assert.deepEqual(devBrowse.suggestions.map((entry) => entry.name), ["inside-repo"])
-      assert.ok(!JSON.stringify(devBrowse).includes("OUTSIDE_SECRET_CONTENT"))
-      assert.ok(!JSON.stringify(devBrowse).includes("outside-secret.txt"))
-      assert.ok(!JSON.stringify(devBrowse).includes("outside-folder"))
-
-      const forged = await api.get("/api/folders/browse?id=ds_forged_link")
-      assert.equal(forged.status, 404)
-      const inspectEscaping = await api.post("/api/projects", { path: link })
-      assert.equal(inspectEscaping.status, 201, "a typed path resolves through realpath to its canonical repository")
-      assert.equal(inspectEscaping.json<{ project: { path: string } }>().project.path, realpathSync(outside))
-    } finally {
-      await runtime.dispose()
-    }
-  })
-
-  it("suggests nearby Git folders from a typed path parent through the same inspection and hides them when unavailable", async () => {
-    const workspace = makeWorkspace()
-    const parent = path.join(workspace.work, "neighbours")
-    makeGitRepo(path.join(parent, "repo-a"), SECRET_CONFIG)
-    makeGitRepo(path.join(parent, "repo-b"))
-    makeGitRepo(path.join(parent, "repo-b", "nested"))
-    const hubSibling = path.join(parent, "hub-c")
-    makeGitRepo(path.join(hubSibling, "one"))
-    makeGitRepo(path.join(hubSibling, "two"))
-    mkdirSync(path.join(parent, "plain-dir"))
-    writeFileSync(path.join(parent, "not-a-folder.txt"), "SECRET_FILE_CONTENT")
-    const runtime = runtimeFor(workspace)
-    try {
-      const api = await connect(runtime)
-      const missingSibling = await api.post("/api/folders/suggestions", { path: path.join(parent, "new-folder") })
-      assert.equal(missingSibling.status, 200)
-      const suggestions = missingSibling.json<{ suggestions: Array<{ name: string; kind: string; canonicalPath: string; repositoryCount: number; maxDepth: number; hasConfig: boolean }> }>().suggestions
-      assert.deepEqual(suggestions.map((entry) => [entry.name, entry.kind]), [["hub-c", "hub"], ["repo-a", "single"], ["repo-b", "single"]])
-      assert.equal(suggestions.find((entry) => entry.name === "repo-a")!.hasConfig, true)
-      assert.equal(suggestions.find((entry) => entry.name === "repo-b")!.maxDepth, 0)
-      assert.equal(suggestions.find((entry) => entry.name === "repo-b")!.repositoryCount, 1)
-      assert.ok(!missingSibling.body.includes("not-a-folder.txt"))
-      assert.ok(!missingSibling.body.includes("SECRET_FILE_CONTENT"))
-      assert.ok(!missingSibling.body.includes("SECRET_CONFIG_CONTENT_MUST_NOT_LEAK"))
-
-      const fromProject = await api.post("/api/folders/suggestions", { path: path.join(parent, "repo-a") })
-      assert.deepEqual(
-        fromProject.json<{ suggestions: Array<{ name: string }> }>().suggestions.map((entry) => entry.name),
-        ["hub-c", "repo-b"],
-        "the typed project itself is excluded from its parent suggestions",
-      )
-
-      const fromParent = await api.post("/api/folders/suggestions", { path: parent })
-      assert.deepEqual(
-        fromParent.json<{ suggestions: Array<{ name: string }> }>().suggestions.map((entry) => entry.name),
-        ["hub-c", "repo-a", "repo-b"],
-      )
-
-      const unavailable = await api.post("/api/folders/suggestions", { path: path.join(workspace.home, "no-such-parent", "child") })
-      assert.equal(unavailable.status, 200)
-      assert.deepEqual(unavailable.json(), { suggestions: [] })
-      const traversal = await api.post("/api/folders/suggestions", { path: "~/../escape" })
-      assert.equal(traversal.status, 400)
-      assert.equal(errorEnvelope(traversal).code, "VALIDATION_ERROR")
-    } finally {
-      await runtime.dispose()
-    }
-  })
-})
-
-describe("host browse roots helpers", () => {
-  it("derives the home and filesystem roots explicitly", () => {
-    const workspace = makeWorkspace()
-    const roots = defaultBrowseRoots(workspace.home)
-    assert.equal(roots[0]?.kind, "home")
-    assert.equal(roots[0]?.path, workspace.home)
-    assert.ok(filesystemRoots().length > 0)
-    assert.ok(roots.some((root) => root.kind === "filesystem"))
-    assert.deepEqual(expandUserPath("~", workspace.home), path.resolve(workspace.home))
-    assert.throws(() => expandUserPath("~/..\\x", workspace.home), (error: unknown) => error instanceof FolderInspectionError)
   })
 })

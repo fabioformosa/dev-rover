@@ -12,8 +12,7 @@ export const STATUS_PATH = "/api/status"
 export const PROJECTS_PATH = "/api/projects"
 export const ACTIVE_PROJECT_PATH = "/api/projects/active"
 export const INSPECT_PROJECT_PATH = "/api/projects/inspect"
-export const FOLDERS_BROWSE_PATH = "/api/folders/browse"
-export const FOLDERS_SUGGESTIONS_PATH = "/api/folders/suggestions"
+export const PICK_FOLDER_PATH = "/api/folders/pick"
 
 export const ERROR_CODES = {
   VALIDATION_ERROR: 400,
@@ -21,8 +20,10 @@ export const ERROR_CODES = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   METHOD_NOT_ALLOWED: 405,
+  PICKER_BUSY: 409,
   REGISTRY_CORRUPT: 500,
   INTERNAL_ERROR: 500,
+  PICKER_UNAVAILABLE: 503,
 } as const
 
 /** Status of a configuration validation failure; kept outside ERROR_CODES so existing status mappings stay unchanged. */
@@ -40,6 +41,8 @@ export const ErrorCodeSchema = z.enum([
   "METHOD_NOT_ALLOWED",
   "CONFIG_INVALID",
   "CONFIG_CONFLICT",
+  "PICKER_BUSY",
+  "PICKER_UNAVAILABLE",
   "REGISTRY_CORRUPT",
   "INTERNAL_ERROR",
 ])
@@ -92,16 +95,8 @@ export const ProjectIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "Invali
 
 export type ProjectId = z.infer<typeof ProjectIdSchema>
 
-/** A server-issued folder-picker identifier: opaque, no separators or traversal segments. */
-export const FolderIdSchema = z.string().regex(/^[A-Za-z0-9_-]{4,64}$/, "Invalid folder identifier.")
-
-export type FolderId = z.infer<typeof FolderIdSchema>
-
 export const ProjectKindSchema = z.enum(["single", "hub"])
 export type ProjectKind = z.infer<typeof ProjectKindSchema>
-
-export const FolderMarkerSchema = z.enum(["git", "hub"])
-export type FolderMarker = z.infer<typeof FolderMarkerSchema>
 
 /** Metadata recorded when a folder is inspected: configuration presence only, never its contents. */
 export const ProjectMetadataSchema = z.object({
@@ -167,11 +162,8 @@ export const ActiveProjectResponseSchema = z.object({
 
 export type ActiveProjectResponse = z.infer<typeof ActiveProjectResponseSchema>
 
-/** Inspect and add address a folder either by typed path or by server-issued picker identifier. */
-export const FolderTargetRequestSchema = z.union([
-  z.object({ path: z.string().min(1) }).strict(),
-  z.object({ folderId: z.string().min(1) }).strict(),
-])
+/** Inspect and add address a folder by typed path only; the server never accepts a picker identifier. */
+export const FolderTargetRequestSchema = z.object({ path: z.string().min(1) }).strict()
 
 export type FolderTargetRequest = z.infer<typeof FolderTargetRequestSchema>
 
@@ -201,57 +193,13 @@ export const RemoveProjectResponseSchema = z.object({
 
 export type RemoveProjectResponse = z.infer<typeof RemoveProjectResponseSchema>
 
-export const BrowseRootSchema = z.object({
-  id: FolderIdSchema,
-  label: z.string().min(1),
-  kind: z.enum(["home", "filesystem"]),
-}).strict()
+/** `POST /api/folders/pick`: the host's native folder dialog answers a chosen absolute path or a cancellation. */
+export const PickFolderResponseSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("selected"), path: z.string().min(1) }).strict(),
+  z.object({ status: z.literal("cancelled") }).strict(),
+])
 
-export type BrowseRoot = z.infer<typeof BrowseRootSchema>
-
-export const FolderCrumbSchema = z.object({
-  id: FolderIdSchema,
-  name: z.string().min(1),
-}).strict()
-
-export type FolderCrumb = z.infer<typeof FolderCrumbSchema>
-
-/** One directory entry of the picker: a name, a server-issued id and Git/hub metadata only. */
-export const FolderEntrySchema = z.object({
-  id: FolderIdSchema.nullable(),
-  name: z.string().min(1),
-  marker: FolderMarkerSchema.nullable(),
-  navigable: z.boolean(),
-  reason: z.string().optional(),
-}).strict()
-
-export type FolderEntry = z.infer<typeof FolderEntrySchema>
-
-export const BrowseResponseSchema = z.object({
-  roots: z.array(BrowseRootSchema),
-  current: z.object({
-    id: FolderIdSchema,
-    name: z.string().min(1),
-    marker: FolderMarkerSchema.nullable(),
-  }).strict(),
-  crumbs: z.array(FolderCrumbSchema),
-  entries: z.array(FolderEntrySchema),
-  suggestions: z.array(FolderEntrySchema),
-})
-
-export type BrowseResponse = z.infer<typeof BrowseResponseSchema>
-
-export const SuggestionsRequestSchema = z.object({
-  path: z.string().min(1),
-}).strict()
-
-export type SuggestionsRequest = z.infer<typeof SuggestionsRequestSchema>
-
-export const SuggestionsResponseSchema = z.object({
-  suggestions: z.array(ProjectInspectionSchema),
-})
-
-export type SuggestionsResponse = z.infer<typeof SuggestionsResponseSchema>
+export type PickFolderResponse = z.infer<typeof PickFolderResponseSchema>
 
 export * from "./config.ts"
 export * from "./diagnostics.ts"
