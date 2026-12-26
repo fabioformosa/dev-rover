@@ -19,12 +19,12 @@ function editorNote(entry: TemplateInventoryEntry): string {
   if (entry.kind === "builtin") {
     return "Shipped templates are read-only reference content. Override copies it to .dev-rover/templates/ in the draft and re-points the keys that use this built-in."
   }
-  return `Path: ${entry.source}. Saving validates every selected template through the real parser before writing.`
+  return `Path: ${entry.source}. Saving validates every selected template through the real parser before writing; the acceptance-criteria requirement applies only to templates referenced by plan.templates.`
 }
 
 function validStatusText(preview: TemplatePreview): string {
   if (preview.acceptanceCriteriaRequired) return "Template parsed successfully and satisfies tracker.require_acceptance_criteria."
-  return "Template parsed successfully."
+  return "Template parsed successfully. Acceptance criteria is enforced only for templates referenced by plan.templates."
 }
 
 function PreviewErrors({ preview }: { readonly preview: TemplatePreview }) {

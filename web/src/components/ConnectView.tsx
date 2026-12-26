@@ -15,6 +15,7 @@ import { ApiError, conflictFilesOf, type FetchLike } from "../api.ts"
 import { draftHasPendingChanges, useConfigDraftStore, type DraftState } from "../draftStore.ts"
 import { errorMessage } from "../errors.ts"
 import {
+  invalidateDraftQueriesAfterConfigChange,
   useConfig,
   useDiscovery,
   useIntegrationCatalog,
@@ -50,6 +51,7 @@ function connectionTestRequest(port: IntegrationPort, draft: DraftState, input: 
     draft: {
       edits: draft.edits,
       ...(draft.createInitial ? { createInitial: true } : {}),
+      ...(draft.templateFiles.length > 0 ? { templateFiles: draft.templateFiles } : {}),
     },
     ...(input.trackerWorkItemId ? { trackerWorkItemId: input.trackerWorkItemId } : {}),
   }
@@ -74,13 +76,14 @@ async function saveConnectDraft(flow: SaveFlow): Promise<void> {
     const result = await saveMutation.mutateAsync({
       edits: draft.edits,
       ...(draft.createInitial ? { createInitial: true } : {}),
+      ...(draft.templateFiles.length > 0 ? { templateFiles: draft.templateFiles } : {}),
       expectedRevisions: previewCurrent.revisions,
     })
     if (result.status === "saved") {
       draft.clearAfterSave()
       setSavedNotice(true)
       await configQuery.refetch()
-      await queryClient.invalidateQueries({ queryKey: ["config-preview", projectId, ""] })
+      await invalidateDraftQueriesAfterConfigChange(queryClient, projectId)
       return
     }
     draft.closeReview()
@@ -105,7 +108,7 @@ async function reloadConnectLatest(flow: ReloadFlow, setReloading: (value: boole
   flow.setSaveError(undefined)
   try {
     await flow.configQuery.refetch()
-    await flow.queryClient.invalidateQueries({ queryKey: ["config-preview", flow.projectId, ""] })
+    await invalidateDraftQueriesAfterConfigChange(flow.queryClient, flow.projectId)
     flow.saveMutation.reset()
     flow.draft.clearConflict(true)
   } finally {
@@ -163,8 +166,8 @@ function ConnectDraftBar({ draft, previewPending, affectedCount, previewCurrent,
   const fileLabel = affectedCount === 1 ? "1 affected file" : `${affectedCount} affected files`
   return (
     <div className="settings-draftbar" role="toolbar" aria-label="Connect draft">
-      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.edits.length === 0}>Undo</button>
-      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoStack.length === 0}>Redo</button>
+      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.actions.length === 0}>Undo</button>
+      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoActions.length === 0}>Redo</button>
       <button type="button" className="btn sm" onClick={draft.discard} disabled={!draftHasPendingChanges(draft)}>Discard</button>
       <span className="settings-count" role="status">{editLabel}</span>
       {previewPending ? <span className="settings-count" role="status">Validating…</span> : null}
@@ -403,6 +406,7 @@ export function ConnectView({ fetchImpl, activeProjectId, unavailableMessage, on
     undefined,
     data?.revisions,
     fetchImpl,
+    draft.templateFiles,
   )
   const previewCurrent = useMemo(
     () => rawPreviewCurrent ? sanitizeConfigPreviewResponse(rawPreviewCurrent) : undefined,

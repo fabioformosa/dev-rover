@@ -330,3 +330,18 @@ export function invalidateDiagnosticsAfterConfigSave(client: QueryClient, projec
   void client.invalidateQueries({ queryKey: queryKeys.diagnosticsPrefix(projectId) })
   void client.invalidateQueries({ queryKey: queryKeys.discovery(projectId) })
 }
+
+/** Refreshes every project query derived from configuration files and template Markdown after a reload or save. */
+export async function invalidateDraftQueriesAfterConfigChange(client: QueryClient, projectId: string | null): Promise<void> {
+  if (!projectId) return
+  await Promise.all([
+    client.invalidateQueries({ queryKey: ["config-preview", projectId] }),
+    client.invalidateQueries({ queryKey: ["workflow", projectId] }),
+    client.invalidateQueries({ queryKey: ["workflow-preview", projectId] }),
+    client.invalidateQueries({ queryKey: ["work-items-lifecycle", projectId] }),
+    client.invalidateQueries({ queryKey: ["work-items-lifecycle-preview", projectId] }),
+    client.invalidateQueries({ queryKey: ["template-inventory", projectId] }),
+    client.invalidateQueries({ queryKey: ["template-inventory-draft", projectId] }),
+    client.invalidateQueries({ queryKey: ["template-preview", projectId] }),
+  ])
+}

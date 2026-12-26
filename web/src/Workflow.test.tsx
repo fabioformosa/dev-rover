@@ -1122,4 +1122,48 @@ describe("Workflow view", () => {
     await waitFor(() => expect(screen.getAllByRole("status").some((element) => /Human checkpoint removed/.test(element.textContent ?? ""))).toBe(true))
     expect(document.querySelector('.workflow-slot-rejection')).toBeNull()
   })
+
+  it("includes shared draft template files in workflow preview, undo/redo and save", async () => {
+    const server = makeServer(initialState())
+    const templateFile = {
+      path: "templates/story.md",
+      content: "Guidance.\n\n## Summary\nBody.\n",
+      create: true,
+    }
+    useConfigDraftStore.getState().resetForProject(PROJECT.id)
+    useConfigDraftStore.getState().appendTemplateFile(templateFile)
+    const { user } = await openWorkflow(server.fetchImpl)
+    await waitFor(() => {
+      expect(server.state.workflowPreviewRequests.at(-1)?.templateFiles).toEqual([templateFile])
+    })
+    const undo = screen.getByRole("button", { name: "Undo" })
+    const redo = screen.getByRole("button", { name: "Redo" })
+    expect(undo).toBeEnabled()
+    await user.click(undo)
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([])
+    expect(redo).toBeEnabled()
+    await user.click(redo)
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([templateFile])
+    await waitFor(() => {
+      expect(server.state.workflowPreviewRequests.at(-1)?.templateFiles).toEqual([templateFile])
+    })
+
+    await user.click(await screen.findByRole("button", { name: /Develop\. Budget 3 turns/ }))
+    const turns = screen.getByLabelText("Max development turns value")
+    await user.clear(turns)
+    await user.type(turns, "7")
+    await waitFor(() => {
+      const last = server.state.workflowPreviewRequests.at(-1)
+      expect(last?.templateFiles).toEqual([templateFile])
+      expect(last?.edits).toContainEqual({ kind: "set", layer: "project", path: "run.max_dev_turns", value: 7 })
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+    await user.click(screen.getByRole("button", { name: "Review and save" }))
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]?.templateFiles).toEqual([templateFile])
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([])
+  })
 })

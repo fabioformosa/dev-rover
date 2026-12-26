@@ -3,6 +3,7 @@ import type {
   ConfigProperty,
   ConfigPropertyEdit,
   ConfigSetEdit,
+  TemplateFileEdit,
   WorkflowOrigin,
   WorkflowProvenance,
   WorkflowResponse,
@@ -14,15 +15,18 @@ export interface WorkflowDraftRequest {
   readonly edits: readonly ConfigPropertyEdit[]
   readonly createInitial: boolean
   readonly creationShape: WorkflowResponse["model"]["creation"]["shapes"][number]["id"] | undefined
+  readonly templateFiles?: readonly TemplateFileEdit[]
 }
 
 /** Builds the preview request sent to the workflow endpoint from the shared draft state. */
 export function workflowPreviewRequest(draft: WorkflowDraftRequest): ConfigPreviewRequest | null {
-  if (draft.edits.length === 0 && !draft.createInitial) return null
+  const templateFiles = draft.templateFiles ?? []
+  if (draft.edits.length === 0 && !draft.createInitial && templateFiles.length === 0) return null
   return {
     edits: [...draft.edits],
     ...(draft.createInitial ? { createInitial: true } : {}),
     ...(draft.createInitial && draft.creationShape ? { creationShape: draft.creationShape } : {}),
+    ...(templateFiles.length > 0 ? { templateFiles: [...templateFiles] } : {}),
   }
 }
 

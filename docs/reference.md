@@ -324,10 +324,12 @@ a model turn.
   `plan.templates` and `explore.templates.container|item` assignments; `POST
   .../work-items/templates/preview` parses draft Markdown with `parseTemplate`, returning preamble
   and section guidance in order, required/optional, acceptance-criteria and route markers,
-  `TemplateError` messages and the loader's missing-acceptance-criteria error while
-  `tracker.require_acceptance_criteria` is enabled, never rendering a synthetic work item. Running
-  the preview with draft edits applies the same acceptance rule and shows the resulting inventory
-  live. Override, reset and removal are atomic draft actions prepared by
+  `TemplateError` messages and the loader's missing-acceptance-criteria error for templates
+  referenced by `plan.templates` while `tracker.require_acceptance_criteria` is enabled; templates
+  used only by `explore.templates` or unreferenced in the candidate configuration are parsed
+  without that requirement, never rendering a synthetic work item. Running the preview with draft
+  edits applies the same plan-scoped acceptance rule and shows the resulting inventory live.
+  Override, reset and removal are atomic draft actions prepared by
   `POST .../work-items/templates/override`, `.../reset` and `.../remove`: an override copies the
   built-in Markdown to `.dev-rover/templates/<name>.md` and re-points every `plan.templates.<type>`
   and `explore.templates.container|item` key that referenced the built-in in the same preview and
@@ -342,8 +344,8 @@ a model turn.
   `expectedRevisions.templates` keyed by project-relative source: affected files include every
   JSONC config and template Markdown addition, modification or deletion with base/new SHA-256
   revisions and exact diffs (absence marker for creates), candidate validation runs the real loader
-  and parser over in-memory template contents, includes acceptance-criteria rules, unresolved
-  references and referenced-delete refusals, and writes only after every revision check passes
+  and parser over in-memory template contents, includes the plan-scoped acceptance-criteria rule,
+  unresolved references and referenced-delete refusals, and writes only after every revision check passes
   through the same serialized atomic save queue. A stale config or template file returns HTTP 409
   `CONFIG_CONFLICT` naming the changed file while preserving the draft; reloading latest files and
   confirming again re-applies it. Assignment controls edit only the real `plan.templates` keys

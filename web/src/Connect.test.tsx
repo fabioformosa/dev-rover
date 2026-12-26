@@ -1174,4 +1174,46 @@ describe("Connect integration view", () => {
     }).label).toBe("Unknown/unsupported")
     expect(computeIntegrationBadge({ adapter: undefined, adapterName: "custom", values: {}, discovery: snapshot() }).label).toBe("Unknown/unsupported")
   })
+
+  it("includes shared draft template files in Connect preview, undo/redo and save", async () => {
+    const server = makeServer()
+    const templateFile = {
+      path: "templates/story.md",
+      content: "Guidance.\n\n## Summary\nBody.\n",
+      create: true,
+    }
+    useConfigDraftStore.getState().resetForProject(PROJECT.id)
+    useConfigDraftStore.getState().appendTemplateFile(templateFile)
+    const user = await openConnect(server.fetchImpl)
+    await waitFor(() => {
+      expect(server.state.previewRequests.at(-1)?.templateFiles).toEqual([templateFile])
+    })
+    const undo = screen.getByRole("button", { name: "Undo" })
+    const redo = screen.getByRole("button", { name: "Redo" })
+    expect(undo).toBeEnabled()
+    await user.click(undo)
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([])
+    expect(redo).toBeEnabled()
+    await user.click(redo)
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([templateFile])
+    await waitFor(() => {
+      expect(server.state.previewRequests.at(-1)?.templateFiles).toEqual([templateFile])
+    })
+
+    const tracker = card("Tracker")
+    fireEvent.change(within(tracker).getByLabelText("Markdown directory value"), { target: { value: "docs" } })
+    await waitFor(() => {
+      const last = server.state.previewRequests.at(-1)
+      expect(last?.templateFiles).toEqual([templateFile])
+      expect(last?.edits).toContainEqual({ kind: "set", layer: "project", path: "tracker.options.dir", value: "docs" })
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+    await user.click(screen.getByRole("button", { name: "Review and save" }))
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]?.templateFiles).toEqual([templateFile])
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([])
+  })
 })

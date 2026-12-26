@@ -125,7 +125,7 @@ release replaces the marker with its version and date.
   every project Markdown file under `.dev-rover/` (including files outside `templates/`) with paths,
   usage and revisions, previews draft Markdown server-side with the real parser (preamble and
   section guidance, order, required/optional, acceptance-criteria and route markers, `TemplateError`
-  and missing-acceptance-criteria errors), and creates new templates only at
+  and missing-acceptance-criteria errors for templates referenced by `plan.templates`), and creates new templates only at
   `.dev-rover/templates/<safe-name>.md`, rejecting traversal, symlink escapes and collisions.
   Override copies a built-in to the project and re-points every referencing `plan.templates` or
   `explore.templates` key in the same preview and diff; reset re-points keys back and deletes only

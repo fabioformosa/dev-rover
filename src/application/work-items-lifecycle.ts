@@ -187,7 +187,9 @@ function derivedStep(
   acceptedEntryPath: string,
   acceptedEntryStates: readonly string[],
 ): DerivedLifecycleStep {
-  const accepted = acceptedEntryStates.includes(targetState)
+  const logicalEntryStates = acceptedEntryStates.filter((state): state is (typeof LIFECYCLE_STATES)[number] =>
+    (LIFECYCLE_STATES as readonly string[]).includes(state))
+  const accepted = logicalEntryStates.includes(targetState as (typeof LIFECYCLE_STATES)[number])
   const label = id === "explored" ? "explored (derived step)" : "planned (derived step)"
   const description = id === "explored"
     ? "Read-only derived step: explore leaves written work items in explore.target_state, which must be accepted by plan.entry_states. explored is not a LogicalState."
@@ -199,7 +201,7 @@ function derivedStep(
     targetPath,
     targetState,
     acceptedEntryPath,
-    acceptedEntryStates: [...acceptedEntryStates] as DerivedLifecycleStep["acceptedEntryStates"],
+    acceptedEntryStates: logicalEntryStates,
     accepted,
   }
 }

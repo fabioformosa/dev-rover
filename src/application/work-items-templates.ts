@@ -301,6 +301,8 @@ export interface TemplatePreviewInput {
   readonly ref: string
   readonly content: string
   readonly requireAcceptanceCriteria: boolean
+  /** Whether the candidate configuration references this template from plan.templates. */
+  readonly planReferenced?: boolean
 }
 
 function templatePreviewErrorMessage(ref: string, error: unknown): string {
@@ -311,7 +313,8 @@ function templatePreviewErrorMessage(ref: string, error: unknown): string {
 
 /** Server-side live preview: parses the draft Markdown with the real parser and applies the loader rules. */
 export function previewTemplateContent(input: TemplatePreviewInput): TemplatePreview {
-  const { ref, content, requireAcceptanceCriteria } = input
+  const { ref, content } = input
+  const requireAcceptanceCriteria = input.requireAcceptanceCriteria && input.planReferenced !== false
   let template: Template
   try {
     template = parseTemplate(content, ref)
@@ -425,6 +428,7 @@ function collectDraftTemplateFileIssues(
     return
   }
   if (!requireAcceptanceCriteria) return
+  if (!referencesFor(effective, file.ref).some((reference) => reference.scope === "plan")) return
   const missing = missingAcceptanceCriteria(template)
   if (missing) add({ source: file.source, path: file.source, message: `${file.ref}: ${missing}` })
 }

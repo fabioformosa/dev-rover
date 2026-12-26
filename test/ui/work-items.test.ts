@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
@@ -337,9 +337,82 @@ describe("Work items lifecycle API", () => {
       const body = WorkItemsLifecycleResponseSchema.parse(response.json())
       assert.equal(body.lifecycle.integration.adapter, "local-md")
       assert.equal(body.lifecycle.integration.canEnumerateStatuses, false)
+      assert.deepEqual(body.lifecycle.suggestions, ["Backlog"])
+      assert.match(body.lifecycle.integration.statusesNote, /cannot enumerate/i)
+      assert.match(body.lifecycle.integration.explanation, /local-md|Markdown/i)
       assert.equal(response.headers["cache-control"], "no-store")
     } finally {
       await fixture.dispose()
+    }
+  })
+
+  it("redacts resolved substitutions from lifecycle and preview responses, keeping an invalid candidate unsubstituted", async () => {
+    const stateSecret = "super-secret-state-value"
+    const listSecret = "super-secret-finished-value"
+    const targetSecret = "super-secret-target-value"
+    const validConfig = JSON.stringify({
+      tracker: {
+        adapter: "local-md",
+        states: { draft: "{env:DEV_ROVER_STATE_SECRET}", done: "Done" },
+        finished_states: ["{env:DEV_ROVER_LIST_SECRET}"],
+        entry_states: ["ready", "blocked"],
+      },
+      plan: {
+        templates: { "*": "builtin:work-item" },
+        entry_states: ["draft", "ready"],
+        target_state: "{env:DEV_ROVER_TARGET}",
+      },
+      explore: { target_state: "draft" },
+    }, null, 2)
+    const fixture = await workspaceWith(validConfig)
+    fixture.ws.env.DEV_ROVER_STATE_SECRET = stateSecret
+    fixture.ws.env.DEV_ROVER_LIST_SECRET = listSecret
+    fixture.ws.env.DEV_ROVER_TARGET = "blocked"
+    try {
+      for (const response of [
+        await fixture.api.get("/api/projects/p_project/work-items/lifecycle", fixture.cookie),
+        await fixture.api.post("/api/projects/p_project/work-items/lifecycle/preview", fixture.cookie, { edits: [] }),
+      ]) {
+        assert.equal(response.status, 200, JSON.stringify(response.json()))
+        const raw = JSON.stringify(response.json())
+        assert.equal(raw.includes(stateSecret), false, raw)
+        assert.equal(raw.includes(listSecret), false, raw)
+        const body = WorkItemsLifecycleResponseSchema.parse(response.json())
+        assert.equal(body.lifecycle.states.find((state) => state.state === "draft")?.effective, "[redacted]")
+        assert.deepEqual(body.lifecycle.trackerFinishedStates.value, ["[redacted]"])
+        assert.equal(body.lifecycle.planTargetState.value, "[redacted]")
+        assert.deepEqual(body.lifecycle.suggestions, ["[redacted]", "Done"])
+      }
+    } finally {
+      await fixture.dispose()
+    }
+
+    const invalidConfig = JSON.stringify({
+      tracker: { adapter: "local-md", states: { draft: "Backlog", done: "Done" } },
+      plan: {
+        templates: { "*": "builtin:work-item" },
+        entry_states: ["draft", "ready"],
+        target_state: "{env:DEV_ROVER_TARGET_SECRET}",
+      },
+      explore: { target_state: "draft" },
+    }, null, 2)
+    const invalidFixture = await workspaceWith(invalidConfig)
+    invalidFixture.ws.env.DEV_ROVER_TARGET_SECRET = targetSecret
+    try {
+      for (const response of [
+        await invalidFixture.api.get("/api/projects/p_project/work-items/lifecycle", invalidFixture.cookie),
+        await invalidFixture.api.post("/api/projects/p_project/work-items/lifecycle/preview", invalidFixture.cookie, { edits: [] }),
+      ]) {
+        assert.equal(response.status, 200)
+        const raw = JSON.stringify(response.json())
+        assert.equal(raw.includes(targetSecret), false, raw)
+        assert.equal(raw.includes("{env:DEV_ROVER_TARGET_SECRET}"), true, raw)
+        const body = WorkItemsLifecycleResponseSchema.parse(response.json())
+        assert.equal(body.preview.valid, false)
+        assert.equal(body.lifecycle.planTargetState.value, "{env:DEV_ROVER_TARGET_SECRET}")
+      }
+    } finally {
+      await invalidFixture.dispose()
     }
   })
 })
@@ -408,12 +481,16 @@ describe("Work items template inventory, preview and safe file operations", () =
     }
   })
 
-  it("previews valid and invalid template draft content with the real parser and acceptance-criteria rule", async () => {
+  it("previews valid and invalid template draft content with the real parser and plan-scoped acceptance-criteria rule", async () => {
     const fixture = await workspaceWith(DEFAULT_CONFIG)
+    const planStoryDraft: ConfigPreviewRequest = {
+      edits: [{ kind: "set", layer: "project", path: "plan.templates.story", value: "templates/story.md" }],
+    }
     try {
       const valid = await fixture.api.post("/api/projects/p_project/work-items/templates/preview", fixture.cookie, {
         ref: "templates/story.md",
         content: VALID_TEMPLATE,
+        draft: planStoryDraft,
       })
       assert.equal(valid.status, 200)
       const validBody = TemplatePreviewSchema.parse(valid.json())
@@ -426,7 +503,32 @@ describe("Work items template inventory, preview and safe file operations", () =
       assert.equal(validBody.template?.sections[2]?.required, false)
       assert.equal(validBody.template?.sections[2]?.route, true)
       assert.equal(validBody.template?.sections[1]?.guidance, "Acceptance guidance.")
+      const rawValid = valid.json() as { template: Record<string, unknown>; [key: string]: unknown }
+      const sortedKeys = (value: Record<string, unknown>) => Object.keys(value).sort((left, right) => left.localeCompare(right))
+      assert.deepEqual(sortedKeys(rawValid), ["acceptanceCriteriaRequired", "errors", "ref", "template", "valid"])
+      assert.deepEqual(sortedKeys(rawValid.template), ["guidance", "name", "sections"])
+      for (const section of rawValid.template.sections as Array<Record<string, unknown>>) {
+        assert.deepEqual(sortedKeys(section), ["acceptanceCriteria", "guidance", "required", "route", "title"])
+      }
       assert.equal(JSON.stringify(validBody).includes("synthetic"), false)
+
+      const unreferenced = await fixture.api.post("/api/projects/p_project/work-items/templates/preview", fixture.cookie, {
+        ref: "templates/story.md",
+        content: NO_ACCEPTANCE_TEMPLATE,
+      })
+      const unreferencedBody = TemplatePreviewSchema.parse(unreferenced.json())
+      assert.equal(unreferencedBody.valid, true)
+      assert.equal(unreferencedBody.acceptanceCriteriaRequired, false)
+      assert.ok(unreferencedBody.template)
+
+      const exploreReferenced = await fixture.api.post("/api/projects/p_project/work-items/templates/preview", fixture.cookie, {
+        ref: "templates/story.md",
+        content: NO_ACCEPTANCE_TEMPLATE,
+        draft: { edits: [{ kind: "set", layer: "project", path: "explore.templates.item", value: "templates/story.md" }] },
+      })
+      const exploreBody = TemplatePreviewSchema.parse(exploreReferenced.json())
+      assert.equal(exploreBody.valid, true)
+      assert.equal(exploreBody.acceptanceCriteriaRequired, false)
 
       const noSections = await fixture.api.post("/api/projects/p_project/work-items/templates/preview", fixture.cookie, {
         ref: "templates/story.md",
@@ -441,6 +543,7 @@ describe("Work items template inventory, preview and safe file operations", () =
       const missingCriteria = await fixture.api.post("/api/projects/p_project/work-items/templates/preview", fixture.cookie, {
         ref: "templates/story.md",
         content: NO_ACCEPTANCE_TEMPLATE,
+        draft: planStoryDraft,
       })
       const missingBody = TemplatePreviewSchema.parse(missingCriteria.json())
       assert.equal(missingBody.valid, false)
@@ -451,7 +554,12 @@ describe("Work items template inventory, preview and safe file operations", () =
       const relaxed = await fixture.api.post("/api/projects/p_project/work-items/templates/preview", fixture.cookie, {
         ref: "templates/story.md",
         content: NO_ACCEPTANCE_TEMPLATE,
-        draft: { edits: [{ kind: "set", layer: "project", path: "tracker.require_acceptance_criteria", value: false }] },
+        draft: {
+          edits: [
+            { kind: "set", layer: "project", path: "plan.templates.story", value: "templates/story.md" },
+            { kind: "set", layer: "project", path: "tracker.require_acceptance_criteria", value: false },
+          ],
+        },
       })
       const relaxedBody = TemplatePreviewSchema.parse(relaxed.json())
       assert.equal(relaxedBody.valid, true)
@@ -660,6 +768,63 @@ describe("Work items template inventory, preview and safe file operations", () =
       await fixture.dispose()
     }
   })
+
+  it("allows overriding builtin:draft and builtin:initiative and editing explore templates without acceptance criteria", async () => {
+    const fixture = await workspaceWith(DEFAULT_CONFIG, {
+      templates: { "other-notes.md": VALID_TEMPLATE },
+    })
+    try {
+      for (const ref of ["builtin:draft", "builtin:initiative"] as const) {
+        const override = await fixture.api.post("/api/projects/p_project/work-items/templates/override", fixture.cookie, {
+          ref,
+          draft: { edits: [] },
+        })
+        assert.equal(override.status, 200)
+        const overrideBody = TemplateOverrideResponseSchema.parse(override.json())
+        assert.equal(overrideBody.edits.length, 1)
+        const request: ConfigPreviewRequest = {
+          edits: overrideBody.edits,
+          templateFiles: [overrideBody.templateFile],
+        }
+        const preview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, request)).json())
+        assert.equal(preview.valid, true, JSON.stringify(preview.issues))
+        assert.equal(preview.issues.some((issue) => /acceptance-criteria/.test(issue.message)), false)
+        const saved = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+          ...request,
+          expectedRevisions: preview.revisions,
+        })
+        assert.equal(saved.status, 200, JSON.stringify(saved.json()))
+        assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", overrideBody.templateFile.path), "utf8"), builtinTemplateContent(ref))
+      }
+
+      const editRequest: ConfigPreviewRequest = {
+        edits: [{ kind: "set", layer: "project", path: "explore.templates.item", value: "other-notes.md" }],
+        templateFiles: [{ path: "other-notes.md", content: NO_ACCEPTANCE_TEMPLATE }],
+      }
+      const editPreview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, editRequest)).json())
+      assert.equal(editPreview.valid, true, JSON.stringify(editPreview.issues))
+      const editSaved = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+        ...editRequest,
+        expectedRevisions: editPreview.revisions,
+      })
+      assert.equal(editSaved.status, 200, JSON.stringify(editSaved.json()))
+      assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "other-notes.md"), "utf8"), NO_ACCEPTANCE_TEMPLATE)
+      assert.match(readFileSync(path.join(fixture.dir, ".dev-rover", "config.jsonc"), "utf8"), /"item": "other-notes\.md"/)
+
+      const planRequest: ConfigPreviewRequest = {
+        edits: [
+          { kind: "set", layer: "project", path: "explore.templates.item", value: "other-notes.md" },
+          { kind: "set", layer: "project", path: "plan.templates.story", value: "other-notes.md" },
+        ],
+        templateFiles: [{ path: "other-notes.md", content: NO_ACCEPTANCE_TEMPLATE }],
+      }
+      const planPreview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, planRequest)).json())
+      assert.equal(planPreview.valid, false)
+      assert.ok(planPreview.issues.some((issue) => issue.path === "plan.templates.story" && /acceptance-criteria/.test(issue.message)))
+    } finally {
+      await fixture.dispose()
+    }
+  })
 })
 
 describe("Work items template persistence races", () => {
@@ -700,6 +865,113 @@ describe("Work items template persistence races", () => {
       })
       assert.equal(saved.status, 200)
       assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "templates", "story.md"), "utf8"), VALID_TEMPLATE)
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("returns 409 naming the template file when expectedRevisions.templates is omitted or missing that file", async () => {
+    const fixture = await workspaceWith(DEFAULT_CONFIG, {
+      templates: {
+        "templates/free.md": VALID_TEMPLATE,
+        "other-notes.md": VALID_TEMPLATE,
+      },
+    })
+    try {
+      const cases: Array<{ label: string; request: ConfigPreviewRequest; source: string }> = [
+        {
+          label: "create",
+          request: { edits: [], templateFiles: [{ path: "templates/story.md", content: VALID_TEMPLATE, create: true }] },
+          source: ".dev-rover/templates/story.md",
+        },
+        {
+          label: "update",
+          request: { edits: [], templateFiles: [{ path: "other-notes.md", content: `${VALID_TEMPLATE}\nExtra.\n` }] },
+          source: ".dev-rover/other-notes.md",
+        },
+        {
+          label: "delete",
+          request: { edits: [], templateFiles: [{ path: "templates/free.md", content: null }] },
+          source: ".dev-rover/templates/free.md",
+        },
+      ]
+      for (const testCase of cases) {
+        const preview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, testCase.request)).json())
+        assert.equal(preview.valid, true, testCase.label)
+        const revised = [
+          { project: preview.revisions.project },
+          { project: preview.revisions.project, templates: {} },
+          ...(testCase.label === "create" ? [] : [{ project: preview.revisions.project, templates: { [testCase.source]: null } }]),
+        ]
+        for (const expectedRevisions of revised) {
+          const save = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+            ...testCase.request,
+            expectedRevisions,
+          })
+          assert.equal(save.status, 409, `${testCase.label}: ${JSON.stringify(expectedRevisions)}`)
+          const error = errorOf(save)
+          assert.equal(error.code, "CONFIG_CONFLICT")
+          assert.match(error.message, new RegExp(testCase.source.replace(/[.]/g, "\\.")))
+          assert.ok(error.details?.some((detail) => detail.path === testCase.source))
+          assert.equal(existsSync(path.join(fixture.dir, testCase.source)), testCase.label !== "create", testCase.label)
+          assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "other-notes.md"), "utf8"), VALID_TEMPLATE)
+          assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "templates", "free.md"), "utf8"), VALID_TEMPLATE)
+          assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "config.jsonc"), "utf8"), DEFAULT_CONFIG)
+        }
+      }
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("returns 409 naming an externally deleted template when saving an update or a delete", async () => {
+    const fixture = await workspaceWith(DEFAULT_CONFIG, {
+      templates: {
+        "templates/free.md": VALID_TEMPLATE,
+        "other-notes.md": VALID_TEMPLATE,
+      },
+    })
+    try {
+      const updateRequest: ConfigPreviewRequest = {
+        edits: [],
+        templateFiles: [{ path: "other-notes.md", content: `${VALID_TEMPLATE}\nDraft update.\n` }],
+      }
+      const updatePreview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, updateRequest)).json())
+      assert.equal(updatePreview.valid, true)
+      const notesPath = path.join(fixture.dir, ".dev-rover", "other-notes.md")
+      rmSync(notesPath)
+      const updateSave = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+        ...updateRequest,
+        expectedRevisions: updatePreview.revisions,
+      })
+      assert.equal(updateSave.status, 409, JSON.stringify(updateSave.json()))
+      const updateError = errorOf(updateSave)
+      assert.equal(updateError.code, "CONFIG_CONFLICT")
+      assert.match(updateError.message, /\.dev-rover\/other-notes\.md/)
+      assert.ok(updateError.details?.some((detail) => detail.path === ".dev-rover/other-notes.md"))
+      assert.equal(existsSync(notesPath), false)
+      assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "config.jsonc"), "utf8"), DEFAULT_CONFIG)
+
+      const deleteRequest: ConfigPreviewRequest = {
+        edits: [],
+        templateFiles: [{ path: "templates/free.md", content: null }],
+      }
+      const deletePreview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, deleteRequest)).json())
+      assert.equal(deletePreview.valid, true)
+      assert.equal(deletePreview.affectedFiles.find((file) => file.source === ".dev-rover/templates/free.md")?.operation, "delete")
+      const freePath = path.join(fixture.dir, ".dev-rover", "templates", "free.md")
+      rmSync(freePath)
+      const deleteSave = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+        ...deleteRequest,
+        expectedRevisions: deletePreview.revisions,
+      })
+      assert.equal(deleteSave.status, 409, JSON.stringify(deleteSave.json()))
+      const deleteError = errorOf(deleteSave)
+      assert.equal(deleteError.code, "CONFIG_CONFLICT")
+      assert.match(deleteError.message, /\.dev-rover\/templates\/free\.md/)
+      assert.ok(deleteError.details?.some((detail) => detail.path === ".dev-rover/templates/free.md"))
+      assert.equal(existsSync(freePath), false)
+      assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "config.jsonc"), "utf8"), DEFAULT_CONFIG)
     } finally {
       await fixture.dispose()
     }
@@ -758,6 +1030,92 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       assert.deepEqual(overridden?.usage, [{ key: "plan.templates.*", scope: "plan", type: "*", value: "templates/work-item.md" }])
       assert.deepEqual(builtinTemplates().length, 8)
       assert.match(builtinTemplateContent("builtin:work-item") ?? "", /Acceptance criteria/)
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("re-points every referencing key across plan and explore on override and reset, deleting only when none remain", async () => {
+    const config = `// multi references
+{
+  "tracker": { "adapter": "local-md" },
+  "plan": { "templates": { "*": "builtin:work-item", "bug": "builtin:work-item" } },
+  "explore": { "templates": { "container": "builtin:work-item", "item": "builtin:initiative" } }
+}
+`
+    const fixture = await workspaceWith(config)
+    try {
+      const override = TemplateOverrideResponseSchema.parse((await fixture.api.post("/api/projects/p_project/work-items/templates/override", fixture.cookie, { ref: "builtin:work-item", draft: { edits: [] } })).json())
+      const expectedKeys = ["plan.templates.*", "plan.templates.bug", "explore.templates.container"]
+      assert.deepEqual(override.edits.map((edit) => edit.path), expectedKeys)
+      assert.ok(override.edits.every((edit) => edit.kind === "set" && edit.value === "templates/work-item.md"))
+      const overrideRequest: ConfigPreviewRequest = {
+        edits: override.edits,
+        templateFiles: [override.templateFile],
+      }
+      const overridePreview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, overrideRequest)).json())
+      assert.equal(overridePreview.valid, true, JSON.stringify(overridePreview.issues))
+      const overrideDiff = overridePreview.affectedFiles.find((file) => file.layer === "project")?.diff ?? ""
+      for (const pattern of [/"\*": "templates\/work-item\.md"/, /"bug": "templates\/work-item\.md"/, /"container": "templates\/work-item\.md"/]) {
+        assert.match(overrideDiff, pattern)
+      }
+      const overrideInventory = TemplateInventorySchema.parse((await fixture.api.post("/api/projects/p_project/work-items/templates", fixture.cookie, overrideRequest)).json())
+      assert.deepEqual(overrideInventory.templates.find((entry) => entry.ref === "templates/work-item.md")?.usage.map((usage) => usage.key), expectedKeys)
+      const savedOverride = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+        ...overrideRequest,
+        expectedRevisions: overridePreview.revisions,
+      })
+      assert.equal(savedOverride.status, 200)
+      assert.equal(readFileSync(path.join(fixture.dir, ".dev-rover", "templates", "work-item.md"), "utf8"), builtinTemplateContent("builtin:work-item"))
+
+      const reset = TemplateResetResponseSchema.parse((await fixture.api.post("/api/projects/p_project/work-items/templates/reset", fixture.cookie, { path: "templates/work-item.md", draft: { edits: [] } })).json())
+      assert.deepEqual(reset.edits.map((edit) => edit.path), expectedKeys)
+      assert.ok(reset.edits.every((edit) => edit.kind === "set" && edit.value === "builtin:work-item"))
+      assert.equal(reset.kept, false)
+      assert.deepEqual(reset.remainingReferences, [])
+      assert.deepEqual(reset.templateFile, { path: "templates/work-item.md", content: null })
+      const resetRequest: ConfigPreviewRequest = {
+        edits: reset.edits,
+        templateFiles: reset.templateFile ? [reset.templateFile] : [],
+      }
+      const resetPreview = ConfigPreviewResponseSchema.parse((await fixture.api.post("/api/projects/p_project/config/preview", fixture.cookie, resetRequest)).json())
+      assert.equal(resetPreview.valid, true, JSON.stringify(resetPreview.issues))
+      const resetDiff = resetPreview.affectedFiles.find((file) => file.layer === "project")?.diff ?? ""
+      for (const pattern of [/"\*": "builtin:work-item"/, /"bug": "builtin:work-item"/, /"container": "builtin:work-item"/]) {
+        assert.match(resetDiff, pattern)
+      }
+      assert.deepEqual(resetPreview.affectedFiles.map((file) => `${file.source}:${file.operation}`).sort((left, right) => left.localeCompare(right)), [
+        ".dev-rover/config.jsonc:update",
+        ".dev-rover/templates/work-item.md:delete",
+      ])
+      const savedReset = await fixture.api.post("/api/projects/p_project/config/save", fixture.cookie, {
+        ...resetRequest,
+        expectedRevisions: resetPreview.revisions,
+      })
+      assert.equal(savedReset.status, 200)
+      assert.equal(existsSync(path.join(fixture.dir, ".dev-rover", "templates", "work-item.md")), false)
+
+      // Higher-priority local references stay and are all reported: the file is kept.
+      writeFile(fixture.dir, ".dev-rover/config.local.jsonc", JSON.stringify({
+        plan: { templates: { story: "templates/work-item.md" } },
+        explore: { templates: { item: "templates/work-item.md" } },
+      }))
+      writeFile(fixture.dir, ".dev-rover/templates/work-item.md", VALID_TEMPLATE)
+      writeFile(fixture.dir, ".dev-rover/config.jsonc", `{
+  "tracker": { "adapter": "local-md" },
+  "plan": { "templates": { "*": "templates/work-item.md", "bug": "templates/work-item.md" } },
+  "explore": { "templates": { "container": "templates/work-item.md" } }
+}
+`)
+      const kept = TemplateResetResponseSchema.parse((await fixture.api.post("/api/projects/p_project/work-items/templates/reset", fixture.cookie, { path: "templates/work-item.md", draft: { edits: [] } })).json())
+      assert.equal(kept.kept, true)
+      assert.equal(kept.templateFile, null)
+      assert.deepEqual(kept.remainingReferences.map((reference) => reference.key).sort((left, right) => left.localeCompare(right)), [
+        "explore.templates.item",
+        "plan.templates.story",
+      ])
+      assert.deepEqual(kept.edits.filter((edit) => expectedKeys.includes(edit.path)).map((edit) => edit.path).sort((left, right) => left.localeCompare(right)), [...expectedKeys].sort((left, right) => left.localeCompare(right)))
+      assert.equal(existsSync(path.join(fixture.dir, ".dev-rover", "templates", "work-item.md")), true)
     } finally {
       await fixture.dispose()
     }
@@ -892,6 +1250,7 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       const request: ConfigPreviewRequest = {
         edits: [
           { kind: "set", layer: "project", path: "plan.templates.story", value: "templates/story.md" },
+          { kind: "set", layer: "project", path: "explore.templates.container", value: "templates/story.md" },
           { kind: "set", layer: "project", path: "explore.templates.item", value: "templates/story.md" },
           { kind: "set", layer: "project", path: "plan.templates.bug", value: null },
         ],
@@ -906,6 +1265,8 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       assert.equal(plan.bug?.explicitValue, null)
       assert.equal(plan.bug?.effective, null)
       assert.equal(plan["*"]?.effective, "builtin:work-item")
+      assert.equal(inventory.assignments.explore.container.effective, "templates/story.md")
+      assert.equal(inventory.assignments.explore.container.explicitInProject, true)
       assert.equal(inventory.assignments.explore.item.effective, "templates/story.md")
       assert.equal(inventory.assignments.explore.item.explicitInProject, true)
       assert.equal(inventory.templates.find((entry) => entry.ref === "templates/story.md")?.active, true)
@@ -918,6 +1279,8 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       const written = readFileSync(path.join(fixture.dir, ".dev-rover", "config.jsonc"), "utf8")
       assert.match(written, /\/\/ assignments/)
       assert.match(written, /"story": "templates\/story\.md"/)
+      assert.match(written, /"container": "templates\/story\.md"/)
+      assert.match(written, /"item": "templates\/story\.md"/)
       assert.match(written, /"bug": null/)
       assert.match(written, /"\*": "builtin:work-item"/)
 
@@ -925,6 +1288,7 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       const resetRequest: ConfigPreviewRequest = {
         edits: [
           { kind: "remove", layer: "project", path: "plan.templates.story" },
+          { kind: "remove", layer: "project", path: "explore.templates.container" },
           { kind: "remove", layer: "project", path: "explore.templates.item" },
           { kind: "remove", layer: "project", path: "plan.templates.bug" },
         ],
@@ -935,6 +1299,7 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       assert.ok(projectChange)
       const diffLines = projectChange.diff.split("\n")
       assert.ok(diffLines.some((line) => line.startsWith("-") && line.includes('"story": "templates/story.md"')), projectChange.diff)
+      assert.ok(diffLines.some((line) => line.startsWith("-") && line.includes('"container": "templates/story.md"')), projectChange.diff)
       assert.ok(diffLines.some((line) => line.startsWith("-") && line.includes('"item": "templates/story.md"')), projectChange.diff)
       assert.ok(diffLines.some((line) => line.startsWith("-") && line.includes('"bug": null')), projectChange.diff)
       assert.equal(diffLines.some((line) => line.startsWith("+") && line.includes('"story"')), false)
@@ -944,6 +1309,8 @@ describe("Work items override, reset, removal and assignment semantics", () => {
       assert.equal(resetPlan.story, undefined)
       assert.equal(resetPlan.bug?.explicitInProject, false)
       assert.equal(resetPlan.bug?.effective, "builtin:bug")
+      assert.equal(resetInventory.assignments.explore.container.effective, "builtin:initiative")
+      assert.equal(resetInventory.assignments.explore.container.explicitInProject, false)
       assert.equal(resetInventory.assignments.explore.item.effective, "builtin:draft")
       assert.equal(resetInventory.assignments.explore.item.explicitInProject, false)
     } finally {

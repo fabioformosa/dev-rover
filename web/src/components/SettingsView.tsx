@@ -19,6 +19,7 @@ import { draftHasPendingChanges, useConfigDraftStore } from "../draftStore.ts"
 import { errorMessage } from "../errors.ts"
 import {
   invalidateDiagnosticsAfterConfigSave,
+  invalidateDraftQueriesAfterConfigChange,
   useConfig,
   usePostSaveDoctor,
   useSaveConfig,
@@ -326,8 +327,8 @@ function DraftToolbar({
   const fileLabel = affectedCount === 1 ? "1 affected file" : `${affectedCount} affected files`
   return (
     <div className="settings-draftbar" role="toolbar" aria-label="Configuration draft">
-      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.edits.length === 0}>Undo</button>
-      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoStack.length === 0}>Redo</button>
+      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.actions.length === 0}>Undo</button>
+      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoActions.length === 0}>Redo</button>
       <button type="button" className="btn sm" onClick={onDiscard} disabled={!draftHasPendingChanges(draft)}>Discard</button>
       <span className="settings-count" role="status">{editLabel}</span>
       {previewPending ? <span className="settings-count" role="status">Updating preview…</span> : null}
@@ -523,6 +524,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
     draft.creationShape,
     data?.revisions,
     fetchImpl,
+    draft.templateFiles,
   )
   const activeTab = useMemo(() => {
     if (!data) return undefined
@@ -624,7 +626,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
     setSaveError(undefined)
     try {
       await configQuery.refetch()
-      await queryClient.invalidateQueries({ queryKey: ["config-preview", activeProjectId, selectedRepo ?? ""] })
+      await invalidateDraftQueriesAfterConfigChange(queryClient, activeProjectId)
       saveMutation.reset()
       draft.clearConflict(true)
     } finally {
@@ -639,6 +641,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
         edits: draft.edits,
         ...(draft.createInitial ? { createInitial: true } : {}),
         ...(draft.createInitial && draft.creationShape ? { creationShape: draft.creationShape } : {}),
+        ...(draft.templateFiles.length > 0 ? { templateFiles: draft.templateFiles } : {}),
         expectedRevisions: previewCurrent.revisions,
       })
       if (result.status === "saved") {
@@ -646,6 +649,7 @@ export function SettingsView({ fetchImpl, activeProjectId, unavailableMessage, f
         postSaveDoctor.store(result.doctor)
         invalidateDiagnosticsAfterConfigSave(queryClient, activeProjectId)
         await configQuery.refetch()
+        await invalidateDraftQueriesAfterConfigChange(queryClient, activeProjectId)
         return
       }
       draft.closeReview()

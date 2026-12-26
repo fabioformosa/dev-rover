@@ -36,10 +36,14 @@ const PROJECT: ProjectEntry = {
   metadata: { repositoryCount: 1, maxDepth: 0, hasConfig: true },
 }
 
-const BUILTIN_WORK_ITEM = readFileSync(path.resolve(process.cwd(), "templates", "work-item.md"), "utf8")
-
 function builtinTemplateContent(ref: string): string | undefined {
-  return ref === "builtin:work-item" ? BUILTIN_WORK_ITEM : undefined
+  const name = ref.slice("builtin:".length)
+  if (!/^[a-z0-9-]+$/.test(name)) return undefined
+  try {
+    return readFileSync(path.resolve(process.cwd(), "templates", `${name}.md`), "utf8")
+  } catch {
+    return undefined
+  }
 }
 
 const VALID_TEMPLATE = [
@@ -533,7 +537,8 @@ function templateFileIssues(ref: string, op: TemplateFileEdit, refs: ReturnType<
     if (matching.length === 0) return []
     return [{ source, path: source, message: `Cannot delete ${source}: it is still referenced by ${matching.map((reference) => reference.key).join(", ")}.` }]
   }
-  const parsed = parseTemplateContent(op.content, ref, require)
+  const planReferenced = refs.some((reference) => reference.scope === "plan" && reference.value === ref)
+  const parsed = parseTemplateContent(op.content, ref, require && planReferenced)
   if (parsed.valid) return []
   return parsed.errors.map((error) => ({ source, path: source, message: error }))
 }
@@ -865,7 +870,10 @@ function handleTemplatePreview(state: FakeState, request: TemplatePreviewRequest
   const builtin = /^builtin:[a-z0-9-]+$/.test(ref)
   const safePath = !ref.includes("..") && !ref.includes("\\") && !ref.startsWith("/") && ref.endsWith(".md")
   if (!builtin && !safePath) return errorResponse(400, "VALIDATION_ERROR", "Invalid template reference.", [{ path: "ref", message: "Invalid template reference." }])
-  const require = requireAcceptance(effectiveAll(state, request.draft?.edits ?? []))
+  const draftEdits = request.draft?.edits ?? []
+  const assignments = effectiveAssignments(effectiveAll(state, draftEdits))
+  const planReferenced = referencesOf(assignments).some((reference) => reference.scope === "plan" && reference.value === ref)
+  const require = requireAcceptance(effectiveAll(state, draftEdits)) && planReferenced
   return response(parseTemplateContent(request.content, ref, require))
 }
 
@@ -1100,6 +1108,48 @@ afterEach(() => {
 })
 
 describe("Work items lifecycle UI", () => {
+  it("renders editable Run and Plan entry-state controls, emits real set edits and shows loader validation", async () => {
+    const server = makeServer()
+    const user = await openWorkItems(server.fetchImpl)
+    await screen.findByRole("article", { name: "Draft state mapping" })
+
+    const runEntry = screen.getByRole("group", { name: "Run entry states" })
+    expect(within(runEntry).getByText("tracker.entry_states")).toBeInTheDocument()
+    expect(within(runEntry).getByRole("checkbox", { name: "ready" })).toBeChecked()
+    expect(within(runEntry).getByRole("checkbox", { name: "in_progress" })).toBeChecked()
+    expect(within(runEntry).getByRole("checkbox", { name: "blocked" })).not.toBeChecked()
+    const planEntry = screen.getByRole("group", { name: "Plan entry states" })
+    expect(within(planEntry).getByText("plan.entry_states")).toBeInTheDocument()
+    expect(within(planEntry).getByRole("checkbox", { name: "draft" })).toBeChecked()
+    expect(within(planEntry).getByRole("checkbox", { name: "ready" })).toBeChecked()
+    expect(within(planEntry).getByRole("checkbox", { name: "blocked" })).toBeChecked()
+    expect(within(planEntry).getByRole("checkbox", { name: "in_review" })).not.toBeChecked()
+
+    await user.click(within(runEntry).getByRole("checkbox", { name: "ready" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().edits).toContainEqual({ kind: "set", layer: "project", path: "tracker.entry_states", value: ["in_progress"] })
+      const alert = screen.getByText(/Validation failed: save is blocked/).closest("[role='alert']")
+      expect(alert?.textContent).toMatch(/plan\.target_state/)
+      expect(alert?.textContent).toMatch(/not one of tracker\.entry_states/)
+    })
+    expect(screen.getByRole("button", { name: "Review and save" })).toBeDisabled()
+
+    await user.click(within(planEntry).getByRole("checkbox", { name: "draft" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().edits).toContainEqual({ kind: "set", layer: "project", path: "plan.entry_states", value: ["ready", "blocked"] })
+      const alert = screen.getByText(/Validation failed: save is blocked/).closest("[role='alert']")
+      expect(alert?.textContent).toMatch(/explore\.target_state/)
+      expect(alert?.textContent).toMatch(/not one of plan\.entry_states/)
+    })
+
+    await user.click(within(runEntry).getByRole("checkbox", { name: "ready" }))
+    await user.click(within(planEntry).getByRole("checkbox", { name: "draft" }))
+    await waitFor(() => {
+      expect(screen.queryByText(/Validation failed: save is blocked/)).not.toBeInTheDocument()
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+  })
+
   it("renders six state mappings, derived steps, suggestions, integration guidance and disabled mockup-only modes", async () => {
     const server = makeServer()
     await openWorkItems(server.fetchImpl)
@@ -1258,7 +1308,7 @@ describe("Work items templates UI", () => {
     expect(server.state.diskTemplates["other-notes.md"]).toBe(VALID_TEMPLATE)
   })
 
-  it("shows server-side parse and acceptance-criteria errors in live preview, blocks save while invalid and renders valid structure", async () => {
+  it("shows server-side parse and plan-scoped acceptance-criteria errors in live preview, blocks save while invalid and renders only the real preview structure", async () => {
     const server = makeServer()
     const user = await openTemplates(server.fetchImpl)
     await user.type(screen.getByLabelText("New template name"), "story")
@@ -1270,7 +1320,18 @@ describe("Work items templates UI", () => {
     })
     expect(screen.getByRole("button", { name: "Review and save" })).toBeDisabled()
 
+    // An unreferenced project template (or one used only by explore.templates) does not need acceptance criteria.
     fireEvent.change(editor, { target: { value: NO_ACCEPTANCE_TEMPLATE } })
+    await waitFor(() => {
+      expect(screen.getByText(/Template parsed successfully\./)).toBeInTheDocument()
+    })
+    expect(screen.queryByText(/tracker\.require_acceptance_criteria is true/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Template invalid: save is blocked/)).not.toBeInTheDocument()
+
+    // Assigning it to plan.templates applies the loader acceptance-criteria rule.
+    await user.type(screen.getByLabelText("New work item type"), "story")
+    await user.selectOptions(screen.getByLabelText("Template for new type"), "templates/story.md")
+    await user.click(screen.getByRole("button", { name: "Add type assignment" }))
     await waitFor(() => {
       expect(screen.getAllByText(/Template invalid: save is blocked/).length).toBeGreaterThan(0)
       expect(screen.getAllByText(/acceptance-criteria/).length).toBeGreaterThan(0)
@@ -1284,17 +1345,102 @@ describe("Work items templates UI", () => {
     await waitFor(() => {
       expect(screen.getByText(/Template parsed successfully/)).toBeInTheDocument()
     })
-    expect(screen.getByRole("heading", { name: "Preamble guidance" })).toBeInTheDocument()
-    expect(screen.getByText("Whole item guidance.")).toBeInTheDocument()
-    const sectionItems = screen.getAllByRole("listitem").filter((item) => item.classList.contains("wi-template-section"))
-    expect(sectionItems.map((item) => within(item).getByRole("heading", { level: 4 }).textContent)).toEqual(["Summary", "Acceptance criteria", "Route"])
+    const previewBody = document.querySelector(".wi-template-preview") as HTMLElement
+    expect(previewBody).not.toBeNull()
+    expect(within(previewBody).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["Preamble guidance", "Sections in order"])
+    expect(within(previewBody).getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent)).toEqual(["Summary", "Acceptance criteria", "Route"])
+    const sectionItems = within(previewBody).getAllByRole("listitem")
+    expect(sectionItems).toHaveLength(3)
     expect(within(sectionItems[0]!).getByText("required")).toBeInTheDocument()
+    expect(within(sectionItems[1]!).getByText("required")).toBeInTheDocument()
     expect(within(sectionItems[1]!).getByText("acceptance-criteria")).toBeInTheDocument()
     expect(within(sectionItems[2]!).getByText("optional")).toBeInTheDocument()
     expect(within(sectionItems[2]!).getByText("route")).toBeInTheDocument()
-    expect(within(sectionItems[1]!).getByText("Acceptance guidance.")).toBeInTheDocument()
+    expect([...previewBody.querySelectorAll("p")].map((element) => element.textContent)).toEqual([
+      "Whole item guidance.",
+      "Summary guidance.",
+      "Acceptance guidance.",
+      "Route guidance.",
+    ])
+    expect(previewBody.textContent).toBe(
+      "Preamble guidanceWhole item guidance.Sections in orderSummaryrequiredSummary guidance.Acceptance criteriarequiredacceptance-criteriaAcceptance guidance.RouteoptionalrouteRoute guidance.",
+    )
+    expect(within(previewBody).queryByRole("textbox")).not.toBeInTheDocument()
+    expect(within(previewBody).queryByRole("button")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Assignee|Work item title|Sample work item/i)).not.toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/synthetic work item description/i)
     await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+  })
+
+  it("allows overriding builtin:draft and builtin:initiative and editing an explore template without acceptance criteria", async () => {
+    const server = makeServer()
+    const user = await openTemplates(server.fetchImpl)
+
+    await user.click(screen.getByRole("button", { name: "Override builtin:draft" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().edits).toContainEqual({ kind: "set", layer: "project", path: "explore.templates.item", value: "templates/draft.md" })
+      expect(useConfigDraftStore.getState().templateFiles).toEqual([{ path: "templates/draft.md", content: builtinTemplateContent("builtin:draft"), create: true }])
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+    expect(screen.queryByText(/Template invalid: save is blocked/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await user.click(screen.getByRole("button", { name: "Override builtin:initiative" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().edits).toContainEqual({ kind: "set", layer: "project", path: "explore.templates.container", value: "templates/initiative.md" })
+      expect(useConfigDraftStore.getState().templateFiles).toEqual([{ path: "templates/initiative.md", content: builtinTemplateContent("builtin:initiative"), create: true }])
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+    expect(screen.queryByText(/Template invalid: save is blocked/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await user.selectOptions(screen.getByLabelText("Explore item template"), "other-notes.md")
+    const sidebar = screen.getByRole("complementary", { name: "Template inventory" })
+    await user.click(within(sidebar).getByRole("button", { name: /^other-notes / }))
+    const editor = await screen.findByLabelText("Template Markdown for other-notes.md")
+    fireEvent.change(editor, { target: { value: NO_ACCEPTANCE_TEMPLATE } })
+    await waitFor(() => {
+      expect(screen.getByText(/Template parsed successfully\./)).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled()
+    })
+    expect(screen.queryByText(/Template invalid: save is blocked/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/tracker\.require_acceptance_criteria is true/)).not.toBeInTheDocument()
+  })
+
+  it("removes ghost draft entries after create-then-delete and override-then-reset", async () => {
+    const server = makeServer()
+    const user = await openTemplates(server.fetchImpl)
+    const sidebar = screen.getByRole("complementary", { name: "Template inventory" })
+
+    await user.type(screen.getByLabelText("New template name"), "story")
+    await user.click(screen.getByRole("button", { name: "Create template" }))
+    await waitFor(() => expect(within(sidebar).getByText(".dev-rover/templates/story.md")).toBeInTheDocument())
+    await user.click(screen.getByRole("button", { name: "Delete templates/story.md" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().templateFiles).toEqual([
+        { path: "templates/story.md", content: "", create: true },
+        { path: "templates/story.md", content: null },
+      ])
+    })
+    expect(within(sidebar).queryByText(".dev-rover/templates/story.md")).not.toBeInTheDocument()
+    expect(within(sidebar).queryByText("create pending")).not.toBeInTheDocument()
+    expect(screen.getByText("Select a template to view or edit it.")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Override builtin:work-item" }))
+    await waitFor(() => expect(useConfigDraftStore.getState().templateFiles.at(-1)).toEqual({
+      path: "templates/work-item.md",
+      content: builtinTemplateContent("builtin:work-item"),
+      create: true,
+    }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reset templates/work-item.md" })).toBeEnabled())
+    await user.click(screen.getByRole("button", { name: "Reset templates/work-item.md" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().templateFiles.at(-1)).toEqual({ path: "templates/work-item.md", content: null })
+    })
+    expect(within(sidebar).queryByText(".dev-rover/templates/work-item.md")).not.toBeInTheDocument()
+    expect(within(sidebar).queryByText("create pending")).not.toBeInTheDocument()
+    expect(within(sidebar).queryByRole("button", { name: "Reset templates/work-item.md" })).not.toBeInTheDocument()
+    expect(screen.getByText("Select a template to view or edit it.")).toBeInTheDocument()
   })
 
   it("creates an atomic override, resets with delete only when unreferenced and reports kept references", async () => {
@@ -1399,6 +1545,17 @@ describe("Work items templates UI", () => {
       expect(screen.getByLabelText("Plan template for story")).toHaveValue("templates/existing.md")
     })
 
+    const exploreContainer = screen.getByLabelText("Explore container template")
+    expect(exploreContainer).toHaveValue("builtin:initiative")
+    await user.selectOptions(exploreContainer, "templates/existing.md")
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().edits).toContainEqual({ kind: "set", layer: "project", path: "explore.templates.container", value: "templates/existing.md" })
+    })
+    await user.click(screen.getByRole("button", { name: "Reset Explore container template" }))
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().edits.at(-1)).toEqual({ kind: "remove", layer: "project", path: "explore.templates.container" })
+    })
+
     const exploreItem = screen.getByLabelText("Explore item template")
     expect(exploreItem).toHaveValue("builtin:draft")
     await user.selectOptions(exploreItem, "templates/existing.md")
@@ -1501,5 +1658,45 @@ describe("Work items templates UI", () => {
     const second = server.state.saveRequests[1]!
     expect(second.expectedRevisions.templates?.[".dev-rover/templates/story.md"]).toBe(hashText(external))
     expect(server.state.diskTemplates["templates/story.md"]).toBe(`${VALID_TEMPLATE}\nDraft extra guidance.`)
+  })
+
+  it("carries Work items template edits into All settings for preview, undo/redo, review and save", async () => {
+    const server = makeServer()
+    const user = await openTemplates(server.fetchImpl)
+    await user.type(screen.getByLabelText("New template name"), "story")
+    await user.click(screen.getByRole("button", { name: "Create template" }))
+    const editor = await screen.findByLabelText("Template Markdown for templates/story.md")
+    fireEvent.change(editor, { target: { value: VALID_TEMPLATE } })
+    await waitFor(() => {
+      expect(useConfigDraftStore.getState().templateFiles).toEqual([{ path: "templates/story.md", content: VALID_TEMPLATE, create: true }])
+    })
+
+    const nav = screen.getByRole("navigation", { name: "Main navigation" })
+    await user.click(within(nav).getByRole("button", { name: "All settings" }))
+    await screen.findByRole("toolbar", { name: "Configuration draft" })
+    await waitFor(() => {
+      const last = server.state.previewRequests.at(-1)
+      expect(last?.templateFiles).toEqual([{ path: "templates/story.md", content: VALID_TEMPLATE, create: true }])
+    })
+    const toolbar = screen.getByRole("toolbar", { name: "Configuration draft" })
+    const undo = within(toolbar).getByRole("button", { name: "Undo" })
+    const redo = within(toolbar).getByRole("button", { name: "Redo" })
+    expect(undo).toBeEnabled()
+    await user.click(undo)
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([])
+    expect(redo).toBeEnabled()
+    await user.click(redo)
+    expect(useConfigDraftStore.getState().templateFiles).toHaveLength(1)
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review and save" })).toBeEnabled())
+    await user.click(screen.getByRole("button", { name: "Review and save" }))
+    const dialog = await screen.findByRole("dialog", { name: "Review and save configuration" })
+    expect(within(dialog).getByLabelText("Changes to .dev-rover/templates/story.md")).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Diff of .dev-rover/templates/story.md").textContent).toMatch(/\+Whole item guidance\./)
+    await user.click(within(dialog).getByRole("checkbox", { name: /I reviewed the affected files/ }))
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }))
+    await waitFor(() => expect(server.state.saveRequests).toHaveLength(1))
+    expect(server.state.saveRequests[0]?.templateFiles).toEqual([{ path: "templates/story.md", content: VALID_TEMPLATE, create: true }])
+    expect(useConfigDraftStore.getState().templateFiles).toEqual([])
   })
 })

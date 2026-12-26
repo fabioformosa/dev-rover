@@ -9,7 +9,7 @@ import { defaults } from "../config/defaults.ts"
 import { mergeLayer } from "../config/merge.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { pinRepoSettings } from "../config/pin.ts"
-import { isCredentialPath, redactSubstitutions } from "../config/redact.ts"
+import { isCredentialPath, redactConfiguredValue, redactSubstitutions } from "../config/redact.ts"
 import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
 import { CONFIG_SCHEMA, ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
 import { workflowProblems } from "../config/workflow.ts"
@@ -30,6 +30,7 @@ import {
   projectTemplateRefs,
   referencesFor,
   resolveTemplatePath,
+  templateReferences,
   type TemplateFileStateLike,
 } from "./work-items-templates.ts"
 import { builtinTemplateContent } from "../template/index.ts"
@@ -432,7 +433,8 @@ export class ConfigEditService {
       const effective = resolution.kind === "invalid" ? this.rawConfigFor(scope, files).effective : resolution.effective
       const tracker = ownValue(effective, "tracker")
       const requireAcceptanceCriteria = ownValue(tracker, "require_acceptance_criteria") !== false
-      const response = previewTemplateContent({ ref: request.ref, content: request.content, requireAcceptanceCriteria })
+      const planReferenced = templateReferences(effective).some((reference) => reference.scope === "plan" && reference.value === request.ref)
+      const response = previewTemplateContent({ ref: request.ref, content: request.content, requireAcceptanceCriteria, planReferenced })
       return { kind: "response", response }
     } catch (error) {
       if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
@@ -552,8 +554,9 @@ export class ConfigEditService {
 
   private lifecycleInput(scope: EditScope, files: FileState[], resolution: ConfigReadResolution): LifecycleBuildInput {
     if (resolution.kind !== "invalid") {
+      const redacted = redactConfiguredValue(resolution.effective, "", resolution.substitutions)
       return {
-        effective: resolution.effective,
+        effective: isPlainObject(redacted) ? redacted : resolution.effective,
         defaults: resolution.defaults,
         provenance: resolution.provenance,
         sources: resolution.sources,
@@ -651,6 +654,12 @@ export class ConfigEditService {
     }
     if (error.code === "template-exists" && error.file !== undefined) {
       return this.conflictOutcome([error.file], `Template file ${error.file} already exists.`)
+    }
+    if (error.code === "template-missing" && error.file !== undefined) {
+      const expected = request.expectedRevisions.templates?.[error.file]
+      if (typeof expected === "string") {
+        return this.conflictOutcome([error.file], `Template file ${error.file} changed on disk.`)
+      }
     }
     return { kind: "request-invalid", message: error.message, path: error.path }
   }
@@ -862,23 +871,26 @@ export class ConfigEditService {
       return
     }
     const original = readTextIfExists(absolute)
-    const existingOnDisk = existsSync(absolute)
-    if (original !== undefined && !projectTemplateRefs(scope.projectDir).includes(ref)) {
-      throw new EditRequestError("Only project template Markdown files discovered under .dev-rover/ can be edited.", "template")
-    }
-    if (edit.create === true && original !== undefined) throw templateExistsError(ref)
-    if (edit.content === null) {
-      if (original === undefined || !existingOnDisk) throw new EditRequestError(`Template file .dev-rover/${ref} does not exist.`, "template")
-      files.push(templateFileState(ref, absolute, original, undefined))
+    this.assertTemplateEditTarget(scope, ref, edit, original, existsSync(absolute))
+    files.push(templateFileState(ref, absolute, original, edit.content === null ? undefined : edit.content))
+  }
+
+  private assertTemplateEditTarget(scope: EditScope, ref: string, edit: TemplateFileEdit, original: string | undefined, existingOnDisk: boolean): void {
+    if (original !== undefined) {
+      if (!projectTemplateRefs(scope.projectDir).includes(ref)) {
+        throw new EditRequestError("Only project template Markdown files discovered under .dev-rover/ can be edited.", "template")
+      }
+      if (edit.create === true) throw templateExistsError(ref)
       return
     }
-    if (original === undefined) {
-      if (!isCanonicalTemplateRef(ref)) {
-        throw new EditRequestError("New templates can only be created at .dev-rover/templates/<safe-name>.md with a lowercase slug name.", "template")
-      }
-      if (existingOnDisk) throw templateExistsError(ref)
+    if (edit.content === null) throw templateMissingError(ref)
+    if (!isCanonicalTemplateRef(ref)) {
+      const message = "New templates can only be created at .dev-rover/templates/<safe-name>.md with a lowercase slug name."
+      throw edit.create === true
+        ? new EditRequestError(message, "template")
+        : new EditRequestError(message, "template", "template-missing", `.dev-rover/${ref}`)
     }
-    files.push(templateFileState(ref, absolute, original, edit.content))
+    if (existingOnDisk) throw templateExistsError(ref)
   }
 
   private applyExistingTemplateState(scope: EditScope, files: FileState[], existing: FileState, edit: TemplateFileEdit): void {
@@ -1080,6 +1092,10 @@ export class ConfigEditService {
 
 function templateExistsError(ref: string): EditRequestError {
   return new EditRequestError(`Template file .dev-rover/${ref} already exists. Choose another name.`, "template", "template-exists", `.dev-rover/${ref}`)
+}
+
+function templateMissingError(ref: string): EditRequestError {
+  return new EditRequestError(`Template file .dev-rover/${ref} does not exist.`, "template", "template-missing", `.dev-rover/${ref}`)
 }
 
 function templateFileState(ref: string, absolute: string, original: string | undefined, candidate: string | undefined): FileState {

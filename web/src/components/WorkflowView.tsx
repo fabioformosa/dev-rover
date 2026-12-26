@@ -20,6 +20,7 @@ import { draftHasPendingChanges, useConfigDraftStore } from "../draftStore.ts"
 import { errorMessage } from "../errors.ts"
 import {
   invalidateDiagnosticsAfterConfigSave,
+  invalidateDraftQueriesAfterConfigChange,
   useDebouncedValue,
   useSaveConfig,
   useWorkflow,
@@ -235,8 +236,8 @@ function DraftToolbar({
   const fileLabel = affectedCount === 1 ? "1 affected file" : `${affectedCount} affected files`
   return (
     <div className="settings-draftbar" role="toolbar" aria-label="Workflow draft">
-      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.edits.length === 0}>Undo</button>
-      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoStack.length === 0}>Redo</button>
+      <button type="button" className="btn sm" onClick={draft.undo} disabled={draft.actions.length === 0}>Undo</button>
+      <button type="button" className="btn sm" onClick={draft.redo} disabled={draft.redoActions.length === 0}>Redo</button>
       <button type="button" className="btn sm" onClick={onDiscard} disabled={!draftHasPendingChanges(draft)}>Discard</button>
       <span className="settings-count" role="status">{editLabel}</span>
       {previewPending ? <span className="settings-count" role="status">Updating workflow…</span> : null}
@@ -255,13 +256,16 @@ function useWorkflowDraftPreview(
   fetchImpl: FetchLike | undefined,
 ) {
   const previewRequest = useMemo(
-    () => workflowPreviewRequest({ edits: draft.edits, createInitial: draft.createInitial, creationShape: draft.creationShape }),
-    [draft.edits, draft.createInitial, draft.creationShape],
+    () => workflowPreviewRequest({ edits: draft.edits, createInitial: draft.createInitial, creationShape: draft.creationShape, templateFiles: draft.templateFiles }),
+    [draft.edits, draft.createInitial, draft.creationShape, draft.templateFiles],
   )
   const requestKey = previewRequest ? JSON.stringify(previewRequest) : ""
   const debouncedRequest = useDebouncedValue(previewRequest, 120)
   const debouncedRequestKey = debouncedRequest ? JSON.stringify(debouncedRequest) : ""
-  const baseKey = revisions ? [revisions.project, revisions.hub, revisions.repo, revisions.gitignore].map((value) => value ?? "null").join("|") : ""
+  const baseKey = revisions
+    ? [revisions.project, revisions.hub, revisions.repo, revisions.gitignore, revisions.templates ? JSON.stringify(revisions.templates) : "{}"]
+      .map((value) => value ?? "null").join("|")
+    : ""
   const activeRequest = debouncedRequestKey === requestKey ? debouncedRequest : null
   const previewQuery = useWorkflowPreview(activeProjectId, selectedRepo, activeRequest, debouncedRequestKey, baseKey, fetchImpl)
   const previewCurrent = previewQuery.data && debouncedRequestKey === requestKey && !previewQuery.isFetching && activeRequest !== null
@@ -430,12 +434,14 @@ async function persistWorkflowDraft(input: {
       edits: draft.edits,
       ...(draft.createInitial ? { createInitial: true } : {}),
       ...(draft.createInitial && draft.creationShape ? { creationShape: draft.creationShape } : {}),
+      ...(draft.templateFiles.length > 0 ? { templateFiles: draft.templateFiles } : {}),
       expectedRevisions: preview.revisions,
     }
     const result = await saveMutation.mutateAsync(request)
     if (result.status !== "saved") return { closedReview: true }
     draft.clearAfterSave()
     invalidateDiagnosticsAfterConfigSave(queryClient, activeProjectId)
+    await invalidateDraftQueriesAfterConfigChange(queryClient, activeProjectId)
     await refetch()
     const savedMessage = result.doctor.findings.length === 0
       ? "Configuration saved. Doctor found no problems."
@@ -595,7 +601,7 @@ function WorkflowViewState({ activeProjectId, fetchImpl, onOpenSetting }: { read
     setSaveError(undefined)
     try {
       await dataQuery.refetch()
-      await queryClient.invalidateQueries({ queryKey: ["workflow-preview", activeProjectId, selectedRepo ?? ""] })
+      await invalidateDraftQueriesAfterConfigChange(queryClient, activeProjectId)
       saveMutation.reset()
       draft.clearConflict(true)
     } finally {

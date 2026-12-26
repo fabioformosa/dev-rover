@@ -52,7 +52,9 @@ export function syntheticDraftEntry(
 
 export function withDraftEntries(inventory: TemplateInventory, templateFiles: readonly TemplateFileEdit[]): TemplateInventoryEntry[] {
   const entries = [...inventory.templates]
-  for (const op of templateFiles) {
+  const lastByPath = new Map<string, TemplateFileEdit>()
+  for (const op of templateFiles) lastByPath.set(op.path, op)
+  for (const op of lastByPath.values()) {
     if (op.content === null) continue
     if (entries.some((entry) => entry.ref === op.path)) continue
     const synthetic = syntheticDraftEntry(op.path, op, inventory)
