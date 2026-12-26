@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
 import {
   ConfigPreviewResponseSchema,
@@ -948,5 +949,28 @@ describe("Work items override, reset, removal and assignment semantics", () => {
     } finally {
       await fixture.dispose()
     }
+  })
+})
+
+describe("Work items documentation", () => {
+  it("documents the Work items lifecycle and template workflow, endpoints and changelog entry", () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+    const readme = readFileSync(path.join(root, "README.md"), "utf8")
+    const reference = readFileSync(path.join(root, "docs", "reference.md"), "utf8")
+    const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8")
+    assert.match(readme, /Work items opens Lifecycle and Templates tabs/)
+    assert.match(readme, /plan\.templates/)
+    assert.match(reference, /Work items: lifecycle mapping and template editing/)
+    assert.match(reference, /\/work-items\/lifecycle/)
+    assert.match(reference, /\/work-items\/templates/)
+    assert.match(reference, /TemplateError/)
+    assert.match(reference, /CONFIG_CONFLICT/)
+    assert.match(reference, /deleting a referenced custom template is refused/i)
+    const nextStart = changelog.indexOf("## [NEXT-VERSION]")
+    const nextEnd = changelog.indexOf("\n## [", nextStart + 1)
+    const section = nextEnd === -1 ? changelog.slice(nextStart) : changelog.slice(nextStart, nextEnd)
+    assert.match(section, /Work items configures lifecycle state mapping and work-item templates/)
+    assert.match(section, /\/work-items\/lifecycle/)
+    assert.match(section, /\/work-items\/templates/)
   })
 })
