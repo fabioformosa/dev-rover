@@ -60,10 +60,17 @@ function writeFailingCheck(dir: string): string {
 
 function writeDefaultPlanFixture(project: string): void {
   writeFileSync(path.join(project, "stub.mjs"), [
-    'import { appendFileSync, writeFileSync } from "node:fs"',
+    'import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs"',
     "const [id, rawMs] = process.argv.slice(2)",
     "const ms = Number(rawMs)",
     "writeFileSync(`${id}.started`, String(Date.now()))",
+    "const gate = new Int32Array(new SharedArrayBuffer(4))",
+    "const deadline = Date.now() + 10_000",
+    "while (Date.now() < deadline) {",
+    '  const active = readdirSync(".").filter((name) => name.endsWith(".started") && !existsSync(name.replace(/\\.started$/, ".done"))).length',
+    "  if (active >= 2) break",
+    "  Atomics.wait(gate, 0, 0, 10)",
+    "}",
     "const end = Date.now() + ms",
     "while (Date.now() < end) {}",
     "writeFileSync(`${id}.done`, String(Date.now()))",
