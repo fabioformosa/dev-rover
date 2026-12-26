@@ -9,7 +9,7 @@ import { defaults } from "../config/defaults.ts"
 import { mergeLayer } from "../config/merge.ts"
 import { isPlainObject } from "../config/jsonc.ts"
 import { pinRepoSettings } from "../config/pin.ts"
-import { isCredentialPath } from "../config/redact.ts"
+import { isCredentialPath, redactSubstitutions } from "../config/redact.ts"
 import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
 import { CONFIG_SCHEMA, ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
 import { workflowProblems } from "../config/workflow.ts"
@@ -1004,7 +1004,10 @@ export class ConfigEditService {
       sources: resolution.sources,
       templateFiles,
       overlay,
-    })
+    }).map((issue) => ({
+      ...issue,
+      message: redactSubstitutions(issue.message, resolution.substitutions),
+    }))
   }
 
   private revisionsAfter(scope: EditScope, changes: readonly CandidateChange[]): ConfigRevisions {

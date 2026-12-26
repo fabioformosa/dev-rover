@@ -170,5 +170,6 @@ export const TEST_DURATION_MS: Readonly<Record<string, number>> = {
   "test/ui/projects.test.ts": 15454,
   "test/ui/scripts-docs.test.ts": 1443,
   "test/ui/server.test.ts": 3672,
+  "test/ui/work-items.test.ts": 7814,
   "test/ui/workflow.test.ts": 7525,
 }
