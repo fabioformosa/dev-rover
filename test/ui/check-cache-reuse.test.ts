@@ -31,10 +31,14 @@ function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
 
 function isolatedEnv(marker: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const isolatedTemp = tempDir("dev-rover-child-tmp-")
+  const cacheDir = path.join(isolatedTemp, "cache")
+  const slotDir = path.join(isolatedTemp, "slots")
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
+  mkdirSync(slotDir, { recursive: true, mode: 0o700 })
   return cleanEnv({
     MARKER: marker,
-    DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-"),
-    DEV_ROVER_SLOT_DIR: tempDir("dev-rover-slots-"),
+    DEV_ROVER_CACHE_DIR: cacheDir,
+    DEV_ROVER_SLOT_DIR: slotDir,
     DEV_ROVER_SLOT_BUDGET: "4",
     TEMP: isolatedTemp,
     TMP: isolatedTemp,
@@ -202,4 +206,65 @@ test("the orchestrator reuses a green canonical facet and reruns on edit or cove
   assert.equal(coverage.results[0]!.reused, false)
   assert.equal(markerLines(marker), 3)
   git(project, "status")
+})
+
+test("with default env the cache lives in the OS temp folder and leaves the checkout clean", () => {
+  const fixture = passingFixture("cache-default-root")
+  const project = fixture.project
+  git(project, "add", ".")
+  git(project, "commit", "--quiet", "-m", "cache fixture")
+  const isolatedTemp = tempDir("dev-rover-child-tmp-")
+  const env = cleanEnv({
+    MARKER: fixture.marker,
+    TEMP: isolatedTemp,
+    TMP: isolatedTemp,
+    TMPDIR: isolatedTemp,
+  })
+  const result = runSuite(project, env)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(markerLines(fixture.marker), 1)
+
+  const cacheRoots = readdirSync(isolatedTemp).filter((name) => name.startsWith("dev-rover-check-cache-"))
+  assert.equal(cacheRoots.length, 1, `expected one default cache root in ${isolatedTemp}, got ${cacheRoots.join(", ")}`)
+  const cacheRoot = path.join(isolatedTemp, cacheRoots[0]!)
+  assert.match(path.relative(project, cacheRoot), /^\.\.(?:[\\/]|$)/, "the cache is outside the checkout")
+  const entries = readdirSync(cacheRoot).flatMap((dir) => {
+    const directory = path.join(cacheRoot, dir)
+    return readdirSync(directory).map((name) => path.join(directory, name))
+  })
+  assert.ok(entries.some((file) => file.endsWith(".json")), "the green result is stored in the default cache")
+  assert.equal(git(project, "status", "--porcelain"), "", "no cache state appears in the tracked worktree")
+})
+
+test("a run that rewrites an existing file with identical bytes is not cached or reused", () => {
+  const fixture = gitFixture("cache-same-bytes")
+  const project = fixture.project
+  const marker = path.join(tempDir("dev-rover-marker-"), "runs.log")
+  writeFileSync(path.join(project, ".gitignore"), "coverage/\nignored.txt\n")
+  writeFileSync(path.join(project, "stub.txt"), "same\n")
+  mkdirSync(path.join(project, "test"), { recursive: true })
+  writeFileSync(path.join(project, "test", "fixture.test.ts"), [
+    'import assert from "node:assert/strict"',
+    'import { appendFileSync, writeFileSync } from "node:fs"',
+    'import { test } from "node:test"',
+    'test("rewrites same bytes", () => {',
+    '  appendFileSync(process.env.MARKER!, "run\\n")',
+    "  const end = Date.now() + 30",
+    "  while (Date.now() < end) {}",
+    '  writeFileSync("stub.txt", "same\\n")',
+    "  assert.equal(1, 1)",
+    "})",
+    "",
+  ].join("\n"))
+  git(project, "add", ".")
+  git(project, "commit", "--quiet", "-m", "same bytes fixture")
+  const env = isolatedEnv(marker)
+  const first = runSuite(project, env)
+  assert.equal(first.status, 0, first.stdout + first.stderr)
+  assert.equal(markerLines(marker), 1)
+  const second = runSuite(project, env)
+  assert.equal(second.status, 0, second.stdout + second.stderr)
+  assert.doesNotMatch(second.stdout, /reused/)
+  assert.equal(markerLines(marker), 2, "a same-bytes rewrite changes the modification snapshot and is not reused")
+  assert.deepEqual(cacheFiles(project, env), [])
 })

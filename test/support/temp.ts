@@ -45,12 +45,22 @@ function remove(dir: string): void {
 
 type Leftover = { dir: string; ageMs: number; owner: number | undefined }
 
+/**
+ * Shared test-tooling state (the green-result cache and the machine-wide slot pool) is keyed by
+ * checkout, not by a single test process: its folders carry no owning pid and may be live for hours
+ * between runs, so the fixture reaper must never treat them as abandoned leftovers.
+ */
+export function isSharedCheckStateDirectory(name: string): boolean {
+  return /^dev-rover-check-(?:cache|slots)(?:-|$)/.test(name)
+}
+
 /** Every `dev-rover-*` folder in the temp directory. One readdir, then a stat per entry. */
 function leftovers(): Leftover[] {
   const now = Date.now()
   const entries: Leftover[] = []
   for (const entry of readdirSync(tmpdir(), { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith("dev-rover-")) continue
+    if (isSharedCheckStateDirectory(entry.name)) continue
     const dir = path.join(tmpdir(), entry.name)
     const owner = /^dev-rover-(\d+)-/.exec(entry.name)?.[1]
     try {

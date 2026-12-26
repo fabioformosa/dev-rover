@@ -24,17 +24,24 @@ npm run test:timings  # optional: refresh scripts/test-shard-timings.ts from sav
 `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web` and `npm run check:parallel` reuse a green
 facet when the content fingerprint of the checkout (tracked and untracked non-ignored files plus facet and
 flags) is unchanged, and print an explicit `reused <facet>: green result ...` or `REUSE` line. Only green
-results of runs that left the tree untouched are stored, under the OS temp folder keyed per checkout (never in
-the tracked tree or `node_modules`), with bounded entries, a TTL and only metadata plus a short output
-tail; corrupt, missing or unwritable cache entries are misses. Coverage runs (`DEV_ROVER_COVERAGE=1` or a
-coverage option) always execute so lcov artifacts are produced. Set `DEV_ROVER_CACHE_DIR` to isolate the cache
-in a temporary folder.
+results of runs that left the tree untouched are stored, under a user-private uid-scoped (username-scoped on
+Windows) root in the OS temp folder keyed per checkout (never in the tracked tree or `node_modules`), with
+0700 directories, 0600 files, bounded entries, a TTL and only metadata plus a short output tail; symlinked,
+foreign-owned, oversized, corrupt, missing or unwritable cache state is a miss, never a failed check. The
+temp reaper and `npm run test:clean` never touch the shared cache or slot folders. Coverage runs
+(`DEV_ROVER_COVERAGE=1` or a coverage option) always execute so lcov artifacts are produced; `test:web` is
+always coverage-producing, so its cached green result is reused only while `coverage/web/lcov.info` exists
+and a deleted artifact forces a real run. Set `DEV_ROVER_CACHE_DIR` to isolate the cache in a temporary
+folder.
 
-Concurrent checks from every checkout share a machine-wide slot pool in the OS temp folder (override
-`DEV_ROVER_SLOT_DIR`). The slot budget comes from the available CPUs (`DEV_ROVER_SLOT_BUDGET` overrides it,
-minimum 1). A check that finds every slot busy waits with `waiting for a check slot ...` and then runs green;
-slots whose owner PID is gone are reclaimed. The per-checkout suite lock and run guards are unchanged, and
-child check processes inherit `DEV_ROVER_SLOT_TOKEN` so nested suites do not hold a second slot.
+Concurrent checks from every checkout share a machine-wide slot pool in a user-private uid-scoped root in the
+OS temp folder (override `DEV_ROVER_SLOT_DIR`). The slot budget comes from the available CPUs
+(`DEV_ROVER_SLOT_BUDGET` overrides it, minimum 1). A check that finds every slot busy waits with
+`waiting for a check slot ...` and then runs green; slots whose owner PID is gone are reclaimed, slot files
+are 0600, and a symlinked or foreign-owned slot root fails closed instead of trusting planted slots or tokens.
+The per-checkout suite lock and run guards are unchanged, and child check processes inherit
+`DEV_ROVER_SLOT_TOKEN` so nested suites do not hold a second slot while orchestrator workers still take their
+own slots before the per-check timeout starts.
 
 `scripts/test-shard-timings.ts` is an optional balancing aid: a test file without an entry gets
 `DEFAULT_WEIGHT_MS` (5 s) and still lands in exactly one shard, so adding a test never fails the shard tests.

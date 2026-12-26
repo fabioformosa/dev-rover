@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import path from "node:path"
+import { ensurePrivateDirectory, isTrustedPrivateFile, userTempTag, type DirectoryState } from "./private-temp.ts"
 
 /**
  * Machine-wide check slot pool shared by every checkout on this machine.
@@ -42,7 +43,13 @@ export interface BusySlot {
   budget: number
 }
 
-export type SlotAttempt = AcquiredSlot | BusySlot
+export interface UntrustedSlotDirectory {
+  ok: false
+  untrusted: true
+  directory: string
+}
+
+export type SlotAttempt = AcquiredSlot | BusySlot | UntrustedSlotDirectory
 
 interface SlotRecord {
   pid: number
@@ -66,8 +73,10 @@ export function slotBudget(env: NodeJS.ProcessEnv = process.env, cpus: number = 
 }
 
 export function slotDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  return env[SLOT_DIR_ENV] || env.DEV_ROVER_SLOT_ROOT || path.join(tmpdir(), "dev-rover-check-slots")
+  return env[SLOT_DIR_ENV] || env.DEV_ROVER_SLOT_ROOT || path.join(tmpdir(), `dev-rover-check-slots-${userTempTag(env)}`)
 }
+
+const MAX_SLOT_FILE_BYTES = 4096
 
 function slotFile(directory: string, index: number): string {
   return path.join(directory, `slot-${index}.json`)
@@ -83,13 +92,30 @@ function alive(pid: number): boolean {
   }
 }
 
-function readSlot(file: string): SlotRecord | undefined {
+type SlotRead = { status: "ok"; record: SlotRecord } | { status: "corrupt" } | { status: "untrusted" } | { status: "missing" }
+
+function readSlot(file: string): SlotRead {
+  let trusted = false
+  try {
+    trusted = isTrustedPrivateFile(file, { maxBytes: MAX_SLOT_FILE_BYTES })
+  } catch {
+    trusted = false
+  }
+  if (!trusted) {
+    try {
+      const exists = existsSync(file)
+      if (!exists) return { status: "missing" }
+    } catch {
+      // Fall through to untrusted: never trust a file we cannot inspect.
+    }
+    return { status: "untrusted" }
+  }
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<SlotRecord>
-    if (typeof parsed.pid !== "number" || typeof parsed.token !== "string" || typeof parsed.startedAt !== "string") return undefined
-    return parsed as SlotRecord
+    if (typeof parsed.pid !== "number" || typeof parsed.token !== "string" || typeof parsed.startedAt !== "string") return { status: "corrupt" }
+    return { status: "ok", record: parsed as SlotRecord }
   } catch {
-    return undefined
+    return { status: "corrupt" }
   }
 }
 
@@ -102,7 +128,11 @@ function isStale(record: SlotRecord | undefined, now: number): boolean {
 
 function cleanupStaleFile(file: string, now: number): boolean {
   if (!existsSync(file)) return false
-  if (isStale(readSlot(file), now)) {
+  const read = readSlot(file)
+  // Missing vanished already; unlinking it costs nothing. Untrusted files are never read or reclaimed.
+  if (read.status === "untrusted") return false
+  if (read.status === "missing") return true
+  if (read.status === "corrupt" || isStale(read.record, now)) {
     try {
       rmSync(file, { force: true })
     } catch {
@@ -113,16 +143,16 @@ function cleanupStaleFile(file: string, now: number): boolean {
   return false
 }
 
-function findInheritedSlot(directory: string, token: string | undefined, now: number): { file: string; index: number } | undefined {
+function findInheritedSlot(directory: string, token: string | undefined, now: number): { file: string; index: number; record: SlotRecord } | undefined {
   if (!token) return undefined
   try {
     for (const name of readdirSync(directory)) {
       const match = /^slot-(\d+)\.json$/.exec(name)
       if (!match) continue
       const file = path.join(directory, name)
-      const record = readSlot(file)
-      if (!record || isStale(record, now)) continue
-      if (record.token === token) return { file, index: Number(match[1]) }
+      const read = readSlot(file)
+      if (read.status !== "ok" || isStale(read.record, now)) continue
+      if (read.record.token === token) return { file, index: Number(match[1]), record: read.record }
     }
   } catch {
     return undefined
@@ -156,7 +186,7 @@ function acquired(file: string, index: number, record: SlotRecord, inherited: bo
       // Only remove the file when it is still ours: a reclaimed slot may already belong to another process.
       if (existsSync(file)) {
         const held = readSlot(file)
-        if (!held || held.token === record.token) rmSync(file, { force: true })
+        if (held.status === "ok" && held.record.token === record.token) rmSync(file, { force: true })
       }
     } catch {
       // Best effort; a dead pid is reclaimed by the next waiter.
@@ -180,20 +210,19 @@ function slotRecord(options: SlotOptions, timestamp: number): SlotRecord {
 
 function writeSlotFile(file: string, record: SlotRecord): "acquired" | "exists" | "unwritable" {
   try {
-    writeFileSync(file, JSON.stringify(record), { flag: "wx" })
+    writeFileSync(file, JSON.stringify(record), { flag: "wx", mode: 0o600 })
     return "acquired"
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EEXIST" ? "exists" : "unwritable"
   }
 }
 
-function ensureSlotDirectory(directory: string): boolean {
-  try {
-    mkdirSync(directory, { recursive: true })
-    return true
-  } catch {
-    return false
-  }
+function ensureSlotDirectory(directory: string): DirectoryState {
+  return ensurePrivateDirectory(directory)
+}
+
+function slotDirectoryError(directory: string): Error {
+  return new Error(`refusing to use check slot directory ${directory}: it is not a private directory owned by the current user inside the OS temp folder`)
 }
 
 /** One non-blocking attempt: acquire an inherited slot, a free slot, or report all slots busy. */
@@ -203,12 +232,14 @@ export function tryAcquireSlot(options: SlotOptions = {}): SlotAttempt {
   const directory = slotDirectory(env)
   const budget = slotBudget(env)
   const timestamp = now()
-  if (!ensureSlotDirectory(directory)) {
+  const state = ensureSlotDirectory(directory)
+  if (state === "untrusted") return { ok: false, untrusted: true, directory }
+  if (state === "unwritable") {
     // An unusable temp root must not fail a check: run without a slot.
     return acquired("", -1, slotRecord(options, timestamp), true)
   }
   const inherited = findInheritedSlot(directory, env[SLOT_TOKEN_ENV], timestamp)
-  if (inherited) return acquired(inherited.file, inherited.index, readSlot(inherited.file)!, true)
+  if (inherited) return acquired(inherited.file, inherited.index, inherited.record, true)
   let busy = 0
   for (let index = 0; index < budget; index++) {
     const file = slotFile(directory, index)
@@ -238,6 +269,7 @@ export async function acquireSlot(options: SlotOptions = {}): Promise<AcquiredSl
   for (;;) {
     const attempt = tryAcquireSlot(options)
     if (attempt.ok) return attempt
+    if ("untrusted" in attempt) throw slotDirectoryError(attempt.directory)
     if (!waited) {
       waited = true
       options.log?.(waitLine(options, budget))
@@ -254,6 +286,7 @@ export function acquireSlotSync(options: SlotOptions = {}): AcquiredSlot {
   for (;;) {
     const attempt = tryAcquireSlot(options)
     if (attempt.ok) return attempt
+    if ("untrusted" in attempt) throw slotDirectoryError(attempt.directory)
     if (!waited) {
       waited = true
       options.log?.(waitLine(options, budget))

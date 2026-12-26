@@ -70,6 +70,15 @@ export function defaultConcurrency(cpus: number = availableParallelism()): numbe
   return Math.max(1, Math.min(4, cpus))
 }
 
+/**
+ * Test-file workers each shard may use when `concurrency` checks share the machine: split the
+ * available CPUs across the active checks (bounded by the normal shard cap) so three shards and
+ * lint do not oversubscribe the cores.
+ */
+export function shardConcurrencyFor(cpus: number, concurrency: number): number {
+  return Math.max(1, Math.min(Math.min(4, cpus), Math.floor(cpus / Math.max(1, concurrency))))
+}
+
 export async function runChecks(checks: readonly CheckDefinition[], options: RunChecksOptions = {}): Promise<CheckRunSummary> {
   assertUniqueIds(checks)
   const root = options.root ?? process.cwd()
@@ -80,9 +89,13 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
   const started = Date.now()
   const results = new Array<CheckResult>(checks.length)
   const coverage = coverageRequested(env)
+  // Split the machine's cores across the active checks; an explicit user override still wins.
+  const checkEnv = env.DEV_ROVER_TEST_CONCURRENCY === undefined
+    ? { ...env, DEV_ROVER_TEST_CONCURRENCY: String(shardConcurrencyFor(availableParallelism(), concurrency)) }
+    : env
   // The orchestrator acquires a slot for every active check itself; an inherited slot token from the
   // parent check must not make all its workers share one slot.
-  const slotEnv = { ...env }
+  const slotEnv = { ...checkEnv }
   delete slotEnv[SLOT_TOKEN_ENV]
   let next = 0
   const worker = async (): Promise<void> => {
@@ -91,7 +104,7 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
       next += 1
       if (index >= checks.length) return
       const check = checks[index]!
-      results[index] = await runOne(check, { root, env, slotEnv, coverage, logDir, write, defaultTimeoutMs: 30 * 60_000 })
+      results[index] = await runOne(check, { root, env: checkEnv, slotEnv, coverage, logDir, write, defaultTimeoutMs: 30 * 60_000 })
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, checks.length) }, () => worker()))

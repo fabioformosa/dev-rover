@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import {
@@ -13,6 +13,7 @@ import {
   slotDirectory,
   tryAcquireSlot,
 } from "../../scripts/slot-pool.ts"
+import { isTrustedPrivateDirectory } from "../../scripts/private-temp.ts"
 import { tempDir } from "../support/temp.ts"
 
 function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -45,7 +46,7 @@ test("a slot is exclusive, releasing frees it, dead-pid slots are reclaimed and 
   assert.equal(existsSync(first.slotFile), true)
   const busy = tryAcquireSlot({ root: project, checkId: "two", env })
   assert.equal(busy.ok, false)
-  if (!busy.ok) assert.deepEqual({ busy: busy.busy, budget: busy.budget }, { busy: 1, budget: 1 })
+  if (!busy.ok && "busy" in busy) assert.deepEqual({ busy: busy.busy, budget: busy.budget }, { busy: 1, budget: 1 })
 
   const childEnv = childSlotEnvironment(env, first)
   const inherited = tryAcquireSlot({ root: project, checkId: "child", env: childEnv })
@@ -63,13 +64,50 @@ test("a slot is exclusive, releasing frees it, dead-pid slots are reclaimed and 
   if (afterRelease.ok) afterRelease.release()
 
   // A slot left by a dead process is reclaimed.
-  writeFileSync(path.join(dir, "slot-0.json"), JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: project, token: "dead" }))
+  writeFileSync(path.join(dir, "slot-0.json"), JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: project, token: "dead" }), { mode: 0o600 })
   const reclaimed = tryAcquireSlot({ root: project, env })
   assert.equal(reclaimed.ok, true)
   if (reclaimed.ok) {
     assert.notEqual(reclaimed.token, "dead")
     reclaimed.release()
   }
+  if (process.platform !== "win32") {
+    assert.equal(statSync(dir).mode & 0o777, 0o700, "the slot directory is user-private")
+    const held = tryAcquireSlot({ root: project, env })
+    assert.equal(held.ok, true)
+    if (held.ok) {
+      assert.equal(statSync(held.slotFile).mode & 0o777, 0o600, "slot files are user-private")
+      held.release()
+    }
+  }
+  assert.match(path.basename(slotDirectory(cleanEnv())), /^dev-rover-check-slots-/)
+})
+
+test("a symlinked or foreign slot directory is untrusted and fails closed", async () => {
+  const target = tempDir("dev-rover-slot-symlink-target-")
+  const parent = tempDir("dev-rover-slot-symlink-parent-")
+  const link = path.join(parent, "linked-slots")
+  symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir")
+  const planted = path.join(target, "slot-0.json")
+  writeFileSync(planted, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), root: parent, token: "planted" }), { mode: 0o600 })
+  const env = cleanEnv({ [SLOT_DIR_ENV]: link, [SLOT_BUDGET_ENV]: "1" })
+  const attempt = tryAcquireSlot({ root: parent, env })
+  assert.equal(attempt.ok, false)
+  if (!attempt.ok && "untrusted" in attempt) assert.equal(attempt.untrusted, true)
+  await assert.rejects(() => acquireSlot({ root: parent, env, pollMs: 10 }), /not a private directory/)
+  assert.equal(existsSync(planted), true, "the untrusted root is neither read nor modified")
+
+  const trusted = tempDir("dev-rover-slot-trusted-")
+  const targetDir = tempDir("dev-rover-slot-link-target-")
+  mkdirSync(path.join(targetDir, "nested"), { recursive: true })
+  symlinkSync(path.join(targetDir, "nested"), path.join(trusted, "slot-0.json"), process.platform === "win32" ? "junction" : "dir")
+  const trustedEnv = cleanEnv({ [SLOT_DIR_ENV]: trusted, [SLOT_BUDGET_ENV]: "1" })
+  const blocked = tryAcquireSlot({ root: parent, env: trustedEnv })
+  assert.equal(blocked.ok, false, "a symlinked slot file is not trusted or reclaimed")
+  assert.deepEqual(readdirSync(targetDir), ["nested"], "nothing is written through a symlinked slot file")
+
+  const foreignUid = typeof process.getuid === "function" ? process.getuid() + 1 : 1
+  assert.equal(isTrustedPrivateDirectory(trusted, { expectedUid: foreignUid, platform: "linux" }), false)
 })
 
 test("a waiting command prints a clear status line and completes green", async () => {

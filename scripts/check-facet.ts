@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { cacheFlags, coverageRequested, formatReuseLine, lookupFacet, recordFacet, safeSnapshot, snapshotUnchanged, tailOf, type CheckCacheHit, type TreeSnapshot } from "./check-cache.ts"
@@ -20,6 +21,19 @@ export const FACET_COMMANDS: Readonly<Record<"typecheck" | "lint" | "test-web" |
 
 export type ScriptFacet = keyof typeof FACET_COMMANDS
 
+/**
+ * Fixed argv steps for each facet: spawned without a shell, so CLI arguments are passed verbatim
+ * and can never be interpreted as shell syntax.
+ */
+const FACET_STEPS: Readonly<Record<ScriptFacet, readonly (readonly string[])[]>> = {
+  typecheck: [["tsc", "--noEmit"], ["tsc", "-p", "web/tsconfig.json", "--noEmit"]],
+  lint: [["eslint", "--config", "tooling/sonar/eslint.config.js", "."]],
+  "test-web": [["vitest", "run", "--config", "vitest.web.config.ts"]],
+  "test-e2e-web": [["node", "scripts/e2e-build.ts"], ["playwright", "test", "--config", "playwright.config.ts"]],
+}
+
+export type FacetCommandSteps = Partial<Record<ScriptFacet, readonly (readonly string[])[]>>
+
 export interface RunFacetOptions {
   root?: string
   env?: NodeJS.ProcessEnv
@@ -27,6 +41,8 @@ export interface RunFacetOptions {
   log?: (line: string) => void
   write?: (text: string) => void
   writeError?: (text: string) => void
+  /** Override for tests: replaces the fixed command steps of a facet with fixture argv steps. */
+  commands?: FacetCommandSteps
 }
 
 export interface RunFacetResult {
@@ -58,29 +74,51 @@ function facetEnvironment(env: NodeJS.ProcessEnv, root: string, slot: AcquiredSl
   return childEnv
 }
 
-function quoteArgument(argument: string): string {
-  return /\s/.test(argument) ? `"${argument.replaceAll('"', '\\"')}"` : argument
+function commandForStep(step: readonly string[], root: string): { command: string; args: string[] } {
+  const [program, ...rest] = step
+  if (program === undefined) return { command: "", args: [] }
+  if (program === process.execPath) return { command: program, args: rest }
+  if (program === "node") return { command: process.execPath, args: rest }
+  const script: Record<string, string> = {
+    tsc: path.join(root, "node_modules", "typescript", "bin", "tsc"),
+    eslint: path.join(root, "tooling", "sonar", "node_modules", "eslint", "bin", "eslint.js"),
+    vitest: path.join(root, "node_modules", "vitest", "vitest.mjs"),
+    playwright: path.join(root, "node_modules", "@playwright", "test", "cli.js"),
+  }
+  const target = script[program]
+  if (target !== undefined && existsSync(target)) return { command: process.execPath, args: [target, ...rest] }
+  return { command: program, args: rest }
 }
 
-function facetCommand(facet: ScriptFacet, args: readonly string[]): string {
-  const command = FACET_COMMANDS[facet]
-  return args.length === 0 ? command : `${command} ${args.map(quoteArgument).join(" ")}`
+function facetSteps(facet: ScriptFacet, args: readonly string[], options: RunFacetOptions): readonly (readonly string[])[] {
+  const steps = (options.commands?.[facet] ?? FACET_STEPS[facet]).map((step) => [...step])
+  if (args.length > 0 && steps.length > 0) steps[steps.length - 1]!.push(...args)
+  return steps
 }
 
-function runCommand(facet: ScriptFacet, args: readonly string[], root: string, childEnv: NodeJS.ProcessEnv, write: (text: string) => void, writeError: (text: string) => void): { status: number | null; output: string } {
-  const result = spawnSync(facetCommand(facet, args), {
-    cwd: root,
-    env: childEnv,
-    shell: true,
-    encoding: "utf8",
-    maxBuffer: 128 * 1024 * 1024,
-    stdio: ["inherit", "pipe", "pipe"],
-    windowsHide: true,
-  })
-  if (result.stdout) write(result.stdout)
-  if (result.stderr) writeError(result.stderr)
-  if (result.error && result.status === null) writeError(`${result.error.message}\n`)
-  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` }
+function runCommand(facet: ScriptFacet, args: readonly string[], root: string, childEnv: NodeJS.ProcessEnv, write: (text: string) => void, writeError: (text: string) => void, options: RunFacetOptions): { status: number | null; output: string } {
+  let status: number | null = 0
+  let output = ""
+  for (const step of facetSteps(facet, args, options)) {
+    if (step.length === 0) continue
+    const { command, args: argv } = commandForStep(step, root)
+    const result = spawnSync(command, argv, {
+      cwd: root,
+      env: childEnv,
+      shell: false,
+      encoding: "utf8",
+      maxBuffer: 128 * 1024 * 1024,
+      stdio: ["inherit", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    if (result.stdout) write(result.stdout)
+    if (result.stderr) writeError(result.stderr)
+    if (result.error && result.status === null) writeError(`${result.error.message}\n`)
+    output += `${result.stdout ?? ""}${result.stderr ?? ""}`
+    status = result.status
+    if (status !== 0) break
+  }
+  return { status, output }
 }
 
 export function runFacet(facet: ScriptFacet, options: RunFacetOptions = {}): RunFacetResult {
@@ -106,7 +144,7 @@ export function runFacet(facet: ScriptFacet, options: RunFacetOptions = {}): Run
   const runStarted = Date.now()
   let outcome: { status: number | null; output: string }
   try {
-    outcome = runCommand(facet, args, root, facetEnvironment(env, root, slot), write, writeError)
+    outcome = runCommand(facet, args, root, facetEnvironment(env, root, slot), write, writeError, options)
   } finally {
     slot.release()
   }

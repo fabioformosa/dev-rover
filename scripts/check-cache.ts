@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { resolveExecutable } from "../src/adapters/exec.ts"
-import { hash } from "./suite-lock.ts"
+import { ensurePrivateDirectory, isTrustedPrivateDirectory, isTrustedPrivateFile, userTempTag } from "./private-temp.ts"
 
 /**
  * Content-keyed reuse of green repository checks.
@@ -37,6 +37,8 @@ export const NODE_SHARD_FACETS: readonly Facet[] = ["test-plugin", "test-contrac
 export const CACHE_TTL_MS = 7 * 24 * 60 * 60_000
 export const MAX_CACHE_ENTRIES = 64
 export const OUTPUT_TAIL_LIMIT = 4096
+/** Largest entry file ever read from (or written to) the shared cache. */
+export const MAX_ENTRY_BYTES = 64 * 1024
 
 export const CACHE_DIR_ENV = "DEV_ROVER_CACHE_DIR"
 export const CACHE_FLAGS_ENV = "DEV_ROVER_CACHE_FLAGS"
@@ -58,6 +60,13 @@ export interface CheckCacheHit {
   readonly satisfiedBy: Facet
 }
 
+/** Filesystem seam for the atomic write, injectable so a test can fail a temp write or rename. */
+export interface CacheWriteFs {
+  writeFileSync: typeof writeFileSync
+  renameSync: typeof renameSync
+  rmSync: typeof rmSync
+}
+
 export interface RecordFacetOptions {
   root: string
   facet: Facet
@@ -68,6 +77,9 @@ export interface RecordFacetOptions {
   flags?: string
   env?: NodeJS.ProcessEnv
   now?: number
+  fs?: CacheWriteFs
+  /** Override for tests: expected owner uid of the private cache directory. */
+  expectedUid?: number | null
 }
 
 export interface LookupFacetOptions {
@@ -78,17 +90,34 @@ export interface LookupFacetOptions {
   flags?: string
   env?: NodeJS.ProcessEnv
   now?: number
+  /** Override for tests: expected owner uid of the private cache directory. */
+  expectedUid?: number | null
 }
 
 const MAX_FINGERPRINT_ATTEMPTS = 2
 
-/** The root folder holding one cache directory per checkout; overrideable for isolated tests. */
+/**
+ * The user-private root folder holding one cache directory per checkout; overrideable for isolated
+ * tests. The default is uid-scoped (username-scoped on Windows) under the OS temp folder and is
+ * created 0700.
+ */
 export function cacheBaseDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  return env[CACHE_DIR_ENV] || env.DEV_ROVER_CACHE_ROOT || path.join(tmpdir(), "dev-rover-check-cache")
+  return env[CACHE_DIR_ENV] || env.DEV_ROVER_CACHE_ROOT || path.join(tmpdir(), `dev-rover-check-cache-${userTempTag(env)}`)
 }
 
 export function cacheDirectoryFor(root: string, env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(cacheBaseDirectory(env), hash(path.resolve(root)))
+  const checkout = createHash("sha256").update(path.resolve(root)).digest("hex")
+  return path.join(cacheBaseDirectory(env), checkout)
+}
+
+/** Facets whose command always produces a coverage artifact that must exist for a hit to count. */
+export function requiredCoverageArtifact(facet: Facet): string | undefined {
+  return facet === "test-web" ? path.join("coverage", "web", "lcov.info") : undefined
+}
+
+function hasRequiredCoverageArtifact(root: string, facet: Facet): boolean {
+  const artifact = requiredCoverageArtifact(facet)
+  return artifact === undefined || existsSync(path.join(root, artifact))
 }
 
 /** Facets that may be consulted by each canonical repository check id. */
@@ -178,7 +207,31 @@ function entryPath(root: string, key: string, env: NodeJS.ProcessEnv): string {
   return path.join(cacheDirectoryFor(root, env), `${key}.json`)
 }
 
-function parseEntry(raw: string, expectedKey: string, root: string, env: NodeJS.ProcessEnv, now: number): CheckCacheEntry | undefined {
+function trustedCacheDirectory(root: string, env: NodeJS.ProcessEnv, expectedUid?: number | null): string | undefined {
+  const base = cacheBaseDirectory(env)
+  if (!isTrustedPrivateDirectory(base, { expectedUid })) return undefined
+  const directory = cacheDirectoryFor(root, env)
+  if (!isTrustedPrivateDirectory(directory, { expectedUid })) return undefined
+  return directory
+}
+
+function expectedEntry(
+  root: string,
+  facet: Facet,
+  fingerprint: string,
+  scope: string,
+  flags: string,
+): { key: string; facet: Facet; fingerprint: string; scope: string; flags: string } {
+  return { key: cacheKey(fingerprint, facet, scope, flags), facet, fingerprint, scope, flags }
+}
+
+function parseEntry(
+  raw: string,
+  expected: ReturnType<typeof expectedEntry>,
+  root: string,
+  env: NodeJS.ProcessEnv,
+  now: number,
+): CheckCacheEntry | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -188,27 +241,42 @@ function parseEntry(raw: string, expectedKey: string, root: string, env: NodeJS.
   if (typeof parsed !== "object" || parsed === null) return undefined
   const candidate = parsed as Partial<CheckCacheEntry>
   if (candidate.version !== 1) return undefined
-  if (candidate.key !== expectedKey || typeof candidate.fingerprint !== "string") return undefined
-  if (!isFacet(candidate.facet)) return undefined
-  if (typeof candidate.scope !== "string") return undefined
-  if (typeof candidate.flags !== "string") return undefined
+  if (candidate.key !== expected.key || candidate.fingerprint !== expected.fingerprint) return undefined
+  if (candidate.facet !== expected.facet || !isFacet(candidate.facet)) return undefined
+  if (candidate.scope !== expected.scope) return undefined
+  if (candidate.flags !== expected.flags) return undefined
   if (typeof candidate.createdAt !== "string" || !Number.isFinite(Date.parse(candidate.createdAt))) return undefined
   if (typeof candidate.durationMs !== "number" || !Number.isFinite(candidate.durationMs) || candidate.durationMs < 0) return undefined
-  if (typeof candidate.outputTail !== "string") return undefined
+  if (typeof candidate.outputTail !== "string" || candidate.outputTail.length > OUTPUT_TAIL_LIMIT) return undefined
   if (now - Date.parse(candidate.createdAt) > CACHE_TTL_MS) {
-    removeQuietly(entryPath(root, expectedKey, env))
+    removeQuietly(entryPath(root, expected.key, env))
     return undefined
   }
   return candidate as CheckCacheEntry
 }
 
-function readEntry(root: string, facet: Facet, fingerprint: string, scope: string, flags: string, env: NodeJS.ProcessEnv, now: number): CheckCacheEntry | undefined {
-  const key = cacheKey(fingerprint, facet, scope, flags)
-  const file = entryPath(root, key, env)
-  if (!existsSync(file)) return undefined
+function readEntry(
+  root: string,
+  facet: Facet,
+  fingerprint: string,
+  scope: string,
+  flags: string,
+  env: NodeJS.ProcessEnv,
+  now: number,
+  expectedUid?: number | null,
+): CheckCacheEntry | undefined {
+  const expected = expectedEntry(root, facet, fingerprint, scope, flags)
+  const directory = trustedCacheDirectory(root, env, expectedUid)
+  if (directory === undefined) return undefined
+  const file = path.join(directory, `${expected.key}.json`)
+  if (!isTrustedPrivateFile(file, { maxBytes: MAX_ENTRY_BYTES, expectedUid })) {
+    // A symlinked, foreign or oversized file is never trusted or removed: it is simply a miss.
+    return undefined
+  }
   try {
     const raw = readFileSync(file, "utf8")
-    const entry = parseEntry(raw, key, root, env, now)
+    if (Buffer.byteLength(raw) > MAX_ENTRY_BYTES) return undefined
+    const entry = parseEntry(raw, expected, root, env, now)
     if (entry === undefined) removeQuietly(file)
     return entry
   } catch {
@@ -226,12 +294,13 @@ export function lookupFacet(options: LookupFacetOptions): CheckCacheHit | undefi
   const now = options.now ?? Date.now()
   const scope = options.scope ?? "repository"
   const flags = options.flags ?? cacheFlags(env)
+  const expectedUid = options.expectedUid
   try {
     if (options.facet === NODE_ALL_FACET) {
-      const all = readEntry(options.root, NODE_ALL_FACET, options.fingerprint, scope, flags, env, now)
+      const all = readEntry(options.root, NODE_ALL_FACET, options.fingerprint, scope, flags, env, now, expectedUid)
       if (all) return { entry: all, satisfiedBy: NODE_ALL_FACET }
-      const shards = NODE_SHARD_FACETS.map((facet) => readEntry(options.root, facet, options.fingerprint, scope, flags, env, now))
-      if (shards.every((entry) => entry !== undefined)) {
+      const shards = NODE_SHARD_FACETS.map((facet) => readEntry(options.root, facet, options.fingerprint, scope, flags, env, now, expectedUid))
+      if (shards.every((entry) => entry !== undefined) && hasRequiredCoverageArtifact(options.root, NODE_ALL_FACET)) {
         const entries = shards as CheckCacheEntry[]
         const durationMs = entries.reduce((sum, entry) => sum + entry.durationMs, 0)
         const createdAt = entries.map((entry) => entry.createdAt).sort((left, right) => left.localeCompare(right))[0]!
@@ -252,10 +321,11 @@ export function lookupFacet(options: LookupFacetOptions): CheckCacheHit | undefi
       }
       return undefined
     }
-    const direct = readEntry(options.root, options.facet, options.fingerprint, scope, flags, env, now)
+    if (!hasRequiredCoverageArtifact(options.root, options.facet)) return undefined
+    const direct = readEntry(options.root, options.facet, options.fingerprint, scope, flags, env, now, expectedUid)
     if (direct) return { entry: direct, satisfiedBy: options.facet }
     if ((NODE_SHARD_FACETS as readonly string[]).includes(options.facet)) {
-      const all = readEntry(options.root, NODE_ALL_FACET, options.fingerprint, scope, flags, env, now)
+      const all = readEntry(options.root, NODE_ALL_FACET, options.fingerprint, scope, flags, env, now, expectedUid)
       if (all) return { entry: all, satisfiedBy: NODE_ALL_FACET }
     }
     return undefined
@@ -278,12 +348,13 @@ export function readOutputTail(file: string): string {
   }
 }
 
-/** Stores a green result atomically; returns false when the cache is unwritable (never throws). */
+/** Stores a green result atomically; returns false when the cache is untrusted or unwritable (never throws). */
 export function recordFacet(options: RecordFacetOptions): boolean {
   const env = options.env ?? process.env
   const now = options.now ?? Date.now()
   const scope = options.scope ?? "repository"
   const flags = options.flags ?? cacheFlags(env)
+  const expectedUid = options.expectedUid
   const key = cacheKey(options.fingerprint, options.facet, scope, flags)
   const entry: CheckCacheEntry = {
     version: 1,
@@ -296,35 +367,45 @@ export function recordFacet(options: RecordFacetOptions): boolean {
     durationMs: Math.max(0, Math.round(options.durationMs)),
     outputTail: tailOf(options.outputTail),
   }
+  const base = cacheBaseDirectory(env)
+  const baseState = ensurePrivateDirectory(base, { expectedUid })
+  if (baseState !== "trusted") return false
   const directory = cacheDirectoryFor(options.root, env)
+  const directoryState = ensurePrivateDirectory(directory, { expectedUid })
+  if (directoryState !== "trusted") return false
+  if (!hasRequiredCoverageArtifact(options.root, options.facet)) return false
   const destination = path.join(directory, `${key}.json`)
   const temporary = path.join(directory, `.${key}.${process.pid}.${randomUUID()}.tmp`)
+  const fs = options.fs ?? { writeFileSync, renameSync, rmSync }
   try {
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(temporary, JSON.stringify(entry), { encoding: "utf8" })
-    try {
-      renameSync(temporary, destination)
-    } catch {
-      // Windows can refuse replacing an existing file; removing the old one and retrying keeps the
-      // entry complete (never a half-written JSON file).
-      rmSync(destination, { force: true })
-      renameSync(temporary, destination)
-    }
-    prune(directory, now)
+    fs.writeFileSync(temporary, JSON.stringify(entry), { encoding: "utf8", mode: 0o600 })
+    // rename replaces the destination atomically on every supported platform; if it fails the old
+    // entry stays intact and the temporary file is removed, so the destination is never partial JSON.
+    fs.renameSync(temporary, destination)
+    prune(directory, now, { expectedUid })
     return true
   } catch {
-    removeQuietly(temporary)
+    try {
+      fs.rmSync(temporary, { force: true })
+    } catch {
+      // The temporary file is already gone or cannot be removed; the next prune is not needed.
+    }
     return false
   }
 }
 
 /** Bounds entries and drops entries past their TTL; failures while pruning are ignored. */
-export function prune(directory: string, now = Date.now()): void {
+export function prune(directory: string, now = Date.now(), options: { expectedUid?: number | null } = {}): void {
   try {
+    if (!isTrustedPrivateDirectory(directory, { expectedUid: options.expectedUid })) return
     const names = readdirSync(directory).filter((name) => name.endsWith(".json"))
+    // Within the bound there is nothing to trim: expiry is enforced when an entry is read, and the
+    // directory is only scanned when a new entry would exceed MAX_CACHE_ENTRIES.
+    if (names.length <= MAX_CACHE_ENTRIES) return
     const entries: Array<{ file: string; createdAt: number; valid: boolean }> = []
     for (const name of names) {
       const file = path.join(directory, name)
+      if (!isTrustedPrivateFile(file, { maxBytes: MAX_ENTRY_BYTES, expectedUid: options.expectedUid })) continue
       try {
         const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<CheckCacheEntry>
         const createdAt = typeof parsed.createdAt === "string" ? Date.parse(parsed.createdAt) : Number.NaN

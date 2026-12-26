@@ -1,19 +1,22 @@
 import assert from "node:assert/strict"
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import {
   CACHE_TTL_MS,
+  cacheBaseDirectory,
   cacheDirectoryFor,
   cacheKey,
   coverageRequested,
   formatReuseLine,
   lookupFacet,
   MAX_CACHE_ENTRIES,
+  MAX_ENTRY_BYTES,
   OUTPUT_TAIL_LIMIT,
   recordFacet,
   type Facet,
 } from "../../scripts/check-cache.ts"
+import { isTrustedPrivateDirectory } from "../../scripts/private-temp.ts"
 import { tempDir } from "../support/temp.ts"
 
 function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -69,7 +72,7 @@ test("cache entries are keyed by content/facet/flags, bounded, atomic, tail-only
 
   // Corrupt entries are a miss and are removed, not a failure.
   const corruptFile = path.join(directory, `${cacheKey("fp-corrupt", "lint")}.json`)
-  writeFileSync(corruptFile, "{ not json")
+  writeFileSync(corruptFile, "{ not json", { mode: 0o600 })
   assert.equal(lookupFacet({ root: project, facet: "lint", fingerprint: "fp-corrupt", env, now }), undefined)
   assert.equal(existsSync(corruptFile), false)
 
@@ -94,6 +97,85 @@ test("cache entries are keyed by content/facet/flags, bounded, atomic, tail-only
   assert.equal(lookupFacet({ root: project, facet: "typecheck", fingerprint: "fp-a", env: brokenEnv, now }), undefined)
   assert.equal(recordFacet({ root: project, facet: "typecheck", fingerprint: "fp-a", durationMs: 1, env: brokenEnv, now }), false)
   assert.ok(readFileSync(new URL("../../package.json", import.meta.url), "utf8").length > 0)
+
+  // The default cache root is user-scoped and outside every checkout.
+  const defaultRoot = cacheBaseDirectory(cleanEnv())
+  assert.notEqual(path.relative(project, defaultRoot), "")
+  assert.ok(path.relative(project, defaultRoot).startsWith(".."), "default cache root lives outside the worktree")
+  assert.equal(defaultRoot, cacheBaseDirectory(cleanEnv()), "the default root is content-independent and stable")
+  if (process.platform !== "win32") {
+    assert.equal(statSync(directory).mode & 0o777, 0o700, "the per-checkout cache directory is user-private")
+    for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json"))) {
+      assert.equal(statSync(path.join(directory, name)).mode & 0o777, 0o600, "cache entries are user-private")
+    }
+  }
+
+  // Entries are bounded in bytes and output tail length; a planted or oversized file is a miss.
+  const oversized = path.join(directory, `${cacheKey("fp-oversized", "lint")}.json`)
+  const hugeEntry = {
+    version: 1,
+    key: cacheKey("fp-oversized", "lint"),
+    facet: "lint",
+    fingerprint: "fp-oversized",
+    scope: "repository",
+    flags: "",
+    createdAt: new Date(now).toISOString(),
+    durationMs: 1,
+    outputTail: "x".repeat(MAX_ENTRY_BYTES + 100),
+  }
+  writeFileSync(oversized, JSON.stringify(hugeEntry), { mode: 0o600 })
+  assert.equal(lookupFacet({ root: project, facet: "lint", fingerprint: "fp-oversized", env, now }), undefined)
+  const longTail = path.join(directory, `${cacheKey("fp-long", "lint")}.json`)
+  writeFileSync(longTail, JSON.stringify({ ...hugeEntry, key: cacheKey("fp-long", "lint"), fingerprint: "fp-long", outputTail: "y".repeat(OUTPUT_TAIL_LIMIT + 1) }), { mode: 0o600 })
+  assert.equal(lookupFacet({ root: project, facet: "lint", fingerprint: "fp-long", env, now }), undefined)
+
+  // Writes are atomic: a failing temp write or rename leaves the previous complete entry readable.
+  const atomicEnv = cleanEnv({ DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-atomic-") })
+  assert.equal(recordFacet({ root: project, facet: "typecheck", fingerprint: "fp-atomic", durationMs: 5, env: atomicEnv, now }), true)
+  const failTempWrite = {
+    writeFileSync: ((file: Parameters<typeof writeFileSync>[0], data: Parameters<typeof writeFileSync>[1], options?: Parameters<typeof writeFileSync>[2]) => {
+      if (String(file).endsWith(".tmp")) throw new Error("simulated temp write failure")
+      return writeFileSync(file, data, options)
+    }) as typeof writeFileSync,
+    renameSync,
+    rmSync,
+  }
+  assert.equal(recordFacet({ root: project, facet: "typecheck", fingerprint: "fp-atomic", durationMs: 99, env: atomicEnv, now, fs: failTempWrite }), false)
+  assert.equal(lookupFacet({ root: project, facet: "typecheck", fingerprint: "fp-atomic", env: atomicEnv, now })?.entry.durationMs, 5)
+  let renameAttempts = 0
+  const failRename = {
+    writeFileSync,
+    renameSync: (() => {
+      renameAttempts++
+      throw new Error("simulated rename failure")
+    }) as typeof renameSync,
+    rmSync,
+  }
+  assert.equal(recordFacet({ root: project, facet: "typecheck", fingerprint: "fp-atomic", durationMs: 100, env: atomicEnv, now, fs: failRename }), false)
+  assert.ok(renameAttempts >= 1, "the atomic path renames the temp file into place")
+  assert.equal(lookupFacet({ root: project, facet: "typecheck", fingerprint: "fp-atomic", env: atomicEnv, now })?.entry.durationMs, 5)
+  const atomicDir = cacheDirectoryFor(project, atomicEnv)
+  assert.deepEqual(readdirSync(atomicDir).filter((name) => name.endsWith(".tmp")), [], "a failed rename leaves no temporary file")
+
+  // A symlinked cache root and a foreign owner are untrusted: miss, never write through them.
+  const symlinkTarget = tempDir("dev-rover-cache-symlink-target-")
+  const symlinkRoot = path.join(tempDir("dev-rover-cache-symlink-parent-"), "linked")
+  symlinkSync(symlinkTarget, symlinkRoot, process.platform === "win32" ? "junction" : "dir")
+  const symlinkEnv = cleanEnv({ DEV_ROVER_CACHE_DIR: symlinkRoot })
+  assert.equal(recordFacet({ root: project, facet: "typecheck", fingerprint: "fp-symlink", durationMs: 1, env: symlinkEnv, now }), false)
+  assert.equal(lookupFacet({ root: project, facet: "typecheck", fingerprint: "fp-symlink", env: symlinkEnv, now }), undefined)
+  assert.deepEqual(readdirSync(symlinkTarget), [], "nothing is written through an untrusted symlinked root")
+  const openRoot = tempDir("dev-rover-cache-open-")
+  if (process.platform !== "win32") {
+    chmodSync(openRoot, 0o755)
+    assert.equal(isTrustedPrivateDirectory(openRoot), false, "a directory open to other users is untrusted")
+    chmodSync(openRoot, 0o700)
+  }
+  const foreignUid = typeof process.getuid === "function" ? process.getuid() + 1 : 1
+  assert.equal(isTrustedPrivateDirectory(openRoot, { expectedUid: foreignUid, platform: "linux" }), false, "a foreign owner is untrusted")
+  const ownerEnv = cleanEnv({ DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-owner-") })
+  assert.equal(recordFacet({ root: project, facet: "typecheck", fingerprint: "fp-owner", durationMs: 1, env: ownerEnv, now, expectedUid: foreignUid }), false)
+  assert.equal(lookupFacet({ root: project, facet: "typecheck", fingerprint: "fp-owner", env: ownerEnv, now, expectedUid: foreignUid }), undefined)
 
   assert.equal(coverageRequested({}, []), false)
   assert.equal(coverageRequested({ DEV_ROVER_COVERAGE: "1" }, []), true)

@@ -2033,19 +2033,24 @@ Three things keep that table honest instead of aspirational:
   skills, package files, root build/test configs, `types.ts`) still fall back to the full suite, and
   documentation-only changes run nothing. It is how a commit gets the tier it touches in seconds,
   which is what makes "every commit" true for levels 1-3.
-- Documented full scripts and the orchestrator share a content-keyed green-result cache in the OS temp
-  folder per checkout (cache facets keyed by the content fingerprint of tracked and untracked
-  non-ignored files plus facet/scope/flags; green-only, never runs that modified the tree, never
-  coverage runs, atomic and bounded with a TTL and output tail only, corrupt/missing/unwritable is a
-  miss, reuse printed explicitly). Concurrent checks across checkouts share a machine-wide CPU-derived
-  slot pool in the OS temp folder (`DEV_ROVER_SLOT_BUDGET` override, minimum 1; waiting prints a status
-  line and completes green, dead-PID slots reclaimed, orchestrator workers take slots per active check
-  before the per-check timeout, direct scripts participate, children inherit a token so they do not
-  double-hold; the per-checkout suite lock and run guards stay). Shard timings are an optional balancing
-  aid: untimed files use `DEFAULT_WEIGHT_MS`, and the explicit refresh tool rewrites the table
-  deterministically from TAP/NDJSON per-file durations. CI runs typecheck, lint, the shards and web
-  tests in parallel jobs with consistent npm caching, merges coverage artifacts in `check` and
-  keeps the required-check failure guard and the SonarQube dependency.
+- Documented full scripts and the orchestrator share a content-keyed green-result cache in a
+  user-private uid-scoped (username-scoped on Windows) OS temp root per checkout (cache facets keyed by
+  the content fingerprint of tracked and untracked non-ignored files plus facet/scope/flags; 0700
+  directories and 0600 files validated with lstat/realpath ownership checks; green-only, never runs that
+  modified the tree or red/timed-out runs, never coverage runs, atomic rename with bounded entries,
+  entry size, TTL and output tail only, symlinked/foreign/corrupt/missing/unwritable is a miss, reuse
+  printed explicitly; `test:web` reuse is gated on `coverage/web/lcov.info` existing). The temp fixture
+  reaper never treats the shared cache or slot roots as abandoned leftovers. Concurrent checks across
+  checkouts share a machine-wide CPU-derived slot pool in a user-private uid-scoped OS temp root
+  (`DEV_ROVER_SLOT_BUDGET` override, minimum 1; 0700 directory, 0600 slot files, symlinked or
+  foreign-owned roots fail closed; waiting prints a status line and completes green, dead-PID slots
+  reclaimed, orchestrator workers take slots per active check before the per-check timeout, direct
+  scripts participate, children inherit a token so they do not double-hold; the per-checkout suite lock
+  and run guards stay). Shard timings are an optional balancing aid: untimed files use
+  `DEFAULT_WEIGHT_MS`, and the explicit refresh tool rewrites the table deterministically from
+  TAP/NDJSON per-file durations. CI runs typecheck, lint, the shards and web tests in parallel jobs
+  with consistent npm caching, merges coverage artifacts in `check` and keeps the required-check
+  failure guard and the SonarQube dependency.
 - `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
   over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
   is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests. A single

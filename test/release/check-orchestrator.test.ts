@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
-import { defaultConcurrency, formatSummary, REPOSITORY_CHECKS, runChecks, type CheckDefinition } from "../../scripts/check-orchestrator.ts"
+import { defaultConcurrency, formatSummary, REPOSITORY_CHECKS, runChecks, shardConcurrencyFor, type CheckDefinition } from "../../scripts/check-orchestrator.ts"
 import { acquireSuiteLock } from "../../scripts/suite-lock.ts"
 import { cleanStale, tempDir } from "../support/temp.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -20,14 +20,14 @@ function command(script: string, ...args: string[]): string {
   return [quote(process.execPath), quote(script), ...args.map(quote)].join(" ")
 }
 
-function cleanEnv(): NodeJS.ProcessEnv {
+function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = { ...process.env }
   delete env.DEV_ROVER_SUITE_TOKEN
   delete env.DEV_ROVER_COVERAGE
   delete env.DEV_ROVER_COVERAGE_FILE
   delete env.DEV_ROVER_TESTS_ALLOW_RUN
   for (const key of Object.keys(env)) if (key.startsWith("NODE_TEST_") || key.startsWith("NODE_CHANNEL_")) delete env[key]
-  return env
+  return { ...env, ...overrides }
 }
 
 function writeWorker(dir: string): string {
@@ -140,6 +140,30 @@ test("default concurrency is bounded by the available CPUs", () => {
   assert.equal(defaultConcurrency(1), 1)
   assert.equal(defaultConcurrency(2), 2)
   assert.equal(defaultConcurrency(32), 4)
+  assert.equal(shardConcurrencyFor(12, 4), 3, "shards split the cores across active checks")
+  assert.equal(shardConcurrencyFor(4, 4), 1)
+  assert.equal(shardConcurrencyFor(16, 2), 4, "never above the shard cap")
+})
+
+test("orchestrator workers pass the derived shard concurrency unless the caller overrides it", async () => {
+  const dir = tempDir("dev-rover-check-shard-concurrency-")
+  const check = path.join(dir, "assert-env.mjs")
+  writeFileSync(check, [
+    'const actual = process.env.DEV_ROVER_TEST_CONCURRENCY',
+    'if (!actual) process.exit(1)',
+    'const expected = process.argv[2]',
+    'if (expected && actual !== expected) process.exit(1)',
+    "",
+  ].join("\n"))
+  const derived = await runChecks([{ id: "env", run: `${quote(process.execPath)} ${quote(check)}` }], { root: dir, concurrency: 2, tempRoot: dir, env: cleanEnv() })
+  assert.equal(derived.ok, true, "the orchestrator gives its checks a derived shard concurrency")
+  const overridden = await runChecks([{ id: "env", run: `${quote(process.execPath)} ${quote(check)} 2` }], {
+    root: dir,
+    concurrency: 2,
+    tempRoot: dir,
+    env: cleanEnv({ DEV_ROVER_TEST_CONCURRENCY: "2" }),
+  })
+  assert.equal(overridden.ok, true, "an explicit shard concurrency override reaches the checks")
 })
 
 test("runs every check command exactly once with bounded parallelism and reports durations", async () => {
