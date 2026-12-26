@@ -10,7 +10,7 @@
  * command rewrites are the ones OpenCode watches, and the reload that follows aborts a run in
  * progress (docs/design.md §4). Nothing builds automatically: a build is a deliberate human act.
  */
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,17 +49,27 @@ function fail(message: string): never {
 
 rmSync(OUT, { recursive: true, force: true })
 
-const tsc = spawnSync(process.execPath, [TSC, "-p", "tsconfig.build.json"], { cwd: ROOT, stdio: "inherit" })
-if (tsc.error) fail(`cannot run tsc: ${tsc.error.message}`)
-if (tsc.status !== 0) fail(`tsc exited with status ${tsc.status}`)
+// The three builds write separate outputs under dist/ (src/, tui.js and ui/): run them together.
+async function runBuild(args: string[], label: string, errorPrefix: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd: ROOT, stdio: "inherit" })
+    child.once("error", (error) => reject(new Error(`${errorPrefix}: ${error.message}`)))
+    child.once("close", (code) => {
+      if (code !== 0) reject(new Error(`${label} exited with status ${String(code)}`))
+      else resolve()
+    })
+  })
+}
 
-const tui = spawnSync(process.execPath, [VITE, "build", "--config", "vite.tui.config.ts"], { cwd: ROOT, stdio: "inherit" })
-if (tui.error) fail(`cannot build TUI: ${tui.error.message}`)
-if (tui.status !== 0) fail(`TUI build exited with status ${tui.status}`)
-
-const web = spawnSync(process.execPath, [VITE, "build", "--config", "vite.web.config.ts"], { cwd: ROOT, stdio: "inherit" })
-if (web.error) fail(`cannot build web UI: ${web.error.message}`)
-if (web.status !== 0) fail(`web UI build exited with status ${web.status}`)
+try {
+  await Promise.all([
+    runBuild([TSC, "-p", "tsconfig.build.json"], "tsc", "cannot run tsc"),
+    runBuild([VITE, "build", "--config", "vite.tui.config.ts"], "TUI build", "cannot build TUI"),
+    runBuild([VITE, "build", "--config", "vite.web.config.ts"], "web UI build", "cannot build web UI"),
+  ])
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error))
+}
 
 for (const asset of ASSETS) {
   cpSync(path.join(ROOT, asset), path.join(OUT, asset), {

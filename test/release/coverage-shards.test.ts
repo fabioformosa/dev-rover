@@ -57,6 +57,8 @@ function installShardRuntime(project: string): void {
     "scripts/test-suite.ts",
     "scripts/suite-lock.ts",
     "scripts/contained-path.ts",
+    "scripts/check-cache.ts",
+    "scripts/slot-pool.ts",
     "src/adapters/exec.ts",
     "test/support/temp.ts",
   ]) {

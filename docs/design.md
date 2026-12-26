@@ -2027,21 +2027,43 @@ responses in tests). `engine/` imports nothing from OpenCode.
 
 Three things keep that table honest instead of aspirational:
 
-- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts` and
-  runs only those, falling back to the full suite when the change is shared (schema, templates,
-  presets, docs, `package.json`, `types.ts`). It is how a commit gets the tier it touches in seconds,
+- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts`,
+  web sources and web tests to their relevant Vitest files, and scripts/tooling/test-support/test-only
+  changes to the tests that cover or import them. Shared/core changes (schema, templates, presets,
+  skills, package files, root build/test configs, `types.ts`) still fall back to the full suite, and
+  documentation-only changes run nothing. It is how a commit gets the tier it touches in seconds,
   which is what makes "every commit" true for levels 1-3.
+- Documented full scripts and the orchestrator share a content-keyed green-result cache in the OS temp
+  folder per checkout (cache facets keyed by the content fingerprint of tracked and untracked
+  non-ignored files plus facet/scope/flags; green-only, never runs that modified the tree, never
+  coverage runs, atomic and bounded with a TTL and output tail only, corrupt/missing/unwritable is a
+  miss, reuse printed explicitly). Concurrent checks across checkouts share a machine-wide CPU-derived
+  slot pool in the OS temp folder (`DEV_ROVER_SLOT_BUDGET` override, minimum 1; waiting prints a status
+  line and completes green, dead-PID slots reclaimed, orchestrator workers take slots per active check
+  before the per-check timeout, direct scripts participate, children inherit a token so they do not
+  double-hold; the per-checkout suite lock and run guards stay). Shard timings are an optional balancing
+  aid: untimed files use `DEFAULT_WEIGHT_MS`, and the explicit refresh tool rewrites the table
+  deterministically from TAP/NDJSON per-file durations. CI runs typecheck, lint, the shards and web
+  tests in parallel jobs with consistent npm caching, merges coverage artifacts in `check` and
+  keeps the required-check failure guard and the SonarQube dependency.
 - `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
   over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
   is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests. A single
   file's cap (180 s) is a different measure, taken file by file: its own `# duration_ms` from
   `node scripts/test-suite.ts <file> --reporter=tap`, because under the tier's parallel load contention
   inflates the same file up to about twice, and a gate on the tier's TAP would report a file that is
-  well under the cap as over it.
+  well under the cap as over it. `scripts/test-shard-timings.ts` is only an optional balancing aid:
+  a new test file with no entry uses `DEFAULT_WEIGHT_MS` (5000 ms) and still lands in exactly one shard;
+  `npm run test:timings` (backed by `scripts/refresh-shard-timings.ts` and the
+  `scripts/file-duration-reporter.ts` NDJSON reporter) rewrites the table deterministically from actual
+  per-file TAP/NDJSON durations, and ordinary test runs never edit the tracked table.
 - `scripts/test-suite.ts` is the only way a suite starts. It reaps temp folders left by an interrupted
   run, refuses two suites on one checkout, and refuses to run while a dev-rover worktree has
   uncommitted changes: under load a check can cross its own timeout, and a timed-out check is recorded
-  as a red and stops the work item. `--force` skips the guards.
+  as a red and stops the work item. `--force` skips the guards. A full Node suite or shard run
+  additionally takes one machine-wide slot, consults the content-keyed green cache (never for coverage
+  runs) and records only green runs that left the tree untouched; `scripts/test-shard.ts` derives its
+  file concurrency from available CPUs (or `DEV_ROVER_TEST_CONCURRENCY`).
 
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.

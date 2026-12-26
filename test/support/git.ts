@@ -73,9 +73,11 @@ export function gitFixture(name = "repo") {
 
   let other: string | undefined
   const pushToMain = (file: string, content: string) => {
-    other ??= clone("other-developer")
-    git(other, "fetch", "--quiet", "origin")
-    git(other, "checkout", "--quiet", "-B", "main", "origin/main")
+    if (!other) {
+      other = clone("other-developer")
+      git(other, "fetch", "--quiet", "origin")
+      git(other, "checkout", "--quiet", "-B", "main", "origin/main")
+    }
     writeFileSync(path.join(other, file), content)
     git(other, "add", ".")
     git(other, "commit", "--quiet", "-m", `change ${file}`)

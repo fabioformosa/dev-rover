@@ -187,7 +187,8 @@ async function pollPermissions(): Promise<void> {
   permissionPoller.started++
   while (answering) {
     permissionPoller.ticks++
-    for (const sessionID of [...autoApproved]) {
+    const sessions = [...autoApproved]
+    for (const sessionID of sessions) {
       const pending = await host.permission.list({ sessionID }).catch(() => [])
       for (const request of (Array.isArray(pending) ? pending : []) as Array<{ id: string; action: string }>) {
         if (!request.action.startsWith("dev-rover.")) continue
@@ -195,7 +196,8 @@ async function pollPermissions(): Promise<void> {
         await host.permission.reply({ sessionID, requestID: request.id, decision: "once" }).catch(() => {})
       }
     }
-    await sleep(100)
+    // Poll quickly while sessions need answers; idle ticks stay cheap and still advance the counter.
+    await sleep(sessions.length > 0 ? 50 : 100)
   }
 }
 
@@ -205,13 +207,14 @@ async function pollPermissions(): Promise<void> {
  */
 async function pollForms(): Promise<void> {
   while (answering) {
-    if (state.formScripts.length > 0) {
+    const scripting = state.formScripts.length > 0
+    if (scripting) {
       for (const sessionID of [...formSessions]) {
         if (state.formScripts.length === 0) break
         await answerFormsOf(sessionID)
       }
     }
-    await sleep(50)
+    await sleep(scripting ? 10 : 50)
   }
 }
 
@@ -444,15 +447,18 @@ export async function toolParts(sessionID: string, name: string): Promise<Contex
 }
 
 /**
- * Poll every 50 ms: the probe is an in-process database read, so the extra polls are cheap.
+ * Poll with a short adaptive delay (10 ms, backing off to 50 ms): the probe is an in-process
+ * database read, so early polls make short waits snappy while long ones stay cheap.
  * `WAIT_TIMEOUT` stays at 600 s, because a host loaded by an IDE still has to be tolerated.
  */
 export async function until<T>(what: string, probe: () => Promise<T | undefined> | T | undefined, timeout = WAIT_TIMEOUT): Promise<T> {
   const deadline = Date.now() + timeout
+  let delay = 10
   for (;;) {
     const value = await probe()
     if (value) return value
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await sleep(50)
+    await sleep(delay)
+    delay = Math.min(50, Math.round(delay * 1.5))
   }
 }

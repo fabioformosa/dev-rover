@@ -1,10 +1,10 @@
 /**
- * Wall-clock duration in ms of each test file, measured on the development machine before the shard
- * rebalance (per-file `node --test --test-reporter=tap <file>` runs with bounded concurrency). The
- * slow OpenCode-host plugin files carry the measured host budget estimate, and `test/ui/distribution`
- * carries the full-build estimate. `scripts/test-shards.ts` uses these weights to assign every test
- * file to exactly one shard with longest-processing-time first, so each shard carries roughly the
- * same measured duration. Re-measure a file or update this table when a slow test file changes.
+ * Optional balancing weights: wall-clock duration in ms of each test file. `scripts/test-shards.ts`
+ * uses these weights to assign every test file to exactly one shard with longest-processing-time
+ * first, so each shard carries roughly the same measured duration. A test file without an entry
+ * uses `DEFAULT_WEIGHT_MS` (5000 ms), so adding a file never fails the shard tests. Refresh the table
+ * explicitly from actual per-file TAP/NDJSON durations with `scripts/refresh-shard-timings.ts`;
+ * ordinary test runs never edit this tracked file.
  */
 export const TEST_DURATION_MS: Readonly<Record<string, number>> = {
   "test/adapters/atlassian-bitbucket.test.ts": 4900,

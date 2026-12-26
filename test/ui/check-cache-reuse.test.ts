@@ -1,0 +1,205 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { test } from "node:test"
+import { cacheDirectoryFor, fingerprintTree } from "../../scripts/check-cache.ts"
+import { formatSummary, runChecks } from "../../scripts/check-orchestrator.ts"
+import { tempDir } from "../support/temp.ts"
+import { git, gitFixture } from "../support/git.ts"
+
+const TEST_SUITE = fileURLToPath(new URL("../../scripts/test-suite.ts", import.meta.url))
+
+function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of [
+    "DEV_ROVER_SUITE_TOKEN",
+    "DEV_ROVER_COVERAGE",
+    "DEV_ROVER_COVERAGE_FILE",
+    "DEV_ROVER_TESTS_ALLOW_RUN",
+    "DEV_ROVER_FACET",
+    "DEV_ROVER_SLOT_TOKEN",
+    "DEV_ROVER_SLOT_BUDGET",
+    "DEV_ROVER_CACHE_DIR",
+    "DEV_ROVER_CACHE_FLAGS",
+    "DEV_ROVER_SLOT_DIR",
+  ]) delete env[key]
+  for (const key of Object.keys(env)) if (key.startsWith("NODE_TEST_") || key.startsWith("NODE_CHANNEL_")) delete env[key]
+  return { ...env, ...overrides }
+}
+
+function isolatedEnv(marker: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const isolatedTemp = tempDir("dev-rover-child-tmp-")
+  return cleanEnv({
+    MARKER: marker,
+    DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-"),
+    DEV_ROVER_SLOT_DIR: tempDir("dev-rover-slots-"),
+    DEV_ROVER_SLOT_BUDGET: "4",
+    TEMP: isolatedTemp,
+    TMP: isolatedTemp,
+    TMPDIR: isolatedTemp,
+    ...extra,
+  })
+}
+
+function passingFixture(name: string, body = '  appendFileSync(process.env.MARKER!, "run\\n")'): { project: string; marker: string } {
+  const fixture = gitFixture(name)
+  const project = fixture.project
+  const marker = path.join(tempDir("dev-rover-marker-"), "runs.log")
+  writeFileSync(path.join(project, ".gitignore"), "coverage/\nignored.txt\n")
+  mkdirSync(path.join(project, "test"), { recursive: true })
+  writeFileSync(path.join(project, "test", "fixture.test.ts"), [
+    'import assert from "node:assert/strict"',
+    'import { appendFileSync, writeFileSync } from "node:fs"',
+    'import { test } from "node:test"',
+    'test("fixture passes", () => {',
+    body,
+    '  assert.equal(1, 1)',
+    "})",
+    "",
+  ].join("\n"))
+  return { project, marker }
+}
+
+function markerLines(marker: string): number {
+  return existsSync(marker) ? readFileSync(marker, "utf8").trim().split(/\r?\n/).filter(Boolean).length : 0
+}
+
+function runSuite(project: string, env: NodeJS.ProcessEnv, globs = ["test/**/*.test.ts"]) {
+  return spawnSync(process.execPath, [TEST_SUITE, "--force", "--reporter=tap", ...globs], { cwd: project, env, encoding: "utf8", timeout: 60_000 })
+}
+
+function cacheFiles(project: string, env: NodeJS.ProcessEnv): string[] {
+  const directory = cacheDirectoryFor(project, env)
+  if (!existsSync(directory)) return []
+  return readdirSync(directory).filter((name) => name.endsWith(".json"))
+}
+
+test("content fingerprint changes for non-ignored edits and untracked files, not ignored files", () => {
+  const fixture = gitFixture("cache-fingerprint")
+  const project = fixture.project
+  writeFileSync(path.join(project, ".gitignore"), "ignored.txt\n")
+  writeFileSync(path.join(project, "tracked.txt"), "one\n")
+  git(project, "add", ".")
+  git(project, "commit", "--quiet", "-m", "fingerprint fixture")
+  const first = fingerprintTree(project)
+  assert.ok(first)
+
+  writeFileSync(path.join(project, "ignored.txt"), "ignored\n")
+  assert.equal(fingerprintTree(project), first, "ignored files do not invalidate")
+
+  writeFileSync(path.join(project, "untracked.txt"), "new\n")
+  const withUntracked = fingerprintTree(project)
+  assert.notEqual(withUntracked, first, "a new non-ignored file invalidates")
+
+  writeFileSync(path.join(project, "tracked.txt"), "two\n")
+  const edited = fingerprintTree(project)
+  assert.notEqual(edited, withUntracked, "a tracked file edit invalidates")
+
+  writeFileSync(path.join(project, "tracked.txt"), "one\n")
+  assert.equal(fingerprintTree(project), withUntracked, "restoring the content restores the fingerprint")
+})
+
+test("documented full suite reuses green results, invalidates on edit, ignores corrupt entries and runs coverage", () => {
+  const fixture = passingFixture("cache-suite")
+  const env = isolatedEnv(fixture.marker)
+  const first = runSuite(fixture.project, env)
+  assert.equal(first.status, 0, first.stdout + first.stderr)
+  assert.doesNotMatch(first.stdout, /reused/)
+  assert.equal(markerLines(fixture.marker), 1)
+
+  const cacheDir = cacheDirectoryFor(fixture.project, env)
+  for (const file of cacheFiles(fixture.project, env)) writeFileSync(path.join(cacheDir, file), "corrupt")
+  const afterCorrupt = runSuite(fixture.project, env)
+  assert.equal(afterCorrupt.status, 0, afterCorrupt.stdout + afterCorrupt.stderr)
+  assert.doesNotMatch(afterCorrupt.stdout, /reused/)
+  assert.equal(markerLines(fixture.marker), 2, "a corrupt entry falls back to execution")
+
+  const reused = runSuite(fixture.project, env)
+  assert.equal(reused.status, 0, reused.stdout + reused.stderr)
+  assert.match(reused.stdout, /reused test-node/)
+  assert.equal(markerLines(fixture.marker), 2)
+
+  // Editing the test changes the content fingerprint: the run is real and red results are never reused.
+  writeFileSync(path.join(fixture.project, "test", "fixture.test.ts"), [
+    'import { appendFileSync } from "node:fs"',
+    'import { test } from "node:test"',
+    'test("fixture fails", () => {',
+    '  appendFileSync(process.env.MARKER!, "run\\n")',
+    "  if (1 !== 2) throw new Error('red')",
+    "})",
+    "",
+  ].join("\n"))
+  const red = runSuite(fixture.project, env)
+  assert.notEqual(red.status, 0)
+  assert.doesNotMatch(red.stdout, /reused/)
+  const markerAfterRed = markerLines(fixture.marker)
+  const redAgain = runSuite(fixture.project, env)
+  assert.notEqual(redAgain.status, 0)
+  assert.equal(markerLines(fixture.marker), markerAfterRed + 1, "a red result is not reused")
+  assert.doesNotMatch(redAgain.stdout, /reused/)
+})
+
+test("runs that modify the tree are never cached, and coverage requests are never skipped", () => {
+  const modifying = passingFixture("cache-modifies", '  appendFileSync(process.env.MARKER!, "run\\n")\n  writeFileSync("generated.txt", "generated\\n")')
+  const modifyingEnv = isolatedEnv(modifying.marker)
+  const first = runSuite(modifying.project, modifyingEnv)
+  assert.equal(first.status, 0, first.stdout + first.stderr)
+  const second = runSuite(modifying.project, modifyingEnv)
+  assert.equal(second.status, 0, second.stdout + second.stderr)
+  assert.doesNotMatch(second.stdout, /reused/)
+  assert.equal(markerLines(modifying.marker), 2, "a tree-modifying run is not reused")
+  assert.deepEqual(cacheFiles(modifying.project, modifyingEnv), [])
+
+  const coverageFixture = passingFixture("cache-coverage")
+  const coverageEnv = isolatedEnv(coverageFixture.marker, { DEV_ROVER_COVERAGE: "1" })
+  const coverageFirst = runSuite(coverageFixture.project, coverageEnv)
+  assert.equal(coverageFirst.status, 0, coverageFirst.stdout + coverageFirst.stderr)
+  assert.equal(existsSync(path.join(coverageFixture.project, "coverage", "lcov.info")), true)
+  const coverageSecond = runSuite(coverageFixture.project, coverageEnv)
+  assert.equal(coverageSecond.status, 0, coverageSecond.stdout + coverageSecond.stderr)
+  assert.doesNotMatch(coverageSecond.stdout, /reused/)
+  assert.equal(markerLines(coverageFixture.marker), 2, "coverage runs always execute")
+  assert.equal(existsSync(path.join(coverageFixture.project, "coverage", "lcov.info")), true)
+})
+
+test("the orchestrator reuses a green canonical facet and reruns on edit or coverage", async () => {
+  const fixture = gitFixture("cache-orchestrator")
+  const project = fixture.project
+  const marker = path.join(tempDir("dev-rover-marker-"), "runs.log")
+  writeFileSync(path.join(project, "stub.mjs"), [
+    'import { appendFileSync } from "node:fs"',
+    'appendFileSync(process.env.MARKER, "typecheck\\n")',
+    "",
+  ].join("\n"))
+  writeFileSync(path.join(project, "package.json"), JSON.stringify({
+    name: "cache-orchestrator-fixture",
+    private: true,
+    type: "module",
+    scripts: { typecheck: "node stub.mjs" },
+  }))
+  const env = isolatedEnv(marker)
+  const check = [{ id: "typecheck", run: "npm run typecheck" }]
+
+  const first = await runChecks(check, { root: project, env, tempRoot: tempDir("dev-rover-check-") })
+  assert.equal(first.ok, true)
+  assert.equal(first.results[0]!.reused, false)
+  assert.equal(markerLines(marker), 1)
+
+  const second = await runChecks(check, { root: project, env, tempRoot: tempDir("dev-rover-check-") })
+  assert.equal(second.ok, true)
+  assert.equal(second.results[0]!.reused, true)
+  assert.match(formatSummary(second), /REUSE\s+typecheck/)
+  assert.equal(markerLines(marker), 1)
+
+  writeFileSync(path.join(project, "stub.mjs"), `${readFileSync(path.join(project, "stub.mjs"), "utf8")}\n// edit\n`)
+  const edited = await runChecks(check, { root: project, env, tempRoot: tempDir("dev-rover-check-") })
+  assert.equal(edited.results[0]!.reused, false)
+  assert.equal(markerLines(marker), 2)
+
+  const coverage = await runChecks(check, { root: project, env: { ...env, DEV_ROVER_COVERAGE: "1" }, tempRoot: tempDir("dev-rover-check-") })
+  assert.equal(coverage.results[0]!.reused, false)
+  assert.equal(markerLines(marker), 3)
+  git(project, "status")
+})

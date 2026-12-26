@@ -3,7 +3,9 @@ import { mkdirSync } from "node:fs"
 import path from "node:path"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
+import { coverageRequested, formatReuseLine, isFacet, lookupFacet, recordFacet, safeSnapshot, snapshotUnchanged, tailOf, type Facet, type TreeSnapshot } from "./check-cache.ts"
 import { isStrictlyWithin, resolvedPath } from "./contained-path.ts"
+import { acquireSlotSync, childSlotEnvironment } from "./slot-pool.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, isOrchestratorChild } from "./suite-lock.ts"
 
 /**
@@ -21,6 +23,11 @@ import { acquireSuiteLock, activeRun, isLinkedWorktree, isOrchestratorChild } fr
  * A suite started by `scripts/check-orchestrator.ts` carries the orchestrator's lock token: the
  * orchestrator already owns the checkout's lock and checked the worktree, so its child shards run
  * side by side without taking the lock again.
+ *
+ * The full suite (`test/**\/*.test.ts`) and a shard started by `scripts/test-shard.ts` consult the
+ * content-keyed green-result cache and the machine-wide check slot pool. Coverage runs bypass the
+ * cache so their lcov artifacts are always produced. Children inherit the slot token, so a test that
+ * spawns a nested suite does not hold a second slot.
  */
 const args = process.argv.slice(2)
 const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"
@@ -66,12 +73,57 @@ if (coverage) {
 } else if (reporter) {
   reporters = [`--test-reporter=${reporter.slice("--reporter=".length)}`]
 }
-const result = spawnSync(
-  process.execPath,
-  ["--test", "--no-warnings", ...(concurrency ? [concurrency] : []), ...reporters, ...globs],
-  { cwd: root, stdio: "inherit" },
-)
-process.exit(result.status ?? 1)
+
+const facet = selectFacet(process.env.DEV_ROVER_FACET)
+const cacheDisabled = coverage || coverageRequested(process.env, args)
+let snapshotBefore: TreeSnapshot | undefined
+if (facet && !cacheDisabled) {
+  snapshotBefore = safeSnapshot(root)
+  if (snapshotBefore !== undefined) {
+    const hit = lookupFacet({ root, facet, fingerprint: snapshotBefore.content })
+    if (hit) {
+      console.log(formatReuseLine(facet, hit))
+      process.exit(0)
+    }
+  }
+}
+
+const slot = acquireSlotSync({ root, checkId: facet ?? "test-suite", env: process.env, log: console.log })
+const childEnv = childSlotEnvironment(process.env, slot)
+// Facet selection belongs to this process only: nested suites started by tests must choose their own.
+delete childEnv.DEV_ROVER_FACET
+if (facet && !cacheDisabled && snapshotBefore === undefined) snapshotBefore = safeSnapshot(root)
+const started = Date.now()
+let status: number | null
+let stdout = ""
+let stderr = ""
+try {
+  const result = spawnSync(
+    process.execPath,
+    ["--test", "--no-warnings", ...(concurrency ? [concurrency] : []), ...reporters, ...globs],
+    { cwd: root, env: childEnv, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["inherit", "pipe", "pipe"], windowsHide: true },
+  )
+  status = result.status
+  stdout = result.stdout ?? ""
+  stderr = result.stderr ?? ""
+  if (stdout) process.stdout.write(stdout)
+  if (stderr) process.stderr.write(stderr)
+} finally {
+  slot.release()
+}
+const durationMs = Date.now() - started
+if (status === 0 && facet && !cacheDisabled && snapshotBefore !== undefined) {
+  if (snapshotUnchanged(root, snapshotBefore)) {
+    recordFacet({ root, facet, fingerprint: snapshotBefore.content, durationMs, outputTail: tailOf(`${stdout}${stderr}`) })
+  }
+}
+process.exit(status ?? 1)
+
+function selectFacet(environmentFacet: string | undefined): Facet | undefined {
+  if (isFacet(environmentFacet)) return environmentFacet
+  if (globs.length === 1 && globs[0] === "test/**/*.test.ts") return "test-node"
+  return undefined
+}
 
 function resolveCoverageDestination(root: string, requested: string): string {
   let rootReal: string

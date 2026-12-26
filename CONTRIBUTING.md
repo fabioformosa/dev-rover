@@ -15,10 +15,44 @@ npm install
 npm run reinstall     # rm -rf node_modules + npm ci, cross-platform: the cure for a half-installed tree
 npm run build         # dist/, the plugin and TUI bundle OpenCode loads
 npm run test:unit     # quick feedback: levels 1-3, seconds
-npm run test:changed  # while editing an adapter or the plugin: only the tests that cover the diff
+npm run test:changed  # while editing an adapter, web, tooling or the plugin: only the tests that cover the diff
 npm run check         # typecheck and full test suite
 npm run check:parallel # every repository check with bounded parallelism and per-check timing
+npm run test:timings  # optional: refresh scripts/test-shard-timings.ts from saved TAP/NDJSON durations
 ```
+
+`npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web` and `npm run check:parallel` reuse a green
+facet when the content fingerprint of the checkout (tracked and untracked non-ignored files plus facet and
+flags) is unchanged, and print an explicit `reused <facet>: green result ...` or `REUSE` line. Only green
+results of runs that left the tree untouched are stored, under the OS temp folder keyed per checkout (never in
+the tracked tree or `node_modules`), with bounded entries, a TTL and only metadata plus a short output
+tail; corrupt, missing or unwritable cache entries are misses. Coverage runs (`DEV_ROVER_COVERAGE=1` or a
+coverage option) always execute so lcov artifacts are produced. Set `DEV_ROVER_CACHE_DIR` to isolate the cache
+in a temporary folder.
+
+Concurrent checks from every checkout share a machine-wide slot pool in the OS temp folder (override
+`DEV_ROVER_SLOT_DIR`). The slot budget comes from the available CPUs (`DEV_ROVER_SLOT_BUDGET` overrides it,
+minimum 1). A check that finds every slot busy waits with `waiting for a check slot ...` and then runs green;
+slots whose owner PID is gone are reclaimed. The per-checkout suite lock and run guards are unchanged, and
+child check processes inherit `DEV_ROVER_SLOT_TOKEN` so nested suites do not hold a second slot.
+
+`scripts/test-shard-timings.ts` is an optional balancing aid: a test file without an entry gets
+`DEFAULT_WEIGHT_MS` (5 s) and still lands in exactly one shard, so adding a test never fails the shard tests.
+Refresh the weights explicitly from real output with
+`node --test --no-warnings --test-reporter=./scripts/file-duration-reporter.ts --test-reporter-destination=timings.ndjson <files>`
+followed by `npm run test:timings -- timings.ndjson`; ordinary test runs never edit the tracked table.
+
+`npm run test:changed` maps changed `src/<area>/<file>.ts` to `test/<area>/<file>.test.ts`, web sources and
+web test files to their relevant Vitest files, and scripts/tooling/test-support/test-only changes to the tests
+that cover or import them (support helpers transitively). Shared/core changes (`schema/`, `templates/`,
+`presets/`, `skills/`, package files, root build/test configs, core types) still run the full suite;
+documentation-only changes run nothing. `--dry-run` prints the mapping without running it.
+
+CI (`.github/workflows/ci.yml`) runs typecheck, lint, the three test shards and a separate `web` job in
+parallel with consistent npm install caching; shard test concurrency is derived from the available CPUs
+(`DEV_ROVER_TEST_CONCURRENCY` overrides it). The `check` job downloads the shard and web coverage artifacts,
+merges them into `coverage/lcov.info`, and still fails when any needed job failed or was cancelled; SonarQube
+depends on it as before.
 
 The Desktop contribution is the zero-build Psychoscript plugin folder `gui/`: `gui/plugin.toml`
 (contract 1.22, `server-rpc` capability, version kept in sync with `package.json`) and the CommonJS
