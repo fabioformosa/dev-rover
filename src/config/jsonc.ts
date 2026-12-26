@@ -9,6 +9,8 @@ export interface ReadContext {
   issues: ConfigIssue[]
   warnings: string[]
   onSubstitution?: (value: string) => void
+  /** Redacts resolved substitution values before validation quotes and truncates them. */
+  redact?: (text: string) => string
 }
 
 export interface ReadLayerOptions {

@@ -9,6 +9,7 @@ import { ConfigError, type ConfigIssue } from "./errors.ts"
 import { isPlainObject, readLayer, type ReadContext } from "./jsonc.ts"
 import { getPath, mergeLayer, setPath } from "./merge.ts"
 import { legacyIssues } from "./migrate.ts"
+import { redactSubstitutions } from "./redact.ts"
 import type { CheckConfig, ConfigOverride, DevRoverConfig, LimitRule, Sources } from "./types.ts"
 import { validateLayer } from "./validate.ts"
 
@@ -110,7 +111,18 @@ export function loadConfig(options: LoadOptions): ResolvedConfig {
  */
 export function evaluateConfig(options: LoadOptions): ConfigEvaluation {
   const env = options.env ?? process.env
-  const context: ReadContext = { env, issues: [], warnings: [], ...(options.onSubstitution ? { onSubstitution: options.onSubstitution } : {}) }
+  const substitutions = new Set<string>()
+  const redact = (text: string) => redactSubstitutions(text, substitutions)
+  const context: ReadContext = {
+    env,
+    issues: [],
+    warnings: [],
+    redact,
+    onSubstitution: (value) => {
+      substitutions.add(value)
+      options.onSubstitution?.(value)
+    },
+  }
   const label = (file: string) => configSourceLabel(file, options.projectDir)
   const { layers, files } = readConfigLayers(options, context)
   const { user, local, project } = layers
@@ -134,7 +146,7 @@ export function evaluateConfig(options: LoadOptions): ConfigEvaluation {
     ? validateDiscoveryConfig(options.projectDir, discovery, (at) => sourceOf(sources, at))
     : []
   const issues = [
-    ...validateLayer("effective", merged, (at) => sourceOf(sources, at)),
+    ...validateLayer("effective", merged, (at) => sourceOf(sources, at), redact),
     ...discoveryIssues,
     ...context.issues,
   ]
@@ -324,7 +336,7 @@ function readValidated(file: string, source: string, kind: "config" | "repo", co
     context.issues.push(...legacy)
     return undefined
   }
-  const issues = validateLayer(kind, layer, source)
+  const issues = validateLayer(kind, layer, source, context.redact)
   context.issues.push(...issues)
   return issues.length === 0 ? layer : undefined
 }

@@ -32,13 +32,13 @@ function effectiveSchema() {
 export type LayerKind = "config" | "repo" | "effective"
 
 /** Validates one layer (or the merged result) and returns readable issues. */
-export function validateLayer(kind: LayerKind, value: unknown, source: string | ((path: string) => string)): ConfigIssue[] {
+export function validateLayer(kind: LayerKind, value: unknown, source: string | ((path: string) => string), redact?: (text: string) => string): ConfigIssue[] {
   const validators = { repo: validateRepo, effective: validateEffective, config: validateConfig }
   const validate = validators[kind]
   if (validate(value)) return []
   return dedupe((validate.errors ?? []).filter(relevant).map((error) => {
     const at = dotted(error)
-    return { source: typeof source === "string" ? source : source(at), path: at || undefined, message: describe(error, value, at) }
+    return { source: typeof source === "string" ? source : source(at), path: at || undefined, message: describe(error, value, at, redact) }
   }))
 }
 
@@ -50,7 +50,7 @@ function dotted(error: ErrorObject): string {
   return base.join(".")
 }
 
-function describe(error: ErrorObject, value: unknown, at: string): string {
+function describe(error: ErrorObject, value: unknown, at: string, redact?: (text: string) => string): string {
   switch (error.keyword) {
     case "additionalProperties":
       return `unknown key "${String(error.params.additionalProperty)}"`
@@ -60,7 +60,7 @@ function describe(error: ErrorObject, value: unknown, at: string): string {
       return "is not an allowed key here"
     case "pattern": {
       // Name what was rejected, so the next occurrence is diagnosable on sight.
-      const rejected = rejectedText(error, value, at)
+      const rejected = rejectedText(error, value, at, redact)
       const format = FORMAT_HINTS.find(([definition]) => error.schemaPath.includes(definition))
       const hint = format ? `is not ${format[1]} — ${format[2]}` : `has an invalid format (expected ${error.params.pattern})`
       return rejected ? `${rejected} ${hint}` : hint
@@ -71,11 +71,11 @@ function describe(error: ErrorObject, value: unknown, at: string): string {
 }
 
 /** The value a pattern rejected: the failing key name for propertyNames, otherwise the value at the error's instance path. */
-function rejectedText(error: ErrorObject, value: unknown, at: string): string | undefined {
+function rejectedText(error: ErrorObject, value: unknown, at: string, redact?: (text: string) => string): string | undefined {
   const subject = typeof error.propertyName === "string"
     ? error.propertyName
     : resolvePath(value, error.instancePath)
-  return subject === undefined ? undefined : rejectedValue(at, subject)
+  return subject === undefined ? undefined : rejectedValue(at, subject, redact)
 }
 
 /** Walks an Ajv instance path ("/checks/0/id") into the validated value, array indices included. */
@@ -89,9 +89,11 @@ function resolvePath(value: unknown, instancePath: string): unknown {
 }
 
 /** A rejected value as it would appear in the file: quoted, truncated past 80 characters, never a credential. */
-export function rejectedValue(at: string, value: unknown): string {
+export function rejectedValue(at: string, value: unknown, redact?: (text: string) => string): string {
   if (isCredentialPath(at)) return "[redacted]"
-  const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value)
+  const raw = typeof value === "string" ? value : JSON.stringify(value) ?? String(value)
+  // Redact before truncating: a secret longer than 80 characters would otherwise leak its prefix.
+  const text = redact ? redact(raw) : raw
   return JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text)
 }
 

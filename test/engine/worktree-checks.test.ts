@@ -172,7 +172,7 @@ describe("run — declared checks come from the worktree", () => {
 
   it("never leaks resolved env secrets or outside file contents into the stop reason or tracker comment when the worktree check file is invalid", async () => {
     const root = tempDir("dev-rover-worktree-checks-")
-    const secret = "super-secret-env-value-120"
+    const secret = "super-secret-env-value-120-".repeat(4)
     const outsideContent = "outside-file-secret-content-120"
     const outsideFile = path.join(root, "outside-secret.txt")
     writeFileSync(outsideFile, outsideContent)
@@ -181,8 +181,8 @@ describe("run — declared checks come from the worktree", () => {
     writeFileSync(path.join(projectDir, ".dev-rover", "config.jsonc"), JSON.stringify({ tracker: { adapter: "local-md" } }, null, 2))
     writeWorktreeFile(root, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({
       checks: [
-        { id: "test", run: "npm test", timeout: "${env:SOME_SECRET}" },
-        { id: "build", run: "npm run build", timeout: `\${file:${outsideFile}}` },
+        { id: "test", run: "npm test", timeout: "{env:SOME_SECRET}" },
+        { id: "build", run: "npm run build", timeout: `{file:${outsideFile}}` },
       ],
     }, null, 2))
     const seen: string[] = []
@@ -211,10 +211,12 @@ describe("run — declared checks come from the worktree", () => {
     assert.match(reason, /checks\.0\.timeout/)
     assert.match(reason, /checks\.1\.timeout/)
     assert.equal(reason.includes(secret), false, `the stop reason leaked the env secret: ${reason}`)
+    assert.equal(reason.includes(secret.slice(0, 80)), false, `the stop reason leaked the truncated env secret: ${reason}`)
     assert.equal(reason.includes(outsideContent), false, `the stop reason leaked the outside file content: ${reason}`)
     const stopped = h.tracker.comments.filter((comment) => comment.marker === "Stopped").map((comment) => comment.body).join("\n")
     assert.match(stopped, /the worktree check file/)
     assert.equal(stopped.includes(secret), false, `the tracker comment leaked the env secret: ${stopped}`)
+    assert.equal(stopped.includes(secret.slice(0, 80)), false, `the tracker comment leaked the truncated env secret: ${stopped}`)
     assert.equal(stopped.includes(outsideContent), false, `the tracker comment leaked the outside file content: ${stopped}`)
   })
 
