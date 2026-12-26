@@ -4,7 +4,9 @@ import type {
   ConfigDoctorReport,
   ConfigPreviewRequest,
   ConfigSaveRequest,
+  ConnectionTestRequest,
   FolderTargetRequest,
+  TemplatePreviewRequest,
 } from "../../src/ui/contracts/index.ts"
 import {
   addProject,
@@ -12,10 +14,18 @@ import {
   fetchConfig,
   fetchDiagnostics,
   fetchDiscovery,
+  fetchIntegrationCatalog,
   fetchProjects,
+  fetchRepositories,
+  fetchTemplateInventory,
+  fetchWorkItemsLifecycle,
   fetchWorkflow,
   inspectProject,
+  loadTemplateInventory,
   previewConfig,
+  previewRepositories,
+  previewTemplateContent,
+  previewWorkItemsLifecycle,
   previewWorkflow,
   refreshDiagnostics,
   refreshDiscovery,
@@ -23,6 +33,7 @@ import {
   saveConfig,
   selectActiveProject,
   suggestFolders,
+  testIntegrationConnection,
   type FetchLike,
 } from "./api.ts"
 import { recordConfigurationSaved } from "./configuration-revision.ts"
@@ -36,6 +47,9 @@ export const queryKeys = {
   configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   configDoctor: (projectId: string | null, repo?: string) => ["config-doctor", projectId ?? "", repo ?? ""] as const,
+  repositories: (projectId: string | null, repo?: string) => ["repositories", projectId ?? "", repo ?? ""] as const,
+  repositoriesPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["repositories-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
   workflow: (projectId: string | null, repo?: string) => ["workflow", projectId ?? "", repo ?? ""] as const,
   workflowPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["workflow-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
@@ -46,6 +60,15 @@ export const queryKeys = {
   discovery: (projectId: string | null) => ["discovery", projectId ?? ""] as const,
   diagnosticsPrefix: (projectId: string | null) => ["diagnostics", projectId ?? ""] as const,
   diagnostics: (projectId: string | null, revision: number) => ["diagnostics", projectId ?? "", revision] as const,
+  integrationCatalog: (projectId: string | null) => ["integration-catalog", projectId ?? ""] as const,
+  workItemsLifecycle: (projectId: string | null, repo?: string) => ["work-items-lifecycle", projectId ?? "", repo ?? ""] as const,
+  workItemsLifecyclePreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["work-items-lifecycle-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  templateInventory: (projectId: string | null, repo?: string) => ["template-inventory", projectId ?? "", repo ?? ""] as const,
+  templateInventoryDraft: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
+    ["template-inventory-draft", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
+  templatePreview: (projectId: string | null, repo: string | undefined, requestKey: string) =>
+    ["template-preview", projectId ?? "", repo ?? "", requestKey] as const,
 }
 
 export function useProjects(fetchImpl?: FetchLike) {
@@ -135,11 +158,34 @@ export function useConfigPreview(
   })
 }
 
+export function useRepositories(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.repositories(projectId, repo),
+    queryFn: () => fetchRepositories(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
 export function useWorkflow(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
   return useQuery({
     queryKey: queryKeys.workflow(projectId, repo),
     queryFn: () => fetchWorkflow(projectId!, repo, fetchImpl),
     enabled: Boolean(projectId),
+  })
+}
+
+export function useRepositoriesPreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.repositoriesPreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewRepositories(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
   })
 }
 
@@ -161,6 +207,66 @@ export function useWorkflowPreview(
 export function useSaveConfig(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
   return useMutation({
     mutationFn: (request: ConfigSaveRequest) => saveConfig(projectId!, repo, request, fetchImpl),
+  })
+}
+
+export function useWorkItemsLifecycle(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.workItemsLifecycle(projectId, repo),
+    queryFn: () => fetchWorkItemsLifecycle(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useWorkItemsLifecyclePreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.workItemsLifecyclePreview(projectId, repo, baseKey, requestKey),
+    queryFn: () => previewWorkItemsLifecycle(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useTemplateInventory(projectId: string | null, repo: string | undefined, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.templateInventory(projectId, repo),
+    queryFn: () => fetchTemplateInventory(projectId!, repo, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
+export function useTemplateInventoryDraft(
+  projectId: string | null,
+  repo: string | undefined,
+  request: ConfigPreviewRequest | null,
+  requestKey: string,
+  baseKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.templateInventoryDraft(projectId, repo, baseKey, requestKey),
+    queryFn: () => loadTemplateInventory(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
+  })
+}
+
+export function useTemplatePreview(
+  projectId: string | null,
+  repo: string | undefined,
+  request: TemplatePreviewRequest | null,
+  requestKey: string,
+  fetchImpl?: FetchLike,
+) {
+  return useQuery({
+    queryKey: queryKeys.templatePreview(projectId, repo, requestKey),
+    queryFn: () => previewTemplateContent(projectId!, repo, request!, fetchImpl),
+    enabled: Boolean(projectId && request),
   })
 }
 
@@ -204,12 +310,26 @@ export function useRefreshDiscovery(fetchImpl?: FetchLike) {
   })
 }
 
+export function useIntegrationCatalog(projectId: string | null, fetchImpl?: FetchLike) {
+  return useQuery({
+    queryKey: queryKeys.integrationCatalog(projectId),
+    queryFn: () => fetchIntegrationCatalog(projectId!, fetchImpl),
+    enabled: Boolean(projectId),
+  })
+}
+
 /** One shared diagnostics query, keyed by project and configuration revision for the badge and Doctor view. */
 export function useDiagnostics(projectId: string | null, revision: number, fetchImpl?: FetchLike) {
   return useQuery({
     queryKey: queryKeys.diagnostics(projectId, revision),
     queryFn: () => fetchDiagnostics(projectId!, fetchImpl),
     enabled: Boolean(projectId),
+  })
+}
+
+export function useTestConnection(projectId: string | null, fetchImpl?: FetchLike) {
+  return useMutation({
+    mutationFn: (request: ConnectionTestRequest) => testIntegrationConnection(projectId!, request, fetchImpl),
   })
 }
 
@@ -237,4 +357,19 @@ export function invalidateDiagnosticsAfterConfigSave(client: QueryClient, projec
   if (!projectId) return
   void client.invalidateQueries({ queryKey: queryKeys.diagnosticsPrefix(projectId) })
   void client.invalidateQueries({ queryKey: queryKeys.discovery(projectId) })
+}
+
+/** Refreshes every project query derived from configuration files and template Markdown after a reload or save. */
+export async function invalidateDraftQueriesAfterConfigChange(client: QueryClient, projectId: string | null): Promise<void> {
+  if (!projectId) return
+  await Promise.all([
+    client.invalidateQueries({ queryKey: ["config-preview", projectId] }),
+    client.invalidateQueries({ queryKey: ["workflow", projectId] }),
+    client.invalidateQueries({ queryKey: ["workflow-preview", projectId] }),
+    client.invalidateQueries({ queryKey: ["work-items-lifecycle", projectId] }),
+    client.invalidateQueries({ queryKey: ["work-items-lifecycle-preview", projectId] }),
+    client.invalidateQueries({ queryKey: ["template-inventory", projectId] }),
+    client.invalidateQueries({ queryKey: ["template-inventory-draft", projectId] }),
+    client.invalidateQueries({ queryKey: ["template-preview", projectId] }),
+  ])
 }

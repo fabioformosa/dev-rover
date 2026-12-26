@@ -209,6 +209,23 @@ a model turn.
   failure and reload/review guidance. Initial configuration reuses `projectScaffold` and
   `projectConfigText`, lists `.dev-rover/config.jsonc` and, only when needed, `.gitignore` (which is
   never editable through draft edits) and keeps user and local layers untouched.
+  `GET /api/projects/<projectId>/repositories` (optional `?repo=<name>`) returns the Repositories
+  read model for single-repository and hub projects: effective discovery values and property rows,
+  every repository (root project entry and discovered children with origin, project-relative path,
+  kind, hub layer availability), effective/detected target branch with its source (read locally
+  from `origin/HEAD`, the current branch or fallback `main`, never a network git call), effective and
+  detected checks with per-check source/override flags, worktree hook values and sources, supported
+  repository-schema settings with exact owning files, repository/hub overrides, and isolated
+  per-repository problems with source, property path and editable/read-only layer. Malformed child
+  or hub files stay scoped to that repository while others remain inspectable. Selectors are resolved
+  against the discovered list; unsafe or traversal selectors return `400`, unknown projects or
+  repositories `404`, and invalid project configuration `422` with property-level details.
+  `POST /api/projects/<projectId>/repositories/preview` accepts the same draft property edits as
+  config preview (optional `?repo=<name>`), applies them to in-memory `fileContents` and returns the
+  same model rescanned from the candidate project/hub/repo files without writing or running hooks,
+  checks, adapters or commands, so discovery edits refresh the candidate repository list and invalid
+  candidates report property-path issues (escaping, absolute or symlinked discovery roots, schema,
+  check-limit and merge-mode tightening failures).
 - **Workflow designer.** `GET /api/projects/<projectId>/workflow` (optional `?repo=<name>`) and
   `POST /api/projects/<projectId>/workflow/preview` (same body as the configuration preview, plus
   optional `createInitial` and `creationShape`) return `{ model, preview }`. The server-side model
@@ -300,14 +317,67 @@ a model turn.
   and closing cancels playback and in-flight requests while discarding local rehearsal state. The
   simulator has no I/O ports and nothing is persisted or mutated; live run monitoring, starting
   runs, saving configuration and multi-work-item container scheduling are out of scope.
+- **Work items: lifecycle mapping and template editing.** The Work items screen has Lifecycle and
+  Templates tabs over the shared configuration draft. `GET /api/projects/<projectId>/work-items/lifecycle`
+  and `POST .../work-items/lifecycle/preview` (optional `?repo=<name>`) return `{ lifecycle, preview }`
+  derived from the shared configuration services without any tracker request or mutation. The model
+  lists exactly the six real `LogicalState` values (`draft`, `ready`, `in_progress`, `in_review`,
+  `done`, `blocked`) with their effective tracker state names, explicit `null` presented as
+  comment-only, and explicit project, inherited and default sources distinguished; separate
+  controls expose `tracker.entry_states`, `tracker.finished_states`, `explore.target_state`,
+  `plan.entry_states` and `plan.target_state`, while read-only `explored` and `planned` derived steps
+  show the real target/entry relationships. Tracker state fields are free-text inputs whose
+  suggestions come from the currently configured `tracker.states` values; the effective tracker
+  adapter or preset is identified through the shared integration catalog with an explicit note that
+  no adapter exposes a status-listing capability and that the view never reads or changes tracker
+  statuses. Mockup-only controls (extra stages, transition automation, status/board creation) stay
+  hidden or disabled with an explanation. Candidate lifecycle values are validated through the real
+  loader, so `plan.target_state` outside `tracker.entry_states`, `explore.target_state` outside
+  `plan.entry_states`, blank `tracker.states.done` and a missing usable done/finished state surface
+  the loader's property-level errors and block save until fixed. `GET|POST
+  /api/projects/<projectId>/work-items/templates` list every built-in from `builtinTemplates()` as
+  read-only and every Markdown file from `projectTemplates()` (including files outside
+  `.dev-rover/templates/`) with its path, assignment usage and revision, plus the real
+  `plan.templates` and `explore.templates.container|item` assignments; `POST
+  .../work-items/templates/preview` parses draft Markdown with `parseTemplate`, returning preamble
+  and section guidance in order, required/optional, acceptance-criteria and route markers,
+  `TemplateError` messages and the loader's missing-acceptance-criteria error for templates
+  referenced by `plan.templates` while `tracker.require_acceptance_criteria` is enabled; templates
+  used only by `explore.templates` or unreferenced in the candidate configuration are parsed
+  without that requirement, never rendering a synthetic work item. Running the preview with draft
+  edits applies the same plan-scoped acceptance rule and shows the resulting inventory live.
+  Override, reset and removal are atomic draft actions prepared by
+  `POST .../work-items/templates/override`, `.../reset` and `.../remove`: an override copies the
+  built-in Markdown to `.dev-rover/templates/<name>.md` and re-points every `plan.templates.<type>`
+  and `explore.templates.container|item` key that referenced the built-in in the same preview and
+  review; a reset re-points every referencing key back to its built-in and schedules deleting the
+  file only when no reference remains, otherwise keeping it and reporting the remaining references;
+  deleting a referenced custom template is refused and unreferenced custom removal is offered only
+  when unreferenced. Template file creation is limited to the canonical safe slug path
+  `.dev-rover/templates/<safe-name>.md`; traversal, absolute escapes, symlink escapes and silent
+  overwrites of existing files are rejected, while existing discovered project files elsewhere under
+  `.dev-rover/` stay editable. The configuration preview and save requests accept an optional
+  `templateFiles` list (`path`, `content` or `null` for deletion, optional `create`) and
+  `expectedRevisions.templates` keyed by project-relative source: affected files include every
+  JSONC config and template Markdown addition, modification or deletion with base/new SHA-256
+  revisions and exact diffs (absence marker for creates), candidate validation runs the real loader
+  and parser over in-memory template contents, includes the plan-scoped acceptance-criteria rule,
+  unresolved references and referenced-delete refusals, and writes only after every revision check passes
+  through the same serialized atomic save queue. A stale config or template file returns HTTP 409
+  `CONFIG_CONFLICT` naming the changed file while preserving the draft; reloading latest files and
+  confirming again re-applies it. Assignment controls edit only the real `plan.templates` keys
+  (including the required `*` fallback, type-specific `null` removal and resets) and
+  `explore.templates.container|item` in the project layer, preserving JSONC comments and unrelated
+  properties; reset removes explicit overrides without materialising defaults. Successful saves
+  reload effective configuration and run doctor, and no tracker or built-in template is mutated.
 - **React shell.** The bundled React app in `web/` (built with Vite into `dist/ui`) completes the
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
-  Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the Discovered in
-  OpenCode panel, All settings opens the configuration editor with live draft preview, Workflow
-  opens the configuration-driven five-tab workflow designer, Doctor opens the Doctor view with
-  blocking errors, warnings, suggested actions and separate discovery panels, and Work items and
-  Repos open placeholders that say the feature arrives in a later slice. Sessions
+  Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the four integration
+  cards and the Discovered in OpenCode panel, Repos opens the Repositories screen, All settings opens
+  the configuration editor with live draft preview, Workflow opens the configuration-driven five-tab
+  workflow designer, Work items opens the Lifecycle and Templates tabs, Doctor opens the Doctor view
+  with blocking errors, warnings, suggested actions and separate discovery panels. Sessions
   and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
@@ -317,6 +387,50 @@ a model turn.
   active-project state is fetched and cached through TanStack Query and invalidated after add,
   switch and remove mutations. The frontend has no OpenCode SDK dependency or direct OpenCode API
   calls, enforced by an automated check over `web/` sources and configs.
+- **Integrations (Connect).** The Connect screen renders the Tracker, Forge / git hosting, CI and
+  Release cards from the shared server catalog `GET /api/projects/<projectId>/integrations/catalog`.
+  The catalog lists every built-in adapter and every preset discovered from `.dev-rover/adapters/`,
+  each configured `adapters` entry (relative directory or npm package with a `presets/` folder) and
+  the bundled presets, with curated metadata for every real built-in and bundled option key (label,
+  help, control, type, constraints, allowed values, requiredness, preset default, credential and
+  command-influence flags, conditional visibility, MCP server and required tools, safe-test kind)
+  and fields inferred from custom `preset.jsonc` options (`null` marks required; types come from
+  values). Missing or unusable configured preset locations appear as read-only problems linking to
+  All settings; Connect never adds, installs or removes locations. Fields, conditionals and badges
+  are rendered only from catalog metadata and config-read provenance: effective value, default
+  baseline, source and higher-layer override explanations come from config-read and the live config
+  edit preview. Selecting an adapter resets that port's `options` in the shared draft (one undoable
+  action) when the project layer owns them; when another layer sets the port's options, Connect
+  blocks the switch and links to All settings instead of carrying stale options over.
+  Reset-to-inherited is offered only for explicit project-layer options, and the always-available
+  raw JSON options editor edits only `tracker`, `forge`, `ci` and `release` `.adapter`/`.options`
+  keys in the project layer; invalid JSON, missing required options, unknown or invalid keys and
+  adapter resolution failures are shown inline without executing commands, scripts, modules or
+  hooks. Nothing is written
+  until the normal config-edit preview/save flow: the review dialog lists only affected project files
+  and diffs, saving is atomic and revision-checked, and stale revisions return the existing `409`
+  `CONFIG_CONFLICT` while preserving the draft. Credential-like values, references and substituted
+  secrets stay masked in catalog metadata, forms, the raw editor, previews, validation issues and
+  connection-test responses (including preset `{env:...}`/`{file:...}` values); untouched values
+  and references are never rewritten or materialised, and editing a sibling of a nested redacted
+  credential leaf preserves that leaf.
+  `POST /api/projects/<projectId>/integrations/test` accepts `{ port, draft, trackerWorkItemId? }`
+  where `draft` is the config-edit candidate draft (`edits` plus optional `createInitial`), builds the
+  candidate JSONC in memory, loads it with `loadConfig({ fileContents })`, resolves the adapter and
+  runs only safe read-only checks: one work-item fetch for bundled `local-md`, `jira` or
+  `github-issues` trackers without module/operations overrides; discovery MCP server connected and
+  required tools present for MCP-backed adapters; GitHub.com origin plus fixed
+  `gh auth status --hostname github.com` with `GH_PROMPT_DISABLED=1` and a 15 s timeout for the GitHub
+  forge; installed-skill presence for the `skill` release adapter; otherwise configuration/adapter
+  validation with an explicit no-safe-live-test result. Results use the categories success, invalid
+  config, auth, missing MCP, missing tools, missing skill, origin mismatch, unsupported live test and
+  discovery unavailable, are redacted, and never mutate the tracker, forge, CI or release state or
+  write a file. Each card badge is derived from the shared discovery snapshot plus the draft-resolved
+  adapter and MCP server: Ready, Needs setup, MCP unavailable, Missing tools, Auth needed, Not
+  configured and Unknown/unsupported; draft changes recompute badges locally without extra discovery
+  calls and absent discovery or host capabilities degrade explicitly. Refresh calls
+  `POST /api/projects/<projectId>/discovery/refresh` and updates badges, the read-only Discovered in
+  OpenCode pane (MCP servers/status/tools, skills, models, prerequisites) and the last-refreshed time.
 - **Projects home and top-bar switcher.** The Projects screen matches the mockup: an empty state
   with a typed-path form and a Choose a folder action, a filterable personal list of projects, a
   confirmation before removal, and feedback for structured inspection errors. Each row shows
@@ -435,6 +549,32 @@ a model turn.
   management and server sign-in) are hidden and explained by the panel note; sign-in and connection
   status stay in OpenCode's `/mcps`. The frontend imports only shared contracts and never the
   OpenCode SDK.
+- **Repositories: discovery, checks, hook and overrides.** The Repos screen lists the root project
+  repository and, for hubs, every discovered child checkout with origin, project-relative path,
+  root/child kind, effective and detected target branch, detected and configured checks with
+  per-check source, worktree hook state, repository/hub overrides and exact owning-file badges;
+  repositories with specific configuration problems stay visible next to healthy ones and each
+  problem links to its editable setting or names its read-only layer. Discovery controls for
+  `repos.discovery.roots`, `depth`, `skip`, `exclude`, `descend_into_repos` and `aliases` edit the
+  shared draft, refresh the candidate repository list through the repositories preview endpoint
+  using in-memory files, and save only `.dev-rover/config.jsonc` through the shared review/save
+  modal, preserving JSONC comments, formatting, unrelated properties and substitutions. Repository-
+  scoped edits write `.dev-rover/repo.jsonc` by default for single projects, root repositories and
+  children; an explicit Edit hub override mode on a child edits `.dev-rover/repos/<repo>.jsonc`
+  instead, while roots and single-repository projects have no hub layer. Target branch
+  (`vcs.main_branch`), merge-mode override (with hub/repo tightening validation), checks, worktree
+  hook `run`/`watch`/`timeout` and the other repository-schema override settings edit the shared
+  draft with immediate effective values and provenance; reset removes the property or check entry
+  from the layer being edited and shows any remaining lower-layer source instead of materializing
+  inherited values. Checks merge by id over detected checks, hub overrides and repository overrides:
+  adding or editing a check writes only that explicit entry to the edited layer, a matching id
+  replaces the whole entry in place, a new id appends, reset removes the entry (and the `checks` key
+  when no entries remain) so detected/lower checks return, and explicit `checks: []` disables all
+  checks until the key is removed. Worktree hook explains that one command serves both prepare and
+  cleanup events; previews never execute hooks, checks, adapters or commands. Multi-file drafts
+  show every affected file with exact diffs and revisions, honor `409` conflicts while preserving
+  the draft, reload effective configuration after save, and expose a skip-free keyboard-operable
+  layout that adapts to narrow viewports and follows the light/dark theme tokens.
 - **Doctor view and actionable findings.** The doctor rules live once in
   `src/application/doctor.ts`: `/dev-rover doctor`, the setup wizard diagnostics and the web
   diagnostics service all call that shared `doctor()`/`projectFailure()` implementation, keeping the
@@ -448,7 +588,7 @@ a model turn.
   counts, and Re-run refreshes discovery before doctor. A finding with a target navigates through the
   shared shell route and focus parameter to the property or section: All settings focuses and expands
   the matching row (selecting the repository and Repo tab when a repository is given), while targets
-  on the not-yet-built Connect, Repos, Workflow and Work items screens fall back to All settings
+  on the Connect, Repos, Workflow and Work items targets fall back to All settings
   focused on the same property with a note saying the screen arrives in a later slice. Findings whose
   fix is not a dev-rover configuration property (missing MCP tools/authentication, missing skills,
   missing git origin, OpenCode permission gates) carry no target and show only their action text; an
@@ -811,9 +951,14 @@ Local checks run in the task's checkout to verify changes before merging. Each r
 from the repository root without running anything: declared npm scripts (`build`, `typecheck`,
 `lint`, `test`), Gradle's `check` task (using the wrapper when available), Maven's `verify`, or an
 explicit Makefile `test` target. `doctor` and `/dev-rover config` show them with their source
-(`detected: package.json`). When they don't fit (team-specific tasks, subprojects, flags), set
-`checks` in the repository's `.dev-rover/repo.jsonc`, or in `.dev-rover/repos/<repo>.jsonc` of the
-project for a repository your team doesn't own; `[]` means the repository has none.
+(`detected: package.json`). Checks merge by id across detected checks, the project's hub override
+`.dev-rover/repos/<repo>.jsonc` and the repository's own `.dev-rover/repo.jsonc`: a higher layer's
+non-empty `checks` array replaces entries with the same id in place and appends new ids while
+leaving unmentioned detected checks in place, an absent `checks` key inherits lower layers, and an
+explicit `[]` disables all lower and detected checks. Each effective check keeps its own source, and
+the aggregate `sources.checks` remains the highest layer that supplied checks. Set checks in the
+repository's `.dev-rover/repo.jsonc`, or in `.dev-rover/repos/<repo>.jsonc` of the project for a
+repository your team doesn't own.
 
 A check that already passed is not run again on the same files, whoever asks for it in the run: the
 gate before the push, the check after a merge, or a worker that follows a repository instruction such

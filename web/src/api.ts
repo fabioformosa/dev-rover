@@ -6,9 +6,12 @@ import {
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveResponseSchema,
+  ConnectionTestRequestSchema,
+  ConnectionTestResultSchema,
   DiagnosticsReportSchema,
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
+  IntegrationCatalogSchema,
   FOLDERS_BROWSE_PATH,
   FOLDERS_SUGGESTIONS_PATH,
   FolderTargetRequestSchema,
@@ -19,11 +22,18 @@ import {
   RehearsalCatalogResponseSchema,
   RehearsalSimulateResponseSchema,
   RemoveProjectResponseSchema,
+  RepositoriesResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
   SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
+  TemplateInventorySchema,
+  TemplateOverrideResponseSchema,
+  TemplatePreviewSchema,
+  TemplateRemoveResponseSchema,
+  TemplateResetResponseSchema,
+  WorkItemsLifecycleResponseSchema,
   WorkflowResponseSchema,
   projectConfigPath,
   projectConfigPreviewPath,
@@ -32,8 +42,19 @@ import {
   projectDiagnosticsRefreshPath,
   projectDiscoveryPath,
   projectDiscoveryRefreshPath,
+  projectIntegrationCatalogPath,
+  projectIntegrationTestPath,
   projectRehearsalCatalogPath,
   projectRehearsalSimulatePath,
+  projectRepositoriesPath,
+  projectRepositoriesPreviewPath,
+  projectWorkItemsLifecyclePath,
+  projectWorkItemsLifecyclePreviewPath,
+  projectWorkItemsTemplatesPath,
+  projectWorkItemsTemplatesPreviewPath,
+  projectWorkItemsTemplateOverridePath,
+  projectWorkItemsTemplateRemovePath,
+  projectWorkItemsTemplateResetPath,
   projectWorkflowPath,
   projectWorkflowPreviewPath,
   type ActiveProjectState,
@@ -44,8 +65,11 @@ import {
   type ConfigResponse,
   type ConfigSaveRequest,
   type ConfigSaveResponse,
+  type ConnectionTestRequest,
+  type ConnectionTestResult,
   type DiagnosticsReport,
   type DiscoverySnapshot,
+  type IntegrationCatalog,
   type ErrorDetail,
   type FolderTargetRequest,
   type ProjectInspection,
@@ -55,10 +79,25 @@ import {
   type RehearsalSimulateRequest,
   type RehearsalSimulateResponse,
   type RemoveProjectResponse,
+  type RepositoriesResponse,
   type StatusResponse,
   type SuggestionsResponse,
+  type TemplateInventory,
+  type TemplateOverrideRequest,
+  type TemplateOverrideResponse,
+  type TemplatePreview,
+  type TemplatePreviewRequest,
+  type TemplateRemoveRequest,
+  type TemplateRemoveResponse,
+  type TemplateResetRequest,
+  type TemplateResetResponse,
+  type WorkItemsLifecycleResponse,
   type WorkflowResponse,
 } from "../../src/ui/contracts/index.ts"
+import {
+  sanitizeConnectionTestResult,
+  sanitizeIntegrationCatalog,
+} from "./redaction.ts"
 
 /** A structured error returned by the local server. */
 export class ApiError extends Error {
@@ -356,6 +395,114 @@ export function simulateRehearsal(
   )
 }
 
+/** Reads the Work items lifecycle model and configuration preview from the current effective configuration. */
+export function fetchWorkItemsLifecycle(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<WorkItemsLifecycleResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectWorkItemsLifecyclePath(projectId)}${query}`, { method: "GET" }, WorkItemsLifecycleResponseSchema)
+}
+
+/** Previews the Work items lifecycle model and validation from the draft edits; never writes. */
+export function previewWorkItemsLifecycle(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<WorkItemsLifecycleResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsLifecyclePreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    WorkItemsLifecycleResponseSchema,
+  )
+}
+
+/** Reads the template inventory and assignments from the persisted project configuration. */
+export function fetchTemplateInventory(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<TemplateInventory> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectWorkItemsTemplatesPath(projectId)}${query}`, { method: "GET" }, TemplateInventorySchema)
+}
+
+/** Builds the template inventory, usage and assignments from the draft config and template files. */
+export function loadTemplateInventory(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateInventory> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplatesPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateInventorySchema,
+  )
+}
+
+/** Runs the server-side template parser and acceptance-criteria check over draft Markdown. */
+export function previewTemplateContent(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplatePreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplatePreview> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplatesPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplatePreviewSchema,
+  )
+}
+
+/** Computes the atomic draft action creating an override of a built-in template. */
+export function overrideTemplate(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplateOverrideRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateOverrideResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplateOverridePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateOverrideResponseSchema,
+  )
+}
+
+/** Computes the reset action for a built-in override, keeping still-referenced files. */
+export function resetTemplate(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplateResetRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateResetResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplateResetPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateResetResponseSchema,
+  )
+}
+
+/** Computes the removal action for an unreferenced custom template, reporting remaining references. */
+export function removeTemplate(
+  projectId: string,
+  repo: string | undefined,
+  request: TemplateRemoveRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<TemplateRemoveResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectWorkItemsTemplateRemovePath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    TemplateRemoveResponseSchema,
+  )
+}
+
 /** Saves a draft with the expected base revisions for every affected file. */
 export function saveConfig(
   projectId: string,
@@ -369,6 +516,28 @@ export function saveConfig(
     `${projectConfigSavePath(projectId)}${query}`,
     { method: "POST", body: JSON.stringify(request) },
     ConfigSaveResponseSchema,
+  )
+}
+
+/** Reads the discovered repositories, merged checks, hook, overrides and problems for a project. */
+export function fetchRepositories(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<RepositoriesResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectRepositoriesPath(projectId)}${query}`, { method: "GET" }, RepositoriesResponseSchema)
+}
+
+/** Builds the candidate Repositories model from draft edits in memory without writing or executing anything. */
+export function previewRepositories(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<RepositoriesResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRepositoriesPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    RepositoriesResponseSchema,
   )
 }
 
@@ -396,4 +565,25 @@ export function fetchDiagnostics(projectId: string, fetchImpl: FetchLike = fetch
 /** Explicitly re-runs discovery and then doctor, returning the fresh report and snapshot. */
 export function refreshDiagnostics(projectId: string, fetchImpl: FetchLike = fetch): Promise<DiagnosticsReport> {
   return requestJson(fetchImpl, projectDiagnosticsRefreshPath(projectId), { method: "POST" }, DiagnosticsReportSchema)
+}
+
+/** Reads the shared integration catalog (built-ins, discovered presets, fields and problems) for one project. */
+export function fetchIntegrationCatalog(projectId: string, fetchImpl: FetchLike = fetch): Promise<IntegrationCatalog> {
+  return requestJson(fetchImpl, projectIntegrationCatalogPath(projectId), { method: "GET" }, IntegrationCatalogSchema)
+    .then(sanitizeIntegrationCatalog)
+}
+
+/** Runs a read-only connection test of the unsaved config-edit candidate draft for one port. */
+export function testIntegrationConnection(
+  projectId: string,
+  request: ConnectionTestRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<ConnectionTestResult> {
+  const body = ConnectionTestRequestSchema.parse(request)
+  return requestJson(
+    fetchImpl,
+    projectIntegrationTestPath(projectId),
+    { method: "POST", body: JSON.stringify(body) },
+    ConnectionTestResultSchema,
+  ).then(sanitizeConnectionTestResult)
 }

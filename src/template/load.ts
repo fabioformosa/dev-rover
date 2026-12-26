@@ -132,7 +132,22 @@ export function availableTemplates(projectDir: string): string[] {
   return [...builtinTemplates(), ...projectTemplates(projectDir)]
 }
 
-function missingAcceptanceCriteria(template: Template): string | undefined {
+/** The Markdown file a built-in reference (`builtin:<name>`) names, or undefined. */
+export function builtinTemplateFile(ref: string): string | undefined {
+  const builtin = BUILTIN.exec(ref)
+  if (!builtin) return undefined
+  const file = path.join(BUILTIN_DIR, `${builtin[1]}.md`)
+  return existsSync(file) ? file : undefined
+}
+
+/** Raw Markdown content of a built-in template, for read-only viewing and override copies. */
+export function builtinTemplateContent(ref: string): string | undefined {
+  const file = builtinTemplateFile(ref)
+  return file === undefined ? undefined : readFileSync(file, "utf8")
+}
+
+/** Why a template misses the required acceptance-criteria section, or undefined when it has one. */
+export function missingAcceptanceCriteria(template: Template): string | undefined {
   return template.sections.some((section) => section.acceptanceCriteria && section.required)
     ? undefined
     : `needs a required section marked "<!-- dev-rover: acceptance-criteria -->": tracker.require_acceptance_criteria is true`

@@ -5,6 +5,8 @@ export {
   adapterOptionFields,
   adapterOptionMetadata,
   catalogEntry,
+  isRepositorySchemaPath,
+  repositorySchemaPaths,
   schemaNode,
   schemaRequiredAt,
   staticCatalogPaths,
@@ -61,11 +63,46 @@ export {
 } from "./diagnostics.ts"
 export {
   ConfigEditService,
+  type ConfigCandidateOutcome,
   type ConfigEditServiceOptions,
   type ConfigPreviewOutcome,
   type ConfigSaveOutcome,
   type ConfigScopeError,
+  type TemplateActionOutcome,
+  type TemplateInventoryOutcome,
+  type TemplatePreviewOutcome,
+  type WorkItemsLifecycleOutcome,
 } from "./config-edit-service.ts"
+export { buildWorkItemsLifecycle, type LifecycleBuildInput } from "./work-items-lifecycle.ts"
+export {
+  buildTemplateInventory,
+  candidateTemplateIssues,
+  canonicalTemplateRef,
+  canonicalTemplateName,
+  isCanonicalTemplateRef,
+  isSafeTemplateRef,
+  previewTemplateContent,
+  templateReferences,
+} from "./work-items-templates.ts"
+export {
+  BUNDLED_PRESET_METADATA,
+  BUILT_IN_METADATA,
+  IntegrationService,
+  PORT_PRESENTATION,
+  adapterRequirements,
+  buildIntegrationCatalog,
+  configuredAdapterPackages,
+  integrationConditionVisible,
+  safeTrackerTest,
+  validateIntegrationConfiguration,
+  type AdapterRequirements,
+  type ConnectionTestOutcome,
+  type GhAuthProbe,
+  type GhAuthStatus,
+  type IntegrationCatalogOutcome,
+  type IntegrationServiceOptions,
+  type SafeTrackerTest,
+} from "./integrations/index.ts"
 export {
   runConfigDoctor,
   type ConfigDoctorContext,
@@ -104,6 +141,13 @@ export {
   requiredSkills,
 } from "./skill-requirements.ts"
 export {
+  RepositoriesService,
+  type RepositoriesOutcome,
+  type RepositoriesPreviewOutcome,
+  type RepositoriesScopeError,
+  type RepositoriesServiceOptions,
+} from "./repositories-service.ts"
+export {
   SAFE_REPOSITORY_NAME,
   closestRepos,
   discoverRepositories,
@@ -115,3 +159,9 @@ export {
   type RepositorySelectorError,
   type ResolvedRepository,
 } from "./project-context.ts"
+export {
+  repositoryTargets,
+  resolveRepositoryTarget,
+  type RepositoryTarget,
+} from "./repository-targets.ts"
+export { detectLocalMainBranch, type DetectedBranch, type DetectedBranchFrom } from "../config/branch.ts"

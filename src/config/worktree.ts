@@ -58,5 +58,10 @@ export function resolveWorktreeChecks(input: WorktreeChecksInput): WorktreeCheck
     ...(input.repoName ? { repoName: input.repoName } : {}),
   })
   if (!evaluated.ok) return { ok: false, file: evaluated.files.repo ?? file, issues: evaluated.issues }
-  return { ok: true, checks: evaluated.config.checks, hasRepositoryFile, file: evaluated.files.repo ?? file, warnings: evaluated.warnings }
+  // Once the worktree declares its own checks list, that layer is the repository's complete declared
+  // list: lower layers must not add back checks the branch removed or renamed (main merges normal
+  // config layers by check id). A repository file without a `checks` key keeps normal layering.
+  const repositoryChecks = evaluated.layers.repo?.checks
+  const checks = Array.isArray(repositoryChecks) ? structuredClone(repositoryChecks as CheckConfig[]) : evaluated.config.checks
+  return { ok: true, checks, hasRepositoryFile, file: evaluated.files.repo ?? file, warnings: evaluated.warnings }
 }

@@ -17,6 +17,9 @@ export interface CaptureField {
   pattern?: string
 }
 
+/** Option key of the tracker capture fields in tracker.options. */
+export const CAPTURE_OPTION_KEY = "capture"
+
 /** Keys the engine builds itself: an answer may not overwrite them. */
 export const RESERVED_CAPTURE_KEYS = ["title", "description", "type", "options"] as const
 const PROPERTIES = ["key", "prompt", "required", "default", "values", "pattern"]
@@ -27,7 +30,7 @@ const KEY = /^[a-z][a-z0-9_]*$/
  * config replaces the preset's array, it does not merge with it. Every problem names the field.
  */
 export function captureFields(options: Record<string, unknown>, adapter: string): CaptureField[] {
-  const capture = options.capture
+  const capture = options[CAPTURE_OPTION_KEY]
   if (capture === undefined) return []
   const at = `tracker adapter "${adapter}"`
   if (!isPlainObject(capture)) throw new Error(`${at}: options.capture must be an object`)

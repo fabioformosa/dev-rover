@@ -139,8 +139,16 @@ export type ConfigContext = z.infer<typeof ConfigContextSchema>
 export const ConfigStatusSchema = z.enum(["ok", "unconfigured", "repository-pending"])
 export type ConfigStatus = z.infer<typeof ConfigStatusSchema>
 
-export const ConfigFileIdSchema = z.enum(["project", "hub", "repo", "gitignore"])
+export const ConfigFileIdSchema = z.enum(["project", "hub", "repo", "gitignore", "template"])
 export type ConfigFileId = z.infer<typeof ConfigFileIdSchema>
+
+/** A draft operation on a template Markdown file under `.dev-rover/`; `null` content deletes the file. */
+export const TemplateFileEditSchema = z.object({
+  path: z.string().min(1).max(512),
+  content: z.string().max(1_000_000).nullable(),
+  create: z.boolean().optional(),
+}).strict()
+export type TemplateFileEdit = z.infer<typeof TemplateFileEditSchema>
 
 /** The only layers a draft edit may target; user and local layers stay read-only provenance sources. */
 export const WritableConfigLayerSchema = z.enum(["project", "hub", "repo"])
@@ -155,6 +163,8 @@ export const ConfigRevisionsSchema = z.object({
   hub: ConfigRevisionSchema,
   repo: ConfigRevisionSchema,
   gitignore: ConfigRevisionSchema,
+  /** Template file revisions keyed by project-relative source, for files in the draft. */
+  templates: z.record(z.string().min(1), ConfigRevisionSchema).optional(),
 }).strict()
 export type ConfigRevisions = z.infer<typeof ConfigRevisionsSchema>
 
@@ -208,6 +218,7 @@ export const ConfigPreviewRequestSchema = z.object({
   edits: z.array(ConfigPropertyEditSchema).max(500),
   createInitial: z.boolean().optional(),
   creationShape: CreationShapeIdSchema.optional(),
+  templateFiles: z.array(TemplateFileEditSchema).max(200).optional(),
 }).strict()
 export type ConfigPreviewRequest = z.infer<typeof ConfigPreviewRequestSchema>
 
@@ -221,7 +232,7 @@ export type ConfigValidationIssue = z.infer<typeof ConfigValidationIssueSchema>
 export const ConfigFileChangeSchema = z.object({
   layer: ConfigFileIdSchema,
   source: z.string().min(1),
-  operation: z.enum(["create", "update"]),
+  operation: z.enum(["create", "update", "delete"]),
   editable: z.boolean(),
   previousRevision: ConfigRevisionSchema,
   revision: ConfigRevisionSchema,
@@ -259,6 +270,8 @@ export const ExpectedRevisionsSchema = z.object({
   hub: ConfigRevisionSchema.optional(),
   repo: ConfigRevisionSchema.optional(),
   gitignore: ConfigRevisionSchema.optional(),
+  /** Expected base revisions of template files keyed by project-relative source. */
+  templates: z.record(z.string().min(1), ConfigRevisionSchema).optional(),
 }).strict()
 export type ExpectedRevisions = z.infer<typeof ExpectedRevisionsSchema>
 
@@ -266,6 +279,7 @@ export const ConfigSaveRequestSchema = z.object({
   edits: z.array(ConfigPropertyEditSchema).max(500),
   createInitial: z.boolean().optional(),
   creationShape: CreationShapeIdSchema.optional(),
+  templateFiles: z.array(TemplateFileEditSchema).max(200).optional(),
   expectedRevisions: ExpectedRevisionsSchema,
 }).strict()
 export type ConfigSaveRequest = z.infer<typeof ConfigSaveRequestSchema>
@@ -286,7 +300,7 @@ export type ConfigDoctorReport = z.infer<typeof ConfigDoctorReportSchema>
 export const ConfigSaveFileResultSchema = z.object({
   layer: ConfigFileIdSchema,
   source: z.string().min(1),
-  status: z.enum(["replaced", "untouched"]),
+  status: z.enum(["replaced", "deleted", "untouched"]),
   editable: z.boolean(),
   previousRevision: ConfigRevisionSchema,
   revision: ConfigRevisionSchema,

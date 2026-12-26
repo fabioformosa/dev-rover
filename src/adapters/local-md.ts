@@ -4,6 +4,15 @@ import { pathToFileURL } from "node:url"
 import type { CreateInput, CreatedItem, Marker, MarkerComment, Task, TrackerPort } from "../engine/types.ts"
 import { acceptanceCriteria, templateFor, type Templates } from "../template/index.ts"
 
+/** Option keys LocalMdTracker receives from tracker.options. */
+export const LOCAL_MD_OPTIONS = {
+  dir: "dir",
+  prefix: "prefix",
+  initialStatus: "initial_status",
+} as const
+
+export const LOCAL_MD_OPTION_KEYS: readonly string[] = Object.values(LOCAL_MD_OPTIONS)
+
 export interface LocalMdOptions {
   /** Directory of the work item files. */
   dir: string

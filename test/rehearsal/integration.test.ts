@@ -211,7 +211,10 @@ describe("rehearsal draft sensitivity and integration", () => {
     const releaseCatalog = await catalog(service, [])
     assert.equal(releaseCatalog.fixtures.find((fixture) => fixture.id === "release-leg")!.applicable, false)
     assert.ok(releaseCatalog.scenarios.every((scenario) => scenario.byFixture["release-leg"]!.applicable === false))
-    const releaseReady = await readyTimeline(service, "release-leg", "happy-path", [set("release.adapter", "command")])
+    const releaseReady = await readyTimeline(service, "release-leg", "happy-path", [
+      set("release.adapter", "command"),
+      set("release.options.publish", "echo release"),
+    ])
     assert.equal(releaseReady.outcome.status, "done")
     assert.ok(releaseReady.events.some((event) => event.step === "release" && event.legIndex === 0))
   })
@@ -223,7 +226,10 @@ describe("rehearsal draft sensitivity and integration", () => {
     await catalog(service, [set("run.max_check_fixes", 1)])
     await simulate(service, "multi-leg-after", "approval-stop", [set("run.parallel.legs", 2)])
     await simulate(service, "multi-repo-leg", "budget-check-fixes")
-    await simulate(service, "release-leg", "happy-path", [set("release.adapter", "command")])
+    await simulate(service, "release-leg", "happy-path", [
+      set("release.adapter", "command"),
+      set("release.options.publish", "echo release"),
+    ])
     assert.deepEqual(snapshot(ws.projectDir), before)
   })
 })

@@ -22,6 +22,7 @@ import { sourceOf, type ConfigIssue, type ConfigLayerId, type ConfigProvenanceEn
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
 import { revisionsFor, writableFilePaths } from "./config-files.ts"
 import { discoverRepositories, resolveRepositorySelector, safeRepositorySelector, SAFE_REPOSITORY_NAME, type ResolvedRepository } from "./project-context.ts"
+import { repositoryTargets, resolveRepositoryTarget } from "./repository-targets.ts"
 import type { ConfigContext, ConfigItemProperty, ConfigProvenanceEntry as ConfigProvenanceDto, ConfigProperty, ConfigResponse, ConfigRevisions, ConfigTab } from "../ui/contracts/index.ts"
 
 export const CONFIG_TABS: readonly ConfigTab[] = [
@@ -550,10 +551,15 @@ function checkRows(resolution: ConfigReadSuccess): ConfigProperty[] {
   const base = catalogEntry("checks")
   if (!base) return []
   const entries = entriesFor(resolution.provenance, "checks")
-  const source = resolution.sources.checks ?? sourceOf(resolution.sources, "checks")
   return checks.filter((check): check is Record<string, unknown> => isPlainObject(check) && typeof check.id === "string").map((check) => {
     const id = String(check.id)
     const pathName = `checks.${id}`
+    const source = resolution.checkSources[id] ?? resolution.sources[pathName] ?? resolution.sources.checks ?? sourceOf(resolution.sources, "checks")
+    const checkEntries = entries.map((entry) => ({
+      ...entry,
+      path: pathName,
+      ...(Array.isArray(entry.value) ? { value: entry.value.find((item) => isPlainObject(item) && item.id === id) ?? null } : {}),
+    }))
     return dynamicRow({
       path: pathName,
       metadata: {
@@ -568,11 +574,7 @@ function checkRows(resolution: ConfigReadSuccess): ConfigProperty[] {
       defaultValue: undefined,
       hasDefault: false,
       source,
-      entries: entries.map((entry) => ({
-        ...entry,
-        path: pathName,
-        ...(Array.isArray(entry.value) ? { value: entry.value.find((item) => isPlainObject(item) && item.id === id) ?? null } : {}),
-      })),
+      entries: checkEntries,
       substitutions: resolution.substitutions,
       config: resolution.effective,
       collectionPath: "checks",
@@ -744,8 +746,9 @@ export class ConfigReadService {
     const preliminary = readConfigProvenance(base)
     if (preliminary.kind === "invalid") return { kind: "invalid", issues: preliminary.issues }
     const discovery = discoveryOf(preliminary)
+    const targets = repositoryTargets(project.path, "hub", discovery)
     const discovered = discoverRepositories(project.path, discovery)
-    const repositories = discovered.map((hit) => ({ name: hit.name })).sort((left, right) => left.name.localeCompare(right.name))
+    const repositories = targets.filter((target) => target.kind === "child").map((target) => ({ name: target.name })).sort((left, right) => left.name.localeCompare(right.name))
     if (!selector) {
       const context: ConfigContext = {
         kind: "hub",
@@ -765,9 +768,17 @@ export class ConfigReadService {
         }),
       }
     }
-    const resolved = resolvedHubRepository(discovered, selector, discovery)
+    const selectedTarget = resolveRepositoryTarget(targets, selector, discovery.aliases)
+    const resolved: ResolvedRepository | undefined = selectedTarget
+      ? { name: selectedTarget.name, path: selectedTarget.path, names: selectedTarget.names }
+      : resolvedHubRepository(discovered, selector, discovery)
     if (!resolved) return { kind: "unknown-repository" }
-    const resolution = readConfigProvenance({ ...base, repoDir: resolved.path, repoName: resolved.name })
+    const isRoot = selectedTarget?.kind === "root" || resolved.path === path.resolve(project.path)
+    const resolution = readConfigProvenance({
+      ...base,
+      repoDir: resolved.path,
+      ...(isRoot ? {} : { repoName: resolved.name }),
+    })
     if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
     const context: ConfigContext = {
       kind: "hub",
@@ -781,7 +792,7 @@ export class ConfigReadService {
         status: resolution.kind === "unconfigured" ? "unconfigured" : "ok",
         context,
         resolution,
-        revisions: revisionsFor(writableFilePaths(project.path, resolved.path, resolved.name)),
+        revisions: revisionsFor(writableFilePaths(project.path, resolved.path, isRoot ? undefined : resolved.name)),
         ...(resolution.kind === "unconfigured" ? { guidance: unconfiguredGuidance() } : {}),
       }),
     }

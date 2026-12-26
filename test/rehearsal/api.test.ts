@@ -267,7 +267,10 @@ describe("rehearsal HTTP API", () => {
       }
 
       const releaseReady = await api.post("/api/projects/p_single/rehearsal/simulate", cookie, {
-        edits: [{ kind: "set", layer: "project", path: "release.adapter", value: "command" }],
+        edits: [
+          { kind: "set", layer: "project", path: "release.adapter", value: "command" },
+          { kind: "set", layer: "project", path: "release.options.publish", value: "echo release" },
+        ],
         fixtureId: "release-leg",
         scenarioId: "happy-path",
       })

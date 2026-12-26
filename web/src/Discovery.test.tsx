@@ -86,12 +86,28 @@ function response(body: unknown, status = 200): Response {
   } as Response
 }
 
+const EMPTY_CATALOG = { ports: [], problems: [] }
+
+function emptyConfig() {
+  return {
+    status: "ok",
+    context: { kind: "single", repository: { name: "configured", selected: true }, repositories: [{ name: "configured" }], repositoryPending: false },
+    tabs: [],
+    layers: [],
+    properties: [],
+    warnings: [],
+    revisions: { project: null, hub: null, repo: null, gitignore: null },
+  }
+}
+
 function baseFetch(discoveryHandler: (url: string, init?: RequestInit) => Promise<Response> | Response) {
   return vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/session") return response({ authenticated: true })
     if (url === "/api/status") return response(STATUS)
     if (url === "/api/projects") return response({ projects: [PROJECT], active: { state: "usable", project: PROJECT } })
     if (url === "/api/folders/suggestions") return response({ suggestions: [] })
+    if (url === "/api/projects/p_single/integrations/catalog") return response(EMPTY_CATALOG)
+    if (url === "/api/projects/p_single/config") return response(emptyConfig())
     if (url === "/api/projects/p_single/discovery" && (init?.method ?? "GET") === "GET") return discoveryHandler(url, init)
     if (url === "/api/projects/p_single/discovery/refresh" && init?.method === "POST") return discoveryHandler(url, init)
     return response({ error: { code: "NOT_FOUND", message: "Not found." } }, 404)
@@ -149,6 +165,8 @@ function twoProjectFetch(handleRefresh: (url: string, init?: RequestInit) => Pro
     if (url === "/api/projects/active" && method === "PUT") return selectActive(init?.body)
     if (url === "/api/projects/p_single/discovery" && method === "GET") return response(projectSnapshot("alpha-mcp", "Alpha server"))
     if (url === "/api/projects/p_other/discovery" && method === "GET") return response(projectSnapshot("beta-mcp", "Beta server"))
+    if (url === "/api/projects/p_single/integrations/catalog" || url === "/api/projects/p_other/integrations/catalog") return response(EMPTY_CATALOG)
+    if (url === "/api/projects/p_single/config" || url === "/api/projects/p_other/config") return response(emptyConfig())
     if (method === "POST") {
       const handled = handleRefreshUrl(url, init)
       if (handled) return handled
@@ -174,7 +192,7 @@ describe("Connect: Discovered in OpenCode panel", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Discovered in OpenCode" })).toBeInTheDocument()
     expect(screen.getByRole("note")).toHaveTextContent(/Read-only discovery/)
     expect(screen.getByRole("note")).toHaveTextContent(/Integration editing/i)
-    expect(screen.getByRole("note")).toHaveTextContent(/hidden/i)
+    expect(screen.getByRole("note")).toHaveTextContent(/connection tests/i)
 
     resolve(response(snapshot()))
     expect(await screen.findByRole("heading", { level: 3, name: /MCP servers/ })).toBeInTheDocument()

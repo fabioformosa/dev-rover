@@ -139,9 +139,16 @@ process.stdin.on("end", () => {
     const worktree = path.join(root, "worktree")
     const logDir = path.join(root, "logs")
     const childMarker = path.join(root, "child-survived.txt")
+    const childTrigger = path.join(root, "child-trigger.txt")
     mkdirSync(worktree)
     const child = script(root, "child.cjs", `
-setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(childMarker)}, "alive"), 5000);
+const fs = require("node:fs");
+const timer = setInterval(() => {
+  if (!fs.existsSync(${JSON.stringify(childTrigger)})) return;
+  clearInterval(timer);
+  fs.writeFileSync(${JSON.stringify(childMarker)}, "alive");
+  process.exit(0);
+}, 50);
 `)
     const hook = script(root, "hang.cjs", `
 const { spawn } = require("node:child_process");
@@ -165,10 +172,12 @@ process.stdin.on("end", () => {
     assert.equal(result.timedOut, true)
     assert.equal(result.exitCode, 124)
     assert.equal(result.timeoutMs, 1000)
-    assert.ok(elapsed < 6000, `elapsed ${elapsed}`)
+    // Killing the tree on Windows goes through taskkill, which can take seconds under the contract shard's load.
+    assert.ok(elapsed < 20_000, `elapsed ${elapsed}`)
     assert.match(formatWorktreeHookFailure("prepare", result), /timed out after 1s/)
     assert.ok(existsSync(result.logPath))
-    await sleep(4000)
+    writeFileSync(childTrigger, "check")
+    await sleep(2000)
     assert.equal(existsSync(childMarker), false, "the child process of the hook was killed too")
   })
 })

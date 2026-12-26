@@ -5,16 +5,35 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { applyEdits, createScanner, findNodeAtLocation, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
 import { defaultUserConfigPath, hubRepoFile } from "../config/load.ts"
+import { defaults } from "../config/defaults.ts"
+import { mergeLayer } from "../config/merge.ts"
 import { isPlainObject } from "../config/jsonc.ts"
-import { getPath } from "../config/merge.ts"
 import { pinRepoSettings } from "../config/pin.ts"
-import { isCredentialPath } from "../config/redact.ts"
+import { isCredentialPath, redactConfiguredValue, redactSubstitutions } from "../config/redact.ts"
 import type { ConfigIssue, DiscoveryConfig } from "../config/index.ts"
 import { CONFIG_SCHEMA, ignoreLocalConfig, projectConfigText, projectScaffold } from "../plugin/init.ts"
 import { workflowProblems } from "../config/workflow.ts"
 import type { DevRoverConfig } from "../config/types.ts"
 import { augmentWorkflowProperties, buildWorkflowModel } from "./workflow-model.ts"
 import { buildRehearsalCatalog, buildRehearsalSimulation } from "./rehearsal/catalog.ts"
+import { buildIntegrationCatalog, configuredAdapterPackages } from "./integrations/catalog.ts"
+import { validateIntegrationConfiguration } from "./integrations/validate.ts"
+import { buildWorkItemsLifecycle, type LifecycleBuildInput } from "./work-items-lifecycle.ts"
+import {
+  buildTemplateInventory,
+  builtinOriginOf,
+  candidateTemplateIssues,
+  canonicalTemplateRef,
+  isCanonicalTemplateRef,
+  isSafeTemplateRef,
+  previewTemplateContent,
+  projectTemplateRefs,
+  referencesFor,
+  resolveTemplatePath,
+  templateReferences,
+  type TemplateFileStateLike,
+} from "./work-items-templates.ts"
+import { builtinTemplateContent } from "../template/index.ts"
 import type {
   ConfigContext,
   ConfigFileChange,
@@ -36,7 +55,19 @@ import type {
   RehearsalDraftIssue,
   RehearsalSimulateRequest,
   RehearsalSimulateResponse,
+  TemplateFileEdit,
+  TemplateInventory,
+  TemplateOverrideRequest,
+  TemplateOverrideResponse,
+  TemplatePreview,
+  TemplatePreviewRequest,
+  TemplateRemoveRequest,
+  TemplateRemoveResponse,
+  TemplateResetRequest,
+  TemplateResetResponse,
+  TemplateUsage,
   WorkflowResponse,
+  WorkItemsLifecycleResponse,
 } from "../ui/contracts/index.ts"
 import { ProjectsRegistryStore } from "../ui/server/registry.ts"
 import { PRESENTATION } from "./config-catalog.ts"
@@ -45,6 +76,7 @@ import { buildConfigProperties, unconfiguredGuidance } from "./config-service.ts
 import { runConfigDoctor, type ConfigDoctorContext } from "./config-doctor.ts"
 import { readTextIfExists, revisionOfFile, revisionOfText, textDiff } from "./config-files.ts"
 import { discoverRepositories, resolveRepositorySelector, safeRepositorySelector, SAFE_REPOSITORY_NAME, type ResolvedRepository } from "./project-context.ts"
+import { repositoryTargets, resolveRepositoryTarget } from "./repository-targets.ts"
 
 export interface ConfigEditServiceOptions {
   readonly registryPath: string
@@ -84,12 +116,46 @@ export type RehearsalSimulationOutcome =
   | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
 
+export type WorkItemsLifecycleOutcome =
+  | { kind: "response"; response: WorkItemsLifecycleResponse }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type TemplateInventoryOutcome =
+  | { kind: "response"; response: TemplateInventory }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type TemplatePreviewOutcome =
+  | { kind: "response"; response: TemplatePreview }
+  | ConfigScopeError
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type TemplateActionOutcome =
+  | { kind: "response"; response: TemplateOverrideResponse | TemplateResetResponse | TemplateRemoveResponse }
+  | ConfigScopeError
+  | { kind: "conflict"; files: string[]; message: string }
+  | { kind: "request-invalid"; message: string; path: string }
+
 export type ConfigSaveOutcome =
   | { kind: "response"; response: ConfigSaveResponse }
   | ConfigScopeError
   | { kind: "conflict"; files: string[]; message: string }
   | { kind: "invalid"; issues: ConfigIssue[] }
   | { kind: "unchanged" }
+  | { kind: "request-invalid"; message: string; path: string }
+
+export type ConfigCandidateOutcome =
+  | {
+    kind: "candidate"
+    projectDir: string
+    projectKind: "single" | "hub"
+    repoDir?: string
+    repoName?: string
+    fileContents: ReadonlyMap<string, string>
+    revisions: ConfigRevisions
+  }
+  | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
 
 interface ProjectEntryLike {
@@ -117,13 +183,15 @@ interface FileState {
   readonly original: string | undefined
   candidate: string | undefined
   readonly baseRevision: string | null
+  /** Template path relative to `.dev-rover/` for template Markdown file states. */
+  readonly templateRef?: string
 }
 
 interface CandidateChange {
   readonly file: FileState
-  readonly operation: "create" | "update"
+  readonly operation: "create" | "update" | "delete"
   readonly previousRevision: string | null
-  readonly revision: string
+  readonly revision: string | null
 }
 
 interface CandidateBuild {
@@ -135,12 +203,14 @@ interface CandidateBuild {
 class EditRequestError extends Error {
   readonly path: string
   readonly code: string | undefined
+  readonly file: string | undefined
 
-  constructor(message: string, field: string, code?: string) {
+  constructor(message: string, field: string, code?: string, file?: string) {
     super(message)
     this.name = "EditRequestError"
     this.path = field
     this.code = code
+    this.file = file
   }
 }
 
@@ -180,9 +250,36 @@ export class ConfigEditService {
     const scope = scopeOutcome.scope
     try {
       const files = this.readFiles(scope)
-      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape)
+      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape, request.templateFiles)
       const resolution = this.resolveCandidate(scope, built.fileContents)
       return { kind: "response", response: this.previewResponse(scope, built, resolution, request.edits) }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /**
+   * Builds the unsaved candidate file contents in memory for read-only consumers such as the
+   * repositories scan and connection-test service. It never writes and never executes commands,
+   * modules or hooks.
+   */
+  async candidate(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<ConfigCandidateOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const files = this.readFiles(scope)
+      const built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape, request.templateFiles)
+      return {
+        kind: "candidate",
+        projectDir: scope.projectDir,
+        projectKind: scope.kind,
+        ...(scope.repoDir ? { repoDir: scope.repoDir } : {}),
+        ...(scope.repoName ? { repoName: scope.repoName } : {}),
+        fileContents: built.fileContents,
+        revisions: revisionsOfFiles(files),
+      }
     } catch (error) {
       if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
       throw error
@@ -197,7 +294,7 @@ export class ConfigEditService {
     try {
       const files = this.readFiles(scope)
       const edits = request?.edits ?? []
-      const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape)
+      const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape, request?.templateFiles)
       const resolution = this.resolveCandidate(scope, built.fileContents)
       const preview = this.previewResponse(scope, built, resolution, edits)
       const effective = resolution.kind === "invalid" ? undefined : resolution.effective
@@ -262,11 +359,11 @@ export class ConfigEditService {
 
   private resolveRehearsalDraft(
     scope: EditScope,
-    request: { edits: readonly ConfigPropertyEdit[]; createInitial?: boolean; creationShape?: CreationShapeId } | undefined,
+    request: { edits: readonly ConfigPropertyEdit[]; createInitial?: boolean; creationShape?: CreationShapeId; templateFiles?: readonly TemplateFileEdit[] } | undefined,
   ): { effective: Record<string, unknown> | undefined; valid: boolean; issues: RehearsalDraftIssue[] } {
     const files = this.readFiles(scope)
     const edits = request?.edits ?? []
-    const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape)
+    const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape, request?.templateFiles)
     const resolution = this.resolveCandidate(scope, built.fileContents)
     const preview = this.previewResponse(scope, built, resolution, edits)
     const issues: RehearsalDraftIssue[] = preview.issues.map((issue) => ({
@@ -279,6 +376,219 @@ export class ConfigEditService {
       valid: preview.valid && resolution.kind !== "invalid",
       issues,
     }
+  }
+
+  /** Builds the Work items lifecycle model and its configuration preview from the draft without writing. */
+  async workItemsLifecycle(projectId: string, selector: string | undefined, request?: ConfigPreviewRequest): Promise<WorkItemsLifecycleOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const files = this.readFiles(scope)
+      const edits = request?.edits ?? []
+      const built = this.buildCandidate(scope, files, edits, request?.createInitial === true, request?.creationShape, request?.templateFiles)
+      const resolution = this.resolveCandidate(scope, built.fileContents)
+      const preview = this.previewResponse(scope, built, resolution, edits)
+      const lifecycle = buildWorkItemsLifecycle(this.lifecycleInput(scope, files, resolution))
+      return { kind: "response", response: { lifecycle, preview } }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Lists built-in and project templates with usage and real assignment state for the draft; never writes. */
+  async templatesInventory(projectId: string, selector: string | undefined, request?: ConfigPreviewRequest): Promise<TemplateInventoryOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const files = this.readFiles(scope)
+      const built = this.buildCandidate(scope, files, request?.edits ?? [], request?.createInitial === true, request?.creationShape, request?.templateFiles)
+      const raw = this.rawConfigFor(scope, files)
+      const projectFile = files.find((file) => file.id === "project")
+      const projectLayer = parseConfigLayerText(projectFile?.candidate) ?? {}
+      const response = buildTemplateInventory({
+        projectDir: scope.projectDir,
+        effective: raw.effective,
+        sources: raw.sources,
+        defaults: defaults(),
+        projectLayer,
+        draftTemplateFiles: templateFileStatesOf(built.files),
+      })
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Parses draft template Markdown with the real parser and the loader acceptance-criteria rule; never writes. */
+  async templatePreview(projectId: string, selector: string | undefined, request: TemplatePreviewRequest): Promise<TemplatePreviewOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      if (!/^builtin:[a-z0-9-]+$/.test(request.ref) && !isSafeTemplateRef(request.ref)) {
+        throw new EditRequestError("Invalid template reference.", "ref")
+      }
+      const files = this.readFiles(scope)
+      const draft = request.draft
+      const built = this.buildCandidate(scope, files, draft?.edits ?? [], draft?.createInitial === true, draft?.creationShape, draft?.templateFiles)
+      const resolution = this.resolveCandidate(scope, built.fileContents)
+      const effective = resolution.kind === "invalid" ? this.rawConfigFor(scope, files).effective : resolution.effective
+      const tracker = ownValue(effective, "tracker")
+      const requireAcceptanceCriteria = ownValue(tracker, "require_acceptance_criteria") !== false
+      const planReferenced = templateReferences(effective).some((reference) => reference.scope === "plan" && reference.value === request.ref)
+      const response = previewTemplateContent({ ref: request.ref, content: request.content, requireAcceptanceCriteria, planReferenced })
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Adds a project override of a built-in template and re-points every referencing key in one action. */
+  async overrideTemplate(projectId: string, selector: string | undefined, request: TemplateOverrideRequest): Promise<TemplateActionOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      if (!/^builtin:[a-z0-9-]+$/.test(request.ref)) throw new EditRequestError("Only a built-in template can be overridden.", "ref")
+      const content = builtinTemplateContent(request.ref)
+      if (content === undefined) throw new EditRequestError(`Unknown built-in template "${request.ref}".`, "ref")
+      const name = request.ref.slice("builtin:".length)
+      const targetRef = canonicalTemplateRef(name)
+      const targetPath = resolveTemplatePath(scope.projectDir, targetRef)!
+      const draftOps = request.draft?.templateFiles ?? []
+      const draftTouchesTarget = draftOps.some((operation) => operation.path === targetRef && operation.content !== null)
+      if (existsSync(targetPath) || draftTouchesTarget) {
+        return { kind: "conflict", files: [`.dev-rover/${targetRef}`], message: `Template .dev-rover/${targetRef} already exists. Choose another name.` }
+      }
+      const files = this.readFiles(scope)
+      const draft = request.draft
+      this.buildCandidate(scope, files, draft?.edits ?? [], draft?.createInitial === true, draft?.creationShape, draft?.templateFiles)
+      const raw = this.rawConfigFor(scope, files)
+      const references = referencesFor(raw.effective, request.ref)
+      const edits: ConfigPropertyEdit[] = references.map((reference) => ({
+        kind: "set",
+        layer: "project",
+        path: reference.key,
+        value: targetRef,
+      }))
+      const response: TemplateOverrideResponse = {
+        edits,
+        templateFile: { path: targetRef, content, create: true },
+      }
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Re-points keys referencing a built-in override back to the built-in and deletes only unreferenced files. */
+  async resetTemplate(projectId: string, selector: string | undefined, request: TemplateResetRequest): Promise<TemplateActionOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      const builtinRef = builtinOriginOf(request.path)
+      if (!isCanonicalTemplateRef(request.path) || builtinRef === undefined) {
+        throw new EditRequestError("Only a canonical project override of a built-in template can be reset.", "path")
+      }
+      const draft = request.draft
+      const targetPath = resolveTemplatePath(scope.projectDir, request.path)!
+      const draftCreatesTarget = (draft?.templateFiles ?? []).some((operation) => operation.path === request.path && operation.content !== null)
+      if (!existsSync(targetPath) && !draftCreatesTarget) {
+        throw new EditRequestError(`Template .dev-rover/${request.path} does not exist.`, "path")
+      }
+      const files = this.readFiles(scope)
+      this.buildCandidate(scope, files, draft?.edits ?? [], draft?.createInitial === true, draft?.creationShape, draft?.templateFiles)
+      const raw = this.rawConfigFor(scope, files)
+      const references = referencesFor(raw.effective, request.path)
+      const edits: ConfigPropertyEdit[] = references.map((reference) => ({
+        kind: "set",
+        layer: "project",
+        path: reference.key,
+        value: builtinRef,
+      }))
+      const combinedEdits = [...(draft?.edits ?? []), ...edits]
+      const afterFiles = this.readFiles(scope)
+      this.buildCandidate(scope, afterFiles, combinedEdits, draft?.createInitial === true, draft?.creationShape, draft?.templateFiles)
+      const afterRaw = this.rawConfigFor(scope, afterFiles)
+      const remaining = referencesFor(afterRaw.effective, request.path) as TemplateUsage[]
+      const response: TemplateResetResponse = remaining.length > 0
+        ? { edits, templateFile: null, kept: true, remainingReferences: remaining }
+        : { edits, templateFile: { path: request.path, content: null }, kept: false, remainingReferences: [] }
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  /** Removes an unreferenced custom project template, reporting remaining references instead of deleting. */
+  async removeTemplate(projectId: string, selector: string | undefined, request: TemplateRemoveRequest): Promise<TemplateActionOutcome> {
+    const scopeOutcome = await this.resolveScope(projectId, selector)
+    if (scopeOutcome.kind !== "scope") return scopeOutcome
+    const scope = scopeOutcome.scope
+    try {
+      if (!isSafeTemplateRef(request.path)) throw new EditRequestError("Invalid template path.", "path")
+      if (builtinOriginOf(request.path) !== undefined) {
+        throw new EditRequestError("A built-in override is reset back to its built-in template, not removed directly.", "path")
+      }
+      const draft = request.draft
+      const targetPath = resolveTemplatePath(scope.projectDir, request.path)!
+      const draftCreatesTarget = (draft?.templateFiles ?? []).some((operation) => operation.path === request.path && operation.content !== null)
+      if (!existsSync(targetPath) && !draftCreatesTarget) {
+        throw new EditRequestError(`Template .dev-rover/${request.path} does not exist.`, "path")
+      }
+      const files = this.readFiles(scope)
+      this.buildCandidate(scope, files, draft?.edits ?? [], draft?.createInitial === true, draft?.creationShape, draft?.templateFiles)
+      const raw = this.rawConfigFor(scope, files)
+      const remaining = referencesFor(raw.effective, request.path) as TemplateUsage[]
+      const response: TemplateRemoveResponse = remaining.length > 0
+        ? { templateFile: null, kept: true, remainingReferences: remaining }
+        : { templateFile: { path: request.path, content: null }, kept: false, remainingReferences: [] }
+      return { kind: "response", response }
+    } catch (error) {
+      if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
+      throw error
+    }
+  }
+
+  private lifecycleInput(scope: EditScope, files: FileState[], resolution: ConfigReadResolution): LifecycleBuildInput {
+    if (resolution.kind !== "invalid") {
+      const redacted = redactConfiguredValue(resolution.effective, "", resolution.substitutions)
+      return {
+        effective: isPlainObject(redacted) ? redacted : resolution.effective,
+        defaults: resolution.defaults,
+        provenance: resolution.provenance,
+        sources: resolution.sources,
+        projectDir: scope.projectDir,
+      }
+    }
+    const raw = this.rawConfigFor(scope, files)
+    return {
+      effective: raw.effective,
+      defaults: defaults(),
+      provenance: {},
+      sources: raw.sources,
+      projectDir: scope.projectDir,
+    }
+  }
+
+  private rawConfigFor(scope: EditScope, files: readonly FileState[]): { effective: Record<string, unknown>; sources: Record<string, string> } {
+    const userPath = this.userConfigPath ?? defaultUserConfigPath(this.env, this.home)
+    const candidateText = (id: ConfigFileId): string | undefined => files.find((file) => file.id === id)?.candidate
+    return mergeRawConfigLayers([
+      readTextIfExists(userPath),
+      candidateText("project"),
+      readTextIfExists(path.join(scope.projectDir, ".dev-rover", "config.local.jsonc")),
+      candidateText("hub"),
+      candidateText("repo"),
+    ])
   }
 
   /** Saves through one serial queue: validates every candidate before any write and rechecks revisions twice. */
@@ -301,12 +611,21 @@ export class ConfigEditService {
     if (resolution.kind === "invalid") return { kind: "invalid", issues: resolution.issues }
     const workflowIssues = workflowIssuesFor(resolution)
     if (workflowIssues.length > 0) return { kind: "invalid", issues: workflowIssues }
+    const integrationIssues = validateIntegrationConfiguration(
+      resolution.effective as unknown as DevRoverConfig,
+      scope.projectDir,
+      configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
+      resolution.substitutions,
+      this.env,
+    )
+    if (integrationIssues.length > 0) return { kind: "invalid", issues: integrationIssues }
+    const templateIssues = this.templateIssuesFor(scope, resolution, prepared.files)
+    if (templateIssues.length > 0) return { kind: "invalid", issues: templateIssues }
     if (this.beforeRevisionRecheck) await this.beforeRevisionRecheck()
-    const current = this.revisionsOf(scope)
-    const changedSinceRead = prepared.changes.filter((change) => current[change.file.id] !== change.previousRevision)
+    const changedSinceRead = prepared.changes.filter((change) => revisionOfFile(change.file.path) !== change.previousRevision)
     if (changedSinceRead.length > 0) return this.conflictOutcome(changedSinceRead.map((change) => change.file.source))
     const written = await this.writeChanges(prepared.changes)
-    const after = this.revisionsOf(scope)
+    const after = this.revisionsAfter(scope, prepared.changes)
     if (written.firstFailure !== undefined) {
       const response: ConfigSaveResponse = {
         status: "partial",
@@ -331,28 +650,44 @@ export class ConfigEditService {
     return { kind: "response", response }
   }
 
+  private prepareSaveErrorOutcome(files: readonly FileState[], request: ConfigSaveRequest, error: EditRequestError): ConfigSaveOutcome {
+    if (error.code === "initial-exists") {
+      const project = files.find((file) => file.id === "project")
+      const source = project?.source ?? ".dev-rover/config.jsonc"
+      if (!project || request.expectedRevisions.project !== project.baseRevision) {
+        return this.conflictOutcome([source], "Project configuration already exists.")
+      }
+    }
+    if (error.code === "template-exists" && error.file !== undefined) {
+      return this.conflictOutcome([error.file], `Template file ${error.file} already exists.`)
+    }
+    if (error.code === "template-missing" && error.file !== undefined) {
+      const expected = request.expectedRevisions.templates?.[error.file]
+      if (typeof expected === "string") {
+        return this.conflictOutcome([error.file], `Template file ${error.file} changed on disk.`)
+      }
+    }
+    return { kind: "request-invalid", message: error.message, path: error.path }
+  }
+
   private prepareSave(scope: EditScope, request: ConfigSaveRequest):
-    | { kind: "ready"; changes: CandidateChange[]; fileContents: ReadonlyMap<string, string> }
+    | { kind: "ready"; changes: CandidateChange[]; fileContents: ReadonlyMap<string, string>; files: FileState[] }
     | { kind: "outcome"; outcome: ConfigSaveOutcome } {
     let files: FileState[] = []
     let built: CandidateBuild
     try {
       files = this.readFiles(scope)
-      built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape)
+      built = this.buildCandidate(scope, files, request.edits, request.createInitial === true, request.creationShape, request.templateFiles)
     } catch (error) {
       if (!(error instanceof EditRequestError)) throw error
-      if (error.code === "initial-exists") {
-        const project = files.find((file) => file.id === "project")
-        const source = project?.source ?? ".dev-rover/config.jsonc"
-        if (!project || request.expectedRevisions.project !== project.baseRevision) {
-          return { kind: "outcome", outcome: this.conflictOutcome([source], "Project configuration already exists.") }
-        }
-      }
-      return { kind: "outcome", outcome: { kind: "request-invalid", message: error.message, path: error.path } }
+      const outcome = this.prepareSaveErrorOutcome(files, request, error)
+      return { kind: "outcome", outcome }
     }
     if (built.changes.length === 0) return { kind: "outcome", outcome: { kind: "unchanged" } }
     const stale = built.changes.filter((change) => {
-      const expected = request.expectedRevisions[change.file.id]
+      const expected = change.file.id === "template"
+        ? request.expectedRevisions.templates?.[change.file.source]
+        : request.expectedRevisions[change.file.id]
       return expected === undefined || expected !== change.previousRevision
     })
     const conflictFiles = stale.map((change) => change.file.source)
@@ -365,7 +700,7 @@ export class ConfigEditService {
     if (conflictFiles.length > 0) {
       return { kind: "outcome", outcome: this.conflictOutcome(conflictFiles) }
     }
-    return { kind: "ready", changes: built.changes, fileContents: built.fileContents }
+    return { kind: "ready", changes: built.changes, fileContents: built.fileContents, files: built.files }
   }
 
   private async writeChanges(changes: readonly CandidateChange[]): Promise<{ results: ConfigSaveFileResult[]; firstFailure: string | undefined }> {
@@ -377,8 +712,13 @@ export class ConfigEditService {
         continue
       }
       try {
-        await this.replaceAtomic(change.file, change.file.candidate ?? "")
-        results.push(this.fileResult(change.file, "replaced", revisionOfText(change.file.candidate), undefined))
+        if (change.file.candidate === undefined) {
+          await rm(change.file.path, { force: true })
+          results.push(this.fileResult(change.file, "deleted", revisionOfFile(change.file.path), undefined))
+        } else {
+          await this.replaceAtomic(change.file, change.file.candidate)
+          results.push(this.fileResult(change.file, "replaced", revisionOfText(change.file.candidate), undefined))
+        }
       } catch (error) {
         firstFailure = errorMessage(error)
         results.push(this.fileResult(change.file, "untouched", revisionOfFile(change.file.path), firstFailure))
@@ -397,42 +737,8 @@ export class ConfigEditService {
     }
     const projectDir = project.path
     const discovery = this.discoveryFor(projectDir)
-    if (project.kind === "single") {
-      const repository = singleRepository(projectDir, discovery)
-      if (selector !== undefined && selector !== "") {
-        const chosen = resolveRepositorySelector([{ name: repository.name, names: repository.names, path: repository.path }], selector, discovery.aliases)
-        if (!chosen) return { kind: "unknown-repository" }
-      }
-      const context: ConfigContext = {
-        kind: "single",
-        repository: { name: repository.name, selected: true },
-        repositories: [{ name: repository.name }],
-        repositoryPending: false,
-      }
-      return { kind: "scope", scope: { projectDir, kind: "single", context, repoDir: projectDir } }
-    }
-    const discovered = discoverRepositories(projectDir, discovery)
-    const repositories = discovered.map((hit) => ({ name: hit.name })).sort((left, right) => left.name.localeCompare(right.name))
-    if (!selector) {
-      const context: ConfigContext = {
-        kind: "hub",
-        repository: null,
-        repositories,
-        repositoryPending: true,
-        repositoryPrompt: "Select a repository to inspect its configuration and repository-scoped layers. dev-rover never guesses a repository in a hub.",
-      }
-      return { kind: "scope", scope: { projectDir, kind: "hub", context } }
-    }
-    const resolved = resolvedHubRepository(discovered, selector, discovery)
-    if (!resolved) return { kind: "unknown-repository" }
-    if (!safeRepositorySelector(resolved.name)) return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
-    const context: ConfigContext = {
-      kind: "hub",
-      repository: { name: resolved.name, selected: true },
-      repositories,
-      repositoryPending: false,
-    }
-    return { kind: "scope", scope: { projectDir, kind: "hub", context, repoDir: resolved.path, repoName: resolved.name } }
+    if (project.kind === "single") return singleScope(projectDir, selector, discovery)
+    return hubScope(projectDir, selector, discovery)
   }
 
   private usableDirectory(dir: string): boolean {
@@ -490,7 +796,7 @@ export class ConfigEditService {
     explicitPath?: string,
   ): FileState {
     const logical = explicitPath ?? path.join(rootDir, ...segments)
-    assertContained(rootDir, logical, field)
+    assertContained(projectRoot, logical, field)
     const original = readTextIfExists(logical)
     return {
       id,
@@ -503,11 +809,19 @@ export class ConfigEditService {
     }
   }
 
-  private buildCandidate(scope: EditScope, files: FileState[], edits: readonly ConfigPropertyEdit[], createInitial: boolean, creationShape?: CreationShapeId): CandidateBuild {
+  private buildCandidate(
+    scope: EditScope,
+    files: FileState[],
+    edits: readonly ConfigPropertyEdit[],
+    createInitial: boolean,
+    creationShape?: CreationShapeId,
+    templateFiles?: readonly TemplateFileEdit[],
+  ): CandidateBuild {
     const project = files.find((file) => file.id === "project")!
     const gitignore = files.find((file) => file.id === "gitignore")!
-    if (createInitial) this.applyInitialCandidate(scope, project, gitignore, edits, creationShape)
-    for (const edit of edits) this.applyEditToFiles(files, edit)
+    if (createInitial) this.applyInitialCandidate(scope, files, project, gitignore, edits, creationShape)
+    for (const edit of edits) this.applyEditToFiles(scope, files, edit)
+    for (const edit of templateFiles ?? []) this.applyTemplateFileEdit(scope, files, edit)
     const changes = collectChanges(files)
     const fileContents = new Map<string, string>()
     for (const change of changes) {
@@ -516,7 +830,56 @@ export class ConfigEditService {
     return { files, changes, fileContents }
   }
 
-  private applyInitialCandidate(scope: EditScope, project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[], creationShape?: CreationShapeId): void {
+  private applyTemplateFileEdit(scope: EditScope, files: FileState[], edit: TemplateFileEdit): void {
+    if (!isSafeTemplateRef(edit.path)) {
+      throw new EditRequestError("Invalid template path. Use a relative Markdown path under .dev-rover/ with no traversal.", "template")
+    }
+    const ref = edit.path
+    const absolute = resolveTemplatePath(scope.projectDir, ref)!
+    assertContained(scope.projectDir, absolute, "template")
+    const existing = files.find((file) => file.id === "template" && file.path === absolute)
+    if (existing) {
+      this.applyExistingTemplateState(scope, files, existing, edit)
+      return
+    }
+    const original = readTextIfExists(absolute)
+    this.assertTemplateEditTarget(scope, ref, edit, original, existsSync(absolute))
+    files.push(templateFileState(ref, absolute, original, edit.content === null ? undefined : edit.content))
+  }
+
+  private assertTemplateEditTarget(scope: EditScope, ref: string, edit: TemplateFileEdit, original: string | undefined, existingOnDisk: boolean): void {
+    if (original !== undefined) {
+      if (!projectTemplateRefs(scope.projectDir).includes(ref)) {
+        throw new EditRequestError("Only project template Markdown files discovered under .dev-rover/ can be edited.", "template")
+      }
+      if (edit.create === true) throw templateExistsError(ref)
+      return
+    }
+    if (edit.content === null) throw templateMissingError(ref)
+    if (!isCanonicalTemplateRef(ref)) {
+      const message = "New templates can only be created at .dev-rover/templates/<safe-name>.md with a lowercase slug name."
+      throw edit.create === true
+        ? new EditRequestError(message, "template")
+        : new EditRequestError(message, "template", "template-missing", `.dev-rover/${ref}`)
+    }
+    if (existingOnDisk) throw templateExistsError(ref)
+  }
+
+  private applyExistingTemplateState(scope: EditScope, files: FileState[], existing: FileState, edit: TemplateFileEdit): void {
+    const ref = edit.path
+    if (edit.create === true && existing.original !== undefined) throw templateExistsError(ref)
+    if (edit.content === null) {
+      if (existing.original === undefined) files.splice(files.indexOf(existing), 1)
+      else existing.candidate = undefined
+      return
+    }
+    if (existing.original !== undefined && !projectTemplateRefs(scope.projectDir).includes(ref)) {
+      throw new EditRequestError("Only project template Markdown files discovered under .dev-rover/ can be edited.", "template")
+    }
+    existing.candidate = edit.content
+  }
+
+  private applyInitialCandidate(scope: EditScope, files: readonly FileState[], project: FileState, gitignore: FileState, edits: readonly ConfigPropertyEdit[], creationShape?: CreationShapeId): void {
     const scaffold = creationShape !== undefined
       ? creationBaseText(creationShape)
       : projectConfigText(projectScaffold(scope.projectDir))
@@ -528,7 +891,7 @@ export class ConfigEditService {
       if (updated === ignored) {
         throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
       }
-      const expected = initialProjectText(scaffold, edits)
+      const expected = initialProjectText(scaffold, edits, (projectText) => this.editContext(scope, files, { id: "project", text: projectText }))
       if (project.original !== expected) {
         throw new EditRequestError("Project configuration already exists.", "project", "initial-exists")
       }
@@ -539,7 +902,7 @@ export class ConfigEditService {
     if (updated !== ignored) gitignore.candidate = updated
   }
 
-  private applyEditToFiles(files: readonly FileState[], edit: ConfigPropertyEdit): void {
+  private applyEditToFiles(scope: EditScope, files: readonly FileState[], edit: ConfigPropertyEdit): void {
     const target = files.find((file) => file.id === edit.layer)
     if (!target || !target.editable) throw new EditRequestError(`Layer ${edit.layer} is not writable.`, edit.layer)
     if (edit.layer === "project" && target.candidate === undefined) {
@@ -547,7 +910,26 @@ export class ConfigEditService {
     }
     if (edit.kind === "remove" && target.candidate === undefined) return
     const text = target.candidate ?? starterText(edit.layer)
-    target.candidate = applyPropertyEdit(text, edit)
+    target.candidate = applyPropertyEdit(text, edit, this.editContext(scope, files, { id: edit.layer, text }))
+  }
+
+  /** Raw effective layers for shape resolution, never resolving environment or file substitutions. */
+  private editContext(scope: EditScope, files: readonly FileState[], target: { id: ConfigFileId; text: string | undefined }): PropertyEditContext {
+    const candidateText = (id: ConfigFileId): string | undefined => {
+      if (id === target.id) return target.text
+      return files.find((file) => file.id === id)?.candidate
+    }
+    const userPath = this.userConfigPath ?? defaultUserConfigPath(this.env, this.home)
+    return {
+      projectDir: scope.projectDir,
+      effective: mergeRawConfigLayers([
+        readTextIfExists(userPath),
+        candidateText("project"),
+        readTextIfExists(path.join(scope.projectDir, ".dev-rover", "config.local.jsonc")),
+        candidateText("hub"),
+        candidateText("repo"),
+      ]).effective,
+    }
   }
 
   private resolveCandidate(scope: EditScope, fileContents: ReadonlyMap<string, string>): ConfigReadResolution {
@@ -563,9 +945,19 @@ export class ConfigEditService {
   }
 
   private previewResponse(scope: EditScope, built: CandidateBuild, resolution: ConfigReadResolution, edits: readonly ConfigPropertyEdit[]): ConfigPreviewResponse {
+    const integrationIssues = resolution.kind === "invalid"
+      ? []
+      : validateIntegrationConfiguration(
+        resolution.effective as unknown as DevRoverConfig,
+        scope.projectDir,
+        configSourceLabel(path.join(scope.projectDir, ".dev-rover", "config.jsonc"), scope.projectDir),
+        resolution.substitutions,
+        this.env,
+      )
     const workflowIssues = resolution.kind === "invalid" ? [] : workflowIssuesFor(resolution).map((issue) => ({ source: issue.source, ...(issue.path !== undefined ? { path: issue.path } : {}), message: issue.message }))
-    const valid = resolution.kind !== "invalid" && workflowIssues.length === 0
-    const issues = [...validationIssuesOf(resolution), ...workflowIssues]
+    const templateIssues = resolution.kind === "invalid" ? [] : this.templateIssuesFor(scope, resolution, built.files)
+    const valid = resolution.kind !== "invalid" && integrationIssues.length === 0 && workflowIssues.length === 0 && templateIssues.length === 0
+    const issues = [...validationIssuesOf(resolution), ...integrationIssues, ...workflowIssues, ...templateIssues]
     const properties = resolution.kind === "invalid" ? [] : buildConfigProperties(resolution)
     const status = previewStatus(scope, resolution)
     const affectedFiles = built.changes.map((change) => previewFileChange(change))
@@ -584,6 +976,33 @@ export class ConfigEditService {
     }
   }
 
+  private templateIssuesFor(scope: EditScope, resolution: ConfigReadSuccess, files: readonly FileState[]): ConfigValidationIssue[] {
+    const templateFiles = templateFileStatesOf(files)
+    const overlay = new Map<string, string | undefined>()
+    for (const file of files) {
+      if (file.id === "template") overlay.set(file.path, file.candidate)
+    }
+    return candidateTemplateIssues({
+      projectDir: scope.projectDir,
+      effective: resolution.effective,
+      sources: resolution.sources,
+      templateFiles,
+      overlay,
+    }).map((issue) => ({
+      ...issue,
+      message: redactSubstitutions(issue.message, resolution.substitutions),
+    }))
+  }
+
+  private revisionsAfter(scope: EditScope, changes: readonly CandidateChange[]): ConfigRevisions {
+    const revisions = this.revisionsOf(scope)
+    const templateChanges = changes.filter((change) => change.file.id === "template")
+    if (templateChanges.length === 0) return revisions
+    const templates: Record<string, string | null> = { ...(revisions.templates ?? {}) }
+    for (const change of templateChanges) templates[change.file.source] = revisionOfFile(change.file.path)
+    return { ...revisions, templates }
+  }
+
   private revisionsOf(scope: EditScope): ConfigRevisions {
     try {
       const files = this.readFiles(scope)
@@ -593,7 +1012,7 @@ export class ConfigEditService {
     }
   }
 
-  private fileResult(file: FileState, status: "replaced" | "untouched", revision: string | null, error: string | undefined): ConfigSaveFileResult {
+  private fileResult(file: FileState, status: "replaced" | "deleted" | "untouched", revision: string | null, error: string | undefined): ConfigSaveFileResult {
     return {
       layer: file.id,
       source: file.source,
@@ -643,18 +1062,55 @@ export class ConfigEditService {
   }
 }
 
+function templateExistsError(ref: string): EditRequestError {
+  return new EditRequestError(`Template file .dev-rover/${ref} already exists. Choose another name.`, "template", "template-exists", `.dev-rover/${ref}`)
+}
+
+function templateMissingError(ref: string): EditRequestError {
+  return new EditRequestError(`Template file .dev-rover/${ref} does not exist.`, "template", "template-missing", `.dev-rover/${ref}`)
+}
+
+function templateFileState(ref: string, absolute: string, original: string | undefined, candidate: string | undefined): FileState {
+  return {
+    id: "template",
+    path: absolute,
+    source: `.dev-rover/${ref}`,
+    editable: true,
+    original,
+    candidate,
+    baseRevision: revisionOfText(original),
+    templateRef: ref,
+  }
+}
+
 function collectChanges(files: readonly FileState[]): CandidateChange[] {
   const changes: CandidateChange[] = []
   for (const file of files) {
-    if (file.candidate === file.original || file.candidate === undefined) continue
+    if (file.candidate === file.original) continue
+    if (file.candidate === undefined && file.original === undefined) continue
+    let operation: CandidateChange["operation"]
+    if (file.original === undefined) operation = "create"
+    else if (file.candidate === undefined) operation = "delete"
+    else operation = "update"
     changes.push({
       file,
-      operation: file.original === undefined ? "create" : "update",
+      operation,
       previousRevision: file.baseRevision,
-      revision: revisionOfText(file.candidate)!,
+      revision: revisionOfText(file.candidate),
     })
   }
   return changes
+}
+
+function templateFileStatesOf(files: readonly FileState[]): TemplateFileStateLike[] {
+  return files
+    .filter((file) => file.id === "template" && file.templateRef !== undefined)
+    .map((file) => ({
+      ref: file.templateRef!,
+      source: file.source,
+      original: file.original,
+      candidate: file.candidate,
+    }))
 }
 
 function validationIssuesOf(resolution: ConfigReadResolution): ConfigValidationIssue[] {
@@ -675,7 +1131,7 @@ function previewStatus(scope: EditScope, resolution: ConfigReadResolution): Conf
 function previewFileChange(change: CandidateChange): ConfigFileChange {
   const redact = (text: string | undefined): string | undefined => {
     if (text === undefined) return undefined
-    return change.file.id === "gitignore" ? text : redactJsoncCredentials(text)
+    return change.file.id === "gitignore" || change.file.id === "template" ? text : redactJsoncCredentials(text)
   }
   const before = redact(change.file.original)
   const after = redact(change.file.candidate)
@@ -690,11 +1146,11 @@ function previewFileChange(change: CandidateChange): ConfigFileChange {
   }
 }
 
-function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit[]): string {
+function initialProjectText(scaffold: string, edits: readonly ConfigPropertyEdit[], contextFor: (text: string) => PropertyEditContext): string {
   let text = scaffold
   for (const edit of edits) {
     if (edit.layer !== "project") continue
-    text = applyPropertyEdit(text, edit)
+    text = applyPropertyEdit(text, edit, contextFor(text))
   }
   return text
 }
@@ -727,25 +1183,71 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function singleRepository(projectDir: string, discovery: DiscoveryConfig): ResolvedRepository {
-  const hits = discoverRepositories(projectDir, discovery)
-  const root = hits.find((hit) => hit.root === true || path.resolve(hit.path) === path.resolve(projectDir))
-  if (root) return { name: root.name, path: root.path, names: root.names }
-  const name = path.basename(path.resolve(projectDir)) || "repository"
-  return { name, path: path.resolve(projectDir), names: [name] }
+function singleScope(projectDir: string, selector: string | undefined, discovery: DiscoveryConfig): ScopeOutcome {
+  const repository = singleRepository(projectDir, discovery)
+  if (selector !== undefined && selector !== "") {
+    const chosen = resolveRepositorySelector([{ name: repository.name, names: repository.names, path: repository.path }], selector, discovery.aliases)
+    if (!chosen) return { kind: "unknown-repository" }
+  }
+  const context: ConfigContext = {
+    kind: "single",
+    repository: { name: repository.name, selected: true },
+    repositories: [{ name: repository.name }],
+    repositoryPending: false,
+  }
+  return { kind: "scope", scope: { projectDir, kind: "single", context, repoDir: projectDir } }
 }
 
-function resolvedHubRepository(discovered: ReturnType<typeof discoverRepositories>, selector: string, discovery: DiscoveryConfig): ResolvedRepository | undefined {
-  if (!SAFE_REPOSITORY_NAME.test(selector)) return undefined
-  return resolveRepositorySelector(discovered, selector, discovery.aliases)
+function hubScope(projectDir: string, selector: string | undefined, discovery: DiscoveryConfig): ScopeOutcome {
+  const targets = repositoryTargets(projectDir, "hub", discovery)
+  const repositories = targets.filter((target) => target.kind === "child").map((target) => ({ name: target.name })).sort((left, right) => left.name.localeCompare(right.name))
+  if (!selector) {
+    const context: ConfigContext = {
+      kind: "hub",
+      repository: null,
+      repositories,
+      repositoryPending: true,
+      repositoryPrompt: "Select a repository to inspect its configuration and repository-scoped layers. dev-rover never guesses a repository in a hub.",
+    }
+    return { kind: "scope", scope: { projectDir, kind: "hub", context } }
+  }
+  const selectedTarget = resolveRepositoryTarget(targets, selector, discovery.aliases)
+  if (!selectedTarget) return { kind: "unknown-repository" }
+  return selectedTargetScope(projectDir, selectedTarget, repositories)
+}
+
+function selectedTargetScope(projectDir: string, target: ReturnType<typeof repositoryTargets>[number], repositories: ConfigContext["repositories"]): ScopeOutcome {
+  if (target.kind === "root") return hubContextScope(projectDir, target.name, projectDir, undefined, repositories)
+  if (!safeRepositorySelector(target.name)) return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
+  return hubContextScope(projectDir, target.name, target.path, target.name, repositories)
+}
+
+function hubContextScope(projectDir: string, name: string, repoDir: string, repoName: string | undefined, repositories: ConfigContext["repositories"]): ScopeOutcome {
+  const context: ConfigContext = {
+    kind: "hub",
+    repository: { name, selected: true },
+    repositories,
+    repositoryPending: false,
+  }
+  return { kind: "scope", scope: { projectDir, kind: "hub", context, repoDir, ...(repoName ? { repoName } : {}) } }
+}
+
+function singleRepository(projectDir: string, discovery: DiscoveryConfig): ResolvedRepository {
+  const resolvedDir = path.resolve(projectDir)
+  const hits = discoverRepositories(projectDir, discovery)
+  const root = hits.find((hit) => path.resolve(hit.path) === resolvedDir)
+  if (root) return { name: root.name, path: resolvedDir, names: root.names }
+  const name = path.basename(resolvedDir) || "repository"
+  return { name, path: resolvedDir, names: [name] }
+}
+
+function ownValue(target: unknown, key: string): unknown {
+  return isPlainObject(target) && Object.hasOwn(target, key) ? target[key] : undefined
 }
 
 function propertyValue(target: Record<string, unknown>, dotted: string): unknown {
   let current: unknown = target
-  for (const part of dotted.split(".")) {
-    if (!isPlainObject(current)) return undefined
-    current = current[part]
-  }
+  for (const part of dotted.split(".")) current = ownValue(current, part)
   return current
 }
 
@@ -816,22 +1318,251 @@ function formattingOptionsOf(text: string): { insertSpaces: boolean; tabSize: nu
   return { insertSpaces: true, tabSize: 2, eol }
 }
 
-function applyPropertyEdit(text: string, edit: ConfigPropertyEdit): string {
+type PropertyPathSegment = string | number
+
+function isArrayIndexSegment(segment: string): boolean {
+  return /^(?:0|[1-9]\d*)$/.test(segment)
+}
+
+const INTEGRATION_PORT_NAMES: readonly string[] = ["tracker", "forge", "ci", "release"]
+
+interface EditOptionShape {
+  readonly shape: Record<string, unknown>
+  readonly defaults: Record<string, unknown>
+  readonly actual: Record<string, unknown>
+}
+
+interface PropertyEditContext {
+  readonly projectDir: string
+  readonly effective: Record<string, unknown>
+}
+
+function parseConfigLayerText(text: string | undefined): Record<string, unknown> | undefined {
+  if (text === undefined) return undefined
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (errors.length > 0 || !isPlainObject(parsed)) return undefined
+  return parsed
+}
+
+/** Raw layer merge with the loader's precedence and adapter-reset rules, without resolving substitutions. */
+function mergeRawConfigLayers(layerTexts: ReadonlyArray<string | undefined>): { effective: Record<string, unknown>; sources: Record<string, string> } {
+  const merged = structuredClone(defaults())
+  const sources: Record<string, string> = {}
+  for (const text of layerTexts) {
+    const layer = parseConfigLayerText(text)
+    if (layer) mergeLayer(merged, layer, "layer", sources)
+  }
+  return { effective: merged, sources }
+}
+
+/**
+ * Curated/preset defaults and effective option values for the integration adapter resolved from all
+ * configuration layers, shaped like the configuration document so numeric edit-path segments can
+ * resolve to array indices inside defaults and effective arrays.
+ */
+function defaultShapeForEdit(projectDir: string, effective: Record<string, unknown>, editPath: string): EditOptionShape | undefined {
+  const parts = editPath.split(".")
+  const port = parts[0]
+  if (!port || !INTEGRATION_PORT_NAMES.includes(port) || parts[1] !== "options") return undefined
+  if (!parts.slice(3).some(isArrayIndexSegment)) return undefined
+  const portConfig = ownValue(effective, port)
+  const adapterRaw = ownValue(portConfig, "adapter")
+  const adapterName = typeof adapterRaw === "string" ? adapterRaw : undefined
+  const defaults: Record<string, unknown> = {}
+  if (adapterName !== undefined) {
+    const adaptersRaw = ownValue(effective, "adapters")
+    const packages = Array.isArray(adaptersRaw)
+      ? adaptersRaw.filter((entry): entry is string => typeof entry === "string")
+      : configuredAdapterPackages(projectDir)
+    const catalog = buildIntegrationCatalog(projectDir, packages)
+    const adapter = catalog.ports.find((entry) => entry.port === port)?.adapters.find((entry) => entry.name === adapterName)
+    for (const field of adapter?.fields ?? []) {
+      if (field.hasDefault && field.defaultValue !== undefined) defaults[field.key] = field.defaultValue
+    }
+  }
+  const options = ownValue(portConfig, "options")
+  const actual = isPlainObject(options) ? options : {}
+  const merged = mergeDefaultValue(defaults, actual)
+  return {
+    shape: { [port]: { options: isPlainObject(merged) ? merged : {} } },
+    defaults,
+    actual,
+  }
+}
+
+function nextPathPointer(value: unknown, pointer: PropertyPathSegment): unknown {
+  if (typeof pointer === "number") return Array.isArray(value) ? value[pointer] : undefined
+  return ownValue(value, pointer)
+}
+
+function isArrayPathStep(current: unknown, shape: unknown, part: string): boolean {
+  if (!isArrayIndexSegment(part)) return false
+  if (Array.isArray(current)) return true
+  return current === undefined && Array.isArray(shape)
+}
+
+/**
+ * Resolves dotted edit paths against parsed JSON, turning numeric segments into array indices inside
+ * arrays. When the project file does not have an intermediate container yet, the adapter/preset
+ * default shape tells whether the next container is an array, so inserted values stay arrays.
+ */
+function editPathSegments(root: unknown, dotted: string, shapeRoot?: unknown): PropertyPathSegment[] {
+  const segments: PropertyPathSegment[] = []
+  let current: unknown = root
+  let shape: unknown = shapeRoot
+  for (const part of dotted.split(".")) {
+    const pointer: PropertyPathSegment = isArrayPathStep(current, shape, part) ? Number(part) : part
+    segments.push(pointer)
+    current = nextPathPointer(current, pointer)
+    shape = nextPathPointer(shape, pointer)
+  }
+  return segments
+}
+
+function valueAtSegments(root: unknown, segments: readonly PropertyPathSegment[]): unknown {
+  let current = root
+  for (const segment of segments) {
+    if (typeof segment === "number") {
+      if (!Array.isArray(current)) return undefined
+      current = current[segment]
+    } else {
+      current = ownValue(current, segment)
+    }
+  }
+  return current
+}
+
+function parentContainersPresent(root: unknown, segments: readonly PropertyPathSegment[]): boolean {
+  let current = root
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index]!
+    if (typeof segment === "number") {
+      if (!Array.isArray(current)) return false
+      // The array itself lives in the project file, so extending it at its next index needs no
+      // materialisation from defaults (which would copy inherited credential-bearing siblings).
+      if (segment >= current.length) return true
+      current = current[segment]
+    } else {
+      if (!isPlainObject(current) || !Object.hasOwn(current, segment)) return false
+      current = current[segment]
+    }
+  }
+  return true
+}
+
+function mergeDefaultValue(base: unknown, override: unknown): unknown {
+  if (override === undefined) return structuredClone(base)
+  if (isPlainObject(base) && isPlainObject(override)) {
+    const merged: Record<string, unknown> = structuredClone(base)
+    for (const [key, value] of Object.entries(override)) {
+      merged[key] = mergeDefaultValue(ownValue(base, key), value)
+    }
+    return merged
+  }
+  return structuredClone(override)
+}
+
+function setValueAtSegments(root: unknown, segments: readonly PropertyPathSegment[], value: unknown): unknown {
+  if (segments.length === 0) return structuredClone(value)
+  const head = segments[0]!
+  const rest = segments.slice(1)
+  if (typeof head === "number") {
+    const copy: unknown[] = Array.isArray(root) ? [...root] : []
+    copy[head] = rest.length === 0 ? structuredClone(value) : setValueAtSegments(copy[head], rest, value)
+    return copy
+  }
+  const copy: Record<string, unknown> = isPlainObject(root) ? { ...root } : {}
+  copy[head] = rest.length === 0 ? structuredClone(value) : setValueAtSegments(ownValue(copy, head), rest, value)
+  return copy
+}
+
+function containsRedactedPlaceholder(value: unknown): boolean {
+  if (value === "[redacted]") return true
+  if (Array.isArray(value)) return value.some(containsRedactedPlaceholder)
+  if (isPlainObject(value)) return Object.values(value).some(containsRedactedPlaceholder)
+  return false
+}
+
+/** Whether any key in the value names a credential, such as `targets.0.token`. */
+function containsCredentialPath(value: unknown, at: string): boolean {
+  if (isCredentialPath(at)) return true
+  if (Array.isArray(value)) return value.some((item, index) => containsCredentialPath(item, `${at}.${index}`))
+  if (isPlainObject(value)) {
+    return Object.entries(value).some(([key, item]) => containsCredentialPath(item, at ? `${at}.${key}` : key))
+  }
+  return false
+}
+
+/**
+ * A nested edit below an option key whose parent containers are absent from the project file must
+ * start from the adapter/preset default value: arrays replace on merge, so writing only the edited
+ * element would drop the default siblings. Returns the whole-field value to store, or undefined
+ * when normal path modification already applies.
+ */
+function materialisedDefaultEdit(
+  parsed: Record<string, unknown>,
+  edit: ConfigPropertyEdit,
+  optionShape: EditOptionShape | undefined,
+  segments: readonly PropertyPathSegment[],
+): { edit: ConfigPropertyEdit; segments: readonly string[] } | undefined {
+  if (edit.kind !== "set") return undefined
+  const parts = edit.path.split(".")
+  const [port, section, key] = parts
+  if (!port || section !== "options" || !key || parts.length <= 3) return undefined
+  if (parentContainersPresent(parsed, segments)) return undefined
+  if (!optionShape) return undefined
+  const defaultValue = ownValue(optionShape.defaults, key)
+  const actualValue = ownValue(optionShape.actual, key)
+  if (defaultValue === undefined && actualValue === undefined) return undefined
+  if (containsRedactedPlaceholder(defaultValue)) {
+    throw new EditRequestError(`Cannot edit ${edit.path} because its default value contains redacted credentials; replace the credential explicitly instead.`, edit.path)
+  }
+  const effectiveBase = mergeDefaultValue(defaultValue, actualValue)
+  const wholePath = `${port}.options.${key}`
+  if (containsCredentialPath(effectiveBase, key)) {
+    throw new EditRequestError(`Cannot edit ${edit.path} because the inherited ${wholePath} value contains credentials; set ${wholePath} explicitly to replace it.`, edit.path)
+  }
+  const relativeSegments = editPathSegments(effectiveBase, parts.slice(3).join("."), defaultValue)
+  const wholeValue = setValueAtSegments(effectiveBase, relativeSegments, edit.value)
+  return {
+    edit: { kind: "set", layer: edit.layer, path: wholePath, value: wholeValue as Extract<ConfigPropertyEdit, { kind: "set" }>["value"] },
+    segments: [port, section, key],
+  }
+}
+
+interface PreparedPropertyEdit {
+  readonly parsed: unknown
+  readonly edit: ConfigPropertyEdit
+  readonly segments: PropertyPathSegment[]
+}
+
+function preparePropertyEdit(text: string, edit: ConfigPropertyEdit, context?: PropertyEditContext): PreparedPropertyEdit {
   const parsed = parse(text, [], { allowTrailingComma: true, disallowComments: false })
-  const current = isPlainObject(parsed) ? getPath(parsed, edit.path) : undefined
-  if (edit.kind === "set" && isDeepStrictEqual(current, edit.value)) return text
-  if (edit.kind === "remove" && current === undefined) return text
-  const segments = edit.path.split(".")
+  if (!isPlainObject(parsed)) return { parsed, edit, segments: edit.path.split(".") }
+  const optionShape = context === undefined ? undefined : defaultShapeForEdit(context.projectDir, context.effective, edit.path)
+  const segments = editPathSegments(parsed, edit.path, optionShape?.shape)
+  if (context === undefined) return { parsed, edit, segments }
+  const materialised = materialisedDefaultEdit(parsed, edit, optionShape, segments)
+  if (!materialised) return { parsed, edit, segments }
+  return { parsed, edit: materialised.edit, segments: [...materialised.segments] }
+}
+
+function applyPropertyEdit(text: string, edit: ConfigPropertyEdit, context?: PropertyEditContext): string {
+  const prepared = preparePropertyEdit(text, edit, context)
+  const current = isPlainObject(prepared.parsed) ? valueAtSegments(prepared.parsed, prepared.segments) : undefined
+  if (prepared.edit.kind === "set" && isDeepStrictEqual(current, prepared.edit.value)) return text
+  if (prepared.edit.kind === "remove" && current === undefined) return text
   const formattingOptions = formattingOptionsOf(text)
-  if (edit.kind === "set" && current === undefined) {
-    const inserted = insertProperty(text, segments, edit.value, formattingOptions)
+  if (prepared.edit.kind === "set" && current === undefined && prepared.segments.every((segment) => typeof segment === "string")) {
+    const inserted = insertProperty(text, prepared.segments, prepared.edit.value, formattingOptions)
     if (inserted !== undefined) return inserted
   }
-  const edits = modify(text, segments, edit.kind === "set" ? edit.value : undefined, {
+  const edits = modify(text, prepared.segments, prepared.edit.kind === "set" ? prepared.edit.value : undefined, {
     formattingOptions,
   })
   const result = applyEdits(text, edits)
-  if (edit.kind === "set" && result === text) {
+  if (prepared.edit.kind === "set" && result === text) {
     throw new EditRequestError(`Could not apply the edit to ${edit.path}.`, edit.path)
   }
   return result
@@ -946,11 +1677,15 @@ function ownLineIndent(text: string, offset: number): string | undefined {
 
 function revisionsOfFiles(files: readonly FileState[]): ConfigRevisions {
   const byId = new Map(files.map((file) => [file.id, file.baseRevision]))
+  const templateFiles = files.filter((file) => file.id === "template")
   return {
     project: byId.get("project") ?? null,
     hub: byId.get("hub") ?? null,
     repo: byId.get("repo") ?? null,
     gitignore: byId.get("gitignore") ?? null,
+    ...(templateFiles.length > 0
+      ? { templates: Object.fromEntries(templateFiles.map((file) => [file.source, file.baseRevision])) }
+      : {}),
   }
 }
 

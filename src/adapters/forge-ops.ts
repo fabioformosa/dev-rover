@@ -164,6 +164,15 @@ export function bitbucketMergeMethod(strategy: MergeStrategy): MergeMethod {
   return strategy === "ff-or-merge" ? "merge" : strategy
 }
 
+/** Option keys OperationForge reads from forge.options. */
+export const FORGE_OPERATION_OPTIONS = {
+  operations: "operations",
+  server: "server",
+  cloudId: "cloudId",
+} as const
+
+export const FORGE_OPERATION_OPTION_KEYS: readonly string[] = Object.values(FORGE_OPERATION_OPTIONS)
+
 export interface OperationForgeInput {
   /** The adapter name, for the messages a human reads. */
   adapter: string
@@ -217,7 +226,7 @@ export class OperationForge implements ForgePort {
   private readonly site: string | undefined
 
   constructor(input: OperationForgeInput) {
-    const operations = input.options.operations
+    const operations = input.options[FORGE_OPERATION_OPTIONS.operations]
     if (!isPlainObject(operations)) throw new Error(`forge adapter "${input.adapter}": options.operations is missing`)
     for (const required of READ_OPERATIONS) {
       if (mappedOperation(operations, required) === undefined) {
@@ -230,8 +239,8 @@ export class OperationForge implements ForgePort {
     this.adapter = input.adapter
     this.mergeStrategy = input.mergeStrategy ?? "ff-or-merge"
     this.origin = bitbucketOrigin(input.origin ?? originOf(input.repoDir))
-    this.server = typeof input.options.server === "string" && input.options.server ? input.options.server : undefined
-    this.site = typeof input.options.cloudId === "string" && input.options.cloudId ? input.options.cloudId : undefined
+    this.server = typeof input.options[FORGE_OPERATION_OPTIONS.server] === "string" && input.options[FORGE_OPERATION_OPTIONS.server] ? input.options[FORGE_OPERATION_OPTIONS.server] as string : undefined
+    this.site = typeof input.options[FORGE_OPERATION_OPTIONS.cloudId] === "string" && input.options[FORGE_OPERATION_OPTIONS.cloudId] ? input.options[FORGE_OPERATION_OPTIONS.cloudId] as string : undefined
   }
 
   async actions(): Promise<readonly VerdictAction[]> {

@@ -7,9 +7,11 @@ import { DoctorView } from "./components/DoctorView.tsx"
 import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
+import { RepositoriesView } from "./components/RepositoriesView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
 import { WorkflowView } from "./components/WorkflowView.tsx"
+import { WorkItemsView } from "./components/WorkItemsView.tsx"
 import { useConfigurationRevision } from "./configuration-revision.ts"
 import { resolveDiagnosticTarget, type DiagnosticFocus, type ShellRouteState } from "./diagnostics-navigation.ts"
 import { draftHasPendingChanges, useConfigDraftStore } from "./draftStore.ts"
@@ -252,6 +254,7 @@ function Shell({ status, fetchImpl, dirty, theme, onToggleTheme }: ShellProps) {
             onRetry={() => { void projectsQuery.refetch() }}
             onOpenPicker={() => setPickerOpen(true)}
             onNotify={notify}
+            onOpenSettings={() => selectSection("settings")}
           />
           {pickerOpen ? (
             <FolderPicker
@@ -288,9 +291,12 @@ interface ShellSectionProps {
   readonly onRetry: () => void
   readonly onOpenPicker: () => void
   readonly onNotify: (message: string) => void
+  readonly onOpenSettings: () => void
 }
 
-function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, revision, focus, onNavigate, onRetry, onOpenPicker, onNotify }: ShellSectionProps) {
+function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projectsPending, active, revision, focus, onNavigate, onRetry, onOpenPicker, onNotify, onOpenSettings }: ShellSectionProps) {
+  const activeProjectId = active?.state === "usable" ? active.project.id : null
+  const unavailableMessage = settingsUnavailableMessage(active, projectsPending)
   if (activeId === "projects") {
     return (
       <ProjectsView
@@ -304,47 +310,42 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
       />
     )
   }
-  if (activeId === "workflow") {
-    return (
-      <WorkflowView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-        onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
-      />
-    )
+  switch (activeId) {
+    case "workflow":
+      return (
+        <WorkflowView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+          onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
+        />
+      )
+    case "work-items":
+      return (
+        <WorkItemsView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+        />
+      )
+    case "settings":
+      return <SettingsView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} focus={focus} />
+    case "repos":
+      return <RepositoriesView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+    case "connect":
+      return (
+        <ConnectView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+          onOpenSettings={onOpenSettings}
+        />
+      )
+    case "doctor":
+      return <DoctorView fetchImpl={fetchImpl} activeProjectId={activeProjectId} revision={revision} unavailableMessage={unavailableMessage} onNavigate={onNavigate} />
+    default:
+      return <ActiveView sectionId={activeId} />
   }
-  if (activeId === "settings") {
-    return (
-      <SettingsView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-        focus={focus}
-      />
-    )
-  }
-  if (activeId === "connect") {
-    return (
-      <ConnectView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-      />
-    )
-  }
-  if (activeId === "doctor") {
-    return (
-      <DoctorView
-        fetchImpl={fetchImpl}
-        activeProjectId={active?.state === "usable" ? active.project.id : null}
-        revision={revision}
-        unavailableMessage={settingsUnavailableMessage(active, projectsPending)}
-        onNavigate={onNavigate}
-      />
-    )
-  }
-  return <ActiveView sectionId={activeId} />
 }
 
 function ActiveView({ sectionId }: { readonly sectionId: string }) {

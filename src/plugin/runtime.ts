@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import { resolveExecutable } from "../adapters/exec.ts"
 import { compareHook, describeOverlap, prePushHook } from "../adapters/hooks.ts"
 import { sharedWorktreeHooks, type WorktreeHooks } from "../adapters/worktree-hook.ts"
 import { resolveAdapter } from "../adapters/registry.ts"
+import { safeTrackerTest } from "../application/integrations/safe-tracker.ts"
 import { RUN_FLAGS } from "../command/flags.ts"
 import { parseCommand, USAGE, type Command } from "../command/parse.ts"
 import { allowedLayers, ConfigError, defaultUserConfigPath, driveModeProblem, loadChatLanguage, type ConfigOverride, type DevRoverConfig, type ModelRef } from "../config/index.ts"
@@ -838,12 +838,8 @@ export class DevRover {
       testTracker: async (draft, id) => {
         const project = openProject(dir, { ...options, ...draft.options })
         const resolved = resolveAdapter("tracker", project.config.tracker, { projectDir: dir, packages: project.config.adapters })
-        if (resolved.base !== "local-md") {
-          const bundled = fileURLToPath(new URL(`../../presets/${resolved.name}/preset.jsonc`, import.meta.url))
-          if (resolved.source !== bundled || project.config.tracker.options.module !== undefined || project.config.tracker.options.operations !== undefined) {
-            throw new Error("The guided test does not run custom tracker implementations.")
-          }
-        }
+        const safe = safeTrackerTest("tracker", resolved, project.config.tracker.options)
+        if (!safe.allowed) throw new Error(safe.reason)
         const task = await project.tracker.fetch(id)
         return `Read ${task.id} · ${task.title}\nStatus: ${task.status}\nAcceptance criteria found: ${task.acceptanceCriteria.length}. No work item was changed.`
       },
