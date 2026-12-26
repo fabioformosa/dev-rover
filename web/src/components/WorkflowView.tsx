@@ -441,8 +441,8 @@ async function persistWorkflowDraft(input: {
     if (result.status !== "saved") return { closedReview: true }
     draft.clearAfterSave()
     invalidateDiagnosticsAfterConfigSave(queryClient, activeProjectId)
-    await invalidateDraftQueriesAfterConfigChange(queryClient, activeProjectId)
     await refetch()
+    await invalidateDraftQueriesAfterConfigChange(queryClient, activeProjectId)
     const savedMessage = result.doctor.findings.length === 0
       ? "Configuration saved. Doctor found no problems."
       : `Configuration saved with ${result.doctor.findings.length} doctor finding(s).`
