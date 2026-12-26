@@ -38,4 +38,5 @@ export {
   type ProjectsRegistryStoreOptions,
 } from "./registry.ts"
 export { UiRuntime, type UiOpenResult, type UiRuntimeOptions } from "./runtime.ts"
+export { RepositoriesService, type RepositoriesServiceOptions } from "../../application/repositories-service.ts"
 export { contentTypeFor, MIME_TYPES, resolveAsset } from "./static.ts"

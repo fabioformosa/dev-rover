@@ -25,7 +25,7 @@ describe("checks — per-check ceiling", () => {
     const workspace = { repo: ".", path: dir, branch: "dev-rover/43-timeouts", baseSha: "base" }
 
     const results = await checks.run(workspace, [
-      { id: "slow", run: 'node -e "setTimeout(()=>{}, 5000)"', timeout: "1s" },
+      { id: "slow", run: 'node -e "setTimeout(()=>{}, 60000)"', timeout: "1s" },
       { id: "fast", run: 'node -e "console.log(1)"' },
     ])
 
@@ -49,7 +49,7 @@ describe("checks — per-check ceiling", () => {
 
     const results = await checks.run(
       workspace,
-      [{ id: "slow", run: 'node -e "setTimeout(()=>{}, 5000)"', timeout: "5s" }],
+      [{ id: "slow", run: 'node -e "setTimeout(()=>{}, 60000)"', timeout: "60s" }],
       { slow: 1_000 },
     )
 
@@ -57,8 +57,9 @@ describe("checks — per-check ceiling", () => {
     assert.equal(slow.ok, false)
     assert.equal(slow.timedOut, true)
     assert.equal(slow.timeoutMs, 1_000)
-    // Killing the tree on Windows goes through taskkill, which can take seconds under a shard's load.
-    assert.ok(slow.durationMs !== undefined && slow.durationMs >= 900 && slow.durationMs < 20_000, `duration ${slow.durationMs}`)
+    // Killing the process tree on Windows goes through taskkill, which can take seconds under load;
+    // the 30 s upper bound still separates the resolved 1 s ceiling from the check's own 60 s timeout.
+    assert.ok(slow.durationMs !== undefined && slow.durationMs >= 900 && slow.durationMs < 30_000, `duration ${slow.durationMs}`)
   })
 
   it("resolves the flag over the check's own timeout over the run default", async () => {

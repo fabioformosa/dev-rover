@@ -7,6 +7,7 @@ import { DoctorView } from "./components/DoctorView.tsx"
 import { FolderPicker } from "./components/FolderPicker.tsx"
 import { NavigationRail } from "./components/NavigationRail.tsx"
 import { ProjectsView } from "./components/ProjectsView.tsx"
+import { RepositoriesView } from "./components/RepositoriesView.tsx"
 import { SettingsView } from "./components/SettingsView.tsx"
 import { TopBar } from "./components/TopBar.tsx"
 import { WorkflowView } from "./components/WorkflowView.tsx"
@@ -309,57 +310,42 @@ function ShellSection({ activeId, fetchImpl, projectsData, projectsError, projec
       />
     )
   }
-  if (activeId === "workflow") {
-    return (
-      <WorkflowView
-        fetchImpl={fetchImpl}
-        activeProjectId={activeProjectId}
-        unavailableMessage={unavailableMessage}
-        onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
-      />
-    )
+  switch (activeId) {
+    case "workflow":
+      return (
+        <WorkflowView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+          onOpenSetting={(path) => onNavigate({ screen: "settings", property: path })}
+        />
+      )
+    case "work-items":
+      return (
+        <WorkItemsView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+        />
+      )
+    case "settings":
+      return <SettingsView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} focus={focus} />
+    case "repos":
+      return <RepositoriesView fetchImpl={fetchImpl} activeProjectId={activeProjectId} unavailableMessage={unavailableMessage} />
+    case "connect":
+      return (
+        <ConnectView
+          fetchImpl={fetchImpl}
+          activeProjectId={activeProjectId}
+          unavailableMessage={unavailableMessage}
+          onOpenSettings={onOpenSettings}
+        />
+      )
+    case "doctor":
+      return <DoctorView fetchImpl={fetchImpl} activeProjectId={activeProjectId} revision={revision} unavailableMessage={unavailableMessage} onNavigate={onNavigate} />
+    default:
+      return <ActiveView sectionId={activeId} />
   }
-  if (activeId === "work-items") {
-    return (
-      <WorkItemsView
-        fetchImpl={fetchImpl}
-        activeProjectId={activeProjectId}
-        unavailableMessage={unavailableMessage}
-      />
-    )
-  }
-  if (activeId === "settings") {
-    return (
-      <SettingsView
-        fetchImpl={fetchImpl}
-        activeProjectId={activeProjectId}
-        unavailableMessage={unavailableMessage}
-        focus={focus}
-      />
-    )
-  }
-  if (activeId === "connect") {
-    return (
-      <ConnectView
-        fetchImpl={fetchImpl}
-        activeProjectId={activeProjectId}
-        unavailableMessage={unavailableMessage}
-        onOpenSettings={onOpenSettings}
-      />
-    )
-  }
-  if (activeId === "doctor") {
-    return (
-      <DoctorView
-        fetchImpl={fetchImpl}
-        activeProjectId={activeProjectId}
-        revision={revision}
-        unavailableMessage={unavailableMessage}
-        onNavigate={onNavigate}
-      />
-    )
-  }
-  return <ActiveView sectionId={activeId} />
 }
 
 function ActiveView({ sectionId }: { readonly sectionId: string }) {

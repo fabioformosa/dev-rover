@@ -22,6 +22,7 @@ import {
   RehearsalCatalogResponseSchema,
   RehearsalSimulateResponseSchema,
   RemoveProjectResponseSchema,
+  RepositoriesResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
   SuggestionsResponseSchema,
@@ -45,6 +46,8 @@ import {
   projectIntegrationTestPath,
   projectRehearsalCatalogPath,
   projectRehearsalSimulatePath,
+  projectRepositoriesPath,
+  projectRepositoriesPreviewPath,
   projectWorkItemsLifecyclePath,
   projectWorkItemsLifecyclePreviewPath,
   projectWorkItemsTemplatesPath,
@@ -76,6 +79,7 @@ import {
   type RehearsalSimulateRequest,
   type RehearsalSimulateResponse,
   type RemoveProjectResponse,
+  type RepositoriesResponse,
   type StatusResponse,
   type SuggestionsResponse,
   type TemplateInventory,
@@ -512,6 +516,28 @@ export function saveConfig(
     `${projectConfigSavePath(projectId)}${query}`,
     { method: "POST", body: JSON.stringify(request) },
     ConfigSaveResponseSchema,
+  )
+}
+
+/** Reads the discovered repositories, merged checks, hook, overrides and problems for a project. */
+export function fetchRepositories(projectId: string, repo?: string, fetchImpl: FetchLike = fetch): Promise<RepositoriesResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(fetchImpl, `${projectRepositoriesPath(projectId)}${query}`, { method: "GET" }, RepositoriesResponseSchema)
+}
+
+/** Builds the candidate Repositories model from draft edits in memory without writing or executing anything. */
+export function previewRepositories(
+  projectId: string,
+  repo: string | undefined,
+  request: ConfigPreviewRequest,
+  fetchImpl: FetchLike = fetch,
+): Promise<RepositoriesResponse> {
+  const query = repo === undefined ? "" : `?repo=${encodeURIComponent(repo)}`
+  return requestJson(
+    fetchImpl,
+    `${projectRepositoriesPreviewPath(projectId)}${query}`,
+    { method: "POST", body: JSON.stringify(request) },
+    RepositoriesResponseSchema,
   )
 }
 

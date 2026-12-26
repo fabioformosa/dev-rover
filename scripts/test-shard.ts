@@ -36,7 +36,8 @@ function main(): never {
   }
   // The orchestrator runs several shards and web/E2E checks side by side; bounding each shard's
   // file concurrency keeps those parallel checks from starving each other on a loaded machine.
-  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...args.slice(1), ...SHARDS[name], "--test-concurrency=2"], {
+  const concurrencyArgs = args.some((argument) => argument.startsWith("--test-concurrency=")) ? [] : ["--test-concurrency=2"]
+  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...concurrencyArgs, ...args.slice(1), ...SHARDS[name]], {
     stdio: "inherit",
     env: shardEnvironment(name, process.env, args),
   })

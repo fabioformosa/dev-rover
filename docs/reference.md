@@ -209,6 +209,23 @@ a model turn.
   failure and reload/review guidance. Initial configuration reuses `projectScaffold` and
   `projectConfigText`, lists `.dev-rover/config.jsonc` and, only when needed, `.gitignore` (which is
   never editable through draft edits) and keeps user and local layers untouched.
+  `GET /api/projects/<projectId>/repositories` (optional `?repo=<name>`) returns the Repositories
+  read model for single-repository and hub projects: effective discovery values and property rows,
+  every repository (root project entry and discovered children with origin, project-relative path,
+  kind, hub layer availability), effective/detected target branch with its source (read locally
+  from `origin/HEAD`, the current branch or fallback `main`, never a network git call), effective and
+  detected checks with per-check source/override flags, worktree hook values and sources, supported
+  repository-schema settings with exact owning files, repository/hub overrides, and isolated
+  per-repository problems with source, property path and editable/read-only layer. Malformed child
+  or hub files stay scoped to that repository while others remain inspectable. Selectors are resolved
+  against the discovered list; unsafe or traversal selectors return `400`, unknown projects or
+  repositories `404`, and invalid project configuration `422` with property-level details.
+  `POST /api/projects/<projectId>/repositories/preview` accepts the same draft property edits as
+  config preview (optional `?repo=<name>`), applies them to in-memory `fileContents` and returns the
+  same model rescanned from the candidate project/hub/repo files without writing or running hooks,
+  checks, adapters or commands, so discovery edits refresh the candidate repository list and invalid
+  candidates report property-path issues (escaping, absolute or symlinked discovery roots, schema,
+  check-limit and merge-mode tightening failures).
 - **Workflow designer.** `GET /api/projects/<projectId>/workflow` (optional `?repo=<name>`) and
   `POST /api/projects/<projectId>/workflow/preview` (same body as the configuration preview, plus
   optional `createInitial` and `creationShape`) return `{ model, preview }`. The server-side model
@@ -357,11 +374,10 @@ a model turn.
   exchange, calls `/api/status`, and renders the authenticated shell or a clear recoverable
   session-expired/error state. Its navigation rail has Projects, Workflow, Work items, Connect,
   Repos, All settings and Doctor; Projects opens the Projects home, Connect opens the four integration
-  cards and the Discovered in OpenCode panel, All settings opens the configuration editor with live
-  draft preview, Workflow opens the configuration-driven five-tab workflow designer, Work items
-  opens the Lifecycle and Templates tabs, Doctor opens the Doctor view with blocking errors,
-  warnings, suggested actions and separate discovery panels, and Repos opens a placeholder that
-  says the feature arrives in a later slice. Sessions
+  cards and the Discovered in OpenCode panel, Repos opens the Repositories screen, All settings opens
+  the configuration editor with live draft preview, Workflow opens the configuration-driven five-tab
+  workflow designer, Work items opens the Lifecycle and Templates tabs, Doctor opens the Doctor view
+  with blocking errors, warnings, suggested actions and separate discovery panels. Sessions
   and Inbox are visible but
   disabled (`aria-disabled`, skipped by keyboard activation) and labelled as future features. Docs
   and GitHub open externally in a new tab with `rel="noopener noreferrer"`. Light and dark themes
@@ -533,6 +549,32 @@ a model turn.
   management and server sign-in) are hidden and explained by the panel note; sign-in and connection
   status stay in OpenCode's `/mcps`. The frontend imports only shared contracts and never the
   OpenCode SDK.
+- **Repositories: discovery, checks, hook and overrides.** The Repos screen lists the root project
+  repository and, for hubs, every discovered child checkout with origin, project-relative path,
+  root/child kind, effective and detected target branch, detected and configured checks with
+  per-check source, worktree hook state, repository/hub overrides and exact owning-file badges;
+  repositories with specific configuration problems stay visible next to healthy ones and each
+  problem links to its editable setting or names its read-only layer. Discovery controls for
+  `repos.discovery.roots`, `depth`, `skip`, `exclude`, `descend_into_repos` and `aliases` edit the
+  shared draft, refresh the candidate repository list through the repositories preview endpoint
+  using in-memory files, and save only `.dev-rover/config.jsonc` through the shared review/save
+  modal, preserving JSONC comments, formatting, unrelated properties and substitutions. Repository-
+  scoped edits write `.dev-rover/repo.jsonc` by default for single projects, root repositories and
+  children; an explicit Edit hub override mode on a child edits `.dev-rover/repos/<repo>.jsonc`
+  instead, while roots and single-repository projects have no hub layer. Target branch
+  (`vcs.main_branch`), merge-mode override (with hub/repo tightening validation), checks, worktree
+  hook `run`/`watch`/`timeout` and the other repository-schema override settings edit the shared
+  draft with immediate effective values and provenance; reset removes the property or check entry
+  from the layer being edited and shows any remaining lower-layer source instead of materializing
+  inherited values. Checks merge by id over detected checks, hub overrides and repository overrides:
+  adding or editing a check writes only that explicit entry to the edited layer, a matching id
+  replaces the whole entry in place, a new id appends, reset removes the entry (and the `checks` key
+  when no entries remain) so detected/lower checks return, and explicit `checks: []` disables all
+  checks until the key is removed. Worktree hook explains that one command serves both prepare and
+  cleanup events; previews never execute hooks, checks, adapters or commands. Multi-file drafts
+  show every affected file with exact diffs and revisions, honor `409` conflicts while preserving
+  the draft, reload effective configuration after save, and expose a skip-free keyboard-operable
+  layout that adapts to narrow viewports and follows the light/dark theme tokens.
 - **Doctor view and actionable findings.** The doctor rules live once in
   `src/application/doctor.ts`: `/dev-rover doctor`, the setup wizard diagnostics and the web
   diagnostics service all call that shared `doctor()`/`projectFailure()` implementation, keeping the
@@ -909,9 +951,14 @@ Local checks run in the task's checkout to verify changes before merging. Each r
 from the repository root without running anything: declared npm scripts (`build`, `typecheck`,
 `lint`, `test`), Gradle's `check` task (using the wrapper when available), Maven's `verify`, or an
 explicit Makefile `test` target. `doctor` and `/dev-rover config` show them with their source
-(`detected: package.json`). When they don't fit (team-specific tasks, subprojects, flags), set
-`checks` in the repository's `.dev-rover/repo.jsonc`, or in `.dev-rover/repos/<repo>.jsonc` of the
-project for a repository your team doesn't own; `[]` means the repository has none.
+(`detected: package.json`). Checks merge by id across detected checks, the project's hub override
+`.dev-rover/repos/<repo>.jsonc` and the repository's own `.dev-rover/repo.jsonc`: a higher layer's
+non-empty `checks` array replaces entries with the same id in place and appends new ids while
+leaving unmentioned detected checks in place, an absent `checks` key inherits lower layers, and an
+explicit `[]` disables all lower and detected checks. Each effective check keeps its own source, and
+the aggregate `sources.checks` remains the highest layer that supplied checks. Set checks in the
+repository's `.dev-rover/repo.jsonc`, or in `.dev-rover/repos/<repo>.jsonc` of the project for a
+repository your team doesn't own.
 
 A check that already passed is not run again on the same files, whoever asks for it in the run: the
 gate before the push, the check after a merge, or a worker that follows a repository instruction such

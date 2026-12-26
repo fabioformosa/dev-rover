@@ -26,6 +26,13 @@ const URL_USERINFO = /(\/\/)[^/\s:@]+(?::[^/\s@]*)?@/g
 const SENSITIVE_QUERY = /([?&](?:token|access_token|refresh_token|id_token|api[_-]?key|apikey|key|secret|password|auth|authorization)=)[^&#\s]*/gi
 const ABSOLUTE_URL = /\bhttps?:\/\/[^\s"'<>)]+/gi
 
+/** Keeps the scheme, host and path of a remote URL while replacing embedded credentials and sensitive query values. */
+export function redactUrlCredentials(url: string): string {
+  return url
+    .replace(URL_USERINFO, "$1[redacted]@")
+    .replace(SENSITIVE_QUERY, "$1[redacted]")
+}
+
 const KNOWN_TOKEN_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{8,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{8,}\b/g,

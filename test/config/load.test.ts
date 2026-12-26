@@ -733,6 +733,36 @@ describe("loadConfig — repository layer", () => {
     )
   })
 
+  it("does not let a hub override loosen the project's pull-request mode", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "billing")
+    ws.project({ ...minimalProject, vcs: { merge: { mode: "pull-request" } } })
+    ws.file(path.join(ws.projectDir, ".dev-rover", "repos", "billing.jsonc"), { vcs: { merge: { mode: "local-merge" } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, repoDir, repoName: "billing", userConfigPath: ws.userConfigPath }),
+      "vcs.merge.mode",
+      "local-merge",
+      "pull-request",
+      ".dev-rover/repos/billing.jsonc",
+    )
+  })
+
+  it("does not let a repository loosen a hub override that requires pull requests", () => {
+    const ws = workspace()
+    const repoDir = path.join(ws.root, "repos", "billing")
+    ws.project(minimalProject)
+    ws.file(path.join(ws.projectDir, ".dev-rover", "repos", "billing.jsonc"), { vcs: { merge: { mode: "pull-request" } } })
+    ws.repo(repoDir, { vcs: { merge: { mode: "local-merge" } } })
+
+    expectConfigError(
+      () => loadConfig({ projectDir: ws.projectDir, repoDir, repoName: "billing", userConfigPath: ws.userConfigPath }),
+      "vcs.merge.mode",
+      "local-merge",
+      "pull-request",
+    )
+  })
+
   it("reads repo.jsonc from the project itself in a single-repo setup", () => {
     const ws = workspace()
     ws.project(minimalProject)

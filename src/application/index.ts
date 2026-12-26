@@ -5,6 +5,8 @@ export {
   adapterOptionFields,
   adapterOptionMetadata,
   catalogEntry,
+  isRepositorySchemaPath,
+  repositorySchemaPaths,
   schemaNode,
   schemaRequiredAt,
   staticCatalogPaths,
@@ -139,6 +141,13 @@ export {
   requiredSkills,
 } from "./skill-requirements.ts"
 export {
+  RepositoriesService,
+  type RepositoriesOutcome,
+  type RepositoriesPreviewOutcome,
+  type RepositoriesScopeError,
+  type RepositoriesServiceOptions,
+} from "./repositories-service.ts"
+export {
   SAFE_REPOSITORY_NAME,
   closestRepos,
   discoverRepositories,
@@ -150,3 +159,9 @@ export {
   type RepositorySelectorError,
   type ResolvedRepository,
 } from "./project-context.ts"
+export {
+  repositoryTargets,
+  resolveRepositoryTarget,
+  type RepositoryTarget,
+} from "./repository-targets.ts"
+export { detectLocalMainBranch, type DetectedBranch, type DetectedBranchFrom } from "../config/branch.ts"

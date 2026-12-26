@@ -76,6 +76,7 @@ import { buildConfigProperties, unconfiguredGuidance } from "./config-service.ts
 import { runConfigDoctor, type ConfigDoctorContext } from "./config-doctor.ts"
 import { readTextIfExists, revisionOfFile, revisionOfText, textDiff } from "./config-files.ts"
 import { discoverRepositories, resolveRepositorySelector, safeRepositorySelector, SAFE_REPOSITORY_NAME, type ResolvedRepository } from "./project-context.ts"
+import { repositoryTargets, resolveRepositoryTarget } from "./repository-targets.ts"
 
 export interface ConfigEditServiceOptions {
   readonly registryPath: string
@@ -148,9 +149,11 @@ export type ConfigCandidateOutcome =
   | {
     kind: "candidate"
     projectDir: string
+    projectKind: "single" | "hub"
     repoDir?: string
     repoName?: string
     fileContents: ReadonlyMap<string, string>
+    revisions: ConfigRevisions
   }
   | ConfigScopeError
   | { kind: "request-invalid"; message: string; path: string }
@@ -257,8 +260,9 @@ export class ConfigEditService {
   }
 
   /**
-   * Builds the unsaved candidate file contents in memory for a read-only consumer such as the
-   * connection-test service. It never writes and never executes commands, modules or hooks.
+   * Builds the unsaved candidate file contents in memory for read-only consumers such as the
+   * repositories scan and connection-test service. It never writes and never executes commands,
+   * modules or hooks.
    */
   async candidate(projectId: string, selector: string | undefined, request: ConfigPreviewRequest): Promise<ConfigCandidateOutcome> {
     const scopeOutcome = await this.resolveScope(projectId, selector)
@@ -270,9 +274,11 @@ export class ConfigEditService {
       return {
         kind: "candidate",
         projectDir: scope.projectDir,
+        projectKind: scope.kind,
         ...(scope.repoDir ? { repoDir: scope.repoDir } : {}),
         ...(scope.repoName ? { repoName: scope.repoName } : {}),
         fileContents: built.fileContents,
+        revisions: revisionsOfFiles(files),
       }
     } catch (error) {
       if (error instanceof EditRequestError) return { kind: "request-invalid", message: error.message, path: error.path }
@@ -731,42 +737,8 @@ export class ConfigEditService {
     }
     const projectDir = project.path
     const discovery = this.discoveryFor(projectDir)
-    if (project.kind === "single") {
-      const repository = singleRepository(projectDir, discovery)
-      if (selector !== undefined && selector !== "") {
-        const chosen = resolveRepositorySelector([{ name: repository.name, names: repository.names, path: repository.path }], selector, discovery.aliases)
-        if (!chosen) return { kind: "unknown-repository" }
-      }
-      const context: ConfigContext = {
-        kind: "single",
-        repository: { name: repository.name, selected: true },
-        repositories: [{ name: repository.name }],
-        repositoryPending: false,
-      }
-      return { kind: "scope", scope: { projectDir, kind: "single", context, repoDir: projectDir } }
-    }
-    const discovered = discoverRepositories(projectDir, discovery)
-    const repositories = discovered.map((hit) => ({ name: hit.name })).sort((left, right) => left.name.localeCompare(right.name))
-    if (!selector) {
-      const context: ConfigContext = {
-        kind: "hub",
-        repository: null,
-        repositories,
-        repositoryPending: true,
-        repositoryPrompt: "Select a repository to inspect its configuration and repository-scoped layers. dev-rover never guesses a repository in a hub.",
-      }
-      return { kind: "scope", scope: { projectDir, kind: "hub", context } }
-    }
-    const resolved = resolvedHubRepository(discovered, selector, discovery)
-    if (!resolved) return { kind: "unknown-repository" }
-    if (!safeRepositorySelector(resolved.name)) return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
-    const context: ConfigContext = {
-      kind: "hub",
-      repository: { name: resolved.name, selected: true },
-      repositories,
-      repositoryPending: false,
-    }
-    return { kind: "scope", scope: { projectDir, kind: "hub", context, repoDir: resolved.path, repoName: resolved.name } }
+    if (project.kind === "single") return singleScope(projectDir, selector, discovery)
+    return hubScope(projectDir, selector, discovery)
   }
 
   private usableDirectory(dir: string): boolean {
@@ -824,7 +796,7 @@ export class ConfigEditService {
     explicitPath?: string,
   ): FileState {
     const logical = explicitPath ?? path.join(rootDir, ...segments)
-    assertContained(rootDir, logical, field)
+    assertContained(projectRoot, logical, field)
     const original = readTextIfExists(logical)
     return {
       id,
@@ -1211,17 +1183,62 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function singleRepository(projectDir: string, discovery: DiscoveryConfig): ResolvedRepository {
-  const hits = discoverRepositories(projectDir, discovery)
-  const root = hits.find((hit) => hit.root === true || path.resolve(hit.path) === path.resolve(projectDir))
-  if (root) return { name: root.name, path: root.path, names: root.names }
-  const name = path.basename(path.resolve(projectDir)) || "repository"
-  return { name, path: path.resolve(projectDir), names: [name] }
+function singleScope(projectDir: string, selector: string | undefined, discovery: DiscoveryConfig): ScopeOutcome {
+  const repository = singleRepository(projectDir, discovery)
+  if (selector !== undefined && selector !== "") {
+    const chosen = resolveRepositorySelector([{ name: repository.name, names: repository.names, path: repository.path }], selector, discovery.aliases)
+    if (!chosen) return { kind: "unknown-repository" }
+  }
+  const context: ConfigContext = {
+    kind: "single",
+    repository: { name: repository.name, selected: true },
+    repositories: [{ name: repository.name }],
+    repositoryPending: false,
+  }
+  return { kind: "scope", scope: { projectDir, kind: "single", context, repoDir: projectDir } }
 }
 
-function resolvedHubRepository(discovered: ReturnType<typeof discoverRepositories>, selector: string, discovery: DiscoveryConfig): ResolvedRepository | undefined {
-  if (!SAFE_REPOSITORY_NAME.test(selector)) return undefined
-  return resolveRepositorySelector(discovered, selector, discovery.aliases)
+function hubScope(projectDir: string, selector: string | undefined, discovery: DiscoveryConfig): ScopeOutcome {
+  const targets = repositoryTargets(projectDir, "hub", discovery)
+  const repositories = targets.filter((target) => target.kind === "child").map((target) => ({ name: target.name })).sort((left, right) => left.name.localeCompare(right.name))
+  if (!selector) {
+    const context: ConfigContext = {
+      kind: "hub",
+      repository: null,
+      repositories,
+      repositoryPending: true,
+      repositoryPrompt: "Select a repository to inspect its configuration and repository-scoped layers. dev-rover never guesses a repository in a hub.",
+    }
+    return { kind: "scope", scope: { projectDir, kind: "hub", context } }
+  }
+  const selectedTarget = resolveRepositoryTarget(targets, selector, discovery.aliases)
+  if (!selectedTarget) return { kind: "unknown-repository" }
+  return selectedTargetScope(projectDir, selectedTarget, repositories)
+}
+
+function selectedTargetScope(projectDir: string, target: ReturnType<typeof repositoryTargets>[number], repositories: ConfigContext["repositories"]): ScopeOutcome {
+  if (target.kind === "root") return hubContextScope(projectDir, target.name, projectDir, undefined, repositories)
+  if (!safeRepositorySelector(target.name)) return { kind: "unsafe-repository", message: "Invalid repository selector. Use a repository name, never a path." }
+  return hubContextScope(projectDir, target.name, target.path, target.name, repositories)
+}
+
+function hubContextScope(projectDir: string, name: string, repoDir: string, repoName: string | undefined, repositories: ConfigContext["repositories"]): ScopeOutcome {
+  const context: ConfigContext = {
+    kind: "hub",
+    repository: { name, selected: true },
+    repositories,
+    repositoryPending: false,
+  }
+  return { kind: "scope", scope: { projectDir, kind: "hub", context, repoDir, ...(repoName ? { repoName } : {}) } }
+}
+
+function singleRepository(projectDir: string, discovery: DiscoveryConfig): ResolvedRepository {
+  const resolvedDir = path.resolve(projectDir)
+  const hits = discoverRepositories(projectDir, discovery)
+  const root = hits.find((hit) => path.resolve(hit.path) === resolvedDir)
+  if (root) return { name: root.name, path: resolvedDir, names: root.names }
+  const name = path.basename(resolvedDir) || "repository"
+  return { name, path: resolvedDir, names: [name] }
 }
 
 function ownValue(target: unknown, key: string): unknown {

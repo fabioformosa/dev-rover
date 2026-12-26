@@ -68,6 +68,11 @@ describe("UI scripts and documentation", () => {
     assert.match(reference, /Doctor view and actionable findings/)
     assert.match(reference, /header health badge/i)
     assert.match(readme, /Discovered in OpenCode/)
+    assert.match(readme, /Repos lists every discovered repository/)
+    assert.match(reference, /\/repositories\/preview/)
+    assert.match(reference, /Repositories: discovery, checks, hook and overrides/)
+    assert.match(reference, /explicit `\[\]` disables all lower and detected checks/)
+    assert.match(changelog, /Repository checks merge by id across detected, hub and repository layers/)
     assert.match(readme, /Doctor opens the graphical doctor view/)
 
     const nextStart = changelog.indexOf("## [NEXT-VERSION]")
