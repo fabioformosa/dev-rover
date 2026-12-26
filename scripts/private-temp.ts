@@ -85,9 +85,10 @@ export function isTrustedPrivateFile(file: string, options: PrivateFileOptions =
 export type DirectoryState = "trusted" | "untrusted" | "unwritable"
 
 /**
- * Creates a private directory when missing and validates it. An existing non-directory or a
- * directory that cannot be created is `unwritable`; an existing symlink, foreign owner or directory
- * open to other users is `untrusted` (fail closed, never chmod or adopt it).
+ * Creates a private directory when missing and validates it. An existing non-directory is something
+ * planted at the path: `untrusted`, fail closed, never adopt it. An existing symlink, foreign owner
+ * or directory open to other users is also `untrusted`. Only a directory that genuinely cannot be
+ * created is `unwritable`.
  */
 export function ensurePrivateDirectory(directory: string, options: PrivateDirectoryOptions = {}): DirectoryState {
   const absolute = path.resolve(directory)
@@ -96,7 +97,7 @@ export function ensurePrivateDirectory(directory: string, options: PrivateDirect
     const entry = lstatSync(absolute)
     exists = true
     if (entry.isSymbolicLink()) return "untrusted"
-    if (!entry.isDirectory()) return "unwritable"
+    if (!entry.isDirectory()) return "untrusted"
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "untrusted"
   }

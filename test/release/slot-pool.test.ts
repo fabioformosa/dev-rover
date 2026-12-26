@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import {
@@ -108,6 +108,19 @@ test("a symlinked or foreign slot directory is untrusted and fails closed", asyn
 
   const foreignUid = typeof process.getuid === "function" ? process.getuid() + 1 : 1
   assert.equal(isTrustedPrivateDirectory(trusted, { expectedUid: foreignUid, platform: "linux" }), false)
+})
+
+test("a regular file planted at the slot root is untrusted and slots fail closed", async () => {
+  const parent = tempDir("dev-rover-slot-file-parent-")
+  const slotRoot = path.join(parent, "slots")
+  writeFileSync(slotRoot, "planted")
+  const env = cleanEnv({ [SLOT_DIR_ENV]: slotRoot, [SLOT_BUDGET_ENV]: "1" })
+  const attempt = tryAcquireSlot({ root: parent, env })
+  assert.equal(attempt.ok, false, "a planted regular file must never bypass the slot budget")
+  if (!attempt.ok && "untrusted" in attempt) assert.equal(attempt.untrusted, true)
+  await assert.rejects(() => acquireSlot({ root: parent, env, pollMs: 10 }), /not a private directory/, "acquireSlot refuses instead of running unslotted")
+  assert.throws(() => acquireSlotSync({ root: parent, env, pollMs: 10 }), /not a private directory/, "acquireSlotSync refuses instead of running unslotted")
+  assert.equal(readFileSync(slotRoot, "utf8"), "planted", "the planted file is left untouched")
 })
 
 test("a waiting command prints a clear status line and completes green", async () => {
