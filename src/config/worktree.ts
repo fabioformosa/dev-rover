@@ -71,7 +71,12 @@ export function resolveWorktreeChecks(input: WorktreeChecksInput): WorktreeCheck
   })
   const values = [...substitutions]
   if (!evaluated.ok) {
-    const issues = evaluated.issues.map((issue) => ({ ...issue, message: redactIssueMessage(issue, values) }))
+    const issues = evaluated.issues.map((issue) => ({
+      ...issue,
+      source: redactSubstitutions(issue.source, values),
+      ...(issue.path !== undefined ? { path: redactSubstitutions(issue.path, values) } : {}),
+      message: redactIssueMessage(issue, values),
+    }))
     return { ok: false, file: evaluated.files.repo ?? file, issues }
   }
   const warnings = evaluated.warnings.map((warning) => redactSubstitutions(warning, values))

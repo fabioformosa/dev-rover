@@ -7,7 +7,7 @@ export function isCredentialPath(at: string): boolean {
 
 /** Replaces every resolved substitution value, and its JSON-escaped form, in a report. */
 export function redactSubstitutions(report: string, values: Iterable<string>): string {
-  const secrets = [...values]
+  const secrets = [...values].filter((value) => value.length > 0)
   if (secrets.length === 0) return report
   const escaped = secrets.flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
   const pattern = escaped.toSorted((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join("|")

@@ -119,7 +119,7 @@ export function evaluateConfig(options: LoadOptions): ConfigEvaluation {
     warnings: [],
     redact,
     onSubstitution: (value) => {
-      substitutions.add(value)
+      if (value) substitutions.add(value)
       options.onSubstitution?.(value)
     },
   }

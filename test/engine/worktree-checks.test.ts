@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { resolveWorktreeChecks, type CheckConfig } from "../../src/config/index.ts"
+import { resolveWorktreeChecks, type CheckConfig, type ConfigIssue } from "../../src/config/index.ts"
 import { normalizeCommand } from "../../src/engine/ledger.ts"
 import { resumeRun, startRun } from "../../src/engine/engine.ts"
 import type { WorkerRole } from "../../src/engine/types.ts"
@@ -218,6 +218,50 @@ describe("run — declared checks come from the worktree", () => {
     assert.equal(stopped.includes(secret), false, `the tracker comment leaked the env secret: ${stopped}`)
     assert.equal(stopped.includes(secret.slice(0, 80)), false, `the tracker comment leaked the truncated env secret: ${stopped}`)
     assert.equal(stopped.includes(outsideContent), false, `the tracker comment leaked the outside file content: ${stopped}`)
+  })
+
+  it("keeps a secret used as a check id out of the issues, stop reason and tracker comment when its timeout exceeds the ceiling", async () => {
+    const root = tempDir("dev-rover-worktree-checks-")
+    const secret = "abc123secret456deadbeef7890"
+    const projectDir = path.join(root, "main")
+    mkdirSync(path.join(projectDir, ".dev-rover"), { recursive: true })
+    writeFileSync(path.join(projectDir, ".dev-rover", "config.jsonc"), JSON.stringify({
+      tracker: { adapter: "local-md" },
+      limits: { "run.check_timeout": { max: "1h" } },
+    }, null, 2))
+    writeWorktreeFile(root, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({
+      checks: [{ id: "{env:CHECK_SECRET}", run: "npm test", timeout: "99h" }],
+    }, null, 2))
+    let issues: ConfigIssue[] = []
+    const h = harness({
+      workspaceRoot: root,
+      config: testConfig((config) => { config.checks = FIVE }),
+      worktreeChecks: (_repo, worktree) => {
+        const resolved = resolveWorktreeChecks({
+          projectDir,
+          worktree,
+          env: { CHECK_SECRET: secret },
+          userConfigPath: path.join(projectDir, "no-user-config.jsonc"),
+        })
+        if (!resolved.ok) issues = resolved.issues
+        return resolved
+      },
+    })
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(h.checks.calls, 0, "no check ran")
+    assert.equal(h.worker.callsOf("reviewer.code").length, 0, "no reviewer was called")
+    assert.ok(issues.some((issue) => /not allowed by the project limits/.test(issue.message)), `issues: ${JSON.stringify(issues)}`)
+    assert.equal(JSON.stringify(issues).includes(secret), false, `the returned issues leaked the secret: ${JSON.stringify(issues)}`)
+    const reason = state.stopReason ?? ""
+    assert.match(reason, /the worktree check file .*\.dev-rover[\\/]repo\.jsonc is invalid: /)
+    assert.match(reason, /not allowed by the project limits/)
+    assert.equal(reason.includes(secret), false, `the stop reason leaked the secret: ${reason}`)
+    const stopped = h.tracker.comments.filter((comment) => comment.marker === "Stopped").map((comment) => comment.body).join("\n")
+    assert.match(stopped, /the worktree check file/)
+    assert.equal(stopped.includes(secret), false, `the tracker comment leaked the secret: ${stopped}`)
   })
 
   it("accepts a worktree without a check file through the normal layering and runs checks derived from the worktree", async () => {

@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { resolveWorktreeChecks } from "../../src/config/index.ts"
+import { redactSubstitutions } from "../../src/config/redact.ts"
 import { tempDir } from "../support/temp.ts"
 
 function write(dir: string, file: string, contents: string): void {
@@ -128,6 +129,46 @@ describe("resolveWorktreeChecks — layering with the worktree as repository dir
     assert.equal(resolved.ok, false)
     assert.equal(resolved.file, expectedFile)
     assert.ok(resolved.issues.some((issue) => issue.path === "checks.0.run"), `issues: ${JSON.stringify(resolved.issues)}`)
+  })
+
+  it("redacts a substituted secret from the issue source, path and message", () => {
+    const project = JSON.stringify({ tracker: { adapter: "local-md" }, limits: { "run.check_timeout": { max: "1h" } } }, null, 2)
+    const { projectDir, worktree } = dirs(project)
+    const secret = "abc123secret456deadbeef7890"
+    write(worktree, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({
+      checks: [{ id: "{env:CHECK_SECRET}", run: "npm test", timeout: "99h" }],
+    }))
+
+    const resolved = resolveWorktreeChecks({ ...input(projectDir, worktree), env: { CHECK_SECRET: secret } })
+
+    assert.equal(resolved.ok, false)
+    if (resolved.ok) return
+    const text = JSON.stringify(resolved.issues)
+    assert.equal(text.includes(secret), false, `issues leaked the secret: ${text}`)
+    assert.ok(resolved.issues.some((issue) => /not allowed by the project limits/.test(issue.message)))
+  })
+
+  it("names a rejected value when an environment substitution resolves to an empty string", () => {
+    const { projectDir, worktree } = dirs()
+    write(worktree, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({
+      checks: [
+        { id: "Bad Id", run: "npm test" },
+        { id: "empty", run: "npm test {env:EMPTY_VAR}" },
+      ],
+    }))
+
+    const resolved = resolveWorktreeChecks({ ...input(projectDir, worktree), env: { EMPTY_VAR: "" } })
+
+    assert.equal(resolved.ok, false)
+    if (resolved.ok) return
+    assert.ok(
+      resolved.issues.some((issue) => issue.message.includes('"Bad Id"')),
+      `expected the issue to name the rejected value, got: ${JSON.stringify(resolved.issues)}`,
+    )
+  })
+
+  it("ignores an empty substitution value instead of garbling the redacted text", () => {
+    assert.equal(redactSubstitutions('"Bad Id" has an invalid format', ["", "secret-value"]), '"Bad Id" has an invalid format')
   })
 
   it("still reads the project configuration from the main project directory, not the worktree", () => {
