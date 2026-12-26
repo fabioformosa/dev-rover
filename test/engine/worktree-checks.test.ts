@@ -73,7 +73,7 @@ describe("run — declared checks come from the worktree", () => {
     const root = tempDir("dev-rover-worktree-checks-")
     writeWorktreeChecks(root, SEVEN)
     const h = harness({ workspaceRoot: root, config: testConfig((config) => { config.checks = FIVE }) })
-    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"], base: "main0" }]
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"], base: "main0" }, { kind: "merge-commit", sha: "mc1" }]
     h.worker.script("dev", done(), () => {
       writeWorktreeChecks(root, SIX)
       return done()
@@ -82,8 +82,10 @@ describe("run — declared checks come from the worktree", () => {
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 3, "the gate ran before and after the alignment, and the post-merge check ran the new list")
     assert.deepEqual(pairs(h.checks.lists[0]!), pairs(SEVEN))
     assert.deepEqual(pairs(h.checks.lists[1]!), pairs(SIX))
+    assert.deepEqual(pairs(h.checks.lists[2]!), pairs(SIX))
     const removed = normalizeCommand("npm run audit")
     assert.equal(state.greens?.["."]?.[removed], undefined, "the removed check left no green behind")
     assert.ok(!Object.keys(state.greens?.["."] ?? {}).includes(removed))
@@ -97,7 +99,7 @@ describe("run — declared checks come from the worktree", () => {
     const root = tempDir("dev-rover-worktree-checks-")
     writeWorktreeChecks(root, SEVEN)
     const h = harness({ workspaceRoot: root, config: testConfig((config) => { config.checks = FIVE }) })
-    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"], base: "main0" }]
+    h.git.mergeQueue = [{ kind: "conflict", files: ["src/export.ts"], base: "main0" }, { kind: "merge-commit", sha: "mc1" }]
     const modified = SEVEN.map((check) => (check.id === "lint" ? { id: "lint-strict", run: "npm run lint:strict" } : check))
     h.worker.script("dev", done(), () => {
       writeWorktreeChecks(root, modified)
@@ -107,9 +109,12 @@ describe("run — declared checks come from the worktree", () => {
     const state = await startRun(h.deps, "ABC-1")
 
     assert.equal(state.status, "done")
+    assert.equal(h.checks.calls, 3, "the gate ran before and after the alignment, and the post-merge check ran the new list")
     assert.ok(h.checks.lists[0]!.some((check) => check.id === "lint" && check.run === "npm run lint"))
     assert.ok(h.checks.lists[1]!.some((check) => check.id === "lint-strict" && check.run === "npm run lint:strict"))
     assert.ok(!h.checks.lists[1]!.some((check) => check.run === "npm run lint"))
+    assert.ok(h.checks.lists[2]!.some((check) => check.id === "lint-strict" && check.run === "npm run lint:strict"))
+    assert.ok(!h.checks.lists[2]!.some((check) => check.run === "npm run lint"))
     const oldCommand = normalizeCommand("npm run lint")
     assert.equal(state.greens?.["."]?.[oldCommand], undefined, "the old command's green is pruned")
     assert.ok(state.greens?.["."]?.[normalizeCommand("npm run lint:strict")], "the new command is recorded")
@@ -133,9 +138,8 @@ describe("run — declared checks come from the worktree", () => {
     assert.equal(h.worker.callsOf("reviewer.code").length, 0, "no reviewer was called")
     assert.equal(h.worker.callsOf("coordinator").length, 0, "no coordinator was called")
     const reason = state.stopReason ?? ""
-    assert.match(reason, /\.dev-rover[\\/]repo\.jsonc/)
+    assert.match(reason, /^the project \(\.\): the worktree check file .*\.dev-rover[\\/]repo\.jsonc is invalid: /)
     assert.match(reason, /checks\.0\.run|run/)
-    assert.match(reason, /\.|the project/)
   })
 
   it("stops before any check or reviewer when the worktree check file is malformed JSONC", async () => {
@@ -188,7 +192,14 @@ describe("run — declared checks come from the worktree", () => {
     assert.equal(state.status, "done")
     assert.deepEqual(pairs(h.checks.lists[0]!), pairs(SEVEN))
     const warnings = warningMessages(h)
-    assert.ok(warnings.some((message) => /launch answers/i.test(message) && /ignored|superseded/i.test(message) && message.includes(".")), `expected a precedence warning, got: ${JSON.stringify(warnings)}`)
+    assert.ok(
+      warnings.some((message) =>
+        message.startsWith("the project (.): the checks in ") &&
+        /\.dev-rover[\\/]repo\.jsonc/.test(message) &&
+        message.includes("superseded the checks answered at launch") &&
+        message.includes("the launch answers were ignored")),
+      `expected a precedence warning naming the repository, got: ${JSON.stringify(warnings)}`,
+    )
   })
 
   it("uses launch answers when the worktree has no check file at all", async () => {
@@ -252,6 +263,53 @@ describe("run — declared checks come from the worktree", () => {
     const after = h.worker.callsOf("coordinator")[1]!.brief.verified!
     assert.deepEqual(after, before)
     assert.equal(resumed.reviews?.repos?.["."]?.checks?.length, 7)
+  })
+
+  it("resolves the worktree checks again on a merge commit and runs the list the merge brought", async () => {
+    const root = tempDir("dev-rover-worktree-checks-")
+    writeWorktreeChecks(root, SEVEN)
+    const h = harness({ workspaceRoot: root, config: testConfig((config) => { config.checks = FIVE }) })
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+    const modified = SEVEN.map((check) => (check.id === "lint" ? { id: "lint-strict", run: "npm run lint:strict" } : check))
+    const merge = h.git.merge.bind(h.git)
+    h.git.merge = async (workspace, mainBranch) => {
+      const result = await merge(workspace, mainBranch)
+      if (result.kind === "merge-commit") writeWorktreeChecks(root, modified)
+      return result
+    }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done", state.stopReason ?? "")
+    assert.equal(h.checks.calls, 2)
+    assert.deepEqual(pairs(h.checks.lists[0]!), pairs(SEVEN))
+    assert.deepEqual(pairs(h.checks.lists[1]!), pairs(modified))
+    assert.equal(state.greens?.["."]?.[normalizeCommand("npm run lint")], undefined, "the old command's green is pruned at the merge")
+    assert.ok(state.greens?.["."]?.[normalizeCommand("npm run lint:strict")], "the new command is recorded at the merge")
+  })
+
+  it("stops before running any post-merge check when the merge brings an invalid worktree check file", async () => {
+    const root = tempDir("dev-rover-worktree-checks-")
+    writeWorktreeChecks(root, SEVEN)
+    const h = harness({ workspaceRoot: root, config: testConfig((config) => { config.checks = FIVE }) })
+    h.git.mergeQueue = [{ kind: "merge-commit", sha: "mc1" }]
+    const merge = h.git.merge.bind(h.git)
+    h.git.merge = async (workspace, mainBranch) => {
+      const result = await merge(workspace, mainBranch)
+      if (result.kind === "merge-commit") {
+        writeWorktreeFile(root, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "test" }] }, null, 2))
+      }
+      return result
+    }
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.equal(h.checks.calls, 1, "only the pre-merge checks ran")
+    assert.equal(h.git.pushes.length, 0, "nothing was pushed")
+    const reason = state.stopReason ?? ""
+    assert.match(reason, /^the project \(\.\): the worktree check file .*\.dev-rover[\\/]repo\.jsonc is invalid: /)
+    assert.match(reason, /checks\.0\.run|run/)
   })
 })
 
