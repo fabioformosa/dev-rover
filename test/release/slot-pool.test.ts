@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import {
@@ -459,6 +459,188 @@ test("a holder releasing while a stale reclaimer pauses never leaves a ghost slo
   const results = await Promise.all([a.done, b.done])
   for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.deepEqual(readdirSync(race.slots), [], "the released holder must not be restored as a ghost slot")
+})
+
+function lockScanRaceScriptSource(): string {
+  return [
+    `import { appendFileSync, existsSync, writeFileSync } from "node:fs"`,
+    `import path from "node:path"`,
+    `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
+    "const [role, slotsDir, sharedDir] = process.argv.slice(2)",
+    "const env = { ...process.env, DEV_ROVER_SLOT_DIR: slotsDir, DEV_ROVER_SLOT_BUDGET: '1' }",
+    "const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)",
+    "const marker = (name) => path.join(sharedDir, name)",
+    "const has = (name) => existsSync(marker(name))",
+    "const waitFor = (name, timeoutMs = 15_000) => {",
+    "  const deadline = Date.now() + timeoutMs",
+    "  while (!has(name) && Date.now() < deadline) wait(2)",
+    "  if (!has(name)) process.exit(9)",
+    "}",
+    "const event = (type, token) => appendFileSync(path.join(sharedDir, 'events.log'), JSON.stringify({ id: role, type, token }) + '\\n')",
+    "let inspected = false",
+    "let paused = false",
+    "let pausedOnce = false",
+    "let rescanned = false",
+    "const options = {",
+    "  root: sharedDir, checkId: role, env, lockToken: role,",
+    "  onSlotLockScan: (snapshot) => {",
+    "    if (role === 'a') {",
+    "      if (!paused && inspected && snapshot.phase === 'initial') {",
+    "        paused = true",
+    "        writeFileSync(marker('a-paused'), '1')",
+    "        waitFor('a-go')",
+    "      }",
+    "      return",
+    "    }",
+    "    if (!pausedOnce && snapshot.phase === 'verify' && snapshot.names.includes('slot-0.json.lock-choose-a.json')) {",
+    "      pausedOnce = true",
+    "      writeFileSync(marker('s-paused'), '1')",
+    "      waitFor('s-go')",
+    "      return",
+    "    }",
+    "    if (pausedOnce && !rescanned) {",
+    "      rescanned = true",
+    "      writeFileSync(marker('s-rescanned'), '1')",
+    "    }",
+    "  },",
+    "  ...(role === 'a' ? {",
+    "    onStaleSlotInspected: () => { inspected = true },",
+    "    onStaleSlotRenamed: () => {",
+    "      writeFileSync(marker('a-holding'), '1')",
+    "      waitFor('a-rename-go')",
+    "    },",
+    "  } : {}),",
+    "}",
+    "const attempt = tryAcquireSlot(options)",
+    "writeFileSync(marker(`${role}-result.json`), JSON.stringify({ ok: attempt.ok }))",
+    "if (attempt.ok) {",
+    "  event('acquire', attempt.token)",
+    "  writeFileSync(marker(`${role}-acquired`), '1')",
+    "  waitFor(`${role}-release`)",
+    "  event('release', attempt.token)",
+    "  attempt.release()",
+    "}",
+    "writeFileSync(marker(`${role}-done`), '1')",
+    "",
+  ].join("\n")
+}
+
+test("a lock scan that lists a vanishing chooser retries instead of granting the lock twice", async () => {
+  const slots = tempDir("dev-rover-lock-scan-race-")
+  const shared = tempDir("dev-rover-lock-scan-race-shared-")
+  const script = path.join(shared, "race.mjs")
+  writeFileSync(script, lockScanRaceScriptSource())
+  const env = cleanEnv({ [SLOT_DIR_ENV]: slots, [SLOT_BUDGET_ENV]: "1" })
+  const slot = path.join(slots, "slot-0.json")
+  const marker = (name: string) => path.join(shared, name)
+  const gate = (name: string) => writeFileSync(marker(name), "1")
+  writeFileSync(slot, JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: shared, token: "dead-lock-scan" }), { mode: 0o600 })
+  const a = spawnNode(shared, [script, "a", slots, shared], env)
+  let s: { child: ReturnType<typeof spawn>; done: Promise<ChildRun> } | undefined
+  try {
+    await waitUntil(() => existsSync(marker("a-paused")), "a pausing after the cleanup lock listing")
+    s = spawnNode(shared, [script, "s", slots, shared], env)
+    await waitUntil(() => existsSync(marker("s-paused")), "s pausing after a listing that includes a's choosing marker")
+    gate("a-go")
+    await waitUntil(() => existsSync(marker("a-holding")), "a holding the per-slot lock")
+    gate("s-go")
+    await waitUntil(
+      () => existsSync(marker("s-rescanned")) || existsSync(marker("s-acquired")) || existsSync(marker("s-done")),
+      "s rescanning or entering the lock",
+    )
+    assert.equal(existsSync(slot), false, "no contender may publish the slot while another holds the per-slot lock")
+    assert.equal(existsSync(marker("s-acquired")), false, "the scanner must not enter the lock while the lower-token contender holds it")
+    gate("a-rename-go")
+    await waitUntil(
+      () => existsSync(marker("a-acquired")) || existsSync(marker("s-acquired")) || existsSync(marker("a-done")) || existsSync(marker("s-done")),
+      "a slot outcome",
+    )
+    gate("a-release")
+    gate("s-release")
+    const results = await Promise.all([a.done, s.done])
+    for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.equal(maxActiveHolders(readRaceEvents(shared)), 1, "at most one contender may hold the slot")
+    assert.deepEqual(readdirSync(slots), [], "no ghost slot or lock file remains after release")
+  } finally {
+    for (const name of ["a-go", "s-go", "a-rename-go", "a-release", "s-release"]) {
+      try {
+        gate(name)
+      } catch {
+        // The shared fixture may already be gone on a failed run.
+      }
+    }
+    if (a.child.exitCode === null) a.child.kill()
+    if (s && s.child.exitCode === null) s.child.kill()
+  }
+})
+
+function unreadableLockEntryScriptSource(): string {
+  return [
+    `import { existsSync, writeFileSync } from "node:fs"`,
+    `import path from "node:path"`,
+    `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
+    "const [slotsDir, sharedDir] = process.argv.slice(2)",
+    "const env = { ...process.env, DEV_ROVER_SLOT_DIR: slotsDir, DEV_ROVER_SLOT_BUDGET: '1' }",
+    "const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)",
+    "const marker = (name) => path.join(sharedDir, name)",
+    "let verifies = 0",
+    "const attempt = tryAcquireSlot({",
+    "  root: sharedDir, checkId: 'unreadable', env, lockToken: 'c',",
+    "  onSlotLockScan: (snapshot) => {",
+    "    if (snapshot.phase !== 'verify') return",
+    "    verifies++",
+    "    if (verifies === 1) writeFileSync(marker('verified-once'), '1')",
+    "    else if (verifies === 2) writeFileSync(marker('verified-twice'), '1')",
+    "  },",
+    "})",
+    "writeFileSync(marker('result.json'), JSON.stringify({ ok: attempt.ok }))",
+    "if (attempt.ok) {",
+    "  writeFileSync(marker('acquired'), '1')",
+    "  const deadline = Date.now() + 15_000",
+    "  while (!existsSync(marker('release')) && Date.now() < deadline) wait(2)",
+    "  attempt.release()",
+    "}",
+    "writeFileSync(marker('done'), '1')",
+    "",
+  ].join("\n")
+}
+
+test("a fresh unreadable lock entry blocks lock entry instead of being ignored", async () => {
+  const slots = tempDir("dev-rover-lock-unreadable-")
+  const shared = tempDir("dev-rover-lock-unreadable-shared-")
+  const script = path.join(shared, "unreadable.mjs")
+  writeFileSync(script, unreadableLockEntryScriptSource())
+  const env = cleanEnv({ [SLOT_DIR_ENV]: slots, [SLOT_BUDGET_ENV]: "1" })
+  const slot = path.join(slots, "slot-0.json")
+  const lockEntry = path.join(slots, "slot-0.json.lock-choose-foreign.json")
+  const marker = (name: string) => path.join(shared, name)
+  writeFileSync(lockEntry, '{"pid":', { mode: 0o600 })
+  // Keep the entry fresh for the whole test even on a slow machine; it is removed before release.
+  const future = new Date(Date.now() + 60_000)
+  utimesSync(lockEntry, future, future)
+  const child = spawnNode(shared, [script, slots, shared], env)
+  try {
+    await waitUntil(
+      () => existsSync(marker("verified-twice")) || existsSync(marker("acquired")) || existsSync(marker("done")),
+      "lock scan verdict",
+    )
+    assert.equal(existsSync(marker("acquired")), false, "an unreadable fresh lock entry must block entry")
+    assert.equal(existsSync(slot), false, "no contender may publish the slot while a fresh unreadable lock entry exists")
+    rmSync(lockEntry, { force: true })
+    writeFileSync(marker("release"), "go")
+    const result = await child.done
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.equal(readFileSync(marker("result.json"), "utf8"), '{"ok":true}')
+    assert.deepEqual(readdirSync(slots), [], "the contender released the slot once the unreadable entry was gone")
+  } finally {
+    rmSync(lockEntry, { force: true })
+    try {
+      writeFileSync(marker("release"), "go")
+    } catch {
+      // The shared fixture may already be gone on a failed run.
+    }
+    if (child.child.exitCode === null) child.child.kill()
+  }
 })
 
 test("a waiting command prints a clear status line and completes green", async () => {

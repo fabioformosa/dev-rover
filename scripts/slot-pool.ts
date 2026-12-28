@@ -30,6 +30,20 @@ export interface SlotOptions {
   onStaleSlotInspected?: (file: string) => void
   /** Test seam: called after a stale slot record is renamed aside and before it is verified. */
   onStaleSlotRenamed?: (file: string) => void
+  /** Test seam: overrides the per-lock contender token so a race test can control the tie-break order. */
+  lockToken?: string
+  /** Test seam: called after each per-lock directory listing and before its entries are read. */
+  onSlotLockScan?: (snapshot: SlotLockScanSnapshot) => void
+}
+
+export interface SlotLockScanSnapshot {
+  directory: string
+  prefix: string
+  phase: "initial" | "verify"
+  token: string
+  ticket?: number
+  attempt: number
+  names: string[]
 }
 
 export interface AcquiredSlot {
@@ -161,6 +175,18 @@ interface SlotLock {
   release(): void
 }
 
+interface SlotLockOptions {
+  token?: string
+  onScan?: (snapshot: SlotLockScanSnapshot) => void
+}
+
+interface LockScanContext {
+  token: string
+  phase: "initial" | "verify"
+  ticket?: number
+  onScan?: (snapshot: SlotLockScanSnapshot) => void
+}
+
 function lockTick(): void {
   Atomics.wait(LOCK_TICK, 0, 0, 1)
 }
@@ -200,22 +226,33 @@ function readLockRecord(file: string): SlotLockRecord | undefined {
   }
 }
 
-function lockEntryIsStale(file: string, record: SlotLockRecord | undefined, now: number): boolean {
-  if (!record) {
-    try {
-      return now - lstatSync(file).mtimeMs >= SLOT_CORRUPT_GRACE_MS
-    } catch {
-      return true
-    }
+type LockEntryState =
+  | { status: "live"; record: SlotLockRecord }
+  | { status: "missing" }
+  | { status: "stale" }
+  | { status: "unresolved" }
+
+function inspectLockEntry(file: string, now: number): LockEntryState {
+  const record = readLockRecord(file)
+  if (record) {
+    if (!alive(record.pid)) return { status: "stale" }
+    const started = Date.parse(record.startedAt)
+    if (!Number.isFinite(started) || now - started > LOCK_STALE_MS) return { status: "stale" }
+    return { status: "live", record }
   }
-  if (!alive(record.pid)) return true
-  const started = Date.parse(record.startedAt)
-  return !Number.isFinite(started) || now - started > LOCK_STALE_MS
+  try {
+    if (now - lstatSync(file).mtimeMs >= SLOT_CORRUPT_GRACE_MS) return { status: "stale" }
+    return { status: "unresolved" }
+  } catch {
+    return { status: "missing" }
+  }
 }
 
 interface LockScan {
   choosing: SlotLockRecord[]
   waiting: Array<{ record: SlotLockRecord; ticket: number }>
+  /** A fresh entry could not be read, so its ticket and token are unknown: contenders must wait. */
+  unresolved: boolean
 }
 
 function lockEntryKind(name: string, prefix: string): "choose" | "wait" | undefined {
@@ -225,29 +262,76 @@ function lockEntryKind(name: string, prefix: string): "choose" | "wait" | undefi
   return undefined
 }
 
-function scanSlotLocks(directory: string, prefix: string, now: number): LockScan {
-  const scan: LockScan = { choosing: [], waiting: [] }
-  let names: string[] = []
+const LOCK_SCAN_ATTEMPTS = 16
+
+type LockEntryReading =
+  | { status: "retry" }
+  | { status: "skip" }
+  | { status: "unresolved" }
+  | { status: "choosing"; record: SlotLockRecord }
+  | { status: "waiting"; record: SlotLockRecord; ticket: number }
+
+function readLockEntry(directory: string, name: string, kind: "choose" | "wait", now: number): LockEntryReading {
+  const file = path.join(directory, name)
+  const state = inspectLockEntry(file, now)
+  if (state.status === "missing") {
+    // The listing is stale: a chooser may have replaced its marker with a waiting file after
+    // readdirSync. Re-list instead of silently skipping the vanished entry.
+    return { status: "retry" }
+  }
+  if (state.status === "stale") {
+    // Every contender owns a unique file name, so removing a stale entry never deletes a live holder's lock.
+    removeFileQuietly(file)
+    return { status: "skip" }
+  }
+  if (state.status === "unresolved") {
+    // A fresh unreadable entry may still be choosing or waiting: block instead of ignoring it.
+    return { status: "unresolved" }
+  }
+  const record = state.record
+  if (kind === "choose" || record.ticket === undefined) return { status: "choosing", record }
+  return { status: "waiting", record, ticket: record.ticket }
+}
+
+function listLockDirectory(directory: string, prefix: string, attempt: number, context: LockScanContext): string[] | undefined {
   try {
-    names = readdirSync(directory)
+    const names = readdirSync(directory)
+    context.onScan?.({
+      directory,
+      prefix,
+      phase: context.phase,
+      token: context.token,
+      ...(context.ticket === undefined ? {} : { ticket: context.ticket }),
+      attempt,
+      names,
+    })
+    return names
   } catch {
-    return scan
+    return undefined
   }
-  for (const name of names) {
-    const kind = lockEntryKind(name, prefix)
-    if (!kind) continue
-    const file = path.join(directory, name)
-    const record = readLockRecord(file)
-    if (lockEntryIsStale(file, record, now)) {
-      // Every contender owns a unique file name, so removing a stale entry never deletes a live holder's lock.
-      removeFileQuietly(file)
-      continue
-    }
-    if (!record) continue
-    if (kind === "choose" || record.ticket === undefined) scan.choosing.push(record)
-    else scan.waiting.push({ record, ticket: record.ticket })
+}
+
+/** Returns true when the entry vanished during the listing and the directory must be re-read. */
+function applyLockEntry(scan: LockScan, directory: string, prefix: string, name: string, now: number): boolean {
+  const kind = lockEntryKind(name, prefix)
+  if (!kind) return false
+  const reading = readLockEntry(directory, name, kind, now)
+  if (reading.status === "retry") return true
+  if (reading.status === "unresolved") scan.unresolved = true
+  else if (reading.status === "choosing") scan.choosing.push(reading.record)
+  else if (reading.status === "waiting") scan.waiting.push({ record: reading.record, ticket: reading.ticket })
+  return false
+}
+
+function scanSlotLocks(directory: string, prefix: string, now: number, context: LockScanContext): LockScan {
+  for (let attempt = 0; attempt < LOCK_SCAN_ATTEMPTS; attempt++) {
+    const scan: LockScan = { choosing: [], waiting: [], unresolved: false }
+    const names = listLockDirectory(directory, prefix, attempt, context)
+    if (names === undefined) return scan
+    if (!names.some((name) => applyLockEntry(scan, directory, prefix, name, now))) return scan
   }
-  return scan
+  // The directory kept changing during the listing: never trust a partial snapshot.
+  return { choosing: [], waiting: [], unresolved: true }
 }
 
 /**
@@ -258,10 +342,10 @@ function scanSlotLocks(directory: string, prefix: string, now: number): LockScan
  * live lower (ticket, token) contender remains. Files are never renamed over or restored, so a dead
  * process's lock can be removed without any risk of deleting a live holder's lock.
  */
-function acquireSlotLock(file: string): SlotLock | undefined {
+function acquireSlotLock(file: string, options: SlotLockOptions = {}): SlotLock | undefined {
   const directory = path.dirname(file)
   const prefix = `${path.basename(file)}.lock`
-  const token = randomUUID()
+  const token = options.token ?? randomUUID()
   const startedAt = new Date().toISOString()
   const choosePath = path.join(directory, `${prefix}-choose-${token}.json`)
   const waitPath = path.join(directory, `${prefix}-wait-${token}.json`)
@@ -280,7 +364,11 @@ function acquireSlotLock(file: string): SlotLock | undefined {
   if (!writeLockFile(choosePath, JSON.stringify({ pid: process.pid, startedAt, token }))) return undefined
   const deadline = Date.now() + LOCK_WAIT_MS
   try {
-    const initial = scanSlotLocks(directory, prefix, Date.now())
+    const initial = scanSlotLocks(directory, prefix, Date.now(), {
+      token,
+      phase: "initial",
+      onScan: options.onScan,
+    })
     const ticket = initial.waiting.reduce((max, entry) => Math.max(max, entry.ticket), 0) + 1
     if (!writeLockFile(waitPath, JSON.stringify({ pid: process.pid, startedAt, token, ticket }))) {
       cleanup()
@@ -293,9 +381,14 @@ function acquireSlotLock(file: string): SlotLock | undefined {
     }
     for (;;) {
       const now = Date.now()
-      const scan = scanSlotLocks(directory, prefix, now)
+      const scan = scanSlotLocks(directory, prefix, now, {
+        token,
+        phase: "verify",
+        ticket,
+        onScan: options.onScan,
+      })
       const otherChoosing = scan.choosing.some((entry) => entry.token !== token)
-      const blocked = scan.waiting.some(
+      const blocked = scan.unresolved || scan.waiting.some(
         (entry) =>
           entry.record.token !== token && (entry.ticket < ticket || (entry.ticket === ticket && entry.record.token < token)),
       )
@@ -370,13 +463,14 @@ function cleanupStaleFile(
   now: number,
   onInspected?: (file: string) => void,
   onRenamed?: (file: string) => void,
+  lockOptions?: SlotLockOptions,
 ): boolean {
   const read = readSlot(file)
   // Untrusted files are never read or reclaimed. Missing vanished already: nothing to remove.
   if (read.status === "missing") return true
   if (!canReclaimSlot(read, file, now)) return false
   onInspected?.(file)
-  const lock = acquireSlotLock(file)
+  const lock = acquireSlotLock(file, lockOptions)
   if (!lock) return false
   try {
     const current = readSlot(file)
@@ -484,14 +578,14 @@ function slotRecord(options: SlotOptions, timestamp: number): SlotRecord {
  * the slot name. linkSync fails with EEXIST when the slot is taken and the winner's link is complete
  * the moment it appears, so no reader can ever observe an empty or partial live slot file.
  */
-function writeSlotFile(file: string, record: SlotRecord): "acquired" | "exists" | "unwritable" {
+function writeSlotFile(file: string, record: SlotRecord, lockOptions?: SlotLockOptions): "acquired" | "exists" | "unwritable" {
   const temp = `${file}.tmp-${process.pid}-${randomUUID()}`
   try {
     writeFileSync(temp, JSON.stringify(record), { flag: "wx", mode: 0o600 })
   } catch {
     return "unwritable"
   }
-  const lock = acquireSlotLock(file)
+  const lock = acquireSlotLock(file, lockOptions)
   if (!lock) {
     try {
       rmSync(temp, { force: true })
@@ -548,15 +642,16 @@ export function tryAcquireSlot(options: SlotOptions = {}): SlotAttempt {
   }
   const inherited = findInheritedSlot(directory, env[SLOT_TOKEN_ENV], timestamp)
   if (inherited) return acquired(inherited.file, inherited.index, inherited.record, true)
+  const lockOptions: SlotLockOptions = { token: options.lockToken, onScan: options.onSlotLockScan }
   let busy = 0
   for (let index = 0; index < budget; index++) {
     const file = slotFile(directory, index)
     for (let attempt = 0; attempt < 2; attempt++) {
       const record = slotRecord(options, timestamp)
-      const written = writeSlotFile(file, record)
+      const written = writeSlotFile(file, record, lockOptions)
       if (written === "acquired") return acquired(file, index, record, false)
       if (written === "unwritable") return acquired("", -1, record, true)
-      if (!cleanupStaleFile(file, timestamp, options.onStaleSlotInspected, options.onStaleSlotRenamed)) break
+      if (!cleanupStaleFile(file, timestamp, options.onStaleSlotInspected, options.onStaleSlotRenamed, lockOptions)) break
     }
     busy++
   }
