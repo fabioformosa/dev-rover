@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import path from "node:path"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
 import { isStrictlyWithin, resolvedPath } from "./contained-path.ts"
@@ -22,6 +23,7 @@ import { acquireSuiteLock, activeRun, isLinkedWorktree, isOrchestratorChild } fr
  * orchestrator already owns the checkout's lock and checked the worktree, so its child shards run
  * side by side without taking the lock again.
  */
+await ensureContainedEntry(import.meta.url, process.argv.slice(2))
 const args = process.argv.slice(2)
 const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"
 const reporter = args.find((argument) => argument.startsWith("--reporter="))

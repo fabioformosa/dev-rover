@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { SHARDS, type ShardName } from "./test-shards.ts"
 
 /**
@@ -45,5 +46,6 @@ function main(): never {
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await ensureContainedEntry(import.meta.url, process.argv.slice(2))
   main()
 }

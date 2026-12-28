@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { verifyBuildOutput } from "./build-verify.ts"
 import { isStrictlyWithin, resolvedPath } from "./contained-path.ts"
 import { E2E_BUILD_MARKER, e2eBuildMarker, e2eOutDir, hasE2eBuildMarker, ROOT } from "./e2e-config.ts"
@@ -84,6 +85,7 @@ function requireStatus(result: ReturnType<typeof spawnSync>, label: string, erro
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await ensureContainedEntry(import.meta.url, process.argv.slice(2))
   try {
     buildE2eArtifact()
   } catch (error) {

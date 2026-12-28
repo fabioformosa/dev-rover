@@ -47,11 +47,13 @@ export class ShellChecks implements ChecksPort {
       if (timedOut) ending = `timed out after ${formatDuration(timeout)}`
       else if (result.killed === "aborted") ending = "killed: the run was stopped"
       const stderr = result.stderr ? `\n${result.stderr}` : ""
-      const output = `$ ${check.run}\n${result.stdout}${stderr}\n(${ending}, ${durationMs} ms, ceiling ${formatDuration(timeout)})\n`
+      const diagnostic = result.cleanupFailed ? result.cleanupDiagnostic ?? "containment cleanup failed" : undefined
+      const diagnosticLine = diagnostic ? `\n${diagnostic}` : ""
+      const output = `$ ${check.run}\n${result.stdout}${stderr}${diagnosticLine}\n(${ending}, ${durationMs} ms, ceiling ${formatDuration(timeout)})\n`
       const logPath = path.join(dir, `${check.id}-${started}.log`)
       writeFileSync(logPath, output)
-      const ok = result.code === 0
-      const why = timedOut ? `\n${check.id} timed out after ${formatDuration(timeout)} and was killed` : ""
+      const ok = result.code === 0 && !result.cleanupFailed
+      const why = `${timedOut ? `\n${check.id} timed out after ${formatDuration(timeout)} and was killed` : ""}${diagnosticLine}`
       // A passing check carries its tail too: the review brief shows it as the evidence of the green.
       results.push({
         id: check.id, ok, blocking: check.blocking ?? true, logPath, tail: tail(`${result.stdout}\n${result.stderr}${why}`),

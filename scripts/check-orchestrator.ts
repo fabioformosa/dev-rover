@@ -1,8 +1,8 @@
-import { spawn, spawnSync } from "node:child_process"
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { runContainedCommand } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
 import { SHARDS, type ShardName } from "./test-shards.ts"
@@ -104,7 +104,7 @@ function assertUniqueIds(checks: readonly CheckDefinition[]): void {
   }
 }
 
-function runOne(
+async function runOne(
   check: CheckDefinition,
   context: { root: string; env: NodeJS.ProcessEnv; logDir: string; write: (line: string) => void; defaultTimeoutMs: number },
 ): Promise<CheckResult> {
@@ -112,66 +112,48 @@ function runOne(
   const logFile = path.join(context.logDir, `${check.id}.log`)
   writeFileSync(logFile, `# check ${check.id}\n$ ${check.run}\n`)
   const fd = openSync(logFile, "a")
-  return new Promise<CheckResult>((resolve) => {
-    let settled = false
-    let timedOut = false
-    let timer: NodeJS.Timeout | undefined
-    const finish = (exitCode: number | null, signal: string | null, spawnError?: Error): void => {
-      if (settled) return
-      settled = true
-      if (timer) clearTimeout(timer)
-      closeSync(fd)
-      if (spawnError) writeFileSync(logFile, `\n# spawn error: ${spawnError.message}\n`, { flag: "a" })
-      let status: CheckStatus = "failed"
-      if (timedOut) status = "timed-out"
-      else if (exitCode === 0 && signal === null && !spawnError) status = "passed"
-      const result: CheckResult = {
-        id: check.id,
-        run: check.run,
-        status,
-        exitCode,
-        signal,
-        durationMs: Date.now() - started,
-        logFile,
-      }
-      context.write(formatCheckLine(result))
-      resolve(result)
-    }
-    const child = spawn(check.run, {
-      cwd: context.root,
-      shell: true,
-      env: context.env,
-      stdio: ["ignore", fd, fd],
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    })
-    child.once("error", (error) => finish(null, null, error))
-    child.once("close", (code, signal) => finish(code, signal))
-    const timeoutMs = check.timeoutMs ?? context.defaultTimeoutMs
-    if (timeoutMs > 0) {
-      timer = setTimeout(() => {
-        timedOut = true
-        killTree(child.pid)
-      }, timeoutMs)
-    }
-  })
-}
-
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return
-  if (process.platform === "win32") {
-    spawnSync(resolveExecutable("taskkill"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
-    return
-  }
+  const timeoutMs = check.timeoutMs ?? context.defaultTimeoutMs
+  let exitCode: number | null = null
+  let signal: string | null = null
+  let timedOut = false
+  let cleanupFailed = false
+  let cleanupDiagnostic: string | undefined
+  let spawnError: string | undefined
   try {
-    process.kill(-pid, "SIGKILL")
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL")
-    } catch {
-      // The process already exited between the timeout and the kill.
-    }
+    const result = await runContainedCommand({
+      shell: true,
+      command: check.run,
+      cwd: context.root,
+      env: context.env,
+      ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+      stdio: { stdoutFd: fd, stderrFd: fd },
+    })
+    exitCode = result.exitCode
+    signal = result.signal
+    timedOut = result.killed === "timeout"
+    cleanupFailed = result.cleanupFailed === true
+    cleanupDiagnostic = result.cleanupDiagnostic
+  } catch (error) {
+    spawnError = error instanceof Error ? error.message : String(error)
+  } finally {
+    closeSync(fd)
   }
+  if (spawnError) writeFileSync(logFile, `\n# spawn error: ${spawnError}\n`, { flag: "a" })
+  if (cleanupFailed) writeFileSync(logFile, `\n# cleanup failure: ${cleanupDiagnostic ?? "containment cleanup failed"}\n`, { flag: "a" })
+  let status: CheckStatus = "failed"
+  if (timedOut) status = "timed-out"
+  else if (exitCode === 0 && signal === null && !spawnError && !cleanupFailed) status = "passed"
+  const result: CheckResult = {
+    id: check.id,
+    run: check.run,
+    status,
+    exitCode,
+    signal,
+    durationMs: Date.now() - started,
+    logFile,
+  }
+  context.write(formatCheckLine(result))
+  return result
 }
 
 function statusLabel(status: CheckStatus): string {

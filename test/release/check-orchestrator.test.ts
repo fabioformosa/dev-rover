@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -317,4 +317,100 @@ test("an orchestrator lets its child shards run concurrently in the same checkou
   assert.match(run.stdout, /PASS\s+shard-a/)
   assert.match(run.stdout, /PASS\s+shard-b/)
   assert.match(run.stdout, /all 2 checks passed/)
+})
+
+function writeLingeringCheck(dir: string): string {
+  const script = path.join(dir, "lingering-check.mjs")
+  writeFileSync(script, [
+    'import { spawn } from "node:child_process"',
+    'import { writeFileSync } from "node:fs"',
+    "const [marker, delay, mode, started] = process.argv.slice(2)",
+    "if (mode === 'linger') {",
+    "  setTimeout(() => writeFileSync(marker, 'survived'), Number(delay))",
+    "  setTimeout(() => {}, 60_000)",
+    "} else {",
+    "  spawn(process.execPath, [process.argv[1], marker, delay, 'linger'], { stdio: 'ignore' })",
+    "  if (started) writeFileSync(started, 'started')",
+    "  if (mode === 'stay') setTimeout(() => {}, 60_000)",
+    "}",
+    "",
+  ].join("\n"))
+  return script
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+test("a timed-out check kills its whole unit and leaves no surviving marker", async () => {
+  const dir = tempDir("dev-rover-orchestrator-timeout-")
+  const script = writeLingeringCheck(dir)
+  const marker = path.join(dir, "survivor.marker")
+  const summary = await runChecks([
+    { id: "slow", run: command(script, marker, "1200", "stay"), timeoutMs: 700 },
+  ], { root: dir, tempRoot: dir, env: cleanEnv() })
+  try {
+    assert.equal(summary.results[0]!.status, "timed-out")
+    assert.equal(summary.ok, false)
+    await wait(1800)
+    assert.equal(existsSync(marker), false)
+  } finally {
+    rmSync(summary.logDir, { recursive: true, force: true })
+  }
+})
+
+test("a check leaving residual descendants passes only after its unit is cleaned", async () => {
+  const dir = tempDir("dev-rover-orchestrator-residual-")
+  const script = writeLingeringCheck(dir)
+  const marker = path.join(dir, "survivor.marker")
+  const summary = await runChecks([
+    { id: "leaky", run: command(script, marker, "1200", "exit") },
+  ], { root: dir, tempRoot: dir, env: cleanEnv() })
+  assert.equal(summary.results[0]!.status, "passed")
+  assert.equal(summary.ok, true)
+  await wait(1800)
+  assert.equal(existsSync(marker), false)
+})
+
+test("a check whose cleanup cannot be confirmed fails and its log carries the diagnostic", async () => {
+  const dir = tempDir("dev-rover-orchestrator-cleanup-")
+  const check = writeFailingCheck(dir)
+  const summary = await runChecks([
+    { id: "ok", run: command(check, "pass", "cleanup-ok") },
+  ], { root: dir, tempRoot: dir, env: { ...cleanEnv(), DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE: "1" } })
+  try {
+    assert.equal(summary.ok, false)
+    assert.deepEqual(summary.failed, ["ok"])
+    assert.equal(summary.results[0]!.status, "failed")
+    assert.match(readFileSync(summary.results[0]!.logFile, "utf8"), /original exit code 0/)
+  } finally {
+    rmSync(summary.logDir, { recursive: true, force: true })
+  }
+})
+
+test("killing the orchestrator hard terminates its active check unit and descendants", async () => {
+  const project = gitFixture("orchestrator-owner-death").project
+  const dir = tempDir("dev-rover-orchestrator-owner-")
+  const script = writeLingeringCheck(dir)
+  const marker = path.join(dir, "survivor.marker")
+  const started = path.join(dir, "started.marker")
+  const planFile = path.join(dir, "plan.json")
+  writeFileSync(planFile, JSON.stringify([{ id: "slow", run: command(script, marker, "1500", "stay", started) }]))
+  const child = spawn(process.execPath, [ORCHESTRATOR, "--plan", planFile], {
+    cwd: project,
+    env: cleanEnv(),
+    stdio: "ignore",
+    windowsHide: true,
+  })
+  try {
+    const deadline = Date.now() + 20_000
+    while (!existsSync(started) && Date.now() < deadline) await wait(50)
+    assert.equal(existsSync(started), true, "the check started before the orchestrator was killed")
+    child.kill("SIGKILL")
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()))
+    await wait(2200)
+    assert.equal(existsSync(marker), false, "the check descendant did not survive the orchestrator's death")
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+  }
 })

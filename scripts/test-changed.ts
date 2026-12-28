@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 
 /**
@@ -14,6 +15,7 @@ import { resolveExecutable } from "../src/adapters/exec.ts"
  * When nothing maps (schema, templates, presets, docs, a new module), the full suite runs: no mapping
  * is not a reason to check less.
  */
+await ensureContainedEntry(import.meta.url, process.argv.slice(2))
 const root = process.cwd()
 const gitExecutable = resolveExecutable("git")
 const dryRun = process.argv.includes("--dry-run")

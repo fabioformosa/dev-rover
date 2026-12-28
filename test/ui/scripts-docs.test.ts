@@ -16,8 +16,8 @@ describe("UI scripts and documentation", () => {
     const scripts = pkg.scripts ?? {}
     assert.equal(scripts["build:web"], "vite build --config vite.web.config.ts")
     assert.equal(scripts["dev:web"], "vite --config vite.web.config.ts")
-    assert.equal(scripts["test:web"], "vitest run --config vitest.web.config.ts")
-    assert.equal(scripts["test:e2e:web"], "node scripts/e2e-build.ts && playwright test --config playwright.config.ts")
+    assert.equal(scripts["test:web"], "node scripts/run-contained.ts --shell \"vitest run --config vitest.web.config.ts\"")
+    assert.equal(scripts["test:e2e:web"], "node scripts/run-contained.ts --shell \"node scripts/e2e-build.ts && playwright test --config playwright.config.ts\"")
     assert.equal(scripts["check:parallel"], "node scripts/check-orchestrator.ts")
     assert.match(scripts.typecheck ?? "", /web\/tsconfig\.json/)
     assert.match(scripts.check ?? "", /npm run test:web/)

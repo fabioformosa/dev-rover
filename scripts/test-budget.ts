@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
+
+await ensureContainedEntry(import.meta.url, process.argv.slice(2))
 
 /**
  * The pyramid, as a gate instead of a diagram.

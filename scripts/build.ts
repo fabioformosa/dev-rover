@@ -28,6 +28,7 @@ const ASSETS = ["templates", "skills", "presets", "schema"]
 const REQUIRED = [
   "src/index.js",
   "src/ui/server/index.js",
+  "src/adapters/containment-launcher.js",
   "tui.js",
   "ui/index.html",
   "src/comms/rules.md",
