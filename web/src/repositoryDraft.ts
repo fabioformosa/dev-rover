@@ -203,12 +203,7 @@ function draftChecksOf(
   }
 }
 
-/**
- * Effective checks and provenance computed immediately from the read model and the shared draft:
- * detected checks, then hub always merged by id, then repository checks either replacing the whole
- * list (replace mode, default) or merging by id (merge mode), with `[]` clearing all checks.
- */
-export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], targetLayer: "hub" | "repo"): DraftChecks {
+function overlayStatesFromDraft(model: Repository, edits: readonly DraftEdit[]): { hub: LayerChecksState; repo: LayerChecksState } {
   const hubBase = overlayChecksOf(model, "hub")
   const repoBase = overlayChecksOf(model, "repo")
   let hub: LayerChecksState = { present: hubBase.present, value: hubBase.value as CheckDefinition[] | undefined }
@@ -218,6 +213,16 @@ export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], 
     if (edit.layer === "hub") hub = applyChecksEdit(hub.present, hub.value, edit)
     else if (edit.layer === "repo") repo = applyChecksEdit(repo.present, repo.value, edit)
   }
+  return { hub, repo }
+}
+
+/**
+ * Effective checks and provenance computed immediately from the read model and the shared draft:
+ * detected checks, then hub always merged by id, then repository checks either replacing the whole
+ * list (replace mode, default) or merging by id (merge mode), with `[]` clearing all checks.
+ */
+export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], targetLayer: "hub" | "repo"): DraftChecks {
+  const { hub, repo } = overlayStatesFromDraft(model, edits)
   const mode = checksModeFromDraft(model, edits)
   const hubSource = model.files.hub ?? ".dev-rover/repos/<repository>.jsonc"
   const repoSource = model.files.repo
