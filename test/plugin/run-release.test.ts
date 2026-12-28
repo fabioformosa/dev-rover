@@ -1,8 +1,7 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
-import { commitFile, git, gitFixture } from "../support/git.ts"
+import { gitFixture } from "../support/git.ts"
 import {
   RELEASE_ITEM,
   REPORT,
@@ -90,28 +89,31 @@ describe("plugin in OpenCode — release and MCP tracker", { timeout: 1_500_000 
     assert.equal(fx.remoteMain(), remoteBefore)
   })
   it("runs a work item of a tracker reached through MCP tools, with an adapter that is only configuration", async () => {
-    const other = gitFixture("mcp-app")
-    fixtureRoots.push(other.root)
-    mkdirSync(path.join(other.project, ".dev-rover", "adapters", "fake-issues"), { recursive: true })
-    writeFileSync(path.join(other.project, ".dev-rover", "adapters", "fake-issues", "preset.jsonc"), JSON.stringify({
-      port: "tracker",
-      extends: "mcp",
-      options: {
-        server: "fake-tracker",
-        operations: {
-          fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
-          transition: { tool: "set_status", args: { key: "{id}", status: "{state}" } },
-          comment: { tool: "add_comment", args: { key: "{id}", body: "{body}" } },
-          comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
-        },
+    const other = gitFixture("mcp-app", {
+      files: {
+        ".dev-rover/adapters/fake-issues/preset.jsonc": JSON.stringify({
+          port: "tracker",
+          extends: "mcp",
+          options: {
+            server: "fake-tracker",
+            operations: {
+              fetch: { tool: "get_issue", args: { key: "{id}" }, map: { id: "key", title: "title", status: "status", description: "description" } },
+              transition: { tool: "set_status", args: { key: "{id}", status: "{state}" } },
+              comment: { tool: "add_comment", args: { key: "{id}", body: "{body}" } },
+              comments: { tool: "list_comments", args: { key: "{id}" }, select: "comments" },
+            },
+          },
+        }),
+        ".dev-rover/config.jsonc": JSON.stringify({
+          tracker: { adapter: "fake-issues", states: { ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done", blocked: "Blocked" } },
+          run: { reviewers: [] },
+        }),
+        ".dev-rover/repo.jsonc": JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }),
       },
-    }))
-    commitFile(other.project, ".dev-rover/config.jsonc", JSON.stringify({
-      tracker: { adapter: "fake-issues", states: { ready: "Ready", in_progress: "In Progress", in_review: "In Review", done: "Done", blocked: "Blocked" } },
-      run: { reviewers: [] },
-    }))
-    commitFile(other.project, ".dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
-    git(other.project, "push", "--quiet", "origin", "HEAD:main")
+      message: "fixture tracker configuration",
+      push: true,
+    })
+    fixtureRoots.push(other.root)
     issues.set("FT-1", { title: "Say hello", status: "Ready", description: WORK_ITEM, comments: ["**[dev-rover] Planned**"] })
     state.script = (request) => commandReport(request) ?? { text: REPORT }
     const sessionID = await mainSession(other.project)

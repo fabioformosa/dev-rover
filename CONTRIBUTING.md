@@ -15,10 +15,51 @@ npm install
 npm run reinstall     # rm -rf node_modules + npm ci, cross-platform: the cure for a half-installed tree
 npm run build         # dist/, the plugin and TUI bundle OpenCode loads
 npm run test:unit     # quick feedback: levels 1-3, seconds
-npm run test:changed  # while editing an adapter or the plugin: only the tests that cover the diff
+npm run test:changed  # while editing an adapter, web, tooling or the plugin: only the tests that cover the diff
 npm run check         # typecheck and full test suite
 npm run check:parallel # every repository check with bounded parallelism and per-check timing
+npm run test:timings  # optional: refresh scripts/test-shard-timings.ts from saved TAP/NDJSON durations
 ```
+
+`npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web` and `npm run check:parallel` reuse a green
+facet when the content fingerprint of the checkout (tracked and untracked non-ignored files plus facet and
+flags) is unchanged, and print an explicit `reused <facet>: green result ...` or `REUSE` line. Only green
+results of runs that left the tree untouched are stored, under a user-private uid-scoped (username-scoped on
+Windows) root in the OS temp folder keyed per checkout (never in the tracked tree or `node_modules`), with
+0700 directories, 0600 files, bounded entries, a TTL and only metadata plus a short output tail; symlinked,
+foreign-owned, oversized, corrupt, missing or unwritable cache state is a miss, never a failed check. The
+temp reaper and `npm run test:clean` never touch the shared cache or slot folders. Coverage runs
+(`DEV_ROVER_COVERAGE=1` or a coverage option) always execute so lcov artifacts are produced; `test:web` is
+always coverage-producing, so its cached green result is reused only while `coverage/web/lcov.info` exists
+and a deleted artifact forces a real run. Set `DEV_ROVER_CACHE_DIR` to isolate the cache in a temporary
+folder.
+
+Concurrent checks from every checkout share a machine-wide slot pool in a user-private uid-scoped root in the
+OS temp folder (override `DEV_ROVER_SLOT_DIR`). The slot budget comes from the available CPUs
+(`DEV_ROVER_SLOT_BUDGET` overrides it, minimum 1). A check that finds every slot busy waits with
+`waiting for a check slot ...` and then runs green; slots whose owner PID is gone are reclaimed, slot files
+are 0600, and a symlinked or foreign-owned slot root fails closed instead of trusting planted slots or tokens.
+The per-checkout suite lock and run guards are unchanged, and child check processes inherit
+`DEV_ROVER_SLOT_TOKEN` so nested suites do not hold a second slot while orchestrator workers still take their
+own slots before the per-check timeout starts.
+
+`scripts/test-shard-timings.ts` is an optional balancing aid: a test file without an entry gets
+`DEFAULT_WEIGHT_MS` (5 s) and still lands in exactly one shard, so adding a test never fails the shard tests.
+Refresh the weights explicitly from real output with
+`node --test --no-warnings --test-reporter=./scripts/file-duration-reporter.ts --test-reporter-destination=timings.ndjson <files>`
+followed by `npm run test:timings -- timings.ndjson`; ordinary test runs never edit the tracked table.
+
+`npm run test:changed` maps changed `src/<area>/<file>.ts` to `test/<area>/<file>.test.ts`, web sources and
+web test files to their relevant Vitest files, and scripts/tooling/test-support/test-only changes to the tests
+that cover or import them (support helpers transitively). Shared/core changes (`schema/`, `templates/`,
+`presets/`, `skills/`, package files, root build/test configs, core types) still run the full suite;
+documentation-only changes run nothing. `--dry-run` prints the mapping without running it.
+
+CI (`.github/workflows/ci.yml`) runs typecheck, lint, the three test shards and a separate `web` job in
+parallel with consistent npm install caching; shard test concurrency is derived from the available CPUs
+(`DEV_ROVER_TEST_CONCURRENCY` overrides it). The `check` job downloads the shard and web coverage artifacts,
+merges them into `coverage/lcov.info`, and still fails when any needed job failed or was cancelled; SonarQube
+depends on it as before.
 
 The Desktop contribution is the zero-build Psychoscript plugin folder `gui/`: `gui/plugin.toml`
 (contract 1.22, `server-rpc` capability, version kept in sync with `package.json`) and the CommonJS
@@ -28,7 +69,7 @@ step. `npm run release:version` updates the manifest version together with the p
 
 The workflow engine is independent of OpenCode. Engine tests use in-memory fakes, adapter tests exercise real Git repositories, and plugin tests run in OpenCode with a fake model. Add or update tests alongside behavior changes.
 
-`npm test` goes through `scripts/test-suite.ts`, which removes temp folders left by an interrupted run and refuses to start while a dev-rover worktree has uncommitted changes: a suite running over a tree a run is editing reports reds that are not real. `--force` skips both guards. `npm run test:budget` checks that the fast tier stays fast and large enough (docs/design.md §14.2).
+`npm test` goes through `scripts/test-suite.ts`, which removes temp folders left by an interrupted run and refuses to start while a dev-rover worktree has uncommitted changes: a suite running over a tree a run is editing reports reds that are not real. `--force` skips both guards. The suite orders the selected files slowest-first from the timing table, builds the git fixture seed once per invocation for tests that use `test/support/git.ts` or `plugin-host.ts`, and supports `--shared-isolation` (used by `npm run test:unit` and the `test:budget` unit tier) to run unit files in a few shared-isolation batches, paying module startup once per batch while running every test and assertion. Plugin tests use an in-memory SQLite host database and copied prepared fixtures (including linked worktrees) where the setup is not what the test exercises. `npm run test:budget` checks that the fast tier stays fast and large enough (docs/design.md §14.2).
 
 Every fixture creates its temporary directories with `tempDir` from `test/support/temp.ts`, never with a bare `mkdtempSync`: the helper removes them when the process exits.
 

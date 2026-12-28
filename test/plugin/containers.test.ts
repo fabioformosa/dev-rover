@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
 import type { Brief } from "../../src/engine/types.ts"
-import { commitFile, git, gitFixture } from "../support/git.ts"
+import { gitFixture } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 import {
   type PermissionRequest,
@@ -141,14 +141,17 @@ describe("plugin in OpenCode — containers", { timeout: 1_500_000 }, () => {
 
   it("resumes a container child whose unstarted Route leg was amended to a repository discovery found", async () => {
     const repo = (name: string) => {
-      const fixture = gitFixture(name)
+      const fixture = gitFixture(name, {
+        files: {
+          ".dev-rover/repo.jsonc": JSON.stringify({
+            checks: [{ id: "node", run: "node --version" }],
+            vcs: { main_branch: "main" },
+          }),
+        },
+        message: "fixture repository",
+        push: true,
+      })
       fixtureRoots.push(fixture.root)
-      mkdirSync(path.join(fixture.project, ".dev-rover"), { recursive: true })
-      commitFile(fixture.project, ".dev-rover/repo.jsonc", JSON.stringify({
-        checks: [{ id: "node", run: "node --version" }],
-        vcs: { main_branch: "main" },
-      }))
-      git(fixture.project, "push", "--quiet", "origin", "HEAD:main")
       return fixture
     }
     const helper = repo("helper")
@@ -158,7 +161,7 @@ describe("plugin in OpenCode — containers", { timeout: 1_500_000 }, () => {
     fixtureRoots.push(directory)
     mkdirSync(path.join(directory, "repos"), { recursive: true })
     for (const [name, fixture] of [["helper", helper], ["legacy", legacy], ["app", app]] as const) {
-      git(directory, "clone", "--quiet", fixture.origin, path.join(directory, "repos", name))
+      cpSync(fixture.project, path.join(directory, "repos", name), { recursive: true })
     }
     mkdirSync(path.join(directory, ".dev-rover"), { recursive: true })
     writeFileSync(path.join(directory, ".dev-rover", "config.jsonc"), JSON.stringify({

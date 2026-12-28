@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { availableParallelism } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { SHARDS, type ShardName } from "./test-shards.ts"
@@ -12,6 +13,10 @@ import { SHARDS, type ShardName } from "./test-shards.ts"
  * With `DEV_ROVER_COVERAGE=1` every shard writes its own coverage file (`coverage/lcov-<shard>.info`)
  * unless the caller named one, so parallel shards in one checkout never overwrite each other and CI
  * can still merge the shard reports.
+ *
+ * The shard's test-file concurrency is derived from the available CPUs (`DEV_ROVER_TEST_CONCURRENCY`
+ * overrides it) instead of being fixed at 2, so a larger machine uses its cores while small CI runners
+ * stay bounded.
  */
 export function coverageFileForShard(name: string, env: NodeJS.ProcessEnv = process.env, args: readonly string[] = []): string | undefined {
   if (env.DEV_ROVER_COVERAGE !== "1") return undefined
@@ -21,10 +26,19 @@ export function coverageFileForShard(name: string, env: NodeJS.ProcessEnv = proc
 }
 
 export function shardEnvironment(name: string, env: NodeJS.ProcessEnv = process.env, args: readonly string[] = []): NodeJS.ProcessEnv {
-  const result = { ...env }
+  const result: NodeJS.ProcessEnv = { ...env, DEV_ROVER_FACET: `test-${name}` }
   const coverageFile = coverageFileForShard(name, env, args)
   if (coverageFile && !result.DEV_ROVER_COVERAGE_FILE) result.DEV_ROVER_COVERAGE_FILE = coverageFile
   return result
+}
+
+export function defaultShardConcurrency(cpus: number = availableParallelism(), env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DEV_ROVER_TEST_CONCURRENCY
+  if (raw !== undefined && raw.trim() !== "") {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed)) return Math.max(1, Math.floor(parsed))
+  }
+  return Math.max(1, Math.min(4, Math.floor(cpus)))
 }
 
 function main(): never {
@@ -34,9 +48,9 @@ function main(): never {
     console.error(`unknown shard "${name ?? ""}": one of ${Object.keys(SHARDS).join(", ")}`)
     process.exit(2)
   }
-  // The orchestrator runs several shards and web/E2E checks side by side; bounding each shard's
-  // file concurrency keeps those parallel checks from starving each other on a loaded machine.
-  const concurrencyArgs = args.some((argument) => argument.startsWith("--test-concurrency=")) ? [] : ["--test-concurrency=2"]
+  // The orchestrator runs several shards and web/E2E checks side by side; the machine-wide slot
+  // pool bounds the check commands, while each shard uses the CPU-derived concurrency it is given.
+  const concurrencyArgs = args.some((argument) => argument.startsWith("--test-concurrency=")) ? [] : [`--test-concurrency=${defaultShardConcurrency()}`]
   const result = spawnSync(process.execPath, ["scripts/test-suite.ts", ...concurrencyArgs, ...args.slice(1), ...SHARDS[name]], {
     stdio: "inherit",
     env: shardEnvironment(name, process.env, args),

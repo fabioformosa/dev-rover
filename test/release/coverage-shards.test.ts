@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { coverageFileForShard, shardEnvironment } from "../../scripts/test-shard.ts"
 import { SHARDS } from "../../scripts/test-shards.ts"
 import { acquireSuiteLock, SUITE_TOKEN_ENV } from "../../scripts/suite-lock.ts"
@@ -57,6 +57,9 @@ function installShardRuntime(project: string): void {
     "scripts/test-suite.ts",
     "scripts/suite-lock.ts",
     "scripts/contained-path.ts",
+    "scripts/check-cache.ts",
+    "scripts/slot-pool.ts",
+    "scripts/private-temp.ts",
     "src/adapters/exec.ts",
     "test/support/temp.ts",
   ]) {
@@ -74,6 +77,7 @@ function installShardRuntime(project: string): void {
   writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "coverage-fixture", private: true, type: "module" }))
 }
 
+describe("coverage shards", { concurrency: true }, () => {
 test("every shard gets a distinct coverage file when DEV_ROVER_COVERAGE=1", () => {
   const names = Object.keys(SHARDS)
   assert.ok(names.length >= 2)
@@ -153,4 +157,5 @@ test("escaping coverage destinations are refused without creating or overwriting
   assert.equal(existsSync(path.join(project, "coverage")), false)
   assert.equal(existsSync(outsideFile), false)
   assert.equal(existsSync(path.join(path.dirname(project), "outside.info")), false)
+})
 })

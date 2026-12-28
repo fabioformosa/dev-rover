@@ -4,7 +4,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { describe, it } from "node:test"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
-import { commitFile, git, gitFixture } from "../support/git.ts"
+import { git, gitFixture } from "../support/git.ts"
 import {
   type PermissionRequest,
   REPORT,
@@ -210,21 +210,24 @@ describe("plugin in OpenCode — run pipeline", { timeout: 1_500_000 }, () => {
   })
 
   it("shows BROKEN OFF when the engine throws after the run checkpoint became active", async () => {
-    const other = gitFixture("broken-off")
+    const other = gitFixture("broken-off", {
+      files: {
+        ".dev-rover/config.jsonc": JSON.stringify({
+          tracker: { adapter: "local-md", options: { dir: "tasks" } },
+          run: { reviewers: [] },
+        }),
+        ".dev-rover/repo.jsonc": JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }),
+      },
+      message: "fixture configuration",
+      push: true,
+    })
     fixtureRoots.push(other.root)
     const localTracker = new LocalMdTracker({ dir: path.join(other.project, "tasks"), prefix: "DR", templates })
     const { id } = await localTracker.create({ title: "Break the workspace", description: WORK_ITEM })
     await localTracker.transition(id, "ready")
     await localTracker.comment(id, "Planned", "**[dev-rover] Planned**")
-    mkdirSync(path.join(other.project, ".dev-rover"), { recursive: true })
-    commitFile(other.project, ".dev-rover/config.jsonc", JSON.stringify({
-      tracker: { adapter: "local-md", options: { dir: "tasks" } },
-      run: { reviewers: [] },
-    }))
-    commitFile(other.project, ".dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
     // A file where the default ../worktrees directory belongs makes workspace creation fail after the active checkpoint.
     writeFileSync(path.join(other.root, "worktrees"), "not a directory")
-    git(other.project, "push", "--quiet", "origin", "HEAD:main")
     const sessionID = await mainSession(other.project)
     state.script = commandReport
 

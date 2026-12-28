@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { originOf, scanRepos, slugOf } from "../../src/repos/scan.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { git, gitFixture, setRemoteUrl } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 /** A workspace that holds the clones of two projects, like a hub. */
@@ -13,17 +13,18 @@ function workspace() {
   mkdirSync(repos, { recursive: true })
   const billing = gitFixture("billing-service")
   const onboarding = gitFixture("s-onboarding-service")
-  const clone = (name: string, origin: string, parent = repos) => {
+  const clone = (name: string, source: ReturnType<typeof gitFixture>, parent = repos) => {
     const dir = path.join(parent, name)
-    git(root, "clone", "--quiet", origin, dir)
+    cpSync(source.project, dir, { recursive: true })
+    setRemoteUrl(dir, source.origin)
     return dir
   }
-  clone("billing-service", billing.origin)
-  clone("s-onboarding-service", onboarding.origin)
+  clone("billing-service", billing)
+  clone("s-onboarding-service", onboarding)
   return { root, repos, billing, onboarding, clone }
 }
 
-describe("repos/scan: the project root", () => {
+describe("repos/scan: the project root", { concurrency: true }, () => {
   it("names the project repository by its origin slug, not by the folder", () => {
     const fx = gitFixture("app")
     const hits = scanRepos(fx.project)
@@ -45,7 +46,7 @@ describe("repos/scan: the project root", () => {
   })
 })
 
-describe("repos/scan: the roots", () => {
+describe("repos/scan: the roots", { concurrency: true }, () => {
   it("finds the clones under the configured roots and ignores everything else", () => {
     const ws = workspace()
     mkdirSync(path.join(ws.repos, "notes"))
@@ -59,7 +60,7 @@ describe("repos/scan: the roots", () => {
 
   it("never descends into a repository, so a nested clone is found only on request", () => {
     const ws = workspace()
-    ws.clone("nested-lib", ws.billing.origin, path.join(ws.repos, "billing-service"))
+    ws.clone("nested-lib", ws.billing, path.join(ws.repos, "billing-service"))
 
     assert.deepEqual(scanRepos(ws.root, { roots: ["repos"] }).map((hit) => hit.name).sort((a, b) => a.localeCompare(b)), ["billing-service", "s-onboarding-service"])
     assert.deepEqual(
@@ -72,7 +73,7 @@ describe("repos/scan: the roots", () => {
     const ws = workspace()
     const deep = path.join(ws.repos, "team", "area")
     mkdirSync(deep, { recursive: true })
-    ws.clone("billing-service", ws.billing.origin, deep)
+    ws.clone("billing-service", ws.billing, deep)
 
     assert.deepEqual(scanRepos(ws.root, { roots: ["repos"], depth: 2 }).map((hit) => hit.name).sort((a, b) => a.localeCompare(b)), ["billing-service", "s-onboarding-service"])
     assert.ok(scanRepos(ws.root, { roots: ["repos"], depth: 3 }).some((hit) => hit.path.endsWith(path.join("area", "billing-service"))))
@@ -90,7 +91,8 @@ describe("repos/scan: the roots", () => {
   it("skips the directory names of the default list, and accepts its own", () => {
     const ws = workspace()
     mkdirSync(path.join(ws.repos, "node_modules", "some-dep"), { recursive: true })
-    git(ws.root, "clone", "--quiet", ws.billing.origin, path.join(ws.repos, "node_modules", "some-dep"))
+    cpSync(ws.billing.project, path.join(ws.repos, "node_modules", "some-dep"), { recursive: true })
+    setRemoteUrl(path.join(ws.repos, "node_modules", "some-dep"), ws.billing.origin)
 
     assert.equal(scanRepos(ws.root, { roots: ["repos"] }).some((hit) => hit.path.includes("node_modules")), false)
     assert.equal(
@@ -100,7 +102,7 @@ describe("repos/scan: the roots", () => {
   })
 })
 
-describe("repos/scan: identity", () => {
+describe("repos/scan: identity", { concurrency: true }, () => {
   it("reads the origin of a worktree, whose .git is a file", () => {
     const ws = workspace()
     const worktree = path.join(ws.root, "worktrees", "onboarding")

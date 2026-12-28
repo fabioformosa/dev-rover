@@ -4,6 +4,8 @@ import { availableParallelism, tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { resolveExecutable } from "../src/adapters/exec.ts"
+import { CHECK_FACET, coverageRequested, lookupFacet, readOutputTail, recordFacet, safeSnapshot, snapshotUnchanged, type Facet, type TreeSnapshot } from "./check-cache.ts"
+import { acquireSlot, childSlotEnvironment, SLOT_TOKEN_ENV } from "./slot-pool.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
 import { SHARDS, type ShardName } from "./test-shards.ts"
 
@@ -23,6 +25,7 @@ export interface CheckResult {
   readonly signal: string | null
   readonly durationMs: number
   readonly logFile: string
+  readonly reused: boolean
 }
 
 export interface CheckRunSummary {
@@ -67,6 +70,15 @@ export function defaultConcurrency(cpus: number = availableParallelism()): numbe
   return Math.max(1, Math.min(4, cpus))
 }
 
+/**
+ * Test-file workers each shard may use when `concurrency` checks share the machine: split the
+ * available CPUs across the active checks (bounded by the normal shard cap) so three shards and
+ * lint do not oversubscribe the cores.
+ */
+export function shardConcurrencyFor(cpus: number, concurrency: number): number {
+  return Math.max(1, Math.min(Math.min(4, cpus), Math.floor(cpus / (Math.max(1, concurrency) + 1))))
+}
+
 export async function runChecks(checks: readonly CheckDefinition[], options: RunChecksOptions = {}): Promise<CheckRunSummary> {
   assertUniqueIds(checks)
   const root = options.root ?? process.cwd()
@@ -76,6 +88,15 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
   const logDir = mkdtempSync(path.join(options.tempRoot ?? tmpdir(), `dev-rover-${process.pid}-checks-`))
   const started = Date.now()
   const results = new Array<CheckResult>(checks.length)
+  const coverage = coverageRequested(env)
+  // Split the machine's cores across the active checks; an explicit user override still wins.
+  const checkEnv = env.DEV_ROVER_TEST_CONCURRENCY === undefined
+    ? { ...env, DEV_ROVER_TEST_CONCURRENCY: String(shardConcurrencyFor(availableParallelism(), concurrency)) }
+    : env
+  // The orchestrator acquires a slot for every active check itself; an inherited slot token from the
+  // parent check must not make all its workers share one slot.
+  const slotEnv = { ...checkEnv }
+  delete slotEnv[SLOT_TOKEN_ENV]
   let next = 0
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -83,7 +104,7 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
       next += 1
       if (index >= checks.length) return
       const check = checks[index]!
-      results[index] = await runOne(check, { root, env, logDir, write, defaultTimeoutMs: 30 * 60_000 })
+      results[index] = await runOne(check, { root, env: checkEnv, slotEnv, coverage, logDir, write, defaultTimeoutMs: 30 * 60_000 })
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, checks.length) }, () => worker()))
@@ -104,14 +125,57 @@ function assertUniqueIds(checks: readonly CheckDefinition[]): void {
   }
 }
 
-function runOne(
+/** Only a canonical repository check id and command participates in the green-result cache. */
+function facetForCheck(check: CheckDefinition): Facet | undefined {
+  const facet = CHECK_FACET[check.id]
+  if (facet === undefined) return undefined
+  const canonical = REPOSITORY_CHECKS.find((entry) => entry.id === check.id)
+  return canonical?.run === check.run ? facet : undefined
+}
+
+async function runOne(
   check: CheckDefinition,
-  context: { root: string; env: NodeJS.ProcessEnv; logDir: string; write: (line: string) => void; defaultTimeoutMs: number },
+  context: {
+    root: string
+    env: NodeJS.ProcessEnv
+    slotEnv: NodeJS.ProcessEnv
+    coverage: boolean
+    logDir: string
+    write: (line: string) => void
+    defaultTimeoutMs: number
+  },
 ): Promise<CheckResult> {
+  const facet = facetForCheck(check)
+  const cacheFacet = facet !== undefined && !context.coverage ? facet : undefined
+  let snapshotBefore: TreeSnapshot | undefined = cacheFacet !== undefined ? safeSnapshot(context.root) : undefined
+  if (cacheFacet !== undefined && snapshotBefore !== undefined) {
+    const hit = lookupFacet({ root: context.root, facet: cacheFacet, fingerprint: snapshotBefore.content, env: context.env })
+    if (hit) {
+      const result: CheckResult = {
+        id: check.id,
+        run: check.run,
+        status: "passed",
+        exitCode: 0,
+        signal: null,
+        durationMs: hit.entry.durationMs,
+        logFile: "",
+        reused: true,
+      }
+      context.write(formatCheckLine(result))
+      return result
+    }
+  }
+  const slot = await acquireSlot({
+    root: context.root,
+    checkId: check.id,
+    env: context.slotEnv,
+    log: context.write,
+  })
   const started = Date.now()
   const logFile = path.join(context.logDir, `${check.id}.log`)
   writeFileSync(logFile, `# check ${check.id}\n$ ${check.run}\n`)
   const fd = openSync(logFile, "a")
+  if (cacheFacet !== undefined && snapshotBefore === undefined) snapshotBefore = safeSnapshot(context.root)
   return new Promise<CheckResult>((resolve) => {
     let settled = false
     let timedOut = false
@@ -121,18 +185,33 @@ function runOne(
       settled = true
       if (timer) clearTimeout(timer)
       closeSync(fd)
+      slot.release()
       if (spawnError) writeFileSync(logFile, `\n# spawn error: ${spawnError.message}\n`, { flag: "a" })
       let status: CheckStatus = "failed"
       if (timedOut) status = "timed-out"
       else if (exitCode === 0 && signal === null && !spawnError) status = "passed"
+      const durationMs = Date.now() - started
       const result: CheckResult = {
         id: check.id,
         run: check.run,
         status,
         exitCode,
         signal,
-        durationMs: Date.now() - started,
+        durationMs,
         logFile,
+        reused: false,
+      }
+      if (status === "passed" && cacheFacet !== undefined && snapshotBefore !== undefined) {
+        if (snapshotUnchanged(context.root, snapshotBefore)) {
+          recordFacet({
+            root: context.root,
+            facet: cacheFacet,
+            fingerprint: snapshotBefore.content,
+            durationMs,
+            outputTail: readOutputTail(logFile),
+            env: context.env,
+          })
+        }
       }
       context.write(formatCheckLine(result))
       resolve(result)
@@ -140,7 +219,7 @@ function runOne(
     const child = spawn(check.run, {
       cwd: context.root,
       shell: true,
-      env: context.env,
+      env: childSlotEnvironment(context.env, slot),
       stdio: ["ignore", fd, fd],
       windowsHide: true,
       detached: process.platform !== "win32",
@@ -188,6 +267,9 @@ function checkDetail(result: CheckResult): string {
 }
 
 function formatCheckLine(result: CheckResult): string {
+  if (result.reused) {
+    return `REUSE   ${result.id.padEnd(16)} ${(result.durationMs / 1000).toFixed(1)}s reused green result`
+  }
   const label = statusLabel(result.status)
   const detail = checkDetail(result)
   return `${label.padEnd(7)} ${result.id.padEnd(16)} ${(result.durationMs / 1000).toFixed(1)}s${detail}  log: ${result.logFile}`

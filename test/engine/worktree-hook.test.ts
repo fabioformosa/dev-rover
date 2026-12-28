@@ -54,7 +54,7 @@ process.stdin.on("end", () => {
 });
 `)
   const config = testConfig((draft) => {
-    draft.worktree = { run: `node ${JSON.stringify(script)}`, watch: ["watched.txt"], timeout: "30s" }
+    draft.worktree = { run: `node --jitless ${JSON.stringify(script)}`, watch: ["watched.txt"], timeout: "30s" }
     edit?.(draft)
   })
   const hooks = new WorktreeHooks({ logDir })
@@ -80,7 +80,7 @@ function normalized(file: string): string {
   return path.resolve(file).toLowerCase()
 }
 
-describe("engine — worktree hook lifecycle", () => {
+describe("engine - worktree hook lifecycle", { concurrency: true }, () => {
   it("runs prepare after creation and after restoration with the documented context", async () => {
     const f = fixture()
     const first = f.harness({ sessionId: "ses_first" })

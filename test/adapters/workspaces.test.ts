@@ -3,13 +3,32 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { GitCli } from "../../src/adapters/git.ts"
-import { commitFile, git, gitFixture } from "../support/git.ts"
+import { commitFile, copyGitFixture, git, gitFixture } from "../support/git.ts"
 
 function setup() {
   const fx = gitFixture()
   const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees") })
   const workspace = () => cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "main" })
   return { fx, cli, workspace }
+}
+
+let workspaceTemplate: Promise<{ root: string; fixture: ReturnType<typeof gitFixture>; baseSha: string }> | undefined
+
+/** A copied fixture whose task worktree was already created: for tests not exercising creation. */
+async function existingWorkspace() {
+  if (!workspaceTemplate) {
+    workspaceTemplate = (async () => {
+      const fixture = gitFixture("repo")
+      const cli = new GitCli({ repoDir: () => fixture.project, worktreeRoot: path.join(fixture.root, "worktrees") })
+      const created = await cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "main" })
+      return { root: fixture.root, fixture, baseSha: created.baseSha }
+    })()
+  }
+  const template = await workspaceTemplate
+  const fx = copyGitFixture(template.fixture, "dev-rover-ws-copy-")
+  const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees") })
+  const ws = { repo: ".", path: path.join(fx.root, "worktrees", "DR-1", "repo"), branch: "dev-rover/DR-1-x", baseSha: template.baseSha }
+  return { fx, cli, ws }
 }
 
 describe("git adapter — workspaces", { concurrency: true }, () => {
@@ -99,8 +118,7 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("reports the commit the worktree has checked out", async () => {
-    const { cli, workspace } = setup()
-    const ws = await workspace()
+    const { cli, ws } = await existingWorkspace()
 
     assert.equal(await cli.head(ws), git(ws.path, "rev-parse", "HEAD"))
   })
@@ -164,10 +182,9 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("publishes what the stop must record, though the run is already stopped", async () => {
-    const fx = gitFixture()
+    const { fx, ws } = await existingWorkspace()
     const stopped = new AbortController()
     const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees"), signal: stopped.signal })
-    const ws = await cli.createWorkspace({ taskId: "DR-1", repo: ".", branch: "dev-rover/DR-1-x", mainBranch: "main" })
     writeFileSync(path.join(ws.path, "a.txt"), "a\n")
 
     // `/dev-rover stop` aborts the run before the engine records the stop: that recording still needs git.
@@ -193,8 +210,7 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("publishes the branch, committing what the worker left", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
+    const { fx, cli, ws } = await existingWorkspace()
     writeFileSync(path.join(ws.path, "a.txt"), "a\n")
 
     const published = await cli.publish(ws)
@@ -205,16 +221,14 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("says which branch the worktree is on when publishing finds another one", async () => {
-    const { cli, workspace } = setup()
-    const ws = await workspace()
+    const { cli, ws } = await existingWorkspace()
     git(ws.path, "checkout", "--quiet", "-b", "something-else")
 
     await assert.rejects(cli.publish(ws), /expected task branch dev-rover\/DR-1-x in .*: the worktree is on something-else/)
   })
 
   it("reports a failed fetch instead of denying that the branch exists", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
+    const { fx, cli, ws } = await existingWorkspace()
     await cli.publish(ws)
     const otherProject = fx.clone("other-machine")
     git(otherProject, "remote", "set-url", "origin", "file:///no/such/remote.git")
@@ -225,8 +239,7 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("restores the worktree from the remote branch on another machine", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
+    const { fx, cli, ws } = await existingWorkspace()
     const head = commitFile(ws.path, "a.txt", "a\n")
     await cli.publish(ws)
     const otherProject = fx.clone("other-machine")
@@ -239,8 +252,7 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("restores a deleted worktree from the local branch, keeping commits not yet published", async () => {
-    const { cli, workspace } = setup()
-    const ws = await workspace()
+    const { cli, ws } = await existingWorkspace()
     commitFile(ws.path, "a.txt", "a\n")
     await cli.publish(ws)
     const unpublished = commitFile(ws.path, "b.txt", "b\n")
@@ -252,8 +264,7 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("restores the actual squash commit from main after a human deletes the task branch", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
+    const { fx, cli, ws } = await existingWorkspace()
     const original = commitFile(ws.path, "a.txt", "a\n")
     await cli.publish(ws)
     const reviewer = fx.clone("reviewer")
@@ -270,8 +281,7 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("restores from a checkpoint written on Windows to the same task folder", async () => {
-    const { fx, cli, workspace } = setup()
-    const ws = await workspace()
+    const { fx, cli, ws } = await existingWorkspace()
     await cli.publish(ws)
     rmSync(ws.path, { recursive: true, force: true })
 
@@ -281,10 +291,9 @@ describe("git adapter — workspaces", { concurrency: true }, () => {
   })
 
   it("shows uncommitted and untracked changes in the diff, in the format the guard reads", async () => {
-    const { fx, cli, workspace } = setup()
+    const { fx, cli, ws } = await existingWorkspace()
     git(fx.project, "config", "diff.noprefix", "true")
     git(fx.project, "config", "color.ui", "always")
-    const ws = await workspace()
     // The file a worker would add: a skipped test, the marker the integrity guard reads in a diff.
     // Written from parts so the fixture's own source line is not read as a skip by that guard.
     const skippedTest = ["it", "skip"].join(".") + "('x', () => {})"

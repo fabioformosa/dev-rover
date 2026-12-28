@@ -9,7 +9,7 @@ import { commitFile, git, gitFixture } from "../support/git.ts"
 
 const REFUSING = "#!/bin/sh\necho 'tests failed: 2' >&2\nexit 1\n"
 
-describe("pre-push hooks", () => {
+describe("pre-push hooks", { concurrency: true }, () => {
   it("reads the commands of a hook, without comments, loaders and shell plumbing", () => {
     const script = `#!/usr/bin/env sh\n. "$(dirname -- "$0")/_/husky.sh"\n# run the tests\nset -e\nnpm run lint && npm test || exit 1\nCI=true npx gitleaks protect\ngitleaks protect --staged\n`
 

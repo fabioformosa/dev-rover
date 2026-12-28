@@ -12,7 +12,7 @@ function setup() {
   return { fx, cli, workspace }
 }
 
-describe("git adapter - cleanup", () => {
+describe("git adapter - cleanup", { concurrency: true }, () => {
   it("removes the worktree and both branches", async () => {
     const { fx, cli, workspace } = setup()
     const ws = await workspace()

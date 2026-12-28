@@ -6,7 +6,7 @@ import { LocalMdTracker } from "../../src/adapters/local-md.ts"
 import { AUTO_PLAN_PERMISSIONS } from "../../src/plugin/auto-plan.ts"
 import { AUTO_PLAN_KEY, AUTO_PLAN_TOOL } from "../../src/plugin/prompts.ts"
 import type { LlmAnswer, LlmRequest } from "../support/fake-llm.ts"
-import { commitFile, gitFixture } from "../support/git.ts"
+import { commitFiles, gitFixture } from "../support/git.ts"
 import {
   type PermissionRequest,
   assistantSays,
@@ -153,22 +153,20 @@ function messageText(request: LlmRequest, last = false): string {
 }
 
 function fixture(options: { group?: boolean; directions?: string; source?: string } = {}) {
-  const f = gitFixture("auto-plan")
-  mkdirSync(path.join(f.project, ".dev-rover"), { recursive: true })
-  commitFile(f.project, ".dev-rover/config.jsonc", JSON.stringify({
-    tracker: { adapter: "local-md", language: "en" },
-    run: { reviewers: [] },
-  }))
-  commitFile(f.project, ".dev-rover/repo.jsonc", JSON.stringify({
-    checks: [],
-    vcs: { main_branch: "main" },
-    ...(options.group ? { directions_group: "backend" } : {}),
-  }))
-  if (options.directions !== undefined) commitFile(f.project, ".dev-rover/directions.md", options.directions)
-  if (options.source !== undefined) {
-    mkdirSync(path.join(f.project, "src"), { recursive: true })
-    commitFile(f.project, "src/export.ts", options.source)
+  const files: Record<string, string> = {
+    ".dev-rover/config.jsonc": JSON.stringify({
+      tracker: { adapter: "local-md", language: "en" },
+      run: { reviewers: [] },
+    }),
+    ".dev-rover/repo.jsonc": JSON.stringify({
+      checks: [],
+      vcs: { main_branch: "main" },
+      ...(options.group ? { directions_group: "backend" } : {}),
+    }),
   }
+  if (options.directions !== undefined) files[".dev-rover/directions.md"] = options.directions
+  if (options.source !== undefined) files["src/export.ts"] = options.source
+  const f = gitFixture("auto-plan", { files, message: "fixture configuration" })
   let discovered = f.project
   if (options.group) {
     // A discovered repository declaring a directions group whose file does not exist.
@@ -410,10 +408,10 @@ describe("plugin in OpenCode — automatic plan", { timeout: 1_500_000 }, () => 
       ["spec-driven-development", "SPEC-DRIVEN-SKILL-MARKER"],
       ["planning-and-task-breakdown", "PLAN-TASKS-SKILL-MARKER"],
     ] as const
-    for (const [id, marker] of skills) {
-      mkdirSync(path.join(f.project, ".opencode", "skills", id), { recursive: true })
-      commitFile(f.project, `.opencode/skills/${id}/SKILL.md`, `---\nname: ${id}\ndescription: Fixture skill ${id}.\n---\n\n${marker}\n`)
-    }
+    commitFiles(f.project, Object.fromEntries(skills.map(([id, marker]) => [
+      `.opencode/skills/${id}/SKILL.md`,
+      `---\nname: ${id}\ndescription: Fixture skill ${id}.\n---\n\n${marker}\n`,
+    ])), "fixture skills")
     const id = await draftTask(f.tracker, "Skilled export invoices")
     const sessionID = await mainSession(f.project)
     let questionerCalls = 0

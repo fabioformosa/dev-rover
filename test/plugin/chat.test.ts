@@ -6,7 +6,7 @@ import type { PullRecord } from "../../src/engine/types.ts"
 import { MONO } from "../../src/plugin/format.ts"
 import { BACKGROUND_NOTICE_KEY, chatLanguageDirective } from "../../src/plugin/prompts.ts"
 import type { LlmRequest } from "../support/fake-llm.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { gitFixture, setRemoteUrl } from "../support/git.ts"
 import {
   WORK_ITEM,
   assertNotices,
@@ -47,7 +47,7 @@ const EXPLAIN_TOOLS = ["dev_rover_pr", "glob", "grep", "list", "read"]
 /** A project whose forge answers one pull request, its description written to look like an instruction. */
 function pullExplainProject(): string {
   const project = gitFixture("pr-explain")
-  git(project.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  setRemoteUrl(project.project, "https://github.com/acme/app.git")
   const roverDir = path.join(project.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({
@@ -84,7 +84,7 @@ function explainingPull(request: LlmRequest) {
 /** A project whose forge offers the verdict actions, for a real-host `/dev-rover pr 7 decide`. */
 function pullDecisionProject(chatLanguage: string): string {
   const project = gitFixture("pr-decision")
-  git(project.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  setRemoteUrl(project.project, "https://github.com/acme/app.git")
   const roverDir = path.join(project.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   writeFileSync(path.join(roverDir, "config.jsonc"), JSON.stringify({

@@ -133,7 +133,7 @@ describe("packed distribution", { timeout: 1_500_000 }, () => {
     const consumer = tempDir("dev-rover-consumer-")
     const repoPkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { version: string }
     writeFileSync(path.join(consumer, "package.json"), JSON.stringify({ name: "consumer", private: true, version: "1.0.0" }))
-    runNpm(["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", tarball], consumer)
+    runNpm(["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock", "--prefer-offline", tarball], consumer)
 
     const installed = path.join(consumer, "node_modules", "dev-rover")
     assert.ok(existsSync(path.join(installed, "dist", "ui", "index.html")))

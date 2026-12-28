@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { acquireSuiteLock, hash, lockFileFor, SUITE_TOKEN_ENV } from "../../scripts/suite-lock.ts"
 import { git, gitFixture } from "../support/git.ts"
 
@@ -30,22 +30,38 @@ function writeFixtureTest(dir: string): void {
   ].join("\n"))
 }
 
-function runSuite(cwd: string, env: NodeJS.ProcessEnv = cleanEnv(), args: string[] = ["--reporter=tap", "fixture.test.ts"]) {
-  return spawnSync(process.execPath, [TEST_SUITE, ...args], { cwd, env, encoding: "utf8", timeout: 60_000 })
+function runSuite(cwd: string, env: NodeJS.ProcessEnv = cleanEnv(), args: string[] = ["--reporter=tap", "fixture.test.ts"]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [TEST_SUITE, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+    const timer = setTimeout(() => {
+      child.kill()
+      resolve({ status: null, stdout, stderr })
+    }, 60_000)
+    timer.unref()
+    child.on("close", (status) => {
+      clearTimeout(timer)
+      resolve({ status, stdout, stderr })
+    })
+  })
 }
 
+describe("suite lock", { concurrency: true }, () => {
 test("suite lock hashes distinguish supplementary Unicode characters", () => {
   assert.notEqual(hash("repo-😀"), hash("repo-😁"))
   assert.equal(hash("abc"), "17862")
 })
 
-test("refuses a concurrent external suite while the orchestrator owns the checkout lock", () => {
+test("refuses a concurrent external suite while the orchestrator owns the checkout lock", async () => {
   const project = gitFixture("suite-owner").project
   writeFixtureTest(project)
   const lock = acquireSuiteLock({ root: project })
   assert.equal(lock.ok, true)
   try {
-    const external = runSuite(project)
+    const external = await runSuite(project)
     assert.equal(external.status, 2, external.stdout + external.stderr)
     assert.match(external.stderr, /another suite is running in this checkout/)
     assert.match(external.stderr, new RegExp(`pid ${process.pid}`))
@@ -54,17 +70,17 @@ test("refuses a concurrent external suite while the orchestrator owns the checko
   }
 })
 
-test("allows an orchestrator child carrying the live lock token to run beside its siblings", () => {
+test("allows an orchestrator child carrying the live lock token to run beside its siblings", async () => {
   const project = gitFixture("suite-child").project
   writeFixtureTest(project)
   const lock = acquireSuiteLock({ root: project })
   assert.equal(lock.ok, true)
   try {
-    const child = runSuite(project, cleanEnv({ [SUITE_TOKEN_ENV]: lock.token }))
+    const child = await runSuite(project, cleanEnv({ [SUITE_TOKEN_ENV]: lock.token }))
     assert.equal(child.status, 0, child.stdout + child.stderr)
     assert.doesNotMatch(child.stdout + child.stderr, /tests refused/)
 
-    const wrongToken = runSuite(project, cleanEnv({ [SUITE_TOKEN_ENV]: "not-the-lock-token" }))
+    const wrongToken = await runSuite(project, cleanEnv({ [SUITE_TOKEN_ENV]: "not-the-lock-token" }))
     assert.equal(wrongToken.status, 2)
     assert.match(wrongToken.stderr, /another suite is running in this checkout/)
   } finally {
@@ -86,7 +102,7 @@ test("a stale lock file from a dead process is taken over", () => {
   }
 })
 
-test("rejects a dirty dev-rover worktree in the main checkout but lets the linked worktree run", () => {
+test("rejects a dirty dev-rover worktree in the main checkout but lets the linked worktree run", async () => {
   const fixture = gitFixture("suite-worktree")
   const project = fixture.project
   writeFixtureTest(project)
@@ -95,11 +111,12 @@ test("rejects a dirty dev-rover worktree in the main checkout but lets the linke
   writeFixtureTest(linked)
   writeFileSync(path.join(linked, "uncommitted.txt"), "the run is editing this file\n")
 
-  const fromMain = runSuite(project)
+  const fromMain = await runSuite(project)
   assert.equal(fromMain.status, 2, fromMain.stdout + fromMain.stderr)
   assert.match(fromMain.stderr, /has uncommitted changes: a dev-rover run is working there/)
 
-  const fromLinked = runSuite(linked)
+  const fromLinked = await runSuite(linked)
   assert.equal(fromLinked.status, 0, fromLinked.stdout + fromLinked.stderr)
   assert.match(fromLinked.stdout + fromLinked.stderr, /linked worktree: the run guard does not apply here/)
+})
 })

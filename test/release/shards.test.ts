@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { balanceShards, SHARD_NAMES, shardLoads, type ShardName, shardsOf, testFiles, weightOf } from "../../scripts/test-shards.ts"
+import { balanceShards, DEFAULT_WEIGHT_MS, SHARD_NAMES, shardLoads, type ShardName, shardsOf, testFiles, weightOf } from "../../scripts/test-shards.ts"
 import { TEST_DURATION_MS } from "../../scripts/test-shard-timings.ts"
 
 test("the three shards partition every test file exactly once", () => {
@@ -28,7 +28,19 @@ test("shards are balanced by measured duration", () => {
   for (const file of testFiles()) {
     assert.ok(weightOf(file) > 0, `${file} has a positive timing weight`)
   }
-  assert.ok(Object.keys(TEST_DURATION_MS).length >= testFiles().length, "every current test file has a timing entry")
+})
+
+test("a test file without a timing entry gets the fallback weight and exactly one shard", () => {
+  const untimed = "test/zz-untimed.test.ts"
+  assert.equal(weightOf(untimed, TEST_DURATION_MS), DEFAULT_WEIGHT_MS)
+  const files = [...testFiles()]
+  if (!files.includes(untimed)) files.push(untimed)
+  const shards = balanceShards(files, TEST_DURATION_MS, SHARD_NAMES)
+  assert.equal(SHARD_NAMES.filter((name) => shards[name].includes(untimed)).length, 1, "the untimed file lands in exactly one shard")
+  assert.deepEqual(shards, balanceShards(files, TEST_DURATION_MS, SHARD_NAMES))
+  const loads = shardLoads(shards, TEST_DURATION_MS)
+  const total = SHARD_NAMES.reduce((sum, name) => sum + loads[name], 0)
+  assert.ok(loads[SHARD_NAMES[0]!] > 0 && total > 0)
 })
 
 test("the longest-processing-time assignment balances arbitrary weights deterministically", () => {

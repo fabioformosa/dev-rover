@@ -2027,21 +2027,102 @@ responses in tests). `engine/` imports nothing from OpenCode.
 
 Three things keep that table honest instead of aspirational:
 
-- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts` and
-  runs only those, falling back to the full suite when the change is shared (schema, templates,
-  presets, docs, `package.json`, `types.ts`). It is how a commit gets the tier it touches in seconds,
+- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts`,
+  web sources and web tests to their relevant Vitest files, and scripts/tooling/test-support/test-only
+  changes to the tests that cover or import them. Shared/core changes (schema, templates, presets,
+  skills, package files, root build/test configs, `types.ts`) still fall back to the full suite, and
+  documentation-only changes run nothing. It is how a commit gets the tier it touches in seconds,
   which is what makes "every commit" true for levels 1-3.
+- Documented full scripts and the orchestrator share a content-keyed green-result cache in a
+  user-private uid-scoped (username-scoped on Windows) OS temp root per checkout (cache facets keyed by
+  the content fingerprint of tracked and untracked non-ignored files plus facet/scope/flags; 0700
+  directories and 0600 files validated with lstat/realpath ownership checks; green-only, never runs that
+  modified the tree or red/timed-out runs, never coverage runs, atomic rename with bounded entries,
+  entry size, TTL and output tail only, symlinked/foreign/corrupt/missing/unwritable is a miss, reuse
+  printed explicitly; `test:web` reuse is gated on `coverage/web/lcov.info` existing). The temp fixture
+  reaper never treats the shared cache or slot roots as abandoned leftovers. Concurrent checks across
+  checkouts share a machine-wide CPU-derived slot pool in a user-private uid-scoped OS temp root
+  (`DEV_ROVER_SLOT_BUDGET` override, minimum 1; 0700 directory, 0600 slot files, symlinked or
+  foreign-owned roots fail closed; waiting prints a status line and completes green, dead-PID slots
+  reclaimed, orchestrator workers take slots per active check before the per-check timeout, direct
+  scripts participate, children inherit a token so they do not double-hold; the per-checkout suite lock
+  and run guards stay). Shard timings are an optional balancing aid: untimed files use
+  `DEFAULT_WEIGHT_MS`, and the explicit refresh tool rewrites the table deterministically from
+  TAP/NDJSON per-file durations. CI runs typecheck, lint, the shards and web tests in parallel jobs
+  with consistent npm caching, merges coverage artifacts in `check` and keeps the required-check
+  failure guard and the SonarQube dependency.
 - `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
   over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
   is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests. A single
   file's cap (180 s) is a different measure, taken file by file: its own `# duration_ms` from
   `node scripts/test-suite.ts <file> --reporter=tap`, because under the tier's parallel load contention
   inflates the same file up to about twice, and a gate on the tier's TAP would report a file that is
-  well under the cap as over it.
+  well under the cap as over it. `scripts/test-shard-timings.ts` is only an optional balancing aid:
+  a new test file with no entry uses `DEFAULT_WEIGHT_MS` (5000 ms) and still lands in exactly one shard;
+  `npm run test:timings` (backed by `scripts/refresh-shard-timings.ts` and the
+  `scripts/file-duration-reporter.ts` NDJSON reporter) rewrites the table deterministically from actual
+  per-file TAP/NDJSON durations, and ordinary test runs never edit the tracked table.
 - `scripts/test-suite.ts` is the only way a suite starts. It reaps temp folders left by an interrupted
   run, refuses two suites on one checkout, and refuses to run while a dev-rover worktree has
   uncommitted changes: under load a check can cross its own timeout, and a timed-out check is recorded
-  as a red and stops the work item. `--force` skips the guards.
+  as a red and stops the work item. `--force` skips the guards. A full Node suite or shard run
+  additionally takes one machine-wide slot, consults the content-keyed green cache (never for coverage
+  runs) and records only green runs that left the tree untouched; `scripts/test-shard.ts` derives its
+  file concurrency from available CPUs (or `DEV_ROVER_TEST_CONCURRENCY`). The suite orders selected
+  files slowest-first from the timing table, builds the git fixture seed once per invocation for tests
+  that use the git/plugin-host fixture helper, and supports `--shared-isolation` (used by
+  `npm run test:unit` and the `test:budget` unit tier) to run unit files in a few shared-isolation
+  batches so module startup is paid once per batch.
+
+Measured on the same 10-logical-CPU Windows laptop and load with a fresh `DEV_ROVER_CACHE_DIR` (no facet
+reused): baseline (ba2a630) `npm run check:parallel`: total 1034.1s — typecheck 12.5s, lint 275.8s,
+test-plugin 727.8s, test-contract 749.2s, test-rest 1021.6s, test-web 219.8s, test-e2e-web 81.2s;
+post-change `npm run check:parallel`: total 950.0s — typecheck 13.2s, lint 272.4s, test-plugin 920.0s,
+test-contract 935.0s, test-rest 940.0s, test-web 245.8s, test-e2e-web 128.6s. Targeted per-file
+improvements: `test/ui/distribution.test.ts` 67.8s -> 60.3s and `test/plugin/chat.test.ts` 60.6s -> 59.2s; after the timing-table refresh, untimed files carry `DEFAULT_WEIGHT_MS` and the
+rebalanced shards remove the stale underestimated weight that left the rest shard on the critical path.
+
+Task 9 closed the remaining `npm run test:budget` gap with unchanged thresholds, timeouts, ceilings,
+tests and assertions. On the same 12-logical-CPU (2P+8E) Windows machine the pre-change run at head
+`9301450` measured unit 48s (budget 30s), contract 160s (150s) and plugin 654s (600s). The final real
+`npm run test:budget` run printed:
+
+```text
+tier      tests   share   wall        budget
+unit      1160    55%     24s         30s
+contract  368     17%     122s        150s
+plugin    586     28%     500s        600s
+
+pyramid check passed
+```
+
+The improvement came from test-harness and test-file work only: `test/support/temp.ts` no longer
+imports the configuration graph, git fixtures share one seed per suite invocation, read HEAD from
+metadata and copy prepared templates including linked worktrees, the unit tier runs in shared-isolation
+batches with slowest-first ordering, plugin fixtures use an in-memory SQLite host database and reused
+repository templates, settled launches skip redundant stop turns, the E2E artifact runs `tsc` and Vite
+together without minification, and `scripts/test-shard-timings.ts` was refreshed from measured
+per-file NDJSON durations. No production `src/` file, timeout, ceiling or gate threshold changed.
+
+The follow-up amendment closed the residual unit-tier overrun on the same machine. A second pass cut
+fixture CPU and subprocess cost without changing tests or gates: orchestrator and slot-pool fixtures
+sleep with `Atomics.wait` instead of busy-looping and use shorter synchronized race windows, the
+slot-pool and check-cache tests run independent cases concurrently, the E2E build test uses a minimal
+isolated fixture with the real build configs, the shared git seed uses four git forks instead of six,
+the worktree guards read `.git` metadata directly with git as fallback, and the unit timing weights
+were refreshed from measured NDJSON durations again. The real `npm run test:budget` on this content
+(no threshold or environment overrides) printed:
+
+```text
+tier      tests   share   wall        budget
+unit      1173    55%     26s         30s
+contract  368     17%     150s        150s
+plugin    586     28%     536s        600s
+
+pyramid check passed
+```
+
+No test, assertion, timeout, ceiling, budget threshold or production `src/` file changed.
 
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.

@@ -54,7 +54,7 @@ async function project(repo: Record<string, unknown> = {}) {
   return { fx, opened, id }
 }
 
-describe("run with the real adapters", () => {
+describe("run with the real adapters", { concurrency: true }, () => {
   it("carries a work item from ready to a commit on the remote main", async () => {
     const { fx, opened, id } = await project()
     const journal: string[] = []
