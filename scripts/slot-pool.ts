@@ -28,6 +28,8 @@ export interface SlotOptions {
   now?: () => number
   /** Test seam: called after a stale slot record is inspected and before it is reclaimed. */
   onStaleSlotInspected?: (file: string) => void
+  /** Test seam: called after a stale slot record is renamed aside and before it is verified. */
+  onStaleSlotRenamed?: (file: string) => void
 }
 
 export interface AcquiredSlot {
@@ -144,7 +146,182 @@ function sameSlotContent(before: SlotRead, after: SlotRead): boolean {
   return false
 }
 
-/** Put a slot record back after an ownership-safe rename found it belonged to a live holder. Never overwrites. */
+const LOCK_WAIT_MS = 10_000
+const LOCK_STALE_MS = 60_000
+const LOCK_TICK = new Int32Array(new SharedArrayBuffer(4))
+
+interface SlotLockRecord {
+  pid: number
+  startedAt: string
+  token: string
+  ticket?: number
+}
+
+interface SlotLock {
+  release(): void
+}
+
+function lockTick(): void {
+  Atomics.wait(LOCK_TICK, 0, 0, 1)
+}
+
+function removeFileQuietly(file: string): void {
+  try {
+    rmSync(file, { force: true })
+  } catch {
+    // Best effort: the caller treats a vanished or unremovable file by its next inspection.
+  }
+}
+
+function writeLockFile(target: string, content: string): boolean {
+  const temp = `${target}.tmp-${process.pid}-${randomUUID()}`
+  try {
+    writeFileSync(temp, content, { flag: "wx", mode: 0o600 })
+    renameSync(temp, target)
+    return true
+  } catch {
+    try {
+      rmSync(temp, { force: true })
+    } catch {
+      // Best effort: the unique temp file is not a lock entry.
+    }
+    return false
+  }
+}
+
+function readLockRecord(file: string): SlotLockRecord | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<SlotLockRecord>
+    if (typeof parsed.pid !== "number" || typeof parsed.startedAt !== "string" || typeof parsed.token !== "string") return undefined
+    if (parsed.ticket !== undefined && typeof parsed.ticket !== "number") return undefined
+    return parsed as SlotLockRecord
+  } catch {
+    return undefined
+  }
+}
+
+function lockEntryIsStale(file: string, record: SlotLockRecord | undefined, now: number): boolean {
+  if (!record) {
+    try {
+      return now - lstatSync(file).mtimeMs >= SLOT_CORRUPT_GRACE_MS
+    } catch {
+      return true
+    }
+  }
+  if (!alive(record.pid)) return true
+  const started = Date.parse(record.startedAt)
+  return !Number.isFinite(started) || now - started > LOCK_STALE_MS
+}
+
+interface LockScan {
+  choosing: SlotLockRecord[]
+  waiting: Array<{ record: SlotLockRecord; ticket: number }>
+}
+
+function lockEntryKind(name: string, prefix: string): "choose" | "wait" | undefined {
+  if (!name.endsWith(".json")) return undefined
+  if (name.startsWith(`${prefix}-choose-`)) return "choose"
+  if (name.startsWith(`${prefix}-wait-`)) return "wait"
+  return undefined
+}
+
+function scanSlotLocks(directory: string, prefix: string, now: number): LockScan {
+  const scan: LockScan = { choosing: [], waiting: [] }
+  let names: string[] = []
+  try {
+    names = readdirSync(directory)
+  } catch {
+    return scan
+  }
+  for (const name of names) {
+    const kind = lockEntryKind(name, prefix)
+    if (!kind) continue
+    const file = path.join(directory, name)
+    const record = readLockRecord(file)
+    if (lockEntryIsStale(file, record, now)) {
+      // Every contender owns a unique file name, so removing a stale entry never deletes a live holder's lock.
+      removeFileQuietly(file)
+      continue
+    }
+    if (!record) continue
+    if (kind === "choose" || record.ticket === undefined) scan.choosing.push(record)
+    else scan.waiting.push({ record, ticket: record.ticket })
+  }
+  return scan
+}
+
+/**
+ * Per-slot mutex built from uniquely named contender files (a Lamport bakery lock).
+ *
+ * A contender publishes a choosing marker, waits for other choosers, picks a ticket above every live
+ * ticket and replaces the marker with a waiting file. It holds the lock once no live chooser and no
+ * live lower (ticket, token) contender remains. Files are never renamed over or restored, so a dead
+ * process's lock can be removed without any risk of deleting a live holder's lock.
+ */
+function acquireSlotLock(file: string): SlotLock | undefined {
+  const directory = path.dirname(file)
+  const prefix = `${path.basename(file)}.lock`
+  const token = randomUUID()
+  const startedAt = new Date().toISOString()
+  const choosePath = path.join(directory, `${prefix}-choose-${token}.json`)
+  const waitPath = path.join(directory, `${prefix}-wait-${token}.json`)
+  const cleanup = (): void => {
+    try {
+      rmSync(choosePath, { force: true })
+    } catch {
+      // Best effort.
+    }
+    try {
+      rmSync(waitPath, { force: true })
+    } catch {
+      // Best effort.
+    }
+  }
+  if (!writeLockFile(choosePath, JSON.stringify({ pid: process.pid, startedAt, token }))) return undefined
+  const deadline = Date.now() + LOCK_WAIT_MS
+  try {
+    const initial = scanSlotLocks(directory, prefix, Date.now())
+    const ticket = initial.waiting.reduce((max, entry) => Math.max(max, entry.ticket), 0) + 1
+    if (!writeLockFile(waitPath, JSON.stringify({ pid: process.pid, startedAt, token, ticket }))) {
+      cleanup()
+      return undefined
+    }
+    try {
+      rmSync(choosePath, { force: true })
+    } catch {
+      // The chooser marker is an optimization; a leftover marker becomes stale with its pid.
+    }
+    for (;;) {
+      const now = Date.now()
+      const scan = scanSlotLocks(directory, prefix, now)
+      const otherChoosing = scan.choosing.some((entry) => entry.token !== token)
+      const blocked = scan.waiting.some(
+        (entry) =>
+          entry.record.token !== token && (entry.ticket < ticket || (entry.ticket === ticket && entry.record.token < token)),
+      )
+      if (!otherChoosing && !blocked) {
+        let released = false
+        return {
+          release(): void {
+            if (released) return
+            released = true
+            cleanup()
+          },
+        }
+      }
+      if (now > deadline) {
+        cleanup()
+        return undefined
+      }
+      lockTick()
+    }
+  } catch {
+    cleanup()
+    return undefined
+  }
+}
+
+/** Put a slot record back after an ownership-safe rename found it belonged to a live holder. Caller holds the locks. */
 function restoreReclaimedSlot(aside: string, file: string): void {
   try {
     linkSync(aside, file)
@@ -153,21 +330,13 @@ function restoreReclaimedSlot(aside: string, file: string): void {
   }
 }
 
-/**
- * Reclaim a stale or abandoned-corrupt slot without ever unlinking a path whose record changed.
- *
- * The slot file is renamed aside atomically so only one reclaimer can win it; the moved record is
- * then verified against the inspected snapshot. If another process replaced it in between, the live
- * record is linked back without overwriting a new holder. A fresh corrupt file is never reclaimed.
- */
-function cleanupStaleFile(file: string, now: number, onInspected?: (file: string) => void): boolean {
-  const read = readSlot(file)
-  // Untrusted files are never read or reclaimed. Missing vanished already: nothing to remove.
-  if (read.status === "untrusted") return false
-  if (read.status === "missing") return true
-  if (read.status === "ok" && !isStale(read.record, now)) return false
-  if (read.status === "corrupt" && !corruptFileIsOld(file, now)) return false
-  onInspected?.(file)
+function canReclaimSlot(read: SlotRead, file: string, now: number): boolean {
+  if (read.status === "untrusted" || read.status === "missing") return false
+  if (read.status === "ok") return isStale(read.record, now)
+  return corruptFileIsOld(file, now)
+}
+
+function reclaimSlotRecord(file: string, current: SlotRead, onRenamed?: (file: string) => void): boolean {
   const aside = `${file}.reclaim-${process.pid}-${randomUUID()}`
   try {
     renameSync(file, aside)
@@ -175,18 +344,47 @@ function cleanupStaleFile(file: string, now: number, onInspected?: (file: string
     return false
   }
   try {
+    onRenamed?.(file)
     const moved = readSlot(aside)
-    if (!sameSlotContent(read, moved)) {
+    if (!sameSlotContent(current, moved)) {
       restoreReclaimedSlot(aside, file)
       return false
     }
     return true
   } finally {
-    try {
-      rmSync(aside, { force: true })
-    } catch {
-      // Best effort: an aside file never matches a slot name and is never read as a slot.
-    }
+    // An aside file never matches a slot name and is never read as a slot.
+    removeFileQuietly(aside)
+  }
+}
+
+/**
+ * Reclaim a stale or abandoned-corrupt slot without ever unlinking a path whose record changed.
+ *
+ * The preliminary inspection and optional pause run before the per-slot lock. Under the lock the slot
+ * is inspected again, so a record another process published while the reclaimer paused is left alone.
+ * Only the winner of the lock renames the stale record aside, verifies the moved content and removes
+ * it; a fresh corrupt file is never reclaimed.
+ */
+function cleanupStaleFile(
+  file: string,
+  now: number,
+  onInspected?: (file: string) => void,
+  onRenamed?: (file: string) => void,
+): boolean {
+  const read = readSlot(file)
+  // Untrusted files are never read or reclaimed. Missing vanished already: nothing to remove.
+  if (read.status === "missing") return true
+  if (!canReclaimSlot(read, file, now)) return false
+  onInspected?.(file)
+  const lock = acquireSlotLock(file)
+  if (!lock) return false
+  try {
+    const current = readSlot(file)
+    if (current.status === "missing") return true
+    if (!canReclaimSlot(current, file, now)) return false
+    return reclaimSlotRecord(file, current, onRenamed)
+  } finally {
+    lock.release()
   }
 }
 
@@ -224,26 +422,32 @@ function listenersFor(release: () => void): void {
   ;(release as unknown as { removeListeners?: () => void }).removeListeners = remove
 }
 
-/** Remove our slot only while the file still holds our token, using rename-aside to avoid deleting a new holder. */
+/** Remove our slot only while the file still holds our token, serialized with every slot mutation. */
 function removeOwnedSlot(file: string, token: string): void {
-  const held = readSlot(file)
-  if (held.status !== "ok" || held.record.token !== token) return
-  const aside = `${file}.release-${process.pid}-${randomUUID()}`
+  const lock = acquireSlotLock(file)
+  if (!lock) return
   try {
-    renameSync(file, aside)
-  } catch {
-    return
-  }
-  try {
-    const moved = readSlot(aside)
-    if (moved.status === "ok" && moved.record.token === token) return
-    restoreReclaimedSlot(aside, file)
-  } finally {
+    const held = readSlot(file)
+    if (held.status !== "ok" || held.record.token !== token) return
+    const aside = `${file}.release-${process.pid}-${randomUUID()}`
     try {
-      rmSync(aside, { force: true })
+      renameSync(file, aside)
     } catch {
-      // Best effort: an aside file is not a slot and a dead pid is reclaimed by the next waiter.
+      return
     }
+    try {
+      const moved = readSlot(aside)
+      if (moved.status === "ok" && moved.record.token === token) return
+      restoreReclaimedSlot(aside, file)
+    } finally {
+      try {
+        rmSync(aside, { force: true })
+      } catch {
+        // Best effort: an aside file is not a slot and a dead pid is reclaimed by the next waiter.
+      }
+    }
+  } finally {
+    lock.release()
   }
 }
 
@@ -287,25 +491,37 @@ function writeSlotFile(file: string, record: SlotRecord): "acquired" | "exists" 
   } catch {
     return "unwritable"
   }
-  try {
-    linkSync(temp, file)
-    return "acquired"
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "EEXIST") return "exists"
-    // A link failure while the slot path exists is contention, never a free slot to run unslotted on.
+  const lock = acquireSlotLock(file)
+  if (!lock) {
     try {
-      if (existsSync(file)) return "exists"
+      rmSync(temp, { force: true })
     } catch {
-      // Fall through: the target cannot be inspected, treat the directory as unwritable.
+      // Best effort.
     }
-    return "unwritable"
+    return "exists"
+  }
+  try {
+    try {
+      linkSync(temp, file)
+      return "acquired"
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "EEXIST") return "exists"
+      // A link failure while the slot path exists is contention, never a free slot to run unslotted on.
+      try {
+        if (existsSync(file)) return "exists"
+      } catch {
+        // Fall through: the target cannot be inspected, treat the directory as unwritable.
+      }
+      return "unwritable"
+    }
   } finally {
     try {
       rmSync(temp, { force: true })
     } catch {
       // Best effort: temp files never match a slot name and are never read as slots.
     }
+    lock.release()
   }
 }
 
@@ -340,7 +556,7 @@ export function tryAcquireSlot(options: SlotOptions = {}): SlotAttempt {
       const written = writeSlotFile(file, record)
       if (written === "acquired") return acquired(file, index, record, false)
       if (written === "unwritable") return acquired("", -1, record, true)
-      if (!cleanupStaleFile(file, timestamp, options.onStaleSlotInspected)) break
+      if (!cleanupStaleFile(file, timestamp, options.onStaleSlotInspected, options.onStaleSlotRenamed)) break
     }
     busy++
   }

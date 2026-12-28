@@ -296,6 +296,171 @@ test("two contenders reclaiming one dead-pid slot never hold it at the same time
   assert.equal(readdirSync(slots).filter((name) => name.startsWith("slot-")).length, 0, "both contenders released the slot")
 })
 
+function reclaimRaceScriptSource(): string {
+  return [
+    `import { appendFileSync, existsSync, writeFileSync } from "node:fs"`,
+    `import path from "node:path"`,
+    `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
+    "const [role, slotsDir, sharedDir] = process.argv.slice(2)",
+    "const env = { ...process.env, DEV_ROVER_SLOT_DIR: slotsDir, DEV_ROVER_SLOT_BUDGET: '1' }",
+    "const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)",
+    "const marker = (name) => path.join(sharedDir, name)",
+    "const waitForFile = (name, timeoutMs) => {",
+    "  const deadline = Date.now() + timeoutMs",
+    "  while (!existsSync(marker(name)) && Date.now() < deadline) wait(2)",
+    "  return existsSync(marker(name))",
+    "}",
+    "const event = (type, token) => appendFileSync(path.join(sharedDir, 'events.log'), JSON.stringify({ id: role, type, token }) + '\\n')",
+    "if (role === 'a') {",
+    "  const deadline = Date.now() + 10_000",
+    "  let held",
+    "  for (;;) {",
+    "    const attempt = tryAcquireSlot({ root: sharedDir, checkId: 'a', env })",
+    "    if (attempt.ok) { held = attempt; break }",
+    "    if (Date.now() > deadline) process.exit(1)",
+    "    wait(2)",
+    "  }",
+    "  event('acquire', held.token)",
+    "  writeFileSync(marker('a-held'), '1')",
+    "  if (!waitForFile('a-release', 10_000)) process.exit(2)",
+    "  event('release', held.token)",
+    "  held.release()",
+    "} else if (role === 'b') {",
+    "  const options = {",
+    "    root: sharedDir, checkId: 'b', env,",
+    "    onStaleSlotInspected: () => {",
+    "      writeFileSync(marker('b-inspected'), '1')",
+    "      waitForFile('b-inspect-go', 10_000)",
+    "    },",
+    "    onStaleSlotRenamed: () => {",
+    "      writeFileSync(marker('b-renamed'), '1')",
+    "      waitForFile('b-rename-go', 10_000)",
+    "    },",
+    "  }",
+    "  const attempt = tryAcquireSlot(options)",
+    "  writeFileSync(marker('b-result.json'), JSON.stringify({ ok: attempt.ok }))",
+    "} else if (role === 'c') {",
+    "  const deadline = Date.now() + 5_000",
+    "  let acquired",
+    "  while (Date.now() < deadline && !existsSync(marker('stop-c'))) {",
+    "    const attempt = tryAcquireSlot({ root: sharedDir, checkId: 'c', env })",
+    "    if (attempt.ok) { acquired = attempt; break }",
+    "    wait(1)",
+    "  }",
+    "  if (acquired) {",
+    "    event('acquire', acquired.token)",
+    "    writeFileSync(marker('c-held'), '1')",
+    "    if (!waitForFile('c-release', 10_000)) process.exit(3)",
+    "    event('release', acquired.token)",
+    "    acquired.release()",
+    "  }",
+    "}",
+    "",
+  ].join("\n")
+}
+
+async function waitUntil(condition: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+function readRaceEvents(shared: string): Array<{ id: string; type: string; token: string }> {
+  return readFileSync(path.join(shared, "events.log"), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line) as { id: string; type: string; token: string })
+}
+
+function maxActiveHolders(events: Array<{ type: string }>): number {
+  let active = 0
+  let maxActive = 0
+  for (const event of events) {
+    active += event.type === "acquire" ? 1 : -1
+    maxActive = Math.max(maxActive, active)
+  }
+  return maxActive
+}
+
+async function startReclaimRace(): Promise<{
+  slots: string
+  shared: string
+  script: string
+  env: NodeJS.ProcessEnv
+  slot: string
+  run: (role: string) => { child: ReturnType<typeof spawn>; done: Promise<ChildRun> }
+  waitForBOutcome: (bDone: Promise<ChildRun>) => Promise<boolean>
+}> {
+  const slots = tempDir("dev-rover-slot-reclaim-race-")
+  const shared = tempDir("dev-rover-slot-reclaim-shared-")
+  const script = path.join(shared, "race.mjs")
+  writeFileSync(script, reclaimRaceScriptSource())
+  const env = cleanEnv({ [SLOT_DIR_ENV]: slots, [SLOT_BUDGET_ENV]: "1" })
+  const slot = path.join(slots, "slot-0.json")
+  const run = (role: string) => spawnNode(shared, [script, role, slots, shared], env)
+  writeFileSync(slot, JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: shared, token: "dead" }), { mode: 0o600 })
+  const waitForBOutcome = async (bDone: Promise<ChildRun>): Promise<boolean> => {
+    let finished = false
+    void bDone.then(() => (finished = true))
+    await waitUntil(() => finished || existsSync(path.join(shared, "b-renamed")), "b rename or exit")
+    return existsSync(path.join(shared, "b-renamed"))
+  }
+  return { slots, shared, script, env, slot, run, waitForBOutcome }
+}
+
+test("a third contender acquiring during a stale reclaimer's rename window cannot share the slot", async () => {
+  const race = await startReclaimRace()
+  const b = race.run("b")
+  await waitUntil(() => existsSync(path.join(race.shared, "b-inspected")), "b stale inspection")
+  const a = race.run("a")
+  await waitUntil(() => existsSync(path.join(race.shared, "a-held")), "a holding the reclaimed slot")
+  const aToken = (JSON.parse(readFileSync(race.slot, "utf8")) as { token: string }).token
+  const c = race.run("c")
+  writeFileSync(path.join(race.shared, "b-inspect-go"), "go")
+  const renamedLiveRecord = await race.waitForBOutcome(b.done)
+  if (renamedLiveRecord) {
+    await waitUntil(() => existsSync(path.join(race.shared, "c-held")), "c acquiring during b's rename window", 2_000)
+    writeFileSync(path.join(race.shared, "b-rename-go"), "go")
+  }
+  await b.done
+  let recordAfterReclaim: { token: string } | undefined
+  try {
+    recordAfterReclaim = JSON.parse(readFileSync(race.slot, "utf8")) as { token: string }
+  } catch {
+    recordAfterReclaim = undefined
+  }
+  writeFileSync(path.join(race.shared, "stop-c"), "stop")
+  writeFileSync(path.join(race.shared, "c-release"), "go")
+  writeFileSync(path.join(race.shared, "a-release"), "go")
+  const results = await Promise.all([a.done, c.done])
+  for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
+  const events = readRaceEvents(race.shared)
+  assert.equal(maxActiveHolders(events), 1, "at most one contender may hold the only slot")
+  assert.equal(recordAfterReclaim?.token, aToken, "a's live slot record must survive b's stale reclaim")
+  assert.deepEqual(readdirSync(race.slots), [], "no ghost slot or lock file remains after release")
+})
+
+test("a holder releasing while a stale reclaimer pauses never leaves a ghost slot", async () => {
+  const race = await startReclaimRace()
+  const b = race.run("b")
+  await waitUntil(() => existsSync(path.join(race.shared, "b-inspected")), "b stale inspection")
+  const a = race.run("a")
+  await waitUntil(() => existsSync(path.join(race.shared, "a-held")), "a holding the reclaimed slot")
+  writeFileSync(path.join(race.shared, "b-inspect-go"), "go")
+  const renamedLiveRecord = await race.waitForBOutcome(b.done)
+  if (renamedLiveRecord) {
+    writeFileSync(path.join(race.shared, "a-release"), "go")
+    const aResult = await a.done
+    assert.equal(aResult.status, 0, aResult.stdout + aResult.stderr)
+    writeFileSync(path.join(race.shared, "b-rename-go"), "go")
+  } else {
+    writeFileSync(path.join(race.shared, "a-release"), "go")
+  }
+  const results = await Promise.all([a.done, b.done])
+  for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.deepEqual(readdirSync(race.slots), [], "the released holder must not be restored as a ghost slot")
+})
+
 test("a waiting command prints a clear status line and completes green", async () => {
   const dir = tempDir("dev-rover-slot-wait-")
   const project = tempDir("dev-rover-slot-wait-root-")
