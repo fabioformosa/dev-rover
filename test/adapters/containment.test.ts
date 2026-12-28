@@ -140,6 +140,42 @@ describe("process containment", () => {
     }
   })
 
+  it("preserves complete captured stdout and stderr when a command writes large output", async () => {
+    const dir = tempDir("dev-rover-contain-output-")
+    const script = write(dir, "volume.mjs", [
+      'process.stdout.write("a".repeat(2_000_000) + "\\nSTDOUT-END\\n")',
+      'process.stderr.write("b".repeat(2_000_000) + "\\nSTDERR-END\\n")',
+      "",
+    ].join("\n"))
+    const result = await shell(`node ${JSON.stringify(script)}`, { cwd: dir })
+    assert.equal(result.code, 0)
+    assert.equal(result.stdout.length, 2_000_000 + 1 + "STDOUT-END\n".length)
+    assert.ok(result.stdout.endsWith("STDOUT-END\n"), "the trailing stdout chunk was not captured")
+    assert.equal(result.stderr.length, 2_000_000 + 1 + "STDERR-END\n".length)
+    assert.ok(result.stderr.endsWith("STDERR-END\n"), "the trailing stderr chunk was not captured")
+  })
+
+  it("settles with a cleanup failure when the launcher exits without a result and kills its unit", async () => {
+    const dir = tempDir("dev-rover-contain-launcher-crash-")
+    const marker = path.join(dir, "survivor.marker")
+    const linger = lingerScript(dir)
+    const parent = parentScript(dir, linger)
+    const pidFile = path.join(dir, "linger.pid")
+    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 1500 0 ${JSON.stringify(pidFile)}`, {
+      cwd: dir,
+      env: { DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH: "1" },
+      timeout: 60_000,
+    })
+    assert.equal(result.cleanupFailed, true)
+    assert.notEqual(result.code, 0, "the call does not report success when the launcher dies without a result")
+    assert.match(result.cleanupDiagnostic ?? "", /launcher/)
+    assert.equal(existsSync(pidFile), true, "the descendant was running before the launcher crashed")
+    const pid = Number(readFileSync(pidFile, "utf8"))
+    await wait(2200)
+    assert.equal(alive(pid), false, "the dead launcher's unit was terminated")
+    assert.equal(existsSync(marker), false, "no descendant of the dead launcher wrote a marker")
+  })
+
   it("reports an unconfirmed cleanup as a failure with a diagnostic naming the original exit code", async () => {
     const dir = tempDir("dev-rover-contain-cleanup-fail-")
     const env = { DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE: "1" }

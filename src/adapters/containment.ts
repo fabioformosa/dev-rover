@@ -45,6 +45,7 @@ interface Spec {
   env: Record<string, string>
   inherit?: boolean
   testCleanupFailure?: boolean
+  testLauncherCrash?: boolean
 }
 
 interface LauncherResult {
@@ -57,13 +58,48 @@ interface LauncherResult {
 }
 
 type LauncherMessage =
-  | { type: "started" }
+  | { type: "started"; pgid?: number }
   | { type: "result"; result: LauncherResult }
 
 const ENTRY_SENTINEL = "DEV_ROVER_CONTAINED_ENTRY"
 const TEST_CLEANUP_FAILURE = "DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE"
+const TEST_LAUNCHER_CRASH = "DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH"
 const RESULT_DRAIN_MS = 400
 const KILL_GRACE_MS = 12_000
+const ORPHAN_CLEANUP_DEADLINE_MS = 5_000
+
+function killProcessGroup(pgid: number | undefined): void {
+  if (pgid === undefined || process.platform === "win32") return
+  try {
+    process.kill(-pgid, "SIGKILL")
+  } catch {
+    // The group already ended.
+  }
+  try {
+    process.kill(pgid, "SIGKILL")
+  } catch {
+    // The group leader already ended.
+  }
+}
+
+function processGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+/** Terminates the unit a dead launcher left behind on POSIX and waits for its group to vanish. */
+async function terminateOrphanedUnit(pgid: number | undefined): Promise<void> {
+  if (pgid === undefined || process.platform === "win32") return
+  killProcessGroup(pgid)
+  const deadline = Date.now() + ORPHAN_CLEANUP_DEADLINE_MS
+  while (processGroupAlive(pgid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
 
 /** The launcher bundled with the module, from source (`.ts`) or built `dist` (`.js`). */
 export function containmentLauncherPath(): string {
@@ -112,6 +148,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     env,
     ...(options.stdio === "inherit" ? { inherit: true } : {}),
     ...(env[TEST_CLEANUP_FAILURE] === "1" ? { testCleanupFailure: true } : {}),
+    ...(env[TEST_LAUNCHER_CRASH] === "1" ? { testLauncherCrash: true } : {}),
   }
   const encoded = Buffer.from(JSON.stringify(spec), "utf8").toString("base64")
   const launcherEnv: Record<string, string> = { ...env, DEV_ROVER_CONTAINMENT_SPEC: encoded }
@@ -142,12 +179,16 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     let requestedKill: KilledReason | undefined
     let timer: NodeJS.Timeout | undefined
     let fallback: NodeJS.Timeout | undefined
+    let drainTimer: NodeJS.Timeout | undefined
+    let unitPgid: number | undefined
+    let closeReceived = false
 
     const finish = (): void => {
       if (settled || !result) return
       settled = true
       clearTimeout(timer)
       clearTimeout(fallback)
+      clearTimeout(drainTimer)
       options.signal?.removeEventListener("abort", abort)
       const killed = result.killed ?? requestedKill
       const rawExit = result.exitCode ?? (result.signal ? 128 : 1)
@@ -181,6 +222,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     const armFallback = (): void => {
       if (fallback) return
       fallback = setTimeout(() => {
+        killProcessGroup(unitPgid)
         try {
           processor.kill("SIGKILL")
         } catch {
@@ -234,6 +276,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
 
     processor.on("message", (message: LauncherMessage) => {
       if (message?.type === "started") {
+        if (typeof message.pgid === "number") unitPgid = message.pgid
         // Start the command's own clock now, so launcher and helper startup are not charged to it.
         if (settled || requestedKill || !options.timeout) return
         clearTimeout(timer)
@@ -242,27 +285,61 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       }
       if (message?.type !== "result") return
       result = message.result
-      // Give the launcher's exit and any queued output a short window, then resolve on the result:
-      // a descendant that escaped cleanup must not keep the call waiting on an inherited pipe.
-      setTimeout(() => {
-        if (processor.exitCode === null) {
-          try {
-            processor.kill("SIGKILL")
-          } catch {
-            // Already gone.
-          }
-        }
+      if (closeReceived) {
         finish()
-      }, RESULT_DRAIN_MS).unref()
+        return
+      }
+      // Wait for the launcher's stdio streams to close so trailing captured output is delivered,
+      // with a short bound: a descendant that escaped cleanup must not keep the call waiting on an
+      // inherited pipe.
+      if (!drainTimer) {
+        drainTimer = setTimeout(() => {
+          if (processor.exitCode === null) {
+            killProcessGroup(unitPgid)
+            try {
+              processor.kill("SIGKILL")
+            } catch {
+              // Already gone.
+            }
+          }
+          finish()
+        }, RESULT_DRAIN_MS)
+        drainTimer.unref()
+      }
     })
-    processor.on("exit", () => {
+    processor.on("close", () => {
+      closeReceived = true
       if (result) finish()
+    })
+    processor.on("exit", (_code, signal) => {
+      if (result) return
+      const orphanPgid = unitPgid
+      // The launcher died without reporting a result (crash, hard kill or startup failure): terminate
+      // the unit it left behind and settle a cleanup failure instead of waiting forever.
+      void (async () => {
+        try {
+          await terminateOrphanedUnit(orphanPgid)
+        } finally {
+          if (settled) return
+          if (!result) {
+            result = {
+              exitCode: null,
+              signal,
+              ...(requestedKill ? { killed: requestedKill } : {}),
+              cleanupFailed: true,
+              cleanupDiagnostic: "the containment launcher exited without reporting a result",
+            }
+          }
+          finish()
+        }
+      })()
     })
     processor.on("error", (error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       clearTimeout(fallback)
+      clearTimeout(drainTimer)
       options.signal?.removeEventListener("abort", abort)
       reject(error)
     })

@@ -29,6 +29,7 @@ interface Spec {
   env: Record<string, string>
   inherit?: boolean
   testCleanupFailure?: boolean
+  testLauncherCrash?: boolean
 }
 
 interface LauncherResult {
@@ -118,9 +119,34 @@ function waitForClose(child: ChildProcess, timeoutMs: number): Promise<void> {
   })
 }
 
-function sendStarted(): void {
+function sendStarted(pgid?: number): void {
   if (typeof process.send !== "function" || !process.connected) return
-  process.send({ type: "started" }, () => {})
+  process.send({ type: "started", ...(pgid !== undefined ? { pgid } : {}) }, () => {})
+}
+
+/** Test-only: die hard some time after the command started, leaving its unit without cleanup. */
+function crashForTest(spec: Spec): void {
+  if (spec.testLauncherCrash !== true) return
+  setTimeout(() => {
+    try {
+      process.kill(process.pid, "SIGKILL")
+    } catch {
+      process.exit(1)
+    }
+  }, 800)
+}
+
+/** Resolves once buffered launcher output has been handed to the OS, so process.exit cannot drop it. */
+function flushStream(stream: NodeJS.WriteStream): Promise<void> {
+  if (stream.destroyed || !stream.writable) return Promise.resolve()
+  if (stream.writableLength === 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    stream.write("", () => resolve())
+  })
+}
+
+async function flushOutput(): Promise<void> {
+  await Promise.all([flushStream(process.stdout), flushStream(process.stderr)])
 }
 
 function sendResult(result: LauncherResult): Promise<void> {
@@ -152,7 +178,8 @@ async function posixManager(spec: Spec): Promise<void> {
 
   const child = spawnCommand(spec, spec.inherit ? "inherit" : "pipe")
   const pgid = child.pid
-  if (pgid !== undefined) sendStarted()
+  if (pgid !== undefined) sendStarted(pgid)
+  crashForTest(spec)
   if (spec.inherit !== true) {
     process.stdin.on("data", (chunk) => {
       try {
@@ -195,8 +222,10 @@ async function posixManager(spec: Spec): Promise<void> {
     if (cleaning) return cleaning
     cleaning = (async () => {
       const ownDeath = ownerDead || Boolean(killed)
-      if (ownDeath && !exitInfo && spawnError === undefined) await waitForExit(child, 2_000)
+      // Terminate the unit first: timeout, abort and owner death must not wait for the command.
       if (pgid !== undefined) killGroup(pgid)
+      // The result still carries the command's exit detail, so let the killed command report it.
+      if (!exitInfo && spawnError === undefined) await waitForExit(child, DRAIN_MS)
       const confirmed = await verifyGroupGone(pgid, spec.testCleanupFailure === true)
       if (!spec.inherit && !ownDeath && !childClosed) await waitForClose(child, DRAIN_MS)
       if (ownerDead) {
@@ -210,6 +239,7 @@ async function posixManager(spec: Spec): Promise<void> {
         ...(spawnError ? { spawnError: spawnError.message } : {}),
         ...(confirmed.confirmed ? {} : { cleanupDiagnostic: cleanupDiagnostic(confirmed.reason) }),
       }
+      await flushOutput()
       await sendResult(result)
       process.exit(0)
     })()
@@ -276,6 +306,7 @@ function windowsManager(spec: Spec): Promise<void> {
         startedSent = true
         stopStartedWatch()
         sendStarted()
+        crashForTest(spec)
         return
       }
       startedTimer = setTimeout(watchStarted, 10)
@@ -352,7 +383,7 @@ function windowsManager(spec: Spec): Promise<void> {
         ...(outcome.spawnError ? { spawnError: outcome.spawnError } : {}),
         ...(outcome.cleanupDiagnostic ? { cleanupDiagnostic: outcome.cleanupDiagnostic } : {}),
       }
-      void sendResult(result).then(() => process.exit(0), () => process.exit(0))
+      void flushOutput().then(() => sendResult(result)).then(() => process.exit(0), () => process.exit(0))
     }
 
     let spawnError: Error | undefined
@@ -360,13 +391,13 @@ function windowsManager(spec: Spec): Promise<void> {
       spawnError = error
       stopStartedWatch()
       if (ownerDead) process.exit(0)
-      void sendResult({
+      void flushOutput().then(() => sendResult({
         exitCode: null,
         signal: null,
         ...(killed ? { killed } : {}),
         cleanupFailed: true,
         cleanupDiagnostic: `containment cleanup could not be confirmed: the Windows containment helper could not start: ${error.message}`,
-      }).then(() => process.exit(0), () => process.exit(0))
+      })).then(() => process.exit(0), () => process.exit(0))
     })
     helper.on("exit", () => {
       if (spawnError) return
