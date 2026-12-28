@@ -13,10 +13,16 @@ import {
   MAX_CACHE_ENTRIES,
   MAX_ENTRY_BYTES,
   OUTPUT_TAIL_LIMIT,
+  prune,
+  readOutputTail,
   recordFacet,
+  safeFingerprint,
+  safeSnapshot,
+  snapshotTree,
   type Facet,
 } from "../../scripts/check-cache.ts"
 import { isTrustedPrivateDirectory } from "../../scripts/private-temp.ts"
+import { gitFixture } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -182,4 +188,93 @@ test("cache entries are keyed by content/facet/flags, bounded, atomic, tail-only
   assert.equal(coverageRequested({ DEV_ROVER_COVERAGE_FILE: "coverage/x.info" }, []), true)
   assert.equal(coverageRequested({}, ["--coverage-file=coverage/x.info"]), true)
   assert.equal(coverageRequested({}, ["--experimental-test-coverage"]), true)
+})
+
+test("tree snapshots include deleted tracked files and helpers miss non-git trees and missing outputs", () => {
+  const fixture = gitFixture("cache-snapshot-deleted")
+  const before = snapshotTree(fixture.project)
+  assert.ok(before)
+  const fingerprintBefore = safeFingerprint(fixture.project)
+  assert.ok(fingerprintBefore)
+  rmSync(path.join(fixture.project, "README.md"))
+  const after = snapshotTree(fixture.project)
+  assert.ok(after)
+  assert.notEqual(after.content, before.content, "deleting a tracked file changes the content fingerprint")
+  assert.notEqual(safeFingerprint(fixture.project), fingerprintBefore)
+
+  assert.equal(snapshotTree(fixture.project, "git-binary-that-does-not-exist-124"), undefined)
+  const plain = tempDir("dev-rover-cache-plain-")
+  assert.equal(snapshotTree(plain), undefined)
+  assert.equal(safeSnapshot(plain), undefined)
+  assert.equal(readOutputTail(path.join(plain, "missing.log")), "")
+})
+
+test("pruning the bounded cache removes expired and corrupt entries and keeps the newest", () => {
+  const project = tempDir("dev-rover-cache-prune-project-")
+  const env = cleanEnv({ DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-prune-") })
+  const now = Date.now()
+  assert.equal(recordFacet({ root: project, facet: "lint", fingerprint: "base", durationMs: 1, env, now }), true)
+  const directory = cacheDirectoryFor(project, env)
+  const expired = path.join(directory, "expired.json")
+  writeFileSync(expired, JSON.stringify({
+    version: 1, key: "expired", facet: "lint", fingerprint: "expired", scope: "repository", flags: "",
+    createdAt: new Date(now - CACHE_TTL_MS - 1_000).toISOString(), durationMs: 1, outputTail: "",
+  }), { mode: 0o600 })
+  const corrupt = path.join(directory, "corrupt.json")
+  writeFileSync(corrupt, "{not json", { mode: 0o600 })
+  for (let index = 0; index < MAX_CACHE_ENTRIES + 2; index++) {
+    writeFileSync(path.join(directory, `entry-${index}.json`), JSON.stringify({
+      version: 1, key: `entry-${index}`, facet: "lint", fingerprint: `fp-${index}`, scope: "repository", flags: "",
+      createdAt: new Date(now + index).toISOString(), durationMs: 1, outputTail: "",
+    }), { mode: 0o600 })
+  }
+  prune(directory, now + 100)
+  assert.equal(existsSync(expired), false, "expired entries are removed")
+  assert.equal(existsSync(corrupt), false, "corrupt entries are removed")
+  const remaining = readdirSync(directory).filter((name) => name.endsWith(".json"))
+  assert.equal(remaining.length, MAX_CACHE_ENTRIES)
+  assert.equal(remaining.includes("entry-0.json"), false, "the oldest valid entries are trimmed")
+  assert.equal(remaining.includes(`entry-${MAX_CACHE_ENTRIES + 1}.json`), true, "the newest entries stay")
+})
+
+test("lookup rejects malformed entry fields and an untrusted per-checkout cache directory", () => {
+  const project = tempDir("dev-rover-cache-invalid-project-")
+  const env = cleanEnv({ DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-invalid-") })
+  const now = Date.now()
+  assert.equal(recordFacet({ root: project, facet: "lint", fingerprint: "fp-valid", durationMs: 1, env, now }), true)
+  const directory = cacheDirectoryFor(project, env)
+  const key = cacheKey("fp-invalid", "lint")
+  const file = path.join(directory, `${key}.json`)
+  const base = {
+    version: 1, key, facet: "lint", fingerprint: "fp-invalid", scope: "repository", flags: "",
+    createdAt: new Date(now).toISOString(), durationMs: 1, outputTail: "",
+  }
+  const mutations: unknown[] = [
+    null,
+    42,
+    { ...base, version: 2 },
+    { ...base, key: "other-key" },
+    { ...base, fingerprint: "other-fingerprint" },
+    { ...base, facet: "unknown" },
+    { ...base, scope: "other-scope" },
+    { ...base, flags: "other-flags" },
+    { ...base, createdAt: "not-a-date" },
+    { ...base, durationMs: -1 },
+    { ...base, durationMs: "1" },
+    { ...base, outputTail: 12 },
+  ]
+  for (const mutation of mutations) {
+    writeFileSync(file, JSON.stringify(mutation), { mode: 0o600 })
+    assert.equal(lookupFacet({ root: project, facet: "lint", fingerprint: "fp-invalid", env, now }), undefined)
+    assert.equal(existsSync(file), false, "a malformed entry is removed")
+  }
+
+  const otherProject = tempDir("dev-rover-cache-invalid-other-")
+  const cacheRoot = tempDir("dev-rover-cache-invalid-root-")
+  const linkedEnv = cleanEnv({ DEV_ROVER_CACHE_DIR: cacheRoot })
+  assert.equal(recordFacet({ root: otherProject, facet: "lint", fingerprint: "fp-other", durationMs: 1, env: linkedEnv, now }), true)
+  const linkedProject = tempDir("dev-rover-cache-invalid-linked-")
+  symlinkSync(tempDir("dev-rover-cache-invalid-target-"), cacheDirectoryFor(linkedProject, linkedEnv), process.platform === "win32" ? "junction" : "dir")
+  assert.equal(recordFacet({ root: linkedProject, facet: "lint", fingerprint: "fp-linked", durationMs: 1, env: linkedEnv, now }), false)
+  assert.equal(lookupFacet({ root: linkedProject, facet: "lint", fingerprint: "fp-linked", env: linkedEnv, now }), undefined)
 })

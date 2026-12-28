@@ -74,3 +74,75 @@ test("NDJSON file-duration lines and updateTimingTableSource rewrite the table d
   assert.match(updated, /export const OTHER = 1/)
   assert.equal(updateTimingTableSource(updated, parseDurationOutput(ndjson)), updated, "rewriting is idempotent")
 })
+
+test("parsers ignore malformed, non-file and non-positive entries while keeping the largest duration", () => {
+  const ndjson = [
+    "",
+    "   ",
+    "not json at all",
+    "{broken json",
+    "null",
+    "42",
+    '{"foo":1}',
+    '{"file":"scripts/tool.test.ts","duration_ms":50}',
+    '{"file":"test/command/zero.test.ts","duration_ms":0}',
+    '{"file":"test/command/negative.test.ts","duration_ms":-5}',
+    '{"file":"test/command/slow.test.ts","duration_ms":"12"}',
+    '{"data":{"file":"test/command/from-data.test.ts","duration_ms":75}}',
+    '{"file":"test/command/slow.test.ts","duration_ms":900}',
+    '{"file":"test/command/slow.test.ts","duration_ms":300}',
+  ].join("\n")
+  const parsed = parseDurationOutput(ndjson)
+  assert.deepEqual(parsed, {
+    "test/command/from-data.test.ts": 75,
+    "test/command/slow.test.ts": 900,
+  })
+
+  const tap = [
+    "ok 1 - test/orphan.test.ts",
+    "  duration_ms: 10",
+    "# Subtest: test/release/interrupted.test.ts",
+    "ok 2 - test/release/interrupted.test.ts",
+    "# Subtest: test/release/next.test.ts",
+    "ok 3 - test/release/next.test.ts",
+    "  ---",
+    "  duration_ms: 40",
+    "# Subtest: test/release/never-finished.test.ts",
+    "ok 4 - test/release/other.test.ts",
+    "  duration_ms: 99",
+    "# file: test/release/header-only.test.ts",
+    "# duration_ms 30",
+  ].join("\n")
+  const fromTap = parseTapDurations(tap)
+  assert.equal(fromTap.get("test/release/interrupted.test.ts"), undefined)
+  assert.equal(fromTap.get("test/release/next.test.ts"), 40)
+  assert.equal(fromTap.get("test/release/never-finished.test.ts"), undefined)
+  assert.equal(fromTap.get("test/orphan.test.ts"), undefined)
+  assert.equal(fromTap.get("test/release/header-only.test.ts"), 30)
+})
+
+test("updateTimingTableSource handles sources without a marker, closing brace or header comment", () => {
+  const rendered = updateTimingTableSource("no timing table here", { "test/a.test.ts": 5 })
+  assert.match(rendered, /"test\/a\.test\.ts": 5/)
+
+  const noBrace = [
+    "export const TEST_DURATION_MS: Readonly<Record<string, number>> = {",
+    '  "test/old.test.ts": 1,',
+  ].join("\n")
+  const updatedNoBrace = updateTimingTableSource(noBrace, { "test/a.test.ts": 5 })
+  assert.match(updatedNoBrace, /"test\/a\.test\.ts": 5/)
+  assert.doesNotMatch(updatedNoBrace, /test\/old\.test\.ts/)
+
+  const noComment = [
+    "const BEFORE = 1",
+    "",
+    "export const TEST_DURATION_MS: Readonly<Record<string, number>> = {",
+    '  "test/old.test.ts": 1,',
+    "}",
+    "",
+    "export const AFTER = 2",
+  ].join("\n")
+  const updatedNoComment = updateTimingTableSource(noComment, { "test/a.test.ts": 5 })
+  assert.match(updatedNoComment, /^const BEFORE = 1\s+export const TEST_DURATION_MS/)
+  assert.match(updatedNoComment, /export const AFTER = 2/)
+})

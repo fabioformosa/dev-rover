@@ -157,15 +157,32 @@ test("runs that modify the tree are never cached, and coverage requests are neve
   assert.deepEqual(cacheFiles(modifying.project, modifyingEnv), [])
 
   const coverageFixture = passingFixture("cache-coverage")
+  mkdirSync(path.join(coverageFixture.project, "scripts"), { recursive: true })
+  writeFileSync(path.join(coverageFixture.project, "scripts", "test-probe.ts"), "export const probe = (): number => 1\n")
+  writeFileSync(path.join(coverageFixture.project, "test", "fixture.test.ts"), [
+    'import assert from "node:assert/strict"',
+    'import { appendFileSync } from "node:fs"',
+    'import { test } from "node:test"',
+    'import { probe } from "../scripts/test-probe.ts"',
+    'test("fixture passes", () => {',
+    '  appendFileSync(process.env.MARKER!, "run\\n")',
+    "  assert.equal(probe(), 1)",
+    "})",
+    "",
+  ].join("\n"))
   const coverageEnv = isolatedEnv(coverageFixture.marker, { DEV_ROVER_COVERAGE: "1" })
   const coverageFirst = runSuite(coverageFixture.project, coverageEnv)
   assert.equal(coverageFirst.status, 0, coverageFirst.stdout + coverageFirst.stderr)
-  assert.equal(existsSync(path.join(coverageFixture.project, "coverage", "lcov.info")), true)
+  const coveragePath = path.join(coverageFixture.project, "coverage", "lcov.info")
+  assert.equal(existsSync(coveragePath), true)
+  const lcov = readFileSync(coveragePath, "utf8")
+  assert.match(lcov, /SF:scripts[\\/]test-probe\.ts/, "a test-prefixed tooling script is included in the coverage report")
+  assert.doesNotMatch(lcov, /SF:test[\\/]fixture\.test\.ts/, "test files stay out of the coverage report")
   const coverageSecond = runSuite(coverageFixture.project, coverageEnv)
   assert.equal(coverageSecond.status, 0, coverageSecond.stdout + coverageSecond.stderr)
   assert.doesNotMatch(coverageSecond.stdout, /reused/)
   assert.equal(markerLines(coverageFixture.marker), 2, "coverage runs always execute")
-  assert.equal(existsSync(path.join(coverageFixture.project, "coverage", "lcov.info")), true)
+  assert.equal(existsSync(coveragePath), true)
 })
 
 test("the orchestrator reuses a green canonical facet and reruns on edit or coverage", async () => {

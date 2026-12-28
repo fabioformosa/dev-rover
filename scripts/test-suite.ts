@@ -33,6 +33,7 @@ import { TEST_DURATION_MS } from "./test-shard-timings.ts"
  * spawns a nested suite does not hold a second slot.
  */
 const args = process.argv.slice(2)
+const COVERAGE_EXCLUDE_GLOBS = ["**/node_modules/**", "test/**", "gui/**", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "web/src/test-setup.ts", "dist/**", "dist-e2e/**", "coverage/**"]
 const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"
 const sharedIsolation = args.includes("--shared-isolation")
 const reporter = args.find((argument) => argument.startsWith("--reporter="))
@@ -105,7 +106,10 @@ let reporters: string[] = []
 if (coverage) {
   const coverageDestination = resolveCoverageDestination(root, requestedCoverageFile)
   mkdirSync(path.dirname(coverageDestination), { recursive: true })
-  reporters = ["--experimental-test-coverage", `--test-reporter=${reporter?.slice("--reporter=".length) ?? "spec"}`, "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${coverageDestination}`]
+  // Explicit excludes replace Node's default `test-*` test-file pattern, which would otherwise hide
+  // the tooling scripts in `scripts/test-*.ts` from the coverage report Sonar reads.
+  const coverageExcludes = COVERAGE_EXCLUDE_GLOBS.map((glob) => `--test-coverage-exclude=${glob}`)
+  reporters = ["--experimental-test-coverage", ...coverageExcludes, `--test-reporter=${reporter?.slice("--reporter=".length) ?? "spec"}`, "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${coverageDestination}`]
 } else if (reporter) {
   reporters = [`--test-reporter=${reporter.slice("--reporter=".length)}`]
 }

@@ -11,6 +11,7 @@ import {
   SLOT_BUDGET_ENV,
   SLOT_CORRUPT_GRACE_MS,
   SLOT_DIR_ENV,
+  SLOT_TOKEN_ENV,
   slotBudget,
   slotDirectory,
   tryAcquireSlot,
@@ -37,7 +38,13 @@ test("slot budget is CPU-derived with an environment override clamped to at leas
   assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "0" }, 8), 1)
   assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "-4" }, 8), 1)
   assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "not-a-number" }, 4), defaultSlotBudget(4))
+  assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "Infinity" }, 4), defaultSlotBudget(4))
+  assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "3.9" }, 8), 3)
+  assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "   " }, 4), 4)
+  assert.equal(slotBudget({ DEV_ROVER_SLOTS: "2" }, 8), 2)
+  assert.equal(slotBudget({ DEV_ROVER_CHECK_SLOTS: "5" }, 8), 5)
   assert.equal(slotDirectory({ [SLOT_DIR_ENV]: "C:/tmp/slots" }), "C:/tmp/slots")
+  assert.equal(slotDirectory({ DEV_ROVER_SLOT_ROOT: "C:/tmp/root" }), "C:/tmp/root")
 })
 
 test("a slot is exclusive, releasing frees it, dead-pid slots are reclaimed and inherited tokens do not double-hold", () => {
@@ -654,4 +661,43 @@ test("a waiting command prints a clear status line and completes green", async (
   clearTimeout(timer)
   second.release()
   assert.ok(lines.some((line) => /waiting for a check slot.*all 1 slots are busy/.test(line)), `no waiting line in ${lines.join(" | ")}`)
+})
+
+test("stale lock entries are removed, blocked lock tokens stay busy and stale inherited slots are reclaimed", () => {
+  const dir = tempDir("dev-rover-slot-lock-edge-")
+  const project = tempDir("dev-rover-slot-lock-edge-root-")
+  const env = cleanEnv({ [SLOT_DIR_ENV]: dir, [SLOT_BUDGET_ENV]: "1" })
+  const staleChoose = path.join(dir, "slot-0.json.lock-choose-dead.json")
+  const staleWait = path.join(dir, "slot-0.json.lock-wait-dead-wait.json")
+  writeFileSync(staleChoose, JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), token: "dead" }), { mode: 0o600 })
+  writeFileSync(staleWait, JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), token: "dead-wait", ticket: 1 }), { mode: 0o600 })
+  const stray = path.join(dir, "notes.txt")
+  writeFileSync(stray, "not a lock")
+  const acquired = tryAcquireSlot({ root: project, env })
+  assert.equal(acquired.ok, true)
+  assert.equal(existsSync(staleChoose), false, "a stale choosing marker is removed")
+  assert.equal(existsSync(staleWait), false, "a stale waiting marker is removed")
+  assert.equal(existsSync(stray), true, "unrelated files are left alone")
+  if (acquired.ok) acquired.release()
+
+  const chooseBlocker = path.join(dir, "slot-0.json.lock-choose-occupied.json")
+  mkdirSync(chooseBlocker)
+  const blockedChoose = tryAcquireSlot({ root: project, env, lockToken: "occupied" })
+  assert.equal(blockedChoose.ok, false, "a lock marker that cannot be published leaves the slot busy")
+  rmSync(chooseBlocker, { recursive: true, force: true })
+  const waitBlocker = path.join(dir, "slot-0.json.lock-wait-occupied-wait.json")
+  mkdirSync(waitBlocker)
+  const blockedWait = tryAcquireSlot({ root: project, env, lockToken: "occupied-wait" })
+  assert.equal(blockedWait.ok, false, "a waiting marker that cannot be published leaves the slot busy")
+  rmSync(waitBlocker, { recursive: true, force: true })
+  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith("slot-")), [])
+
+  const slotFile = path.join(dir, "slot-0.json")
+  writeFileSync(slotFile, JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: project, token: "dead-token" }), { mode: 0o600 })
+  const staleInherited = tryAcquireSlot({ root: project, env: cleanEnv({ [SLOT_DIR_ENV]: dir, [SLOT_BUDGET_ENV]: "1", [SLOT_TOKEN_ENV]: "dead-token" }) })
+  assert.equal(staleInherited.ok, true)
+  if (staleInherited.ok) {
+    assert.equal(staleInherited.inherited, false, "a dead pid's token is not inherited")
+    staleInherited.release()
+  }
 })

@@ -102,6 +102,48 @@ function writeScriptProject(name: string, options: { markerBody?: string; packag
   return { project, marker }
 }
 
+test("check-facet CLI reports usage and runFacet handles PATH-less environments, empty steps and missing commands", () => {
+  const usage = spawnSync(process.execPath, [CHECK_FACET, "unknown-facet"], { encoding: "utf8", timeout: 60_000 })
+  assert.equal(usage.status, 2)
+  assert.match(usage.stderr, /usage: node scripts\/check-facet\.ts/)
+
+  const project = tempDir("dev-rover-facet-edge-root-")
+  const marker = path.join(tempDir("dev-rover-facet-edge-marker-"), "runs.log")
+  const worker = path.join(tempDir("dev-rover-facet-edge-worker-"), "worker.mjs")
+  writeFileSync(worker, 'import { appendFileSync } from "node:fs"\nappendFileSync(process.env.MARKER, "run\\n")\n')
+  const baseEnv: NodeJS.ProcessEnv = {
+    MARKER: marker,
+    DEV_ROVER_CACHE_DIR: tempDir("dev-rover-facet-edge-cache-"),
+    DEV_ROVER_SLOT_DIR: tempDir("dev-rover-facet-edge-slots-"),
+    DEV_ROVER_SLOT_BUDGET: "1",
+  }
+  const systemRoot = process.env.SystemRoot
+  if (systemRoot) baseEnv.SystemRoot = systemRoot
+  const noPath = runFacet("typecheck", {
+    root: project,
+    env: baseEnv,
+    commands: { typecheck: [[], [process.execPath, worker], []] },
+    log: () => {},
+    write: () => {},
+    writeError: () => {},
+  })
+  assert.equal(noPath.status, 0)
+  assert.equal(markerLines(marker), 1, "empty steps are skipped and the real step runs without PATH")
+
+  const errors: string[] = []
+  const missing = runFacet("lint", {
+    root: project,
+    env: baseEnv,
+    commands: { lint: [["definitely-not-a-real-binary-124"], [process.execPath, worker]] },
+    log: () => {},
+    write: () => {},
+    writeError: (text) => errors.push(text),
+  })
+  assert.equal(missing.status, 1)
+  assert.ok(errors.length > 0, "a spawn failure is reported")
+  assert.equal(markerLines(marker), 1, "later steps do not run after a failed step")
+})
+
 test("runFacet reuses a green result, invalidates on edit, skips coverage and records the reuse line", () => {
   const fixture = gitFixture("facet-unit")
   const project = fixture.project

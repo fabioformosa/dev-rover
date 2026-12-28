@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 import { planChangedTests } from "../../scripts/test-changed.ts"
 import { testFiles } from "../../scripts/test-shards.ts"
+import { tempDir } from "../support/temp.ts"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 
@@ -56,4 +58,44 @@ test("shared/core changes keep the full-suite fallback and docs-only changes run
   assert.equal(docs.fallback, undefined)
   assert.deepEqual(docs.nodeTests, [])
   assert.deepEqual(docs.webTests, [])
+
+  for (const file of ["src/config/types.ts", "tsconfig.json", "playwright.config.ts", ".dev-rover/repo.jsonc", "web/tsconfig.json"]) {
+    const plan = planChangedTests([file], ROOT)
+    assert.equal(plan.fallback, "shared", `${file} is a shared change`)
+  }
+})
+
+test("changed-test mapping resolves web dependents, unmapped files, empty input and normalized duplicate paths", () => {
+  const root = tempDir("dev-rover-changed-mapping-")
+  mkdirSync(path.join(root, "web", "src"), { recursive: true })
+  writeFileSync(path.join(root, "web", "src", "feature.ts"), "export const feature = 1\n")
+  writeFileSync(path.join(root, "web", "src", "feature-view.test.tsx"), 'import { feature } from "./feature"\nexport { feature }\n')
+  const webDependent = planChangedTests(["web/src/feature.ts"], root)
+  assert.equal(webDependent.fallback, undefined)
+  assert.deepEqual(webDependent.webTests, ["web/src/feature-view.test.tsx"])
+  assert.deepEqual(webDependent.entries, [{ file: "web/src/feature.ts", targets: ["web/src/feature-view.test.tsx"] }])
+
+  const unmapped = planChangedTests(["misc/data.bin"], ROOT)
+  assert.equal(unmapped.fallback, "unmapped")
+  assert.deepEqual(unmapped.entries, [{ file: "misc/data.bin", targets: [] }])
+  assert.deepEqual(unmapped.nodeTests, [])
+  assert.deepEqual(unmapped.webTests, [])
+
+  const missingSourceTest = planChangedTests(["src/command/definitely-missing.ts"], ROOT)
+  assert.equal(missingSourceTest.fallback, "unmapped")
+  assert.deepEqual(missingSourceTest.entries, [{ file: "src/command/definitely-missing.ts", targets: [] }])
+
+  assert.deepEqual(planChangedTests([], ROOT), {
+    changed: [],
+    code: [],
+    docsOnly: false,
+    entries: [],
+    nodeTests: [],
+    webTests: [],
+  })
+
+  const normalized = planChangedTests([".\\web\\src\\api.ts", "web/src/api.ts", "./web/src/api.ts"], ROOT)
+  assert.deepEqual(normalized.changed, ["web/src/api.ts"])
+  assert.deepEqual(normalized.webTests, ["web/src/api.test.ts"])
+  assert.equal(normalized.entries.length, 1)
 })
