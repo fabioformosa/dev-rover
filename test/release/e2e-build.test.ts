@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
@@ -33,7 +33,9 @@ test("E2E runs Playwright with more than one bounded worker and full parallelism
 })
 
 test("E2E builds one minimal isolated artifact without invoking the full build or touching dist/", async () => {
-  const root = tempDir("dev-rover-e2e-minimal-")
+  // Vite on Windows switches its realpath helper from short to long names after an async `net use`;
+  // start from the long canonical path so the config root and resolved HTML id never disagree.
+  const root = realpathSync.native(tempDir("dev-rover-e2e-minimal-"))
   mkdirSync(path.join(root, "src", "ui", "server"), { recursive: true })
   mkdirSync(path.join(root, "src", "comms"), { recursive: true })
   writeFileSync(path.join(root, "src", "ui", "server", "index.ts"), "export const server = true\n")
