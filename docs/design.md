@@ -747,7 +747,7 @@ they live in OpenCode's MCP/integration authentication or in environment variabl
 | `<project>/.dev-rover/config.jsonc` | team | yes | project settings only: tracker, forge, CI and release connection, the rules that find each repository's pipelines, states, explore/plan/run, repository discovery, limits |
 | `<project>/.dev-rover/templates/*.md` | team | yes | work item templates when the team does not use the built-in ones (§5.9) |
 | `<project>/.dev-rover/config.local.jsonc` | you | no (gitignored) | your overrides for the project |
-| `<project>/.dev-rover/repos/<repo>.jsonc` | team | yes, in the project | exceptions for a repository the team cannot commit to (same schema as `repo.jsonc`); not the normal home of a check for a modified repository |
+| `<project>/.dev-rover/repos/<repo>.jsonc` | team | yes, in the project | exceptions for a repository the team cannot commit to (same schema as `repo.jsonc`, except `checks_mode`, which is repository-only and rejected here); hub checks always merge by id over derived checks; not the normal home of a check for a modified repository |
 | `<repo>/.dev-rover/repo.jsonc` | repository owner | yes, in the repository | the check contract of a repository the run modifies (a command or `[]`), plus main branch, pipelines, stricter merge rules, a repository-specific release; the developer creates/updates it in the main checkout and commits it on the base branch; the run never writes it (§7) |
 | command flags | you, for one run, or for a resume to change it | — | `/dev-rover run ABC-12 --drive-mode=expedition --human-review-point=never --local-checks=off`, then `/dev-rover resume ABC-12 --drive-mode=cruise` |
 
@@ -821,14 +821,19 @@ flag  >  <repo>/.dev-rover/repo.jsonc  >  <project>/.dev-rover/repos/<repo>.json
 
 **Checks are the exception.** A repository the run modifies must have a committed
 `.dev-rover/repo.jsonc` with its checks or `checks: []`: that file is the repository-entry contract,
-not a derived setting. The run proposes the derived commands when the file is absent and stops before
-the worktree (§7). Read-only repositories need no file.
+not a derived setting. By default a repository's explicit `checks` array replaces both derived and
+hub checks, so a single orchestrator entry does not also run every derived check; setting
+`"checks_mode": "merge"` in the repository file opts into per-id merging with derived and hub
+checks. An absent `checks` key still inherits lower layers in either mode, and `checks: []` disables
+all checks. `checks_mode` is repository-only: user, project, local and hub override files reject it.
+The run proposes the derived commands when the file is absent and stops before the worktree (§7).
+Read-only repositories need no file.
 
 | Setting | Derived from | Written only when |
 |---|---|---|
 | `vcs.main_branch` | `origin/HEAD` | the clone has no `origin/HEAD` |
 | `forge` | the host of `origin` | self-hosted forges differ within one project |
-| `checks` | the build files: `package.json` scripts, Gradle wrapper, Maven, Makefile `test` (§7) | **always for a modified repository**: a command or `[]`, proposed by the run and committed by the developer on the base branch; never for a read-only repository |
+| `checks` | the build files: `package.json` scripts, Gradle wrapper, Maven, Makefile `test` (§7); explicit repository `checks` replace them by default (`checks_mode: "merge"` opts into per-id merging) | **always for a modified repository**: a command or `[]`, proposed by the run and committed by the developer on the base branch; never for a read-only repository |
 | `ci.options.pipelines` | a project rule with `{repo}`, then a search (§6.4) | neither finds the pipeline |
 | `vcs.merge.mode` | — (project default) | the repository has branch protection: it can only tighten |
 | `vcs.push_branch` | — (project default) | practically never |
@@ -875,10 +880,13 @@ dev-rover defaults
   < command flags                              (run)
 ```
 
-- The two repository files accept only repository keys (`schema/repo.schema.json`); the project
-  file no longer accepts `checks` or `vcs.main_branch`.
+- The two repository files accept only repository keys (`schema/repo.schema.json`), with
+  `checks_mode` accepted only in `<repo>/.dev-rover/repo.jsonc`; the project
+  file no longer accepts `checks`, `vcs.main_branch` or `checks_mode` (nor do user and local files).
 - Objects merge by key; **arrays and scalars replace earlier values**; `null` clears a value except in
-  an individual `tracker.states` mapping, where it explicitly disables transitions.
+  an individual `tracker.states` mapping, where it explicitly disables transitions. Checks merge by
+  id across derived and hub layers; repository `checks` replace derived and hub checks unless the
+  repository sets `checks_mode: "merge"` (an absent `checks` key inherits lower layers either way).
 - Adapter `options` merge only when the adapter is the same. If a layer changes `adapter`, the
   inherited options are discarded.
 - **Team limits**: the team can restrict the values allowed in higher layers. Users and flags
@@ -1535,7 +1543,9 @@ technology-specific point: the core knows when to call it and what to get, not h
 
 There is no adapter: this is a list of commands from the repository settings (§5.3), derived from
 the build files unless `repo.jsonc` names them, each with `id`, `run`, `targeted?`, `when`
-(`always` | `before-merge`), and `blocking`. `[]` means the repository has no checks. See §7.
+(`always` | `before-merge`), and `blocking`. Repository `checks` replace derived and hub checks by
+default; `repo.jsonc` `"checks_mode": "merge"` keeps per-id merging with them. `[]` means the
+repository has no checks. See §7.
 
 ---
 

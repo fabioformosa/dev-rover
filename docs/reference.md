@@ -566,12 +566,16 @@ a model turn.
   hook `run`/`watch`/`timeout` and the other repository-schema override settings edit the shared
   draft with immediate effective values and provenance; reset removes the property or check entry
   from the layer being edited and shows any remaining lower-layer source instead of materializing
-  inherited values. Checks merge by id over detected checks, hub overrides and repository overrides:
-  adding or editing a check writes only that explicit entry to the edited layer, a matching id
-  replaces the whole entry in place, a new id appends, reset removes the entry (and the `checks` key
-  when no entries remain) so detected/lower checks return, and explicit `checks: []` disables all
-  checks until the key is removed. Worktree hook explains that one command serves both prepare and
-  cleanup events; previews never execute hooks, checks, adapters or commands. Multi-file drafts
+  inherited values. In effective replace mode (the default for `.dev-rover/repo.jsonc`), the checks
+  editor starts from the full effective list and adding, editing or deleting a check writes that
+  complete list to `repo.jsonc`; deleting the last check writes `checks: []`. In merge mode
+  (`"checks_mode": "merge"` in `repo.jsonc`) repository edits stay explicit per-id overrides, and hub
+  overrides always edit explicit per-id entries: adding or editing a check writes only that entry to
+  the edited layer, a matching id replaces the whole entry in place, a new id appends, and reset
+  removes the entry (and the `checks` key when no entries remain) so detected/lower checks return.
+  Removing the `checks` key is the explicit way to return to inherited checks, and explicit
+  `checks: []` disables all checks until the key is removed. Worktree hook explains that one command
+  serves both prepare and cleanup events; previews never execute hooks, checks, adapters or commands. Multi-file drafts
   show every affected file with exact diffs and revisions, honor `409` conflicts while preserving
   the draft, reload effective configuration after save, and expose a skip-free keyboard-operable
   layout that adapts to narrow viewports and follows the light/dark theme tokens.
@@ -989,13 +993,18 @@ from the repository root without running anything: declared npm scripts (`build`
 `lint`, `test`), Gradle's `check` task (using the wrapper when available), Maven's `verify`, or an
 explicit Makefile `test` target. `doctor` and `/dev-rover config` show them with their source
 (`detected: package.json`). Checks merge by id across detected checks, the project's hub override
-`.dev-rover/repos/<repo>.jsonc` and the repository's own `.dev-rover/repo.jsonc`: a higher layer's
-non-empty `checks` array replaces entries with the same id in place and appends new ids while
-leaving unmentioned detected checks in place, an absent `checks` key inherits lower layers, and an
-explicit `[]` disables all lower and detected checks. Each effective check keeps its own source, and
-the aggregate `sources.checks` remains the highest layer that supplied checks. Set checks in the
-repository's `.dev-rover/repo.jsonc`, or in `.dev-rover/repos/<repo>.jsonc` of the project for a
-repository your team doesn't own.
+`.dev-rover/repos/<repo>.jsonc` and the repository's own `.dev-rover/repo.jsonc`. By default a
+repository's explicit `checks` array replaces both derived and hub checks: its list is the complete
+contract (so a single orchestrator check does not also run every derived check), and `checks: []`
+disables all checks. Setting `"checks_mode": "merge"` in `.dev-rover/repo.jsonc` opts into per-id
+merging: a matching id replaces that entry in place and a new id appends while unmentioned derived
+and hub checks remain. An absent repository `checks` key inherits lower layers in either mode, and
+hub override checks always merge by id over derived checks and cannot select replace mode.
+`checks_mode` is accepted only in the repository file and is rejected in user, project, local and
+hub override files. Each effective check keeps its own source, and the aggregate `sources.checks`
+remains the highest layer that supplied checks. Set checks in the repository's
+`.dev-rover/repo.jsonc`, or in `.dev-rover/repos/<repo>.jsonc` of the project for a repository your
+team doesn't own.
 
 A check that already passed is not run again on the same files, whoever asks for it in the run: the
 gate before the push, the check after a merge, or a worker that follows a repository instruction such
@@ -1875,7 +1884,8 @@ Keys below use dotted paths for nested JSON properties; `[]` denotes an array en
 | `vcs.push_branch` | `true` (default) publishes the task branch to `origin`. `false` keeps it local and disallows PRs and task-branch CI. Resume a local-only run on the original machine. |
 | `vcs.merge.mode`, `vcs.merge.strategy` | `local-merge` (default) merges locally and pushes the target branch directly. `pull-request` opens or reuses a PR and waits for a manual merge. The forge's merge rules apply in PR mode. The former `local-push` value remains supported but deprecated; replace it with `local-merge`. |
 | `vcs.cleanup`, `vcs.worktrees` | Choose cleanup targets (`worktree`, `local-branch`, `remote-branch`) and the worktree directory relative to the project. |
-| `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), `blocking`, and `timeout` (a positive duration that overrides `run.check_timeout` for that check; `--check-timeout` overrides both). `[]` means none. |
+| `checks[]` | Repository files only; derived from the build files when absent. Define checks with required `id` and `run`, optional `targeted`, `when` (`always` or `before-merge`), `blocking`, and `timeout` (a positive duration that overrides `run.check_timeout` for that check; `--check-timeout` overrides both). When repository `checks` is present, by default it replaces derived and hub checks; `checks_mode: "merge"` opts into per-id merging with them. `[]` means none. |
+| `checks_mode` | Repository files only (`.dev-rover/repo.jsonc`): `replace` (default) or `merge`. Applies only when the repository declares `checks`; an absent `checks` key inherits lower layers either way. Rejected in user, project, local and hub override files; hub checks always merge by id over derived checks. |
 | `worktree` | Repository files only. Optional hook that prepares and cleans up the repository's task worktrees. `run` is a required non-empty shell command; `watch` is an optional list of repository-relative globs (`*` within a segment, `**` across segments, `?` one character); `timeout` is an optional positive duration, default `30m`. Omitting it preserves the behavior without a hook. See [Worktree hook](#worktree-hook). |
 | `directions_group` | Repository files only. Optional directions group name: a safe lowercase identifier matching `^[a-z0-9][a-z0-9_-]*$` (letters, digits, dashes and underscores, no dots or path separators) mapping to `.dev-rover/directions/groups/<group>.md`. Absent means no group level; membership is never inferred. |
 | `explore.templates.container`, `explore.templates.item` | Choose [work item templates](#work-item-templates) for containers and individual items created by `explore`. |

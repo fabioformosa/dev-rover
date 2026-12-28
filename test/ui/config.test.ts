@@ -233,6 +233,8 @@ describe("GET /api/projects/{projectId}/config", () => {
       assert.equal(selectedBody.properties.find((row) => row.path === "vcs.push_branch")?.value, false)
       assert.equal(selectedBody.properties.find((row) => row.path === "vcs.push_branch")?.source, ".dev-rover/repos/alpha.jsonc")
       assert.equal(selectedBody.properties.find((row) => row.path === "checks")?.source, "repos/alpha/.dev-rover/repo.jsonc")
+      assert.equal(selectedBody.properties.find((row) => row.path === "checks_mode")?.value, "replace")
+      assert.equal(selectedBody.properties.find((row) => row.path === "checks_mode")?.source, "default")
     } finally {
       await runtime.dispose()
     }

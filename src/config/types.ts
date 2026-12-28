@@ -43,6 +43,8 @@ export interface TrackerConfig extends PortConfig {
   }
 }
 
+export type ChecksMode = "replace" | "merge"
+
 export interface CheckConfig {
   id: string
   run: string
@@ -196,6 +198,8 @@ export interface DevRoverConfig {
     /** Directory of the task worktrees, relative to the project. */
     worktrees: string
   }
+  /** Repository files only: whether explicit repository checks replace derived and hub checks (default) or merge by id. */
+  checks_mode: ChecksMode
   checks: CheckConfig[]
   /** Repository files only: the hook preparing and cleaning up task worktrees. */
   worktree?: WorktreeConfig

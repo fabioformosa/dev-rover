@@ -112,6 +112,8 @@ export interface DraftChecks {
   readonly explicitTarget: CheckDefinition[] | undefined
   readonly cleared: boolean
   readonly targetIsExplicit: boolean
+  /** Effective repository checks mode, including a pending repository checks_mode edit. */
+  readonly mode: "replace" | "merge"
 }
 
 function overlayChecksOf(model: Repository, layer: "hub" | "repo"): { present: boolean; value: CheckDefinition[] } {
@@ -134,9 +136,19 @@ function applyChecksEdit(present: boolean, value: CheckDefinition[] | undefined,
   return { present: true, value: next }
 }
 
+function checksModeFromDraft(model: Repository, edits: readonly DraftEdit[]): "replace" | "merge" {
+  let mode: "replace" | "merge" = model.checksMode ?? "replace"
+  for (const edit of edits) {
+    if (edit.layer !== "repo" || edit.path !== "checks_mode") continue
+    mode = edit.kind === "set" && edit.value === "merge" ? "merge" : "replace"
+  }
+  return mode
+}
+
 /**
  * Effective checks and provenance computed immediately from the read model and the shared draft:
- * detected checks, then hub, then repo overrides merged by id, with `[]` clearing lower layers.
+ * detected checks, then hub always merged by id, then repository checks either replacing the whole
+ * list (replace mode, default) or merging by id (merge mode), with `[]` clearing all checks.
  */
 export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], targetLayer: "hub" | "repo"): DraftChecks {
   const hubBase = overlayChecksOf(model, "hub")
@@ -148,6 +160,7 @@ export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], 
     if (edit.layer === "hub") hub = applyChecksEdit(hub.present, hub.value, edit)
     else if (edit.layer === "repo") repo = applyChecksEdit(repo.present, repo.value, edit)
   }
+  const mode = checksModeFromDraft(model, edits)
   const hubSource = model.files.hub ?? ".dev-rover/repos/<repository>.jsonc"
   const repoSource = model.files.repo
   const detectedSource = model.detectedChecks[0]?.source ?? "detected"
@@ -157,6 +170,18 @@ export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], 
     effective.set(check.id, { ...checkDefinition(check), detected: true, configured: false, source: detectedSource, layer: "detected", owningFile: null, overridden: false })
   }
   let effectiveCleared = false
+  const dtoOf = (check: CheckDefinition, layer: "hub" | "repo", source: string): RepositoryCheck => {
+    const detected = detectedIds.has(check.id)
+    return {
+      ...checkDefinition(check),
+      detected,
+      configured: true,
+      source,
+      layer,
+      owningFile: source,
+      overridden: detected,
+    }
+  }
   const applyLayer = (layer: "hub" | "repo", layerState: { present: boolean; value: CheckDefinition[] | undefined }, source: string) => {
     if (!layerState.present || !layerState.value) return
     if (layerState.value.length === 0) {
@@ -165,27 +190,28 @@ export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], 
       return
     }
     effectiveCleared = false
-    for (const check of layerState.value) {
-      const detected = detectedIds.has(check.id)
-      const dto: RepositoryCheck = {
-        ...checkDefinition(check),
-        detected,
-        configured: true,
-        source,
-        layer,
-        owningFile: source,
-        overridden: detected,
-      }
-      effective.set(check.id, dto)
-    }
+    for (const check of layerState.value) effective.set(check.id, dtoOf(check, layer, source))
   }
   applyLayer("hub", hub, hubSource)
-  applyLayer("repo", repo, repoSource)
+  if (repo.present && repo.value) {
+    if (mode === "replace") {
+      effective.clear()
+      if (repo.value.length === 0) {
+        effectiveCleared = true
+      } else {
+        effectiveCleared = false
+        for (const check of repo.value) effective.set(check.id, dtoOf(check, "repo", repoSource))
+      }
+    } else {
+      applyLayer("repo", repo, repoSource)
+    }
+  }
   const targetState = targetLayer === "hub" ? hub : repo
   return {
     effective: [...effective.values()],
     explicitTarget: targetState.present ? (targetState.value ?? []) : undefined,
     cleared: effective.size === 0 && effectiveCleared,
     targetIsExplicit: targetState.present,
+    mode,
   }
 }

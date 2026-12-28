@@ -20,6 +20,11 @@
         }
       }
     },
+    "checks_mode": {
+      "description": "Replace (default) or merge the repository's checks. \"replace\" makes the repository's explicit checks the complete list, dropping derived and hub checks; \"merge\" keeps per-id merging with derived and hub checks. Only in <repo>/.dev-rover/repo.jsonc, never in a hub override.",
+      "enum": ["replace", "merge"],
+      "default": "replace"
+    },
     "checks": { "$ref": "config.schema.json#/definitions/checks" },
     "worktree": { "$ref": "config.schema.json#/definitions/worktree" },
     "directions_group": { "$ref": "config.schema.json#/definitions/directionsGroup" },

@@ -72,6 +72,11 @@ describe("configuration provenance service", () => {
     const checks = rows.find((row) => row.path === "checks")!
     assert.deepEqual(checks.value, [{ id: "test", run: "npm test" }])
     assert.match(checks.source, /^detected: package\.json/)
+    const checksMode = rows.find((row) => row.path === "checks_mode")!
+    assert.equal(checksMode.value, "replace")
+    assert.equal(checksMode.source, "default")
+    assert.equal(checksMode.explicitlyConfigured, false)
+    assert.equal(checksMode.defaultValue, "replace")
     assert.deepEqual(checks.itemProperties?.map((item) => item.path), ["checks[].blocking", "checks[].id", "checks[].run", "checks[].targeted", "checks[].timeout", "checks[].when"])
 
     const push = rows.find((row) => row.path === "vcs.push_branch")!
@@ -80,6 +85,44 @@ describe("configuration provenance service", () => {
     const mergeMode = rows.find((row) => row.path === "vcs.merge.mode")!
     assert.equal(mergeMode.value, "pull-request")
     assert.equal(mergeMode.source, ".dev-rover/repos/alpha.jsonc")
+  })
+
+  it("reports checks_mode and effective check sources in the configuration catalog for replace and merge modes", () => {
+    for (const mode of ["replace", "merge"] as const) {
+      const ws = workspace()
+      const repoDir = path.join(ws.projectDir, "repos", "alpha")
+      mkdirSync(path.join(repoDir, ".dev-rover"), { recursive: true })
+      writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ scripts: { lint: "eslint .", test: "node --test" } }))
+      ws.project({ tracker: { adapter: "local-md" } })
+      ws.repo(repoDir, { checks_mode: mode, checks: [{ id: "test", run: "vitest" }] })
+      const resolved = readConfigProvenance({
+        projectDir: ws.projectDir,
+        repoDir,
+        repoName: "alpha",
+        userConfigPath: ws.userConfigPath,
+        env: ws.env,
+      })
+      assert.equal(resolved.kind, "ok", mode)
+      if (resolved.kind !== "ok") return
+      const rows = buildConfigProperties(resolved)
+      const checksMode = rows.find((row) => row.path === "checks_mode")!
+      assert.equal(checksMode.value, mode)
+      assert.equal(checksMode.source, "repos/alpha/.dev-rover/repo.jsonc")
+      assert.equal(checksMode.explicitlyConfigured, true)
+      const checks = rows.find((row) => row.path === "checks")!
+      assert.equal(checks.source, "repos/alpha/.dev-rover/repo.jsonc")
+      if (mode === "replace") {
+        assert.deepEqual(checks.value, [{ id: "test", run: "vitest" }])
+        assert.equal(rows.find((row) => row.path === "checks.lint"), undefined)
+      } else {
+        assert.deepEqual(checks.value, [
+          { id: "lint", run: "npm run lint" },
+          { id: "test", run: "vitest" },
+        ])
+        assert.equal(rows.find((row) => row.path === "checks.test")?.source, "repos/alpha/.dev-rover/repo.jsonc")
+        assert.equal(rows.find((row) => row.path === "checks.lint")?.source, "detected: package.json")
+      }
+    }
   })
 
   it("distinguishes an explicitly configured value equal to its default from inheriting the default", () => {

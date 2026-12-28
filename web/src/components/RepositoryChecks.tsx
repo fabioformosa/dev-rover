@@ -107,10 +107,22 @@ export interface RepositoryChecksProps {
   readonly effective: RepositoryCheck[]
   readonly explicitTarget: CheckDefinition[] | undefined
   readonly cleared: boolean
+  readonly checksMode: "replace" | "merge"
   readonly targetLayer: WritableConfigLayer
   readonly targetLabel: string
   readonly issues: readonly { readonly path?: string; readonly message: string }[]
   readonly appendEdit: (edit: DraftEdit) => void
+}
+
+function definitionOfCheck(check: RepositoryCheck): CheckDefinition {
+  return {
+    id: check.id,
+    run: check.run,
+    ...(check.targeted !== undefined ? { targeted: check.targeted } : {}),
+    ...(check.when !== undefined ? { when: check.when } : {}),
+    ...(check.blocking !== undefined ? { blocking: check.blocking } : {}),
+    ...(check.timeout !== undefined ? { timeout: check.timeout } : {}),
+  }
 }
 
 function checkSummary(check: RepositoryCheck): string {
@@ -128,18 +140,23 @@ function CheckLayerBadge({ layer }: { readonly layer: RepositoryCheck["layer"] }
   return null
 }
 
-/** Checks editor: explicit override entries only, merged by id over detected/lower layers, with reset and [] semantics. */
-export function RepositoryChecks({ effective, explicitTarget, cleared, targetLayer, targetLabel, issues, appendEdit }: RepositoryChecksProps) {
+/** Checks editor: complete-list replacement in effective repository replace mode, explicit per-id overrides otherwise. */
+export function RepositoryChecks({ effective, explicitTarget, cleared, checksMode, targetLayer, targetLabel, issues, appendEdit }: RepositoryChecksProps) {
+  const completeList = targetLayer === "repo" && checksMode === "replace"
   const [form, setForm] = useState<{ mode: "add" } | { mode: "edit"; id: string; initial: CheckDraft } | undefined>(undefined)
   const setChecks = (checks: CheckDefinition[]) => appendEdit({ kind: "set", layer: targetLayer, path: "checks", value: checks })
   const removeChecksKey = () => appendEdit({ kind: "remove", layer: targetLayer, path: "checks" })
   const submitCheck = (check: CheckDefinition) => {
-    const existing = explicitTarget ?? []
+    const existing = completeList ? effective.map(definitionOfCheck) : explicitTarget ?? []
     const next = upsertCheck(existing, check)
     setChecks(next)
     setForm(undefined)
   }
   const resetOrRemove = (check: RepositoryCheck) => {
+    if (completeList) {
+      setChecks(effective.map(definitionOfCheck).filter((entry) => entry.id !== check.id))
+      return
+    }
     const next = removeCheck(explicitTarget, check.id)
     if (next === undefined) removeChecksKey()
     else setChecks(next)
@@ -152,7 +169,19 @@ export function RepositoryChecks({ effective, explicitTarget, cleared, targetLay
         <span className="settings-count">{`${effective.length} effective`}</span>
       </div>
       <p className="repo-note" role="note">
-        Adding or editing a check writes only that check entry to <code>{targetLabel}</code>. Detected and lower-layer checks merge by id; reset removes the entry from the edited layer so detected checks return.
+        {completeList ? (
+          <>
+            Checks replace detected and hub checks in <code>{targetLabel}</code>. Adding, editing or deleting a check writes the complete effective list; deleting the last check writes <code>checks: []</code>. Removing the <code>checks</code> key returns to inherited checks.
+          </>
+        ) : targetLayer === "repo" ? (
+          <>
+            Merge mode: adding or editing a check writes only that explicit entry to <code>{targetLabel}</code>. Detected, hub and repository checks merge by id; reset removes the entry so lower-layer checks return.
+          </>
+        ) : (
+          <>
+            Adding or editing a check writes only that check entry to <code>{targetLabel}</code>. Detected and lower-layer checks merge by id; reset removes the entry from the edited layer so detected checks return.
+          </>
+        )}
       </p>
       {cleared ? (
         <div className="repo-disabled-banner" role="status">
@@ -168,7 +197,8 @@ export function RepositoryChecks({ effective, explicitTarget, cleared, targetLay
         <ul className="repo-check-list" aria-label="Effective checks">
           {effective.map((check) => {
             const explicit = explicitTarget?.some((entry) => entry.id === check.id) ?? false
-            const resetLabel = check.detected || check.layer !== targetLayer ? "Reset" : "Remove"
+            const showRemove = completeList || explicit
+            const resetLabel = completeList ? "Remove" : check.detected || check.layer !== targetLayer ? "Reset" : "Remove"
             return (
               <li key={check.id} className={`repo-check-row${explicit ? " is-explicit" : ""}`}>
                 <div className="repo-check-main">
@@ -192,12 +222,14 @@ export function RepositoryChecks({ effective, explicitTarget, cleared, targetLay
                   >
                     Edit
                   </button>
-                  {explicit ? (
+                  {showRemove ? (
                     <button
                       type="button"
                       className="btn sm"
                       aria-label={`${resetLabel} check ${check.id}`}
-                      title={`Remove ${check.id} from ${targetLabel} so detected and lower-layer checks return`}
+                      title={completeList
+                        ? `Remove ${check.id} from the complete checks list${effective.length === 1 ? " (writes checks: [])" : ""}`
+                        : `Remove ${check.id} from ${targetLabel} so detected and lower-layer checks return`}
                       onClick={() => resetOrRemove(check)}
                     >
                       {resetLabel}

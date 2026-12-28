@@ -174,7 +174,7 @@ export class RepositoriesService {
     })
     const files = repositoryFiles(project.path, target)
     const rawLayers = rawOverlayLayers(project.path, target, base.fileContents)
-    if (resolution.kind === "invalid") return this.invalidRepository(target, detected, resolution, files)
+    if (resolution.kind === "invalid") return this.invalidRepository(target, detected, resolution, files, rawLayers)
     return this.validRepository(target, detected, resolution, files, rawLayers)
   }
 
@@ -183,6 +183,7 @@ export class RepositoriesService {
     detected: DetectedBranch,
     resolution: Extract<ConfigReadResolution, { kind: "invalid" }>,
     files: Repository["files"],
+    rawLayers: RawOverlayLayers,
   ): Repository {
     const detectedDefs = deriveChecks(target.path)
     const detectedSource = detectedDefs.from.length > 0 ? derivedSource(detectedDefs.from) : "detected"
@@ -239,6 +240,7 @@ export class RepositoriesService {
       },
       checks: detectedChecks,
       detectedChecks,
+      checksMode: rawLayers.repo?.checks_mode === "merge" ? "merge" : "replace",
       checksCleared: false,
       worktree: {
         run: emptyWorktree("worktree.run"),
@@ -277,6 +279,7 @@ export class RepositoriesService {
       targetBranch: targetBranchOf(propByPath, detected, resolution),
       checks: effectiveChecksOf(resolution, detectedChecks),
       detectedChecks,
+      checksMode: resolution.effective.checks_mode === "merge" ? "merge" : "replace",
       checksCleared: checksClearedOf(resolution),
       worktree: worktreeOf(resolution, propByPath),
       settings: repositorySettingsOf(resolution, propByPath),

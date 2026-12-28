@@ -244,8 +244,8 @@ describe("Repositories HTTP API", () => {
       assert.equal(web.targetBranch.effective, "trunk")
       assert.equal(web.targetBranch.source, "repos/web/.dev-rover/repo.jsonc")
       assert.equal(web.worktree.effective.run, "npm ci")
+      assert.equal(web.checksMode, "replace")
       assert.deepEqual(web.checks.map((check) => [check.id, check.run, check.source]), [
-        ["lint", "npm run lint", "detected: package.json"],
         ["test", "vitest --run", "repos/web/.dev-rover/repo.jsonc"],
         ["e2e", "playwright test", "repos/web/.dev-rover/repo.jsonc"],
       ])

@@ -1,4 +1,4 @@
-export { mergeCheckLayers, removeLayerCheck, upsertLayerCheck } from "./checks.ts"
+export { checksModeOf, mergeCheckLayers, removeLayerCheck, upsertLayerCheck } from "./checks.ts"
 export { rootProblem, validateDiscoveryConfig } from "./discovery.ts"
 export { ConfigError, formatConfigIssues, type ConfigIssue } from "./errors.ts"
 export { duration, formatDuration, positiveDuration } from "./duration.ts"

@@ -275,7 +275,10 @@ async function placeRepositoryKeys(dir: string, taken: Record<string, unknown>, 
       changes.push(`\`${key}\` removed: .dev-rover/repo.jsonc already sets it`)
       continue
     }
-    repoText = pinRepoSettings(repoText, { [key]: value })
+    // Legacy project checks merged with derived checks; keep that contract when moving them.
+    const values: Record<string, unknown> = { [key]: value }
+    if (key === "checks" && getPath(root, "checks_mode") === undefined) values.checks_mode = "merge"
+    repoText = pinRepoSettings(repoText, values)
     changes.push(`\`${key}\` moved to .dev-rover/repo.jsonc: the repository does not state the same value`)
   }
   return { changes, repoText }
