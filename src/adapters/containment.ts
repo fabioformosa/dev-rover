@@ -1,0 +1,273 @@
+import { spawn, type ChildProcess } from "node:child_process"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+export type KilledReason = "timeout" | "aborted"
+
+export interface ContainedResult {
+  /** Exit code the caller sees: 124 on timeout, 130 on abort, non-zero when cleanup failed. */
+  code: number
+  stdout: string
+  stderr: string
+  /** The command's own exit code as reported by the OS. */
+  exitCode: number | null
+  /** The command's own termination signal as reported by the OS. */
+  signal: string | null
+  killed?: KilledReason
+  cleanupFailed?: boolean
+  cleanupDiagnostic?: string
+  /** The main command's exit code before a cleanup failure replaced a zero status. */
+  originalCode?: number
+}
+
+export interface ContainedCommandOptions {
+  /** Run a command line through the platform shell, or a file with arguments directly. */
+  shell: boolean
+  command?: string
+  file?: string
+  args?: string[]
+  cwd: string
+  env?: Record<string, string | undefined>
+  input?: string
+  timeout?: number
+  signal?: AbortSignal
+  /** `capture` collects stdout/stderr; `inherit` shares the caller's stdio; fds stream to files. */
+  stdio?: "capture" | "inherit" | { stdoutFd: number; stderrFd: number }
+}
+
+interface Spec {
+  shell: boolean
+  command?: string
+  file?: string
+  args?: string[]
+  cwd: string
+  env: Record<string, string>
+  inherit?: boolean
+  testCleanupFailure?: boolean
+}
+
+interface LauncherResult {
+  exitCode: number | null
+  signal: string | null
+  killed?: KilledReason
+  cleanupFailed: boolean
+  cleanupDiagnostic?: string
+  spawnError?: string
+}
+
+interface LauncherMessage {
+  type: "result"
+  result: LauncherResult
+}
+
+const ENTRY_SENTINEL = "DEV_ROVER_CONTAINED_ENTRY"
+const TEST_CLEANUP_FAILURE = "DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE"
+const RESULT_DRAIN_MS = 400
+const KILL_GRACE_MS = 12_000
+
+/** The launcher bundled with the module, from source (`.ts`) or built `dist` (`.js`). */
+export function containmentLauncherPath(): string {
+  const current = fileURLToPath(import.meta.url)
+  const extension = path.extname(current) === ".ts" ? ".ts" : ".js"
+  return path.join(path.dirname(current), `containment-launcher${extension}`)
+}
+
+function normalizeEnv(env: Record<string, string | undefined> | undefined): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries({ ...process.env, ...env })) {
+    if (value !== undefined) result[key] = value
+  }
+  return result
+}
+
+/**
+ * Runs one command as an owned unit: the command and every descendant in its process tree.
+ * Timeout or abort terminates the whole unit immediately; a normal exit terminates residual
+ * descendants before the promise resolves; the death of the owning process terminates active units.
+ * If cleanup cannot be confirmed the result is non-zero and carries the diagnostic, keeping the
+ * main command's original exit code.
+ */
+export function runContainedCommand(options: ContainedCommandOptions): Promise<ContainedResult> {
+  const env = normalizeEnv(options.env)
+  const spec: Spec = {
+    shell: options.shell,
+    ...(options.command !== undefined ? { command: options.command } : {}),
+    ...(options.file !== undefined ? { file: options.file } : {}),
+    ...(options.args !== undefined ? { args: options.args } : {}),
+    cwd: options.cwd,
+    env,
+    ...(options.stdio === "inherit" ? { inherit: true } : {}),
+    ...(env[TEST_CLEANUP_FAILURE] === "1" ? { testCleanupFailure: true } : {}),
+  }
+  const encoded = Buffer.from(JSON.stringify(spec), "utf8").toString("base64")
+  const launcherEnv: Record<string, string> = { ...env, DEV_ROVER_CONTAINMENT_SPEC: encoded }
+  const mode = options.stdio ?? "capture"
+  const stdio: Array<"pipe" | "inherit" | "ignore" | "ipc" | number> = mode === "capture"
+    ? ["pipe", "pipe", "pipe", "ipc"]
+    : mode === "inherit"
+      ? ["inherit", "inherit", "inherit", "ipc"]
+      : ["ignore", mode.stdoutFd, mode.stderrFd, "ipc"]
+
+  return new Promise((resolve, reject) => {
+    let processor: ChildProcess
+    try {
+      processor = spawn(process.execPath, [containmentLauncherPath()], {
+        cwd: options.cwd,
+        env: launcherEnv,
+        stdio,
+        windowsHide: true,
+        // The launcher gets its own process group and survives its owner's death so it can end the
+        // unit after the owner's IPC channel closes; nesting is handled by each launcher's own unit.
+        detached: true,
+      })
+    } catch (error) {
+      reject(error)
+      return
+    }
+
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    let result: LauncherResult | undefined
+    let requestedKill: KilledReason | undefined
+    let timer: NodeJS.Timeout | undefined
+    let fallback: NodeJS.Timeout | undefined
+
+    const finish = (): void => {
+      if (settled || !result) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(fallback)
+      options.signal?.removeEventListener("abort", abort)
+      const killed = result.killed ?? requestedKill
+      const rawExit = result.exitCode ?? (result.signal ? 128 : 1)
+      let code = rawExit
+      if (killed === "timeout") code = 124
+      else if (killed === "aborted") code = 130
+      const cleanupFailed = result.cleanupFailed
+      let cleanupDiagnostic = result.cleanupDiagnostic
+      let originalCode: number | undefined
+      if (cleanupFailed) {
+        originalCode = code
+        const detail = cleanupDiagnostic ?? `containment cleanup could not be confirmed (original exit code ${originalCode})`
+        cleanupDiagnostic = `containment cleanup failed for the command (original exit code ${originalCode}): ${detail}`
+        if (code === 0) code = 1
+      }
+      if (result.spawnError) {
+        reject(new Error(result.spawnError))
+        return
+      }
+      resolve({
+        code,
+        stdout,
+        stderr,
+        exitCode: result.exitCode,
+        signal: result.signal,
+        ...(killed ? { killed } : {}),
+        ...(cleanupFailed ? { cleanupFailed: true, cleanupDiagnostic: cleanupDiagnostic!, originalCode: originalCode! } : {}),
+      })
+    }
+
+    const armFallback = (): void => {
+      if (fallback) return
+      fallback = setTimeout(() => {
+        try {
+          processor.kill("SIGKILL")
+        } catch {
+          // Already gone.
+        }
+        if (!result) {
+          result = {
+            exitCode: null,
+            signal: "SIGKILL",
+            ...(requestedKill ? { killed: requestedKill } : {}),
+            cleanupFailed: true,
+            cleanupDiagnostic: "the containment launcher did not answer",
+          }
+        }
+        finish()
+      }, KILL_GRACE_MS).unref()
+    }
+
+    const send = (message: { type: "kill"; reason: KilledReason }): void => {
+      if (settled) return
+      if (typeof processor.send === "function" && processor.connected) {
+        try {
+          processor.send(message)
+        } catch {
+          // The launcher is already gone.
+        }
+      }
+      armFallback()
+    }
+
+    const kill = (why: KilledReason): void => {
+      if (settled || requestedKill) return
+      requestedKill = why
+      send({ type: "kill", reason: why })
+    }
+
+    const abort = (): void => kill("aborted")
+    if (options.signal?.aborted) queueMicrotask(abort)
+    else options.signal?.addEventListener("abort", abort, { once: true })
+    if (options.timeout) timer = setTimeout(() => kill("timeout"), options.timeout)
+
+    if (mode === "capture") {
+      processor.stdout?.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
+      processor.stderr?.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+      processor.stdin?.on("error", () => {})
+      processor.stdin?.end(options.input)
+    } else if (options.input !== undefined && processor.stdin) {
+      processor.stdin.on("error", () => {})
+      processor.stdin.end(options.input)
+    }
+
+    processor.on("message", (message: LauncherMessage) => {
+      if (message?.type !== "result") return
+      result = message.result
+      // Give the launcher's exit and any queued output a short window, then resolve on the result:
+      // a descendant that escaped cleanup must not keep the call waiting on an inherited pipe.
+      setTimeout(() => {
+        if (processor.exitCode === null) {
+          try {
+            processor.kill("SIGKILL")
+          } catch {
+            // Already gone.
+          }
+        }
+        finish()
+      }, RESULT_DRAIN_MS).unref()
+    })
+    processor.on("exit", () => {
+      if (result) finish()
+    })
+    processor.on("error", (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      clearTimeout(fallback)
+      options.signal?.removeEventListener("abort", abort)
+      reject(error)
+    })
+  })
+}
+
+/**
+ * Contains a script that can be invoked directly (`node scripts/...`): the first invocation
+ * re-executes itself inside one owned unit with a sentinel in the environment, so every child it
+ * spawns stays in that unit. Scripts already inside a contained unit keep running in it.
+ */
+export async function ensureContainedEntry(moduleUrl: string, args: readonly string[]): Promise<void> {
+  if (process.env[ENTRY_SENTINEL] === "1") return
+  const script = fileURLToPath(moduleUrl)
+  const result = await runContainedCommand({
+    shell: false,
+    file: process.execPath,
+    args: [script, ...args],
+    cwd: process.cwd(),
+    env: { ...process.env, [ENTRY_SENTINEL]: "1" },
+    stdio: "inherit",
+  })
+  if (result.cleanupFailed && result.cleanupDiagnostic) process.stderr.write(`${result.cleanupDiagnostic}\n`)
+  process.exit(result.code)
+}

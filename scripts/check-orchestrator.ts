@@ -1,8 +1,8 @@
-import { spawn, spawnSync } from "node:child_process"
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { runContainedCommand } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { CHECK_FACET, coverageRequested, lookupFacet, readOutputTail, recordFacet, safeSnapshot, snapshotUnchanged, type Facet, type TreeSnapshot } from "./check-cache.ts"
 import { acquireSlot, childSlotEnvironment, SLOT_TOKEN_ENV } from "./slot-pool.ts"
@@ -133,38 +133,107 @@ function facetForCheck(check: CheckDefinition): Facet | undefined {
   return canonical?.run === check.run ? facet : undefined
 }
 
-async function runOne(
-  check: CheckDefinition,
-  context: {
-    root: string
-    env: NodeJS.ProcessEnv
-    slotEnv: NodeJS.ProcessEnv
-    coverage: boolean
-    logDir: string
-    write: (line: string) => void
-    defaultTimeoutMs: number
-  },
-): Promise<CheckResult> {
+interface CheckContext {
+  root: string
+  env: NodeJS.ProcessEnv
+  slotEnv: NodeJS.ProcessEnv
+  coverage: boolean
+  logDir: string
+  write: (line: string) => void
+  defaultTimeoutMs: number
+}
+
+interface ContainedOutcome {
+  exitCode: number | null
+  signal: string | null
+  timedOut: boolean
+  cleanupFailed: boolean
+  cleanupDiagnostic: string | undefined
+  spawnError: string | undefined
+}
+
+function cachedCheckResult(check: CheckDefinition, context: CheckContext, cacheFacet: Facet | undefined, snapshotBefore: TreeSnapshot | undefined): CheckResult | undefined {
+  if (cacheFacet === undefined || snapshotBefore === undefined) return undefined
+  const hit = lookupFacet({ root: context.root, facet: cacheFacet, fingerprint: snapshotBefore.content, env: context.env })
+  if (!hit) return undefined
+  const result: CheckResult = {
+    id: check.id,
+    run: check.run,
+    status: "passed",
+    exitCode: 0,
+    signal: null,
+    durationMs: hit.entry.durationMs,
+    logFile: "",
+    reused: true,
+  }
+  context.write(formatCheckLine(result))
+  return result
+}
+
+async function runContainedCheck(check: CheckDefinition, context: CheckContext, fd: number, slot: Awaited<ReturnType<typeof acquireSlot>>): Promise<ContainedOutcome> {
+  const timeoutMs = check.timeoutMs ?? context.defaultTimeoutMs
+  try {
+    const result = await runContainedCommand({
+      shell: true,
+      command: check.run,
+      cwd: context.root,
+      env: childSlotEnvironment(context.env, slot),
+      ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+      stdio: { stdoutFd: fd, stderrFd: fd },
+    })
+    return {
+      exitCode: result.exitCode,
+      signal: result.signal,
+      timedOut: result.killed === "timeout",
+      cleanupFailed: result.cleanupFailed === true,
+      cleanupDiagnostic: result.cleanupDiagnostic,
+      spawnError: undefined,
+    }
+  } catch (error) {
+    return {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      cleanupFailed: false,
+      cleanupDiagnostic: undefined,
+      spawnError: error instanceof Error ? error.message : String(error),
+    }
+  } finally {
+    closeSync(fd)
+    slot.release()
+  }
+}
+
+function classifyOutcome(outcome: ContainedOutcome): CheckStatus {
+  if (outcome.timedOut) return "timed-out"
+  if (outcome.exitCode === 0 && outcome.signal === null && !outcome.spawnError && !outcome.cleanupFailed) return "passed"
+  return "failed"
+}
+
+function writeOutcomeDiagnostics(logFile: string, outcome: ContainedOutcome): void {
+  if (outcome.spawnError) writeFileSync(logFile, `\n# spawn error: ${outcome.spawnError}\n`, { flag: "a" })
+  if (outcome.cleanupFailed) writeFileSync(logFile, `\n# cleanup failure: ${outcome.cleanupDiagnostic ?? "containment cleanup failed"}\n`, { flag: "a" })
+}
+
+function recordGreenFacet(result: CheckResult, cacheFacet: Facet | undefined, snapshotBefore: TreeSnapshot | undefined, context: CheckContext): void {
+  if (result.status !== "passed" || cacheFacet === undefined || snapshotBefore === undefined) return
+  if (!snapshotUnchanged(context.root, snapshotBefore)) return
+  recordFacet({
+    root: context.root,
+    facet: cacheFacet,
+    fingerprint: snapshotBefore.content,
+    durationMs: result.durationMs,
+    outputTail: readOutputTail(result.logFile),
+    env: context.env,
+  })
+}
+
+async function runOne(check: CheckDefinition, context: CheckContext): Promise<CheckResult> {
   const facet = facetForCheck(check)
   const cacheFacet = facet !== undefined && !context.coverage ? facet : undefined
   let snapshotBefore: TreeSnapshot | undefined = cacheFacet !== undefined ? safeSnapshot(context.root) : undefined
-  if (cacheFacet !== undefined && snapshotBefore !== undefined) {
-    const hit = lookupFacet({ root: context.root, facet: cacheFacet, fingerprint: snapshotBefore.content, env: context.env })
-    if (hit) {
-      const result: CheckResult = {
-        id: check.id,
-        run: check.run,
-        status: "passed",
-        exitCode: 0,
-        signal: null,
-        durationMs: hit.entry.durationMs,
-        logFile: "",
-        reused: true,
-      }
-      context.write(formatCheckLine(result))
-      return result
-    }
-  }
+  const cached = cachedCheckResult(check, context, cacheFacet, snapshotBefore)
+  if (cached) return cached
   const slot = await acquireSlot({
     root: context.root,
     checkId: check.id,
@@ -176,81 +245,21 @@ async function runOne(
   writeFileSync(logFile, `# check ${check.id}\n$ ${check.run}\n`)
   const fd = openSync(logFile, "a")
   if (cacheFacet !== undefined && snapshotBefore === undefined) snapshotBefore = safeSnapshot(context.root)
-  return new Promise<CheckResult>((resolve) => {
-    let settled = false
-    let timedOut = false
-    let timer: NodeJS.Timeout | undefined
-    const finish = (exitCode: number | null, signal: string | null, spawnError?: Error): void => {
-      if (settled) return
-      settled = true
-      if (timer) clearTimeout(timer)
-      closeSync(fd)
-      slot.release()
-      if (spawnError) writeFileSync(logFile, `\n# spawn error: ${spawnError.message}\n`, { flag: "a" })
-      let status: CheckStatus = "failed"
-      if (timedOut) status = "timed-out"
-      else if (exitCode === 0 && signal === null && !spawnError) status = "passed"
-      const durationMs = Date.now() - started
-      const result: CheckResult = {
-        id: check.id,
-        run: check.run,
-        status,
-        exitCode,
-        signal,
-        durationMs,
-        logFile,
-        reused: false,
-      }
-      if (status === "passed" && cacheFacet !== undefined && snapshotBefore !== undefined) {
-        if (snapshotUnchanged(context.root, snapshotBefore)) {
-          recordFacet({
-            root: context.root,
-            facet: cacheFacet,
-            fingerprint: snapshotBefore.content,
-            durationMs,
-            outputTail: readOutputTail(logFile),
-            env: context.env,
-          })
-        }
-      }
-      context.write(formatCheckLine(result))
-      resolve(result)
-    }
-    const child = spawn(check.run, {
-      cwd: context.root,
-      shell: true,
-      env: childSlotEnvironment(context.env, slot),
-      stdio: ["ignore", fd, fd],
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    })
-    child.once("error", (error) => finish(null, null, error))
-    child.once("close", (code, signal) => finish(code, signal))
-    const timeoutMs = check.timeoutMs ?? context.defaultTimeoutMs
-    if (timeoutMs > 0) {
-      timer = setTimeout(() => {
-        timedOut = true
-        killTree(child.pid)
-      }, timeoutMs)
-    }
-  })
-}
-
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return
-  if (process.platform === "win32") {
-    spawnSync(resolveExecutable("taskkill"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
-    return
+  const outcome = await runContainedCheck(check, context, fd, slot)
+  writeOutcomeDiagnostics(logFile, outcome)
+  const result: CheckResult = {
+    id: check.id,
+    run: check.run,
+    status: classifyOutcome(outcome),
+    exitCode: outcome.exitCode,
+    signal: outcome.signal,
+    durationMs: Date.now() - started,
+    logFile,
+    reused: false,
   }
-  try {
-    process.kill(-pid, "SIGKILL")
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL")
-    } catch {
-      // The process already exited between the timeout and the kill.
-    }
-  }
+  recordGreenFacet(result, cacheFacet, snapshotBefore, context)
+  context.write(formatCheckLine(result))
+  return result
 }
 
 function statusLabel(status: CheckStatus): string {

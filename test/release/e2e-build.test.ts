@@ -180,7 +180,7 @@ test("the vite web configuration refuses an outDir outside dist/ or the validate
 
 test("every Playwright spec reads the isolated artifact through e2eOutDir", () => {
   const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> }
-  assert.equal(pkg.scripts["test:e2e:web"], "node scripts/e2e-build.ts && playwright test --config playwright.config.ts")
+  assert.equal(pkg.scripts["test:e2e:web"], "node scripts/run-contained.ts --shell \"node scripts/e2e-build.ts && playwright test --config playwright.config.ts\"")
   assert.doesNotMatch(pkg.scripts["test:e2e:web"]!, /npm run build/)
   const support = read("test/e2e/support.ts")
   assert.match(support, /export const E2E_OUT = e2eOutDir\(\)/)

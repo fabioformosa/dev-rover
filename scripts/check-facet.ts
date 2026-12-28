@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { cacheFlags, coverageRequested, formatReuseLine, lookupFacet, recordFacet, safeSnapshot, snapshotUnchanged, tailOf, type CheckCacheHit, type TreeSnapshot } from "./check-cache.ts"
 import { acquireSlotSync, childSlotEnvironment, type AcquiredSlot } from "./slot-pool.ts"
 
@@ -170,5 +171,6 @@ function main(): never {
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await ensureContainedEntry(import.meta.url, process.argv.slice(2))
   main()
 }
