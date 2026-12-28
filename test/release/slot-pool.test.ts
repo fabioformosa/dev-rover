@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
@@ -8,6 +9,7 @@ import {
   childSlotEnvironment,
   defaultSlotBudget,
   SLOT_BUDGET_ENV,
+  SLOT_CORRUPT_GRACE_MS,
   SLOT_DIR_ENV,
   slotBudget,
   slotDirectory,
@@ -25,8 +27,11 @@ function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
 
 test("slot budget is CPU-derived with an environment override clamped to at least 1", () => {
   assert.equal(defaultSlotBudget(1), 1)
-  assert.ok(defaultSlotBudget(8) >= 1)
-  assert.equal(slotBudget({}, 4), defaultSlotBudget(4))
+  assert.equal(defaultSlotBudget(2), 2)
+  assert.equal(defaultSlotBudget(8), 8, "the default budget follows the CPU count, not a constant")
+  assert.equal(defaultSlotBudget(0), 1)
+  assert.equal(slotBudget({}, 4), 4)
+  assert.equal(slotBudget({}, 8), 8, "no override derives the exact CPU count")
   assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "1" }, 16), 1)
   assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "3" }, 2), 3)
   assert.equal(slotBudget({ [SLOT_BUDGET_ENV]: "0" }, 8), 1)
@@ -44,6 +49,7 @@ test("a slot is exclusive, releasing frees it, dead-pid slots are reclaimed and 
   if (!first.ok) return
   assert.equal(first.inherited, false)
   assert.equal(existsSync(first.slotFile), true)
+  assert.deepEqual(readdirSync(dir), ["slot-0.json"], "an atomic slot publish leaves only the complete slot record")
   const busy = tryAcquireSlot({ root: project, checkId: "two", env })
   assert.equal(busy.ok, false)
   if (!busy.ok && "busy" in busy) assert.deepEqual({ busy: busy.busy, budget: busy.budget }, { busy: 1, budget: 1 })
@@ -121,6 +127,150 @@ test("a regular file planted at the slot root is untrusted and slots fail closed
   await assert.rejects(() => acquireSlot({ root: parent, env, pollMs: 10 }), /not a private directory/, "acquireSlot refuses instead of running unslotted")
   assert.throws(() => acquireSlotSync({ root: parent, env, pollMs: 10 }), /not a private directory/, "acquireSlotSync refuses instead of running unslotted")
   assert.equal(readFileSync(slotRoot, "utf8"), "planted", "the planted file is left untouched")
+})
+
+interface ChildRun {
+  status: number | null
+  stdout: string
+  stderr: string
+}
+
+function spawnNode(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs = 30_000): { child: ReturnType<typeof spawn>; done: Promise<ChildRun> } {
+  const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+  let stdout = ""
+  let stderr = ""
+  child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
+  child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+  const done = new Promise<ChildRun>((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill()
+      resolve({ status: null, stdout, stderr })
+    }, timeoutMs)
+    timer.unref()
+    child.on("close", (status) => {
+      clearTimeout(timer)
+      resolve({ status, stdout, stderr })
+    })
+  })
+  return { child, done }
+}
+
+test("a freshly created empty or partial slot file is busy and never reclaimed under a concurrent waiter", async () => {
+  const dir = tempDir("dev-rover-slot-partial-")
+  const project = tempDir("dev-rover-slot-partial-root-")
+  const env = cleanEnv({ [SLOT_DIR_ENV]: dir, [SLOT_BUDGET_ENV]: "1" })
+  const slot = path.join(dir, "slot-0.json")
+
+  writeFileSync(slot, "", { mode: 0o600 })
+  const waiterScript = path.join(project, "waiter.mjs")
+  writeFileSync(waiterScript, [
+    `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
+    "const attempt = tryAcquireSlot({ root: process.argv[2], checkId: 'waiter', env: process.env })",
+    "process.stdout.write(JSON.stringify({ ok: attempt.ok }))",
+    "",
+  ].join("\n"))
+  const fresh = await spawnNode(project, [waiterScript, project], env).done
+  assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr)
+  assert.deepEqual(JSON.parse(fresh.stdout), { ok: false }, "an empty freshly created slot file is busy for a concurrent waiter")
+  assert.equal(existsSync(slot), true, "the fresh empty slot file is never unlinked")
+  assert.equal(readFileSync(slot, "utf8"), "")
+
+  writeFileSync(slot, '{"pid":', { mode: 0o600 })
+  const partial = tryAcquireSlot({ root: project, env })
+  assert.equal(partial.ok, false, "a fresh partial slot file is busy")
+  assert.equal(existsSync(slot), true, "the fresh partial slot file is never unlinked")
+  assert.equal(readFileSync(slot, "utf8"), '{"pid":')
+
+  const future = Date.now() + SLOT_CORRUPT_GRACE_MS + 5_000
+  const reclaimed = tryAcquireSlot({ root: project, env, now: () => future })
+  assert.equal(reclaimed.ok, true, "an abandoned corrupt slot file older than the grace period is reclaimed")
+  if (reclaimed.ok) {
+    reclaimed.release()
+    assert.deepEqual(readdirSync(dir), [], "reclaiming and releasing leaves no temp or aside files")
+  }
+})
+
+test("two contenders reclaiming one dead-pid slot never hold it at the same time", async () => {
+  const slots = tempDir("dev-rover-slot-race-")
+  const shared = tempDir("dev-rover-slot-race-shared-")
+  const contender = path.join(shared, "contender.mjs")
+  const rounds = 8
+  writeFileSync(contender, [
+    `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
+    'import { appendFileSync, existsSync, writeFileSync } from "node:fs"',
+    "const [id, slotsDir, sharedDir, rawRounds] = process.argv.slice(2)",
+    "const nRounds = Number(rawRounds)",
+    "const env = { ...process.env, DEV_ROVER_SLOT_DIR: slotsDir, DEV_ROVER_SLOT_BUDGET: '1' }",
+    "const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)",
+    "for (let round = 0; round < nRounds; round++) {",
+    "  const go = `${sharedDir}/go-${round}`",
+    "  const startDeadline = Date.now() + 20_000",
+    "  while (!existsSync(go) && Date.now() < startDeadline) {}",
+    "  let acquired",
+    "  const deadline = Date.now() + 20_000",
+    "  for (;;) {",
+    "    const options = { root: sharedDir, checkId: id, env }",
+    // Contender b inspects the stale slot and pauses before reclaiming, the exact window in
+    // which a has already replaced it with a live record.
+    "    if (id === 'b') options.onStaleSlotInspected = () => wait(50)",
+    "    const attempt = tryAcquireSlot(options)",
+    "    if (attempt.ok) { acquired = attempt; break }",
+    "    if (Date.now() > deadline) { process.stderr.write(`timed out waiting for slot ${id} round ${round}\\n`); process.exit(1) }",
+    "    wait(1)",
+    "  }",
+    "  appendFileSync(`${sharedDir}/events.log`, JSON.stringify({ round, id, type: 'acquire', token: acquired.token }) + '\\n')",
+    "  wait(120)",
+    "  appendFileSync(`${sharedDir}/events.log`, JSON.stringify({ round, id, type: 'release', token: acquired.token }) + '\\n')",
+    "  acquired.release()",
+    "  writeFileSync(`${sharedDir}/done-${round}-${id}`, '1')",
+    "}",
+    "",
+  ].join("\n"))
+  const env = cleanEnv({ [SLOT_DIR_ENV]: slots, [SLOT_BUDGET_ENV]: "1" })
+  const contenders = ["a", "b"].map((id) => spawnNode(shared, [contender, id, slots, shared, String(rounds)], env))
+  try {
+    for (let round = 0; round < rounds; round++) {
+      writeFileSync(path.join(slots, "slot-0.json"), JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: shared, token: `dead-${round}` }), { mode: 0o600 })
+      writeFileSync(path.join(shared, `go-${round}`), "go")
+      const deadline = Date.now() + 20_000
+      while (["a", "b"].some((id) => !existsSync(path.join(shared, `done-${round}-${id}`)))) {
+        if (Date.now() > deadline) throw new Error(`contenders did not finish round ${round}`)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+      }
+    }
+  } finally {
+    for (let round = 0; round < rounds; round++) {
+      try {
+        writeFileSync(path.join(shared, `go-${round}`), "go")
+      } catch {
+        // The shared fixture may already be gone on a failed run.
+      }
+    }
+  }
+  const results = await Promise.all(contenders.map((entry) => entry.done))
+  for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
+  const events = readFileSync(path.join(shared, "events.log"), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line) as { round: number; id: string; type: string; token: string })
+  for (let round = 0; round < rounds; round++) {
+    const roundEvents = events.filter((event) => event.round === round)
+    let active = 0
+    let maxActive = 0
+    const tokens = new Set<string>()
+    for (const event of roundEvents) {
+      if (event.type === "acquire") {
+        active++
+        maxActive = Math.max(maxActive, active)
+        tokens.add(event.token)
+      } else {
+        active--
+      }
+    }
+    assert.equal(roundEvents.length, 4, `round ${round} should contain two acquires and two releases`)
+    assert.equal(maxActive, 1, `round ${round} let two contenders hold the same slot`)
+    assert.equal(tokens.size, 2, `round ${round} issued two distinct slot tokens`)
+    assert.equal(active, 0)
+  }
+  assert.equal(readdirSync(slots).filter((name) => name.startsWith("slot-")).length, 0, "both contenders released the slot")
 })
 
 test("a waiting command prints a clear status line and completes green", async () => {

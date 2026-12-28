@@ -22,12 +22,29 @@ function command(script: string, ...args: string[]): string {
 
 function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = { ...process.env }
-  delete env.DEV_ROVER_SUITE_TOKEN
-  delete env.DEV_ROVER_COVERAGE
-  delete env.DEV_ROVER_COVERAGE_FILE
-  delete env.DEV_ROVER_TESTS_ALLOW_RUN
+  for (const key of [
+    "DEV_ROVER_SUITE_TOKEN",
+    "DEV_ROVER_COVERAGE",
+    "DEV_ROVER_COVERAGE_FILE",
+    "DEV_ROVER_TESTS_ALLOW_RUN",
+    "DEV_ROVER_SLOT_TOKEN",
+    "DEV_ROVER_SLOT_BUDGET",
+    "DEV_ROVER_SLOTS",
+    "DEV_ROVER_CHECK_SLOTS",
+    "DEV_ROVER_SLOT_DIR",
+    "DEV_ROVER_SLOT_ROOT",
+    "DEV_ROVER_CACHE_DIR",
+  ]) delete env[key]
   for (const key of Object.keys(env)) if (key.startsWith("NODE_TEST_") || key.startsWith("NODE_CHANNEL_")) delete env[key]
-  return { ...env, ...overrides }
+  // Each orchestrator test gets its own slot pool and green-result cache so it never contends with
+  // the real machine pool, a parent test-suite slot or another test running concurrently.
+  return {
+    ...env,
+    DEV_ROVER_SLOT_DIR: tempDir("dev-rover-orchestrator-slots-"),
+    DEV_ROVER_SLOT_BUDGET: "16",
+    DEV_ROVER_CACHE_DIR: tempDir("dev-rover-orchestrator-cache-"),
+    ...overrides,
+  }
 }
 
 function writeWorker(dir: string): string {
