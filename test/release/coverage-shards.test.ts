@@ -62,6 +62,7 @@ function installShardRuntime(project: string): void {
     "scripts/private-temp.ts",
     "src/adapters/containment.ts",
     "src/adapters/containment-launcher.ts",
+    "src/adapters/containment-windows-job.ts",
     "src/adapters/exec.ts",
     "test/support/temp.ts",
   ]) {

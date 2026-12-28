@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { windowsJobHelperPath } from "./containment-windows-job.ts"
 
 export type KilledReason = "timeout" | "aborted"
 
@@ -88,6 +89,14 @@ function normalizeEnv(env: Record<string, string | undefined> | undefined): Reco
  * main command's original exit code.
  */
 export function runContainedCommand(options: ContainedCommandOptions): Promise<ContainedResult> {
+  if (process.platform === "win32") {
+    try {
+      // Build the job helper before arming the timeout: a cold compile is not command runtime.
+      windowsJobHelperPath()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
   const env = normalizeEnv(options.env)
   const spec: Spec = {
     shell: options.shell,

@@ -4,14 +4,18 @@
  * It is spawned once per contained unit by `containment.ts`. It owns the actual command and every
  * process that remains in the command's process tree:
  * - POSIX: the command runs in its own process group and the launcher kills the whole group.
- * - Windows: a keeper process is the parent of the command so `taskkill /T` can still reach the
- *   command's descendants after the command itself has exited.
+ * - Windows: a Job Object owned by a small bundled helper holds the command and all its
+ *   descendants, even after intermediate processes exit.
  *
  * The owner keeps an IPC channel to the launcher. When the owner dies hard the channel disconnects
  * and the launcher terminates its unit without further action. Nested units each have their own
  * launcher and compose: the outer tree kill or the inner owner-death disconnect ends both.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { windowsJobHelperPath } from "./containment-windows-job.ts"
 
 type KillReason = "timeout" | "aborted"
 type ExitLike = { code: number | null; signal: NodeJS.Signals | null }
@@ -41,22 +45,11 @@ interface OwnerMessage {
   reason: KillReason
 }
 
-interface KeeperMessage {
-  type: "exit"
-  code: number | null
-  signal: NodeJS.Signals | null
-}
-
 type CleanupVerification = { confirmed: true } | { confirmed: false; reason: string }
 
 const CLEANUP_DEADLINE_MS = 8_000
 const DRAIN_MS = 500
 const IS_WINDOWS = process.platform === "win32"
-
-const spec = readSpec()
-if (process.argv.includes("--keeper")) keeperMain(spec)
-else if (IS_WINDOWS) void windowsManager(spec)
-else posixManager(spec)
 
 function readSpec(): Spec {
   const encoded = process.env.DEV_ROVER_CONTAINMENT_SPEC
@@ -81,15 +74,6 @@ function spawnCommand(spec: Spec, stdio: "inherit" | "pipe"): ChildProcess {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM"
-  }
 }
 
 function groupAlive(pgid: number): boolean {
@@ -261,185 +245,138 @@ async function verifyGroupGone(pgid: number | undefined, forceFailure: boolean):
   return { confirmed: true }
 }
 
-function keeperMain(spec: Spec): void {
-  const child = spawnCommand(spec, "inherit")
-  process.on("disconnect", () => {
-    if (child.pid !== undefined && processAlive(child.pid)) killUnitWindows(process.pid ?? child.pid)
-    process.exit(0)
-  })
-  child.on("error", (error) => {
-    sendKeeper({ type: "exit", code: 1, signal: null, error: error.message })
-  })
-  child.on("exit", (code, signal) => {
-    sendKeeper({ type: "exit", code, signal })
-  })
+interface HelperResult {
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  cleanupFailed: boolean
+  cleanupDiagnostic?: string
+  spawnError?: string
 }
 
-function sendKeeper(message: KeeperMessage & { error?: string }): void {
-  if (typeof process.send === "function" && process.connected) process.send(message)
-}
+function windowsManager(spec: Spec): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let killed: KillReason | undefined
+    let ownerDead = false
+    let starting = true
+    let killSent = false
+    const workDir = join(tmpdir(), `dev-rover-containment-job-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    const resultFile = join(workDir, "result.json")
+    const killFile = join(workDir, "kill")
+    mkdirSync(workDir, { recursive: true })
 
-async function windowsManager(spec: Spec): Promise<void> {
-  let killed: KillReason | undefined
-  let ownerDead = false
-  let exitInfo: ExitLike | undefined
-  let starting = true
-  let cleaning: Promise<void> | undefined
-  let keeperError: string | undefined
-  let keeperExited = false
-  let resolveKeeperExit: (() => void) | undefined
-  const keeperGone = new Promise<void>((resolve) => {
-    resolveKeeperExit = resolve
-  })
-
-  process.on("message", (message: OwnerMessage) => {
-    if (message?.type !== "kill") return
-    killed = message.reason
-    if (!starting) void beginCleanup()
-  })
-  process.on("disconnect", () => {
-    ownerDead = true
-    if (!starting) void beginCleanup()
-  })
-
-  const keeper = spawn(process.execPath, [process.argv[1]!, "--keeper"], {
-    cwd: spec.cwd,
-    env: { ...process.env, DEV_ROVER_CONTAINMENT_SPEC: Buffer.from(JSON.stringify(spec), "utf8").toString("base64") },
-    stdio: ["inherit", "inherit", "inherit", "ipc"],
-    windowsHide: true,
-  })
-  const keeperPid = keeper.pid
-
-  keeper.on("message", (message: KeeperMessage & { error?: string }) => {
-    if (message?.type !== "exit") return
-    if (message.error) keeperError = message.error
-    exitInfo = { code: message.code, signal: message.signal }
-    if (!killed && !ownerDead) void beginCleanup()
-  })
-  keeper.on("error", (error) => {
-    keeperError = error.message
-    keeperExited = true
-    resolveKeeperExit?.()
-    if (!killed && !ownerDead) void beginCleanup()
-  })
-  keeper.on("exit", () => {
-    keeperExited = true
-    resolveKeeperExit?.()
-  })
-
-  starting = false
-  if (killed || ownerDead) void beginCleanup()
-
-  function beginCleanup(): Promise<void> {
-    if (cleaning) return cleaning
-    cleaning = (async () => {
-      const ownDeath = ownerDead || Boolean(killed)
-      const confirmed = await killTreeVerified(keeperPid, keeperGone, spec.testCleanupFailure === true)
-      if (ownerDead) process.exit(0)
-      if (keeperError && exitInfo === undefined && !killed) {
-        // The keeper itself failed to start the command.
-      }
-      const result: LauncherResult = {
-        exitCode: exitInfo?.code ?? null,
-        signal: exitInfo?.signal ?? (killed ? "SIGKILL" : null),
-        ...(killed ? { killed } : {}),
-        cleanupFailed: !confirmed.confirmed,
-        ...(keeperError && !killed ? { spawnError: keeperError } : {}),
-        ...(confirmed.confirmed ? {} : { cleanupDiagnostic: cleanupDiagnostic(confirmed.reason) }),
-      }
-      await sendResult(result)
-      process.exit(0)
-    })()
-    return cleaning
-  }
-  void keeperExited
-}
-
-function powershellPath(): string {
-  const root = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows"
-  return `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
-}
-
-/**
- * Snapshot every descendant of `rootPid`, stop each captured pid (and the root), then verify none
- * remains. A single `taskkill /T` can miss descendants when an intermediate process dies during
- * traversal, which matters for nested units; the snapshot is taken before any process is stopped.
- */
-function killUnitWindows(rootPid: number): { confirmed: boolean; remaining: number } {
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-$root = ${rootPid}
-$self = $PID
-$procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
-$targets = New-Object System.Collections.Generic.List[int]
-$frontier = New-Object System.Collections.Generic.List[int]
-$frontier.Add($root)
-while ($frontier.Count -gt 0) {
-  $next = New-Object System.Collections.Generic.List[int]
-  foreach ($p in $procs) {
-    if ($frontier -contains [int]$p.ParentProcessId) {
-      $id = [int]$p.ProcessId
-      if (-not $targets.Contains($id) -and $id -ne $root) {
-        $targets.Add($id)
-        $next.Add($id)
+    const cleanupWorkDir = (): void => {
+      rmSync(workDir, { recursive: true, force: true })
+    }
+    const requestKill = (): void => {
+      if (killSent) return
+      killSent = true
+      try {
+        writeFileSync(killFile, "kill")
+      } catch {
+        // The helper may already have exited.
       }
     }
-  }
-  $frontier = $next
-}
-$all = New-Object System.Collections.Generic.List[int]
-foreach ($id in $targets) { $all.Add($id) }
-$all.Add($root)
-foreach ($id in $all) {
-  if ($id -ne $self) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-}
-$deadline = (Get-Date).AddSeconds(5)
-do {
-  $alive = @()
-  foreach ($id in $all) {
-    if ($id -ne $self -and (Get-Process -Id $id -ErrorAction SilentlyContinue)) { $alive += $id }
-  }
-  if ($alive.Count -eq 0) { break }
-  Start-Sleep -Milliseconds 50
-} while ((Get-Date) -lt $deadline)
-if ($alive.Count -gt 0) { Write-Output ("remaining:" + ($alive -join ",")); exit 1 }
-exit 0
-`
-  const encoded = Buffer.from(script, "utf16le").toString("base64")
-  const result = spawnSync(powershellPath(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: CLEANUP_DEADLINE_MS + 5_000,
+
+    process.on("message", (message: OwnerMessage) => {
+      if (message?.type !== "kill") return
+      killed = message.reason
+      if (!starting) requestKill()
+    })
+    process.on("disconnect", () => {
+      ownerDead = true
+      if (!starting) requestKill()
+    })
+
+    let helperPath: string
+    try {
+      helperPath = windowsJobHelperPath()
+    } catch (error) {
+      cleanupWorkDir()
+      reject(error)
+      return
+    }
+
+    const args = spec.args ?? []
+    const helperEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      DEV_ROVER_CONTAINMENT_SPEC: Buffer.from(JSON.stringify(spec), "utf8").toString("base64"),
+      DEV_ROVER_CONTAINMENT_JOB_MODE: spec.shell ? "shell" : "file",
+      DEV_ROVER_CONTAINMENT_JOB_TARGET: Buffer.from(spec.shell ? (spec.command ?? "") : (spec.file ?? ""), "utf8").toString("base64"),
+      DEV_ROVER_CONTAINMENT_JOB_CWD: Buffer.from(spec.cwd, "utf8").toString("base64"),
+      DEV_ROVER_CONTAINMENT_JOB_ARGS: Buffer.from(args.join("\0"), "utf8").toString("base64"),
+      DEV_ROVER_CONTAINMENT_JOB_COMMAND: spec.command ?? "",
+      DEV_ROVER_CONTAINMENT_JOB_RESULT: resultFile,
+      DEV_ROVER_CONTAINMENT_JOB_KILL: killFile,
+      DEV_ROVER_CONTAINMENT_JOB_MANAGER: String(process.pid),
+      DEV_ROVER_CONTAINMENT_JOB_FORCE_FAIL: spec.testCleanupFailure === true ? "1" : "0",
+    }
+
+    const helper = spawn(helperPath, [], {
+      cwd: spec.cwd,
+      env: helperEnv,
+      stdio: "inherit",
+      windowsHide: true,
+    })
+
+    const finish = (): void => {
+      const outcome = readHelperResult(resultFile)
+      cleanupWorkDir()
+      if (ownerDead) {
+        process.exit(0)
+      }
+      const result: LauncherResult = {
+        exitCode: outcome.exitCode,
+        signal: outcome.signal,
+        ...(killed ? { killed } : {}),
+        cleanupFailed: outcome.cleanupFailed,
+        ...(outcome.spawnError ? { spawnError: outcome.spawnError } : {}),
+        ...(outcome.cleanupDiagnostic ? { cleanupDiagnostic: outcome.cleanupDiagnostic } : {}),
+      }
+      void sendResult(result).then(() => process.exit(0), () => process.exit(0))
+    }
+
+    let spawnError: Error | undefined
+    helper.on("error", (error) => {
+      spawnError = error
+      if (ownerDead) process.exit(0)
+      void sendResult({
+        exitCode: null,
+        signal: null,
+        ...(killed ? { killed } : {}),
+        cleanupFailed: true,
+        cleanupDiagnostic: `containment cleanup could not be confirmed: the Windows containment helper could not start: ${error.message}`,
+      }).then(() => process.exit(0), () => process.exit(0))
+    })
+    helper.on("exit", () => {
+      if (spawnError) return
+      finish()
+    })
+
+    starting = false
+    if (killed || ownerDead) requestKill()
   })
-  if (result.error || result.status === null) {
-    // Fallback when Windows PowerShell is unavailable: at least end the root tree.
-    spawnSync("taskkill", ["/PID", String(rootPid), "/T", "/F"], { encoding: "utf8", windowsHide: true })
-    return { confirmed: false, remaining: processAlive(rootPid) ? 1 : 0 }
-  }
-  if (result.status !== 0) {
-    const match = /remaining:([0-9,]+)/.exec(result.stdout ?? "")
-    const remaining = match ? match[1]!.split(",").filter(Boolean).length : 1
-    return { confirmed: false, remaining }
-  }
-  return { confirmed: true, remaining: 0 }
 }
 
-async function killTreeVerified(pid: number | undefined, gone: Promise<void>, forceFailure: boolean): Promise<CleanupVerification> {
-  if (pid === undefined) {
-    return forceFailure
-      ? { confirmed: false, reason: "the command could not be started, so cleanup could not be confirmed" }
-      : { confirmed: true }
+function readHelperResult(resultFile: string): HelperResult {
+  try {
+    const parsed = JSON.parse(readFileSync(resultFile, "utf8")) as Partial<HelperResult>
+    return {
+      exitCode: typeof parsed.exitCode === "number" ? parsed.exitCode : null,
+      signal: parsed.signal ?? null,
+      cleanupFailed: parsed.cleanupFailed === true,
+      ...(typeof parsed.cleanupDiagnostic === "string" ? { cleanupDiagnostic: parsed.cleanupDiagnostic } : {}),
+      ...(typeof parsed.spawnError === "string" ? { spawnError: parsed.spawnError } : {}),
+    }
+  } catch {
+    return {
+      exitCode: null,
+      signal: null,
+      cleanupFailed: true,
+      cleanupDiagnostic: "the Windows containment helper did not report a result",
+    }
   }
-  const outcome = killUnitWindows(pid)
-  const deadline = Date.now() + CLEANUP_DEADLINE_MS
-  await Promise.race([gone, delay(Math.max(0, deadline - Date.now()))])
-  while (processAlive(pid)) {
-    if (Date.now() >= deadline) return { confirmed: false, reason: `process tree ${pid} still has live members` }
-    await delay(25)
-  }
-  if (!outcome.confirmed) {
-    return { confirmed: false, reason: outcome.remaining > 0 ? `${outcome.remaining} process(es) in tree ${pid} could not be terminated` : `process tree ${pid} could not be verified as empty` }
-  }
-  if (forceFailure) return { confirmed: false, reason: `process tree ${pid} could not be verified as empty` }
-  return { confirmed: true }
 }
+
+const spec = readSpec()
+if (IS_WINDOWS) void windowsManager(spec)
+else posixManager(spec)

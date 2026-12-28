@@ -422,7 +422,7 @@ function writeLingeringCheck(dir: string): string {
     "  setTimeout(() => writeFileSync(marker, 'survived'), Number(delay))",
     "  setTimeout(() => {}, 60_000)",
     "} else {",
-    "  spawn(process.execPath, [process.argv[1], marker, delay, 'linger'], { stdio: 'ignore' })",
+    `  spawn(process.execPath, [process.argv[1], marker, delay, 'linger'], { stdio: 'ignore', detached: ${JSON.stringify(process.platform === "win32")} }).unref()`,
     "  if (started) writeFileSync(started, 'started')",
     "  if (mode === 'stay') setTimeout(() => {}, 60_000)",
     "}",

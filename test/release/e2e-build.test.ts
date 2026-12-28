@@ -38,7 +38,9 @@ test("E2E builds one minimal isolated artifact without invoking the full build o
   const root = realpathSync.native(tempDir("dev-rover-e2e-minimal-"))
   mkdirSync(path.join(root, "src", "ui", "server"), { recursive: true })
   mkdirSync(path.join(root, "src", "comms"), { recursive: true })
+  mkdirSync(path.join(root, "src", "adapters"), { recursive: true })
   writeFileSync(path.join(root, "src", "ui", "server", "index.ts"), "export const server = true\n")
+  writeFileSync(path.join(root, "src", "adapters", "containment-launcher.ts"), "export {}\n")
   writeFileSync(path.join(root, "src", "comms", "rules.md"), "runtime rules\n")
   mkdirSync(path.join(root, "web", "src"), { recursive: true })
   writeFileSync(path.join(root, "web", "index.html"), [
