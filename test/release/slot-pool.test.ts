@@ -190,12 +190,8 @@ test("a freshly created empty or partial slot file is busy and never reclaimed u
   }
 })
 
-test("two contenders reclaiming one dead-pid slot never hold it at the same time", async () => {
-  const slots = tempDir("dev-rover-slot-race-")
-  const shared = tempDir("dev-rover-slot-race-shared-")
-  const contender = path.join(shared, "contender.mjs")
-  const rounds = 8
-  writeFileSync(contender, [
+function contenderScriptSource(): string {
+  return [
     `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
     'import { appendFileSync, existsSync, writeFileSync } from "node:fs"',
     "const [id, slotsDir, sharedDir, rawRounds] = process.argv.slice(2)",
@@ -225,32 +221,35 @@ test("two contenders reclaiming one dead-pid slot never hold it at the same time
     "  writeFileSync(`${sharedDir}/done-${round}-${id}`, '1')",
     "}",
     "",
-  ].join("\n"))
-  const env = cleanEnv({ [SLOT_DIR_ENV]: slots, [SLOT_BUDGET_ENV]: "1" })
-  const contenders = ["a", "b"].map((id) => spawnNode(shared, [contender, id, slots, shared, String(rounds)], env))
-  try {
-    for (let round = 0; round < rounds; round++) {
-      writeFileSync(path.join(slots, "slot-0.json"), JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: shared, token: `dead-${round}` }), { mode: 0o600 })
+  ].join("\n")
+}
+
+interface SlotEvent {
+  round: number
+  id: string
+  type: string
+  token: string
+}
+
+async function waitForContenderRound(shared: string, round: number): Promise<void> {
+  const deadline = Date.now() + 20_000
+  while (["a", "b"].some((id) => !existsSync(path.join(shared, `done-${round}-${id}`)))) {
+    if (Date.now() > deadline) throw new Error(`contenders did not finish round ${round}`)
+    await new Promise((resolve) => setTimeout(resolve, 1))
+  }
+}
+
+function releasePendingRounds(shared: string, rounds: number): void {
+  for (let round = 0; round < rounds; round++) {
+    try {
       writeFileSync(path.join(shared, `go-${round}`), "go")
-      const deadline = Date.now() + 20_000
-      while (["a", "b"].some((id) => !existsSync(path.join(shared, `done-${round}-${id}`)))) {
-        if (Date.now() > deadline) throw new Error(`contenders did not finish round ${round}`)
-        await new Promise((resolve) => setTimeout(resolve, 1))
-      }
-    }
-  } finally {
-    for (let round = 0; round < rounds; round++) {
-      try {
-        writeFileSync(path.join(shared, `go-${round}`), "go")
-      } catch {
-        // The shared fixture may already be gone on a failed run.
-      }
+    } catch {
+      // The shared fixture may already be gone on a failed run.
     }
   }
-  const results = await Promise.all(contenders.map((entry) => entry.done))
-  for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
-  const events = readFileSync(path.join(shared, "events.log"), "utf8").trim().split("\n")
-    .map((line) => JSON.parse(line) as { round: number; id: string; type: string; token: string })
+}
+
+function assertExclusiveSlotRounds(events: SlotEvent[], rounds: number): void {
   for (let round = 0; round < rounds; round++) {
     const roundEvents = events.filter((event) => event.round === round)
     let active = 0
@@ -270,6 +269,30 @@ test("two contenders reclaiming one dead-pid slot never hold it at the same time
     assert.equal(tokens.size, 2, `round ${round} issued two distinct slot tokens`)
     assert.equal(active, 0)
   }
+}
+
+test("two contenders reclaiming one dead-pid slot never hold it at the same time", async () => {
+  const slots = tempDir("dev-rover-slot-race-")
+  const shared = tempDir("dev-rover-slot-race-shared-")
+  const contender = path.join(shared, "contender.mjs")
+  const rounds = 8
+  writeFileSync(contender, contenderScriptSource())
+  const env = cleanEnv({ [SLOT_DIR_ENV]: slots, [SLOT_BUDGET_ENV]: "1" })
+  const contenders = ["a", "b"].map((id) => spawnNode(shared, [contender, id, slots, shared, String(rounds)], env))
+  try {
+    for (let round = 0; round < rounds; round++) {
+      writeFileSync(path.join(slots, "slot-0.json"), JSON.stringify({ pid: 999_999, startedAt: new Date().toISOString(), root: shared, token: `dead-${round}` }), { mode: 0o600 })
+      writeFileSync(path.join(shared, `go-${round}`), "go")
+      await waitForContenderRound(shared, round)
+    }
+  } finally {
+    releasePendingRounds(shared, rounds)
+  }
+  const results = await Promise.all(contenders.map((entry) => entry.done))
+  for (const result of results) assert.equal(result.status, 0, result.stdout + result.stderr)
+  const events = readFileSync(path.join(shared, "events.log"), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line) as SlotEvent)
+  assertExclusiveSlotRounds(events, rounds)
   assert.equal(readdirSync(slots).filter((name) => name.startsWith("slot-")).length, 0, "both contenders released the slot")
 })
 
