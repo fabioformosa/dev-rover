@@ -8,7 +8,7 @@ import { COMMAND_REPORT_KEY, chatLanguageDirective, PR_ACTIONS_KEY, PR_DECISION_
 import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
-import { git, gitFixture, setRemoteUrl } from "../support/git.ts"
+import { gitFixture, setRemoteUrl } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 /**

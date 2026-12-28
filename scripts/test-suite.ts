@@ -172,37 +172,44 @@ if (status === 0 && facet && !cacheDisabled && snapshotBefore !== undefined) {
 }
 process.exit(status ?? 1)
 
-/** Expands glob inputs and orders every test file by measured weight, slowest first. */
-export function orderTestInputs(inputs: readonly string[], root = process.cwd()): string[] {
-  if (inputs.length === 0) return []
+function addUniqueFile(collected: string[], seen: Set<string>, file: string): void {
+  if (seen.has(file)) return
+  seen.add(file)
+  collected.push(file)
+}
+
+function expandGlobInput(input: string, root: string): string[] {
+  try {
+    return globSync(input, { cwd: root }).map((file) => file.replaceAll(path.sep, "/"))
+  } catch {
+    return []
+  }
+}
+
+function collectTestInputs(inputs: readonly string[], root: string): { collected: string[]; expandedGlob: boolean } {
   let expandedGlob = false
   const collected: string[] = []
   const seen = new Set<string>()
   for (const input of inputs) {
     if (!GLOB_CHARS.test(input)) {
-      if (!seen.has(input)) {
-        seen.add(input)
-        collected.push(input)
-      }
+      addUniqueFile(collected, seen, input)
       continue
     }
-    let matches: string[] = []
-    try {
-      matches = globSync(input, { cwd: root }).map((file) => file.replaceAll(path.sep, "/"))
-    } catch {
-      matches = []
-    }
+    const matches = expandGlobInput(input, root)
     if (matches.length > 0) expandedGlob = true
-    for (const match of matches) {
-      if (!seen.has(match)) {
-        seen.add(match)
-        collected.push(match)
-      }
-    }
+    for (const match of matches) addUniqueFile(collected, seen, match)
   }
+  return { collected, expandedGlob }
+}
+
+/** Expands glob inputs and orders every test file by measured weight, slowest first. */
+export function orderTestInputs(inputs: readonly string[], root = process.cwd()): string[] {
+  if (inputs.length === 0) return []
+  const { collected, expandedGlob } = collectTestInputs(inputs, root)
   // A glob that matched nothing is left to Node, which reports it in its own words.
   if (expandedGlob) return sortByWeight(collected, root)
-  return collected.length === 0 ? [...inputs] : inputs.some((input) => !GLOB_CHARS.test(input)) ? [...inputs] : sortByWeight(collected, root)
+  const keepOriginal = collected.length === 0 || inputs.some((input) => !GLOB_CHARS.test(input))
+  return keepOriginal ? [...inputs] : sortByWeight(collected, root)
 }
 
 function sortByWeight(files: readonly string[], root: string): string[] {

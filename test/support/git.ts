@@ -270,9 +270,9 @@ export function headSha(dir: string): string {
     const dotGit = path.join(dir, ".git")
     let gitDir = dotGit
     if (!statSync(dotGit).isDirectory()) {
-      const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))
+      const pointer = readFileSync(dotGit, "utf8").split(/\r?\n/).find((line) => line.startsWith("gitdir:"))
       if (!pointer) return git(dir, "rev-parse", "HEAD")
-      gitDir = path.resolve(dir, pointer[1]!.trim())
+      gitDir = path.resolve(dir, pointer.slice("gitdir:".length).trim())
     }
     let common = gitDir
     try {
@@ -322,5 +322,8 @@ export function setRemoteUrl(dir: string, url: string, remote = "origin"): void 
     return
   }
   const ending = text.endsWith("\n") ? "\n" : ""
-  writeFileSync(config, `${lines.join("\n").replace(/\n+$/, "")}${ending}`)
+  const joined = lines.join("\n")
+  let end = joined.length
+  while (end > 0 && joined.charCodeAt(end - 1) === 10) end--
+  writeFileSync(config, `${joined.slice(0, end)}${ending}`)
 }
