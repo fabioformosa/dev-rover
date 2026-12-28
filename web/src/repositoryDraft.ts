@@ -145,6 +145,64 @@ function checksModeFromDraft(model: Repository, edits: readonly DraftEdit[]): "r
   return mode
 }
 
+interface LayerChecksState {
+  readonly present: boolean
+  readonly value: CheckDefinition[] | undefined
+}
+
+function baseEffectiveChecks(model: Repository): Map<string, RepositoryCheck> {
+  const detectedSource = model.detectedChecks[0]?.source ?? "detected"
+  const effective = new Map<string, RepositoryCheck>()
+  for (const check of model.detectedChecks) {
+    effective.set(check.id, { ...checkDefinition(check), detected: true, configured: false, source: detectedSource, layer: "detected", owningFile: null, overridden: false })
+  }
+  return effective
+}
+
+function checkDtoOf(check: CheckDefinition, layer: "hub" | "repo", source: string, detectedIds: ReadonlySet<string>): RepositoryCheck {
+  const detected = detectedIds.has(check.id)
+  return {
+    ...checkDefinition(check),
+    detected,
+    configured: true,
+    source,
+    layer,
+    owningFile: source,
+    overridden: detected,
+  }
+}
+
+function applyLayerChecks(
+  effective: Map<string, RepositoryCheck>,
+  layerState: LayerChecksState,
+  layer: "hub" | "repo",
+  source: string,
+  detectedIds: ReadonlySet<string>,
+): boolean {
+  if (!layerState.present || !layerState.value) return false
+  if (layerState.value.length === 0) {
+    effective.clear()
+    return true
+  }
+  for (const check of layerState.value) effective.set(check.id, checkDtoOf(check, layer, source, detectedIds))
+  return false
+}
+
+function draftChecksOf(
+  effective: Map<string, RepositoryCheck>,
+  targetState: LayerChecksState,
+  clearedByLayer: boolean,
+  mode: "replace" | "merge",
+): DraftChecks {
+  return {
+    effective: [...effective.values()],
+    explicitTarget: targetState.present ? (targetState.value ?? []) : undefined,
+    cleared: effective.size === 0 && clearedByLayer,
+    targetIsExplicit: targetState.present,
+    mode,
+  }
+}
+
 /**
  * Effective checks and provenance computed immediately from the read model and the shared draft:
  * detected checks, then hub always merged by id, then repository checks either replacing the whole
@@ -153,8 +211,8 @@ function checksModeFromDraft(model: Repository, edits: readonly DraftEdit[]): "r
 export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], targetLayer: "hub" | "repo"): DraftChecks {
   const hubBase = overlayChecksOf(model, "hub")
   const repoBase = overlayChecksOf(model, "repo")
-  let hub = { present: hubBase.present, value: hubBase.value as CheckDefinition[] | undefined }
-  let repo = { present: repoBase.present, value: repoBase.value as CheckDefinition[] | undefined }
+  let hub: LayerChecksState = { present: hubBase.present, value: hubBase.value as CheckDefinition[] | undefined }
+  let repo: LayerChecksState = { present: repoBase.present, value: repoBase.value as CheckDefinition[] | undefined }
   for (const edit of edits) {
     if (edit.path !== "checks") continue
     if (edit.layer === "hub") hub = applyChecksEdit(hub.present, hub.value, edit)
@@ -163,55 +221,20 @@ export function checksFromDraft(model: Repository, edits: readonly DraftEdit[], 
   const mode = checksModeFromDraft(model, edits)
   const hubSource = model.files.hub ?? ".dev-rover/repos/<repository>.jsonc"
   const repoSource = model.files.repo
-  const detectedSource = model.detectedChecks[0]?.source ?? "detected"
   const detectedIds = new Set(model.detectedChecks.map((check) => check.id))
-  const effective = new Map<string, RepositoryCheck>()
-  for (const check of model.detectedChecks) {
-    effective.set(check.id, { ...checkDefinition(check), detected: true, configured: false, source: detectedSource, layer: "detected", owningFile: null, overridden: false })
-  }
-  let effectiveCleared = false
-  const dtoOf = (check: CheckDefinition, layer: "hub" | "repo", source: string): RepositoryCheck => {
-    const detected = detectedIds.has(check.id)
-    return {
-      ...checkDefinition(check),
-      detected,
-      configured: true,
-      source,
-      layer,
-      owningFile: source,
-      overridden: detected,
-    }
-  }
-  const applyLayer = (layer: "hub" | "repo", layerState: { present: boolean; value: CheckDefinition[] | undefined }, source: string) => {
-    if (!layerState.present || !layerState.value) return
-    if (layerState.value.length === 0) {
-      effective.clear()
-      effectiveCleared = true
-      return
-    }
-    effectiveCleared = false
-    for (const check of layerState.value) effective.set(check.id, dtoOf(check, layer, source))
-  }
-  applyLayer("hub", hub, hubSource)
+  const effective = baseEffectiveChecks(model)
+  let clearedByLayer = applyLayerChecks(effective, hub, "hub", hubSource, detectedIds)
   if (repo.present && repo.value) {
-    if (mode === "replace") {
+    if (mode === "merge") {
+      clearedByLayer = applyLayerChecks(effective, repo, "repo", repoSource, detectedIds)
+    } else if (repo.value.length === 0) {
       effective.clear()
-      if (repo.value.length === 0) {
-        effectiveCleared = true
-      } else {
-        effectiveCleared = false
-        for (const check of repo.value) effective.set(check.id, dtoOf(check, "repo", repoSource))
-      }
+      clearedByLayer = true
     } else {
-      applyLayer("repo", repo, repoSource)
+      effective.clear()
+      clearedByLayer = false
+      for (const check of repo.value) effective.set(check.id, checkDtoOf(check, "repo", repoSource, detectedIds))
     }
   }
-  const targetState = targetLayer === "hub" ? hub : repo
-  return {
-    effective: [...effective.values()],
-    explicitTarget: targetState.present ? (targetState.value ?? []) : undefined,
-    cleared: effective.size === 0 && effectiveCleared,
-    targetIsExplicit: targetState.present,
-    mode,
-  }
+  return draftChecksOf(effective, targetLayer === "hub" ? hub : repo, clearedByLayer, mode)
 }
