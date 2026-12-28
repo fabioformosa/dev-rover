@@ -245,15 +245,12 @@ test("a check whose timeout is shorter than its wait still completes green after
   const slots = tempDir("dev-rover-slot-timeout-")
   const project = gitFixture("slot-wait-timeout").project
   const shared = tempDir("dev-rover-slot-timeout-shared-")
-  const worker = path.join(shared, "worker.mjs")
   const marker = path.join(shared, "ran")
-  writeFileSync(worker, [
-    'import { writeFileSync } from "node:fs"',
-    `writeFileSync(${JSON.stringify(marker)}, String(Date.now()))`,
-    "const end = Date.now() + 20",
-    "while (Date.now() < end) {}",
-    "",
-  ].join("\n"))
+  // A shell builtin writes the marker without paying Node startup inside the short check timeout,
+  // so the test measures the wait-vs-timeout semantics instead of startup time under load.
+  const command = process.platform === "win32"
+    ? `echo ran> "${marker}"`
+    : `echo ran > "${marker}"`
   const env = cleanEnv({
     [SLOT_DIR_ENV]: slots,
     [SLOT_BUDGET_ENV]: "1",
@@ -263,7 +260,7 @@ test("a check whose timeout is shorter than its wait still completes green after
   const timer = setTimeout(() => parent.release(), 2500)
   const lines: string[] = []
   try {
-    const summary = await runChecks([{ id: "short-timeout", run: `${quote(process.execPath)} ${quote(worker)}`, timeoutMs: 1200 }], {
+    const summary = await runChecks([{ id: "short-timeout", run: command, timeoutMs: 1200 }], {
       root: project,
       env,
       tempRoot: tempDir("dev-rover-slot-timeout-check-"),
