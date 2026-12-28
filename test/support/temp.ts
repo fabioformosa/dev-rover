@@ -1,7 +1,10 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync, rmdirSync, statSync, type Dirent } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { DEFAULT_CHECK_LOG_DIR } from "../../src/adapters/checks.ts"
+
+// Same value as the product's DEFAULT_CHECK_LOG_DIR; kept local so importing the test temp helper
+// does not pull the configuration/schema graph into every test process.
+const DEFAULT_CHECK_LOG_DIR = path.join(tmpdir(), "dev-rover", "logs")
 
 /**
  * Temporary directories belong to the process that creates them, and die with it.

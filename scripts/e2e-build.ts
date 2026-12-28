@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -43,19 +43,16 @@ function assertRemovableE2eOutput(root: string, out: string): void {
   }
 }
 
-export function buildE2eArtifact(root = ROOT, env = process.env): void {
+export async function buildE2eArtifact(root = ROOT, env = process.env): Promise<void> {
   const out = prepareE2eOutput(root, env)
   const tscPath = path.join(root, "node_modules", "typescript", "bin", "tsc")
   const vitePath = path.join(root, "node_modules", "vite", "bin", "vite.js")
 
-  const tsc = spawnSync(process.execPath, [tscPath, "-p", "tsconfig.build.json", "--outDir", out], { cwd: root, env, stdio: "inherit" })
-  requireStatus(tsc, "tsc", "cannot run tsc")
-  const web = spawnSync(process.execPath, [vitePath, "build", "--config", "vite.web.config.ts"], {
-    cwd: root,
-    stdio: "inherit",
-    env: { ...env, DEV_ROVER_UI_OUT: path.join(out, "ui") },
-  })
-  requireStatus(web, "the web UI build", "cannot build the web UI")
+  // Both write separate subtrees of the isolated output (src/ and ui/), so run them together.
+  await Promise.all([
+    runStep(root, env, [tscPath, "-p", "tsconfig.build.json", "--outDir", out], "tsc", "cannot run tsc"),
+    runStep(root, { ...env, DEV_ROVER_UI_OUT: path.join(out, "ui"), DEV_ROVER_E2E_BUILD: "1" }, [vitePath, "build", "--config", "vite.web.config.ts"], "the web UI build", "cannot build the web UI"),
+  ])
 
   for (const asset of ASSETS) {
     cpSync(path.join(root, asset), path.join(out, asset), {
@@ -78,14 +75,20 @@ export function buildE2eArtifact(root = ROOT, env = process.env): void {
   console.log(`e2e build: ${path.relative(root, out)} ready (server, web UI and assets; the full build and dist/ are untouched)`)
 }
 
-function requireStatus(result: ReturnType<typeof spawnSync>, label: string, errorMessage: string): void {
-  if (result.error) throw new Error(`${errorMessage}: ${result.error.message}`)
-  if (result.status !== 0) throw new Error(`${label} exited with status ${String(result.status)}`)
+function runStep(root: string, env: NodeJS.ProcessEnv, args: string[], label: string, errorMessage: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd: root, env, stdio: "inherit", windowsHide: true })
+    child.once("error", (error) => reject(new Error(`${errorMessage}: ${error.message}`)))
+    child.once("close", (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(`${label} exited with status ${String(code)}`))
+    })
+  })
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    buildE2eArtifact()
+    await buildE2eArtifact()
   } catch (error) {
     console.error(`e2e build: ${error instanceof Error ? error.message : String(error)}`)
     process.exit(1)

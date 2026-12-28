@@ -6,7 +6,7 @@ import { DevRover, type Context } from "../../src/plugin/runtime.ts"
 import { COMMAND_REPORT_KEY, PR_ACTIONS_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { PullRecord, PullReview } from "../../src/engine/types.ts"
-import { git } from "../support/git.ts"
+import { copyRepoTemplate, git } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 /**
@@ -23,8 +23,10 @@ const reviewReport = {
   findings: [{ severity: "MUST-FIX", title: "The header row is missing", location: "src/export.ts:12", detail: "Prove it with the `npm test` check on `export.spec.ts`." }],
 }
 
-function repositoryFixture(options: { headFiles?: Record<string, string>; branchOnly?: boolean } = {}) {
-  const root = tempDir("dev-rover-pr-review-")
+const repoTemplates = new Map<string, { root: string; head: string }>()
+
+function buildRepositoryTemplate(options: { headFiles?: Record<string, string>; branchOnly?: boolean }): { root: string; head: string } {
+  const root = tempDir("dev-rover-pr-review-template-")
   const origin = path.join(root, "acme", "app.git")
   mkdirSync(origin, { recursive: true })
   git(origin, "init", "--quiet", "--bare", "--initial-branch=main")
@@ -59,7 +61,18 @@ function repositoryFixture(options: { headFiles?: Record<string, string>; branch
   git(seed, "push", "--quiet", "origin", "HEAD:main")
   const project = path.join(root, "project")
   git(root, "clone", "--quiet", origin, project)
-  return { root, origin, project, head }
+  return { root, head }
+}
+
+function repositoryFixture(options: { headFiles?: Record<string, string>; branchOnly?: boolean } = {}) {
+  const key = JSON.stringify({ headFiles: options.headFiles ?? {}, branchOnly: options.branchOnly ?? false })
+  let template = repoTemplates.get(key)
+  if (!template) {
+    template = buildRepositoryTemplate(options)
+    repoTemplates.set(key, template)
+  }
+  const root = copyRepoTemplate(template.root, "dev-rover-pr-review-")
+  return { root, origin: path.join(root, "acme", "app.git"), project: path.join(root, "project"), head: template.head }
 }
 
 function pullAnswer(head: string, edit: Record<string, unknown> = {}) {
@@ -281,7 +294,7 @@ export default function create() {
   }
 }
 
-describe("/dev-rover pr — the review of the head", () => {
+describe("/dev-rover pr - the review of the head", { concurrency: true }, () => {
   it("runs the selected reviewers and the coordinator after the read, writes the record once and posts nothing to the forge", async () => {
     const h = harness({
       answers: { "7": pullAnswer("placeholder") },
@@ -510,7 +523,7 @@ describe("/dev-rover pr — the review of the head", () => {
   })
 })
 
-describe("dev_rover_pr — the review choice runs in the same turn", () => {
+describe("dev_rover_pr - the review choice runs in the same turn", { concurrency: true }, () => {
   const explained = async (h: ReturnType<typeof harness>) => {
     h.answer({ "7": pullAnswer(h.head) })
     await h.command("pr 7")
@@ -749,7 +762,7 @@ describe("dev_rover_pr — the review choice runs in the same turn", () => {
   })
 })
 
-describe("dev_rover_pr — redo review and the post-review action turn", () => {
+describe("dev_rover_pr - redo review and the post-review action turn", { concurrency: true }, () => {
   const explained = async (h: ReturnType<typeof harness>) => {
     h.answer({ "7": pullAnswer(h.head) })
     await h.command("pr 7")

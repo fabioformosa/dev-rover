@@ -98,6 +98,7 @@ export default defineConfig(({ command }) => ({
     outDir: resolveWebOutDir(),
     emptyOutDir: true,
     sourcemap: false,
+    ...(process.env.DEV_ROVER_E2E_BUILD === "1" ? { minify: false } : {}),
   },
   server: {
     host: "127.0.0.1",

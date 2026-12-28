@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { doctor, projectFailure, renderDoctorReport } from "../../src/plugin/doctor.ts"
 import { openProject } from "../../src/plugin/project.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { gitFixture } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 function project(policy: Record<string, unknown>, extra: Record<string, unknown> = {}) {
@@ -15,7 +15,7 @@ function project(policy: Record<string, unknown>, extra: Record<string, unknown>
   return openProject(fx.project, { userConfigPath: path.join(fx.root, "no-user-config.jsonc") })
 }
 
-describe("doctor: closing block", () => {
+describe("doctor: closing block", { concurrency: true }, () => {
   it("puts one row per actionable finding with its severity icon", () => {
     const report = renderDoctorReport({
       lines: ["✗ config        bad", "⚠ skills        missing"],
@@ -36,7 +36,7 @@ describe("doctor: closing block", () => {
   })
 })
 
-describe("doctor: adapters", () => {
+describe("doctor: adapters", { concurrency: true }, () => {
   const operations = { fetch: { tool: "get" }, transition: { tool: "move" }, comment: { tool: "say" }, comments: { tool: "said" } }
 
   it("names the MCP tools an adapter needs and the server does not offer", async () => {
@@ -136,7 +136,7 @@ function commandOperations(extra: Record<string, unknown>): Record<string, unkno
   }
 }
 
-describe("doctor: capture fields", () => {
+describe("doctor: capture fields", { concurrency: true }, () => {
   const captureLine = (lines: string[]) => lines.find((line) => line.includes("capture fields"))!
 
   it("says a tracker declares no capture field", async () => {
@@ -226,7 +226,7 @@ describe("doctor: capture fields", () => {
   })
 })
 
-describe("doctor: work item templates", () => {
+describe("doctor: work item templates", { concurrency: true }, () => {
   it("shows the fallback as any and keeps the type-specific mapping", async () => {
     const { lines } = await doctor({ project: project({}), models: [], skills: [] })
     assert.ok(lines.includes("✓ work item templates: any: builtin:work-item · bug: builtin:bug"))
@@ -256,7 +256,7 @@ describe("doctor: work item templates", () => {
   })
 })
 
-describe("doctor: the human gates", () => {
+describe("doctor: the human gates", { concurrency: true }, () => {
   it("warns when neither the project nor the global opencode.json(c) declares a dev-rover permission", async () => {
     const p = project({})
     const xdg = tempDir("dev-rover-doctor-xdg-")
@@ -297,7 +297,7 @@ describe("doctor: the human gates", () => {
   })
 })
 
-describe("doctor: models and router", () => {
+describe("doctor: models and router", { concurrency: true }, () => {
   const modes = { drive_mode: { default: "cruise", eco: "p/cheap#low", cruise: "p/strong#medium" } }
   const routerLine = (lines: string[]) => lines.find((line) => line.includes(" router "))!
   const modelsLine = (lines: string[]) => lines.find((line) => line.includes(" models "))!
@@ -325,7 +325,7 @@ describe("doctor: models and router", () => {
 
 const skillsLine = (lines: string[]) => lines.find((line) => line.startsWith("✓ skills") || line.startsWith("⚠ skills"))!
 
-describe("doctor: skills", () => {
+describe("doctor: skills", { concurrency: true }, () => {
   it("checks the skills of the phases and of the roles the run uses: the reviewers of the policy only", async () => {
     const { lines } = await doctor({ project: project({ reviewers: ["code"] }), models: [], skills: [] })
     const line = skillsLine(lines)
@@ -342,7 +342,7 @@ describe("doctor: skills", () => {
   })
 })
 
-describe("doctor: the repositories discovery found", () => {
+describe("doctor: the repositories discovery found", { concurrency: true }, () => {
   const reposLine = (lines: string[]) => lines.find((line) => line.includes("repositories  "))!
 
   it("summarizes what discovery found, and checks only the repositories with a repo.jsonc", async () => {
@@ -384,8 +384,8 @@ function repositoryHub(extra: Record<string, unknown> = {}) {
   const billing = gitFixture("billing-service")
   const onboarding = gitFixture("s-onboarding-service")
   mkdirSync(path.join(dir, "repos"), { recursive: true })
-  git(dir, "clone", "--quiet", billing.origin, path.join(dir, "repos", "billing-service"))
-  git(dir, "clone", "--quiet", onboarding.origin, path.join(dir, "repos", "s-onboarding-service"))
+  cpSync(billing.project, path.join(dir, "repos", "billing-service"), { recursive: true })
+  cpSync(onboarding.project, path.join(dir, "repos", "s-onboarding-service"), { recursive: true })
   mkdirSync(path.join(dir, "repos", "billing-service", ".dev-rover"), { recursive: true })
   writeFileSync(path.join(dir, "repos", "billing-service", ".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "test", run: "npm test" }] }))
   const config: Record<string, unknown> = {
@@ -398,7 +398,7 @@ function repositoryHub(extra: Record<string, unknown> = {}) {
   return { dir, project: openProject(dir, { userConfigPath: path.join(dir, "no-user-config.jsonc") }) }
 }
 
-describe("doctor: pre-push hooks", () => {
+describe("doctor: pre-push hooks", { concurrency: true }, () => {
   it("reports a pre-push hook that repeats a check, and what only the hook covers", async () => {
     const first = project({})
     writeFileSync(path.join(first.dir, ".dev-rover", "repo.jsonc"), JSON.stringify({ vcs: { main_branch: "main" }, checks: [{ id: "test", run: "npm test" }] }))
@@ -420,7 +420,7 @@ function forgeProject(adapter: string, origin: string, options: Record<string, u
   return openProject(p.dir, { userConfigPath: path.join(p.dir, "no-user-config.jsonc") })
 }
 
-describe("doctor: gitlab forge", () => {
+describe("doctor: gitlab forge", { concurrency: true }, () => {
   const tools = [
     "get_merge_request", "full_patch", "save_merge_request_review", "save_note", "accept_merge_request",
     "save_merge_request", "get_user",
@@ -501,7 +501,7 @@ describe("doctor: gitlab forge", () => {
   })
 })
 
-describe("doctor: bitbucket forge", () => {
+describe("doctor: bitbucket forge", { concurrency: true }, () => {
   const tools = [
     "get_pull_request", "get_pull_request_commits", "get_pull_request_diffstat", "get_pull_request_diff",
     "get_pull_request_comments", "list_pull_requests", "create_pull_request",
@@ -595,7 +595,7 @@ describe("doctor: bitbucket forge", () => {
   })
 })
 
-describe("doctor: Atlassian's official Bitbucket server", () => {
+describe("doctor: Atlassian's official Bitbucket server", { concurrency: true }, () => {
   const site = "11111111-2222-3333-4444-555555555555"
   const tools = ["executeRead", "executeWrite", "executeDestructive", "discover"]
 

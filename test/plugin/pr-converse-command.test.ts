@@ -8,7 +8,7 @@ import { DevRover, type Context } from "../../src/plugin/runtime.ts"
 import { COMMAND_REPORT_KEY, PR_ACTIONS_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { ForgeConversation, ForgePull, ForgeReplyInput, PullRecord } from "../../src/engine/types.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { gitFixture, setRemoteUrl } from "../support/git.ts"
 
 /**
  * `/dev-rover pr <n> reply` end to end: a real project whose origin is `acme/app`, a forge module
@@ -143,7 +143,7 @@ interface HarnessOptions {
 
 function harness(options: HarnessOptions = {}) {
   const fx = gitFixture("app")
-  git(fx.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  setRemoteUrl(fx.project, "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answersFile = path.join(roverDir, "pull.json")
@@ -230,7 +230,7 @@ function harness(options: HarnessOptions = {}) {
   return { ...fx, command, tool, replies, prompts, entries, actionTurns, actionEntry, parseActionBrief, gates, gateAnswers, generated, decisions, disk, stored, save, replyCalls, recordWrites }
 }
 
-describe("/dev-rover pr reply", () => {
+describe("/dev-rover pr reply", { concurrency: true }, () => {
   it("shows every new comment with what it asks and the drafted reply, posting nothing", async () => {
     const h = harness()
     await h.command("pr 7 reply")
@@ -333,7 +333,7 @@ describe("/dev-rover pr reply", () => {
   })
 })
 
-describe("/dev-rover pr reply and decide actions", () => {
+describe("/dev-rover pr reply and decide actions", { concurrency: true }, () => {
   it("renders the reply drafts from an offered action with no post, no gate and no record write", async () => {
     const h = harness()
     const before = JSON.stringify(h.stored())

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import { tempDir } from "../support/temp.ts"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -50,7 +50,7 @@ interface FixtureRun {
   invocations: { tier: string; argv: string[] }[]
 }
 
-function runBudgetGate(options: { counts?: Record<string, number>; failTier?: string; env?: Record<string, string> } = {}): FixtureRun {
+function runBudgetGate(options: { counts?: Record<string, number>; failTier?: string; env?: Record<string, string> } = {}): Promise<FixtureRun> {
   const fixture = tempDir("dev-rover-budget-fixture-")
   mkdirSync(path.join(fixture, "scripts"), { recursive: true })
   writeFileSync(path.join(fixture, "scripts", "test-suite.ts"), FIXTURE_SUITE)
@@ -61,17 +61,26 @@ function runBudgetGate(options: { counts?: Record<string, number>; failTier?: st
     ...(options.failTier ? { DEV_ROVER_BUDGET_FIXTURE_FAIL: options.failTier } : {}),
     ...options.env,
   })
-  const result = spawnSync(process.execPath, [path.join(ROOT, "scripts", "test-budget.ts")], { cwd: fixture, env, encoding: "utf8" })
-  const invocations = existsSync(log)
-    ? readFileSync(log, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { tier: string; argv: string[] })
-    : []
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", invocations }
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(ROOT, "scripts", "test-budget.ts")], { cwd: fixture, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk))
+    child.on("close", (status) => {
+      const invocations = existsSync(log)
+        ? readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as { tier: string; argv: string[] })
+        : []
+      resolve({ status, stdout, stderr, invocations })
+    })
+  })
 }
 
+describe("test budget gate", { concurrency: true }, () => {
 test("the test-budget gate thresholds and package script stay unchanged", () => {
   const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> }
   assert.equal(pkg.scripts["test:budget"], "node scripts/test-budget.ts")
@@ -85,8 +94,8 @@ test("the test-budget gate thresholds and package script stay unchanged", () => 
   assert.doesNotMatch(budget, /process\.exit\(0\)\s*\/\/ bypass/i)
 })
 
-test("the test-budget gate runs every tier from real suite output and exits green on a passing pyramid", () => {
-  const run = runBudgetGate({ counts: { unit: 50, contract: 10, plugin: 10 } })
+test("the test-budget gate runs every tier from real suite output and exits green on a passing pyramid", async () => {
+  const run = await runBudgetGate({ counts: { unit: 50, contract: 10, plugin: 10 } })
   assert.equal(run.status, 0, `gate failed: ${run.stdout}\n${run.stderr}`)
   assert.match(run.stdout, /pyramid check passed/)
   assert.match(run.stdout, /unit\s+50\s+71%\s+\d+s\s+30s/)
@@ -99,26 +108,27 @@ test("the test-budget gate runs every tier from real suite output and exits gree
   assert.ok(run.invocations[2]?.argv.includes("test/plugin/*.test.ts"))
 })
 
-test("the test-budget gate fails at runtime when a tier exceeds its budget", () => {
-  const run = runBudgetGate({ env: { DEV_ROVER_BUDGET_UNIT: "1" } })
+test("the test-budget gate fails at runtime when a tier exceeds its budget", async () => {
+  const run = await runBudgetGate({ env: { DEV_ROVER_BUDGET_UNIT: "1" } })
   assert.equal(run.status, 1, "a tier over budget must fail the gate")
   assert.match(run.stderr, /pyramid check failed/)
   assert.match(run.stderr, /the unit tier took \d+s, over its 0s budget/)
 
-  const pluginRun = runBudgetGate({ env: { DEV_ROVER_BUDGET_PLUGIN: "1" } })
+  const pluginRun = await runBudgetGate({ env: { DEV_ROVER_BUDGET_PLUGIN: "1" } })
   assert.equal(pluginRun.status, 1, "a slow tier over budget must fail the gate")
   assert.match(pluginRun.stderr, /the plugin tier took \d+s, over its 0s budget/)
 })
 
-test("the test-budget gate fails at runtime when the unit share falls under the floor", () => {
-  const run = runBudgetGate({ counts: { unit: 1, contract: 50, plugin: 50 } })
+test("the test-budget gate fails at runtime when the unit share falls under the floor", async () => {
+  const run = await runBudgetGate({ counts: { unit: 1, contract: 50, plugin: 50 } })
   assert.equal(run.status, 1, "a unit-heavy share below 40% must fail the gate")
   assert.match(run.stderr, /the unit tier is \d+% of the tests, under the 40% floor/)
 })
 
-test("the test-budget gate propagates a red suite instead of reporting green", () => {
-  const run = runBudgetGate({ failTier: "contract" })
+test("the test-budget gate propagates a red suite instead of reporting green", async () => {
+  const run = await runBudgetGate({ failTier: "contract" })
   assert.equal(run.status, 1, "a failing tier must fail the gate")
   assert.match(run.stdout, /not ok 1 - fixture failure/)
   assert.doesNotMatch(run.stdout, /pyramid check passed/)
+})
 })

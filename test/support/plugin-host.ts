@@ -12,7 +12,7 @@ import type { Brief } from "../../src/engine/types.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { startFakeLlm, type LlmAnswer, type LlmRequest } from "./fake-llm.ts"
 import { hostConfig } from "./host-config.ts"
-import { commitFile, git, gitFixture } from "./git.ts"
+import { commitFile, gitFixture } from "./git.ts"
 import { tempDir } from "./temp.ts"
 
 /**
@@ -138,7 +138,21 @@ const fakeTrackerServer = Plugin.define({
   },
 })
 
-export const fx = gitFixture("app")
+// A skill of the project and its configuration, committed and pushed in one fixture commit:
+// dev-rover puts the skill in the context of the dev worker, in its worktree.
+export const fx = gitFixture("app", {
+  files: {
+    ".opencode/skills/test-driven-development/SKILL.md": "---\nname: test-driven-development\ndescription: Red, green, refactor.\n---\n\nRED-GREEN-MARKER: write the failing test first.\n",
+    ".dev-rover/config.jsonc": JSON.stringify({
+      tracker: { adapter: "local-md", language: "it" },
+      run: { reviewers: [] },
+      release: { adapter: "skill", options: { skill: "fixture-release" }, params: { kind: "snapshot" } },
+    }),
+    ".dev-rover/repo.jsonc": JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }),
+  },
+  message: "fixture skill and configuration",
+  push: true,
+})
 export const root = tempDir("dev-rover-host-")
 export const fixtureRoots = [fx.root, root]
 const originalXdg = process.env.XDG_CONFIG_HOME
@@ -146,18 +160,6 @@ process.env.XDG_CONFIG_HOME = path.join(root, "xdg")
 // The user's drive modes: eco by default, with one layer, so no router; cruise adds one, and a router.
 mkdirSync(path.join(root, "xdg", "dev-rover"), { recursive: true })
 writeFileSync(path.join(root, "xdg", "dev-rover", "config.jsonc"), JSON.stringify({ drive_mode: { eco: "fake/fast", cruise: "fake/fast" } }))
-// A skill of the project, committed: dev-rover puts it in the context of the dev worker, in its worktree.
-mkdirSync(path.join(fx.project, ".opencode", "skills", "test-driven-development"), { recursive: true })
-commitFile(fx.project, ".opencode/skills/test-driven-development/SKILL.md", "---\nname: test-driven-development\ndescription: Red, green, refactor.\n---\n\nRED-GREEN-MARKER: write the failing test first.\n")
-git(fx.project, "push", "--quiet", "origin", "HEAD:main")
-mkdirSync(path.join(fx.project, ".dev-rover"))
-commitFile(fx.project, ".dev-rover/config.jsonc", JSON.stringify({
-  tracker: { adapter: "local-md", language: "it" },
-  run: { reviewers: [] },
-  release: { adapter: "skill", options: { skill: "fixture-release" }, params: { kind: "snapshot" } },
-}))
-commitFile(fx.project, ".dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "node", run: "node --version" }], vcs: { main_branch: "main" } }))
-git(fx.project, "push", "--quiet", "origin", "HEAD:main")
 export const tracker = new LocalMdTracker({ dir: path.join(fx.project, "tasks"), prefix: "DR", templates })
 
 export let host: Awaited<ReturnType<typeof OpenCode.create>>
@@ -241,7 +243,7 @@ async function answerForm(sessionID: string, formID: string): Promise<void> {
 before(async () => {
   mkdirSync(path.join(root, "config"), { recursive: true })
   host = await OpenCode.create({
-    database: { path: path.join(root, "db.sqlite") },
+    database: { path: ":memory:" },
     models: { fetch: false },
     config: {
       directory: path.join(root, "config"),
@@ -259,10 +261,22 @@ before(async () => {
   poller = Promise.all([pollPermissions(), pollForms()]).then(() => undefined)
 })
 
+async function runSettled(sessionID: string, id: string): Promise<boolean> {
+  const transcript = `${(await messages(sessionID)).join("\n")}\n${JSON.stringify(await history(sessionID))}`
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(
+    `(?:${escaped} (?:is done|stopped|did not start)|(?:DONE|STOPPED|PAUSED|NOT STARTED|PARTLY DONE) - ${escaped}|launch was not confirmed)`,
+  ).test(transcript)
+}
+
 afterEach(async () => {
   state.script = commandReport
   state.formScripts.length = 0
   for (const [sessionID, id] of launched) {
+    if (await runSettled(sessionID, id)) {
+      await host.session.wait({ sessionID }).catch(() => {})
+      continue
+    }
     await host.session.command({ sessionID, name: "dev-rover", text: `stop ${id}` })
     const stopped = await assistantSays(sessionID, new RegExp(`(?:Stopping ${id} at|No run of ${id} is active)`))
     if (stopped.startsWith("Stopping")) {

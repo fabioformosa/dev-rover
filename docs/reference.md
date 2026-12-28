@@ -640,7 +640,11 @@ a model turn.
   active check before the per-check timeout starts, direct scripts participate, and children inherit
   `DEV_ROVER_SLOT_TOKEN` to avoid double-holding; the per-checkout suite lock and run guards are unchanged.
   `scripts/test-shard.ts` derives its test-file concurrency from available CPUs
-  (`DEV_ROVER_TEST_CONCURRENCY` overrides it).
+  (`DEV_ROVER_TEST_CONCURRENCY` overrides it). `scripts/test-suite.ts` orders selected files slowest-first
+  from the timing table, builds the shared git fixture seed once per invocation for tests that import
+  `test/support/git.ts` or `plugin-host.ts`, and supports `--shared-isolation` (used by `npm run test:unit`
+  and the `test:budget` unit tier) to run unit files in shared-isolation batches; the plugin host uses an
+  in-memory SQLite database and copied prepared fixtures (including linked worktrees) across tests.
   `scripts/test-shard-timings.ts` remains an optional balancing aid: untimed test files use
   `DEFAULT_WEIGHT_MS` (5000 ms) in exactly one shard, and the explicit refresh tool
   (`scripts/refresh-shard-timings.ts`, `npm run test:timings`) parses TAP/NDJSON per-file durations (the

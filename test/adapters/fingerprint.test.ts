@@ -5,7 +5,7 @@ import { describe, it } from "node:test"
 import { contentFingerprint } from "../../src/adapters/fingerprint.ts"
 import { git, gitFixture } from "../support/git.ts"
 
-describe("content fingerprint", () => {
+describe("content fingerprint", { concurrency: true }, () => {
   it("follows the files a check sees, committed or not, and never the ignored ones", async () => {
     const { project } = gitFixture("app")
     writeFileSync(path.join(project, ".gitignore"), "build/\n")

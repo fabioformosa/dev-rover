@@ -16,7 +16,7 @@ function checksEvents(h: ReturnType<typeof harness>): CheckResult[][] {
   return h.events.filter((event) => event.type === "checks").map((event) => event.results)
 }
 
-describe("checks — per-check ceiling", () => {
+describe("checks — per-check ceiling", { concurrency: true }, () => {
   it("kills a slow check at its own ceiling and reports the timeout with its duration", async () => {
     const dir = tempDir("dev-rover-checks-timeout-")
     const logDir = path.join(dir, "logs")
@@ -183,7 +183,7 @@ describe("checks — per-check ceiling", () => {
   })
 })
 
-describe("checks — the launch flag across resume", () => {
+describe("checks — the launch flag across resume", { concurrency: true }, () => {
   async function stoppedWithFlag(config = testConfig()) {
     const a = harness({ config, sessionId: "ses_a" })
     a.deps.checkTimeoutFlag = "45m"

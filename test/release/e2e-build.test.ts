@@ -59,7 +59,7 @@ test("E2E builds one minimal isolated artifact without invoking the full build o
   try {
     process.chdir(root)
     const build = await import("../../scripts/e2e-build.ts")
-    build.buildE2eArtifact(root, env)
+    await build.buildE2eArtifact(root, env)
     const out = e2eOutDir(root, env)
     assert.equal(out, path.join(root, "dist-e2e-isolated"))
     assert.equal(existsSync(path.join(out, "ui", "index.html")), true, "the web UI is built into the isolated output")

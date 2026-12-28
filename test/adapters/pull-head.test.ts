@@ -3,22 +3,32 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { GitCli } from "../../src/adapters/git.ts"
-import { commitFile, git, gitFixture } from "../support/git.ts"
+import { commitFile, copyGitFixture, git, gitFixture } from "../support/git.ts"
 
 /**
  * A pull request head that exists on the origin only as `refs/pull/7/head`: a branch forked from
  * main, its commit pushed under the pull ref, and no branch of that name anywhere.
  */
+const templates = new Map<string, ReturnType<typeof gitFixture>>()
+const templateData = new Map<string, { base: string; head: string }>()
+
 function pullSetup() {
-  const fx = gitFixture()
+  let data = templateData.get("pull")
+  if (!data) {
+    const fx = gitFixture()
+    const base = fx.remoteMain()
+    git(fx.project, "fetch", "--quiet", "origin", "main")
+    git(fx.project, "checkout", "--quiet", "-B", "pr-branch", "origin/main")
+    const head = commitFile(fx.project, "export.ts", "export const rows = []\n")
+    git(fx.project, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
+    git(fx.project, "checkout", "--quiet", "-B", "main", "origin/main")
+    data = { base, head }
+    templateData.set("pull", data)
+    templates.set("pull", fx)
+  }
+  const fx = copyGitFixture(templates.get("pull")!, "dev-rover-pull-pull-")
   const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees") })
-  const base = fx.remoteMain()
-  git(fx.project, "fetch", "--quiet", "origin", "main")
-  git(fx.project, "checkout", "--quiet", "-B", "pr-branch", "origin/main")
-  const head = commitFile(fx.project, "export.ts", "export const rows = []\n")
-  git(fx.project, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
-  git(fx.project, "checkout", "--quiet", "-B", "main", "origin/main")
-  return { fx, cli, base, head }
+  return { fx, cli, base: data.base, head: data.head }
 }
 
 /**
@@ -26,15 +36,22 @@ function pullSetup() {
  * no `refs/pull/<n>/head` is served at all.
  */
 function branchSetup() {
-  const fx = gitFixture()
+  let data = templateData.get("branch")
+  if (!data) {
+    const fx = gitFixture()
+    const base = fx.remoteMain()
+    git(fx.project, "fetch", "--quiet", "origin", "main")
+    git(fx.project, "checkout", "--quiet", "-B", "feature/x", "origin/main")
+    const head = commitFile(fx.project, "export.ts", "export const rows = []\n")
+    git(fx.project, "push", "--quiet", "origin", `${head}:refs/heads/feature/x`)
+    git(fx.project, "checkout", "--quiet", "-B", "main", "origin/main")
+    data = { base, head }
+    templateData.set("branch", data)
+    templates.set("branch", fx)
+  }
+  const fx = copyGitFixture(templates.get("branch")!, "dev-rover-pull-branch-")
   const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees") })
-  const base = fx.remoteMain()
-  git(fx.project, "fetch", "--quiet", "origin", "main")
-  git(fx.project, "checkout", "--quiet", "-B", "feature/x", "origin/main")
-  const head = commitFile(fx.project, "export.ts", "export const rows = []\n")
-  git(fx.project, "push", "--quiet", "origin", `${head}:refs/heads/feature/x`)
-  git(fx.project, "checkout", "--quiet", "-B", "main", "origin/main")
-  return { fx, cli, base, head }
+  return { fx, cli, base: data.base, head: data.head }
 }
 
 /**
@@ -42,15 +59,22 @@ function branchSetup() {
  * ref, so a later force-push leaves the forge's old sha unreachable from this repository too.
  */
 function remoteHeadSetup() {
-  const fx = gitFixture()
+  let data = templateData.get("remote")
+  if (!data) {
+    const fx = gitFixture()
+    const base = fx.remoteMain()
+    const author = fx.clone("author")
+    git(author, "fetch", "--quiet", "origin")
+    git(author, "checkout", "--quiet", "-B", "feature/x", "origin/main")
+    const head = commitFile(author, "export.ts", "export const rows = []\n")
+    git(author, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
+    data = { base, head }
+    templateData.set("remote", data)
+    templates.set("remote", fx)
+  }
+  const fx = copyGitFixture(templates.get("remote")!, "dev-rover-pull-remote-")
   const cli = new GitCli({ repoDir: () => fx.project, worktreeRoot: path.join(fx.root, "worktrees") })
-  const base = fx.remoteMain()
-  const author = fx.clone("author")
-  git(author, "fetch", "--quiet", "origin")
-  git(author, "checkout", "--quiet", "-B", "feature/x", "origin/main")
-  const head = commitFile(author, "export.ts", "export const rows = []\n")
-  git(author, "push", "--quiet", "origin", `${head}:refs/pull/7/head`)
-  return { fx, cli, base, head, author }
+  return { fx, cli, base: data.base, head: data.head, author: path.join(fx.root, "author") }
 }
 
 /** What the review asks the git port for: the number, the base branch and the forge's head. */

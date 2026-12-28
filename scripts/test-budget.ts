@@ -16,6 +16,7 @@ const tiers = [
   {
     name: "unit",
     globs: ["test/command/*.test.ts", "test/config/*.test.ts", "test/engine/*.test.ts", "test/template/*.test.ts", "test/release/*.test.ts"],
+    args: ["--shared-isolation"],
     wall: Number(process.env.DEV_ROVER_BUDGET_UNIT ?? 30_000),
     share: 0.4,
   },
@@ -41,9 +42,10 @@ const tiers = [
 const measured: { name: string; tests: number; wall: number; budget: number; share: number }[] = []
 for (const tier of tiers) {
   const started = Date.now()
-  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", "--reporter=tap", ...tier.globs], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 })
+  const extraArgs = (tier as { args?: readonly string[] }).args ?? []
+  const result = spawnSync(process.execPath, ["scripts/test-suite.ts", "--reporter=tap", ...extraArgs, ...tier.globs], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 })
   const wall = Date.now() - started
-  const tests = Number(/^# tests (\d+)$/m.exec(result.stdout ?? "")?.[1] ?? 0)
+  const tests = [...(result.stdout ?? "").matchAll(/^# tests (\d+)$/gm)].reduce((sum, match) => sum + Number(match[1]), 0)
   measured.push({ name: tier.name, tests, wall, budget: tier.wall, share: 0 })
   if (result.status !== 0) {
     process.stdout.write(result.stdout ?? "")

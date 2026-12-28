@@ -6,7 +6,7 @@ import { DevRover, type Context } from "../../src/plugin/runtime.ts"
 import { chatLanguageDirective, COMMAND_REPORT_KEY, PR_ACTIONS_KEY, PR_DECISION_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import type { ForgePull, ForgeReviewInput, PullRecord } from "../../src/engine/types.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { gitFixture, setRemoteUrl } from "../support/git.ts"
 
 /**
  * A real project whose origin is `acme/app`, a forge module answering from a file, and the plugin
@@ -92,7 +92,7 @@ function storage(): KeyValue & { values: Map<string, unknown> } {
 
 function harness(options: { answers?: Record<string, unknown>; config?: Record<string, unknown>; omitPublishReview?: boolean } = {}) {
   const fx = gitFixture("app")
-  git(fx.project, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+  setRemoteUrl(fx.project, "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answersFile = path.join(roverDir, "pull.json")
@@ -184,7 +184,7 @@ function harness(options: { answers?: Record<string, unknown>; config?: Record<s
   return { ...fx, command, tool, replies, prompts, entries, actionTurns, actionEntry, parseActionBrief, gates, gateAnswers, decisions, disk, stored, save, answer, publishCalls, reviewed, pullKey }
 }
 
-describe("/dev-rover pr publish — the approval", () => {
+describe("/dev-rover pr publish - the approval", { concurrency: true }, () => {
   it("keeps published PR prose in pr.language and tracker content in tracker.language when chat.language is concrete", async () => {
     const h = harness({ config: { chat: { language: "it" }, tracker: { adapter: "local-md", language: "en" }, pr: { language: "en" } } })
     await h.reviewed()

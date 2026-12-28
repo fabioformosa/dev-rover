@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { refinePrompt } from "../../src/engine/verdict.ts"
@@ -8,7 +8,7 @@ import { COMMAND_REPORT_KEY, chatLanguageDirective, PR_ACTIONS_KEY, PR_DECISION_
 import { PluginStore, type KeyValue } from "../../src/plugin/store.ts"
 import type { PullExplainBrief } from "../../src/engine/pull.ts"
 import type { ForgePull, PullRecord } from "../../src/engine/types.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { git, gitFixture, setRemoteUrl } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 /**
@@ -111,7 +111,7 @@ function harness(options: {
   mcp?: Record<string, unknown | ((args: Record<string, unknown>) => unknown)>
 } = {}) {
   const fx = gitFixture("app")
-  git(fx.project, "remote", "set-url", "origin", options.origin ?? "https://github.com/acme/app.git")
+  setRemoteUrl(fx.project, options.origin ?? "https://github.com/acme/app.git")
   const roverDir = path.join(fx.project, ".dev-rover")
   mkdirSync(roverDir, { recursive: true })
   const answers = path.join(roverDir, "pull.json")
@@ -170,9 +170,9 @@ function hubHarness(options: {
   for (const checkout of options.checkouts ?? [{ folder: "checkouts/other", origin: "https://github.com/acme/other.git" }]) {
     const dir = path.join(hub, checkout.folder)
     mkdirSync(path.dirname(dir), { recursive: true })
-    // Cloned from a local bare repository, then pointed at the forge URL the test names: no network.
-    git(hub, "clone", "--quiet", source.origin, dir)
-    git(dir, "remote", "set-url", "origin", checkout.origin)
+    // Copied from a local clone, then pointed at the forge URL the test names: no network, no clone fork.
+    cpSync(source.project, dir, { recursive: true })
+    setRemoteUrl(dir, checkout.origin)
     mkdirSync(path.join(dir, ".dev-rover"), { recursive: true })
     writeFileSync(path.join(dir, ".dev-rover", "repo.jsonc"), JSON.stringify({
       forge: { adapter: "script", options: { module: "./fake-forge.mjs", explain_max_patch_lines: 0 } },
@@ -270,7 +270,7 @@ function projectHarness(directory: string, mcp?: Record<string, unknown | ((args
   }
 }
 
-describe("/dev-rover pr", () => {
+describe("/dev-rover pr", { concurrency: true }, () => {
   it("reads a pull request by number, prints the report and remembers what it saw", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
@@ -419,7 +419,7 @@ describe("/dev-rover pr", () => {
   })
 })
 
-describe("/dev-rover pr in a multi-repository project", () => {
+describe("/dev-rover pr in a multi-repository project", { concurrency: true }, () => {
   const url = "https://github.com/acme/other/pull/7"
   const checkoutPull = () => pull({ url, headRepo: "acme/other" })
 
@@ -547,7 +547,7 @@ describe("/dev-rover pr in a multi-repository project", () => {
   })
 })
 
-describe("/dev-rover pr explanation turn", () => {
+describe("/dev-rover pr explanation turn", { concurrency: true }, () => {
   it("starts one turn after a successful read, with the playbook and the brief of the new head", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7")
@@ -628,7 +628,7 @@ describe("/dev-rover pr explanation turn", () => {
   })
 })
 
-describe("/dev-rover pr verdict", () => {
+describe("/dev-rover pr verdict", { concurrency: true }, () => {
   it("offers exactly the adapter's actions and starts the decision turn", async () => {
     const h = harness({ answers: { "7": pull() } })
     await h.command("pr 7 decide")
@@ -862,7 +862,7 @@ describe("/dev-rover pr verdict", () => {
   })
 })
 
-describe("dev_rover_pr", () => {
+describe("dev_rover_pr", { concurrency: true }, () => {
   it("refuses an unknown pull request with one actionable line and writes nothing", async () => {
     // The forge answers for #9, so the missing-record refusal is the only thing between the read and
     // `savePull`: without it the tool attempts that write instead of stopping with the line below.
@@ -1102,7 +1102,7 @@ describe("dev_rover_pr", () => {
   })
 })
 
-describe("dev_rover_pr in a multi-repository project", () => {
+describe("dev_rover_pr in a multi-repository project", { concurrency: true }, () => {
   const checkoutPull = (repo: string) => pull({ url: `https://github.com/acme/${repo}/pull/7`, headRepo: `acme/${repo}` })
 
   it("records the explanation and the chosen action on the resolved checkout's record", async () => {
@@ -1173,7 +1173,7 @@ describe("dev_rover_pr in a multi-repository project", () => {
   })
 })
 
-describe("/dev-rover pr on Bitbucket Cloud", () => {
+describe("/dev-rover pr on Bitbucket Cloud", { concurrency: true }, () => {
   const sha = "a".repeat(40)
   const url = "https://bitbucket.org/acme/app/pull-requests/7"
   const mcp = {
@@ -1236,7 +1236,7 @@ describe("/dev-rover pr on Bitbucket Cloud", () => {
   })
 })
 
-describe("/dev-rover pr step actions", () => {
+describe("/dev-rover pr step actions", { concurrency: true }, () => {
   const parseBrief = (value: string): Record<string, unknown> => {
     const fence = /```json\n([\s\S]*?)\n```/.exec(value.slice(value.indexOf("## Brief")))
     assert.ok(fence, value)

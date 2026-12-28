@@ -11,7 +11,7 @@ import { COMMAND_REPORT_KEY, PR_ACTIONS_KEY } from "../../src/plugin/prompts.ts"
 import type { KeyValue } from "../../src/plugin/store.ts"
 import { loadTemplates } from "../../src/template/index.ts"
 import { testConfig } from "../support/fakes.ts"
-import { git } from "../support/git.ts"
+import { copyRepoTemplate, git } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 /**
@@ -90,8 +90,10 @@ function storage(): KeyValue & { values: Map<string, unknown>; writes: string[] 
   }
 }
 
-function repositoryFixture(options: { branchExists: boolean }) {
-  const root = tempDir("dev-rover-pr-address-")
+const repoTemplates = new Map<boolean, { root: string; head: string }>()
+
+function buildRepositoryTemplate(branchExists: boolean): { root: string; head: string } {
+  const root = tempDir("dev-rover-pr-address-template-")
   const origin = path.join(root, "acme", "app.git")
   mkdirSync(origin, { recursive: true })
   git(origin, "init", "--quiet", "--bare", "--initial-branch=main")
@@ -111,7 +113,7 @@ function repositoryFixture(options: { branchExists: boolean }) {
   git(seed, "add", ".")
   git(seed, "commit", "--quiet", "-m", "Add the export endpoint")
   const head = git(seed, "rev-parse", "HEAD")
-  if (options.branchExists) git(seed, "push", "--quiet", "origin", `${head}:refs/heads/${branch}`)
+  if (branchExists) git(seed, "push", "--quiet", "origin", `${head}:refs/heads/${branch}`)
   git(seed, "checkout", "--quiet", "main")
   writeFileSync(path.join(seed, "CHANGELOG.md"), "next\n")
   git(seed, "add", ".")
@@ -119,7 +121,17 @@ function repositoryFixture(options: { branchExists: boolean }) {
   git(seed, "push", "--quiet", "origin", "HEAD:main")
   const project = path.join(root, "project")
   git(root, "clone", "--quiet", origin, project)
-  return { root, origin, project, head }
+  return { root, head }
+}
+
+function repositoryFixture(options: { branchExists: boolean }) {
+  let template = repoTemplates.get(options.branchExists)
+  if (!template) {
+    template = buildRepositoryTemplate(options.branchExists)
+    repoTemplates.set(options.branchExists, template)
+  }
+  const root = copyRepoTemplate(template.root, "dev-rover-pr-address-")
+  return { root, origin: path.join(root, "acme", "app.git"), project: path.join(root, "project"), head: template.head }
 }
 
 interface ChildSession {
@@ -339,7 +351,7 @@ const addressActions = [
   { key: "redo-address", label: "Redo the address" },
 ]
 
-describe("/dev-rover pr address actions and the address action turn", () => {
+describe("/dev-rover pr address actions and the address action turn", { concurrency: true }, () => {
   it("renders the numbered split proposal from Address and Redo the address with no gate, write, worker or charged turn", async () => {
     const h = await harness()
     h.save(h.seedRecord)

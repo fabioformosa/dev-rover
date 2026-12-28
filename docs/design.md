@@ -2068,7 +2068,11 @@ Three things keep that table honest instead of aspirational:
   as a red and stops the work item. `--force` skips the guards. A full Node suite or shard run
   additionally takes one machine-wide slot, consults the content-keyed green cache (never for coverage
   runs) and records only green runs that left the tree untouched; `scripts/test-shard.ts` derives its
-  file concurrency from available CPUs (or `DEV_ROVER_TEST_CONCURRENCY`).
+  file concurrency from available CPUs (or `DEV_ROVER_TEST_CONCURRENCY`). The suite orders selected
+  files slowest-first from the timing table, builds the git fixture seed once per invocation for tests
+  that use the git/plugin-host fixture helper, and supports `--shared-isolation` (used by
+  `npm run test:unit` and the `test:budget` unit tier) to run unit files in a few shared-isolation
+  batches so module startup is paid once per batch.
 
 Measured on the same 10-logical-CPU Windows laptop and load with a fresh `DEV_ROVER_CACHE_DIR` (no facet
 reused): baseline (ba2a630) `npm run check:parallel`: total 1034.1s — typecheck 12.5s, lint 275.8s,
@@ -2077,6 +2081,28 @@ post-change `npm run check:parallel`: total 950.0s — typecheck 13.2s, lint 272
 test-contract 935.0s, test-rest 940.0s, test-web 245.8s, test-e2e-web 128.6s. Targeted per-file
 improvements: `test/ui/distribution.test.ts` 67.8s -> 60.3s and `test/plugin/chat.test.ts` 60.6s -> 59.2s; after the timing-table refresh, untimed files carry `DEFAULT_WEIGHT_MS` and the
 rebalanced shards remove the stale underestimated weight that left the rest shard on the critical path.
+
+Task 9 closed the remaining `npm run test:budget` gap with unchanged thresholds, timeouts, ceilings,
+tests and assertions. On the same 12-logical-CPU (2P+8E) Windows machine the pre-change run at head
+`9301450` measured unit 48s (budget 30s), contract 160s (150s) and plugin 654s (600s). The final real
+`npm run test:budget` run printed:
+
+```text
+tier      tests   share   wall        budget
+unit      1160    55%     24s         30s
+contract  368     17%     122s        150s
+plugin    586     28%     500s        600s
+
+pyramid check passed
+```
+
+The improvement came from test-harness and test-file work only: `test/support/temp.ts` no longer
+imports the configuration graph, git fixtures share one seed per suite invocation, read HEAD from
+metadata and copy prepared templates including linked worktrees, the unit tier runs in shared-isolation
+batches with slowest-first ordering, plugin fixtures use an in-memory SQLite host database and reused
+repository templates, settled launches skip redundant stop turns, the E2E artifact runs `tsc` and Vite
+together without minification, and `scripts/test-shard-timings.ts` was refreshed from measured
+per-file NDJSON durations. No production `src/` file, timeout, ceiling or gate threshold changed.
 
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { DEFAULT_REPO } from "../../src/engine/types.ts"
 import { openProject } from "../../src/plugin/project.ts"
-import { git, gitFixture } from "../support/git.ts"
+import { gitFixture } from "../support/git.ts"
 import { tempDir } from "../support/temp.ts"
 
 /** A project directory that is not a repository, with other people's clones under repos/. */
@@ -13,13 +13,13 @@ function hub(roots: string[] = ["repos"], extra: Record<string, unknown> = {}) {
   const billing = gitFixture("billing-service")
   const onboarding = gitFixture("s-onboarding-service")
   mkdirSync(path.join(dir, "repos"), { recursive: true })
-  const clone = (origin: string, folder: string, parent = path.join(dir, "repos")) => {
+  const clone = (source: string, folder: string, parent = path.join(dir, "repos")) => {
     const target = path.join(parent, folder)
-    git(dir, "clone", "--quiet", origin, target)
+    cpSync(source, target, { recursive: true })
     return target
   }
-  clone(billing.origin, "billing-service")
-  clone(onboarding.origin, "s-onboarding-service")
+  clone(billing.project, "billing-service")
+  clone(onboarding.project, "s-onboarding-service")
   mkdirSync(path.join(dir, ".dev-rover"))
   writeFileSync(path.join(dir, ".dev-rover", "config.jsonc"), JSON.stringify({
     tracker: { adapter: "local-md" },
@@ -51,7 +51,7 @@ describe("project — resolving a repository name", () => {
     const outside = gitFixture("reporting")
     const elsewhere = path.join(h.dir, "elsewhere")
     mkdirSync(elsewhere, { recursive: true })
-    git(h.dir, "clone", "--quiet", outside.origin, path.join(elsewhere, "reporting"))
+    cpSync(outside.project, path.join(elsewhere, "reporting"), { recursive: true })
 
     assert.equal(h.project.repoDir("billing-service"), path.join(h.dir, "repos", "billing-service"))
     assert.throws(() => h.project.repoDir("reporting"), /not found under repos\.discovery\.roots/)
@@ -65,7 +65,7 @@ describe("project — resolving a repository name", () => {
 
   it("refuses to pick between two clones with the same name", () => {
     const h = hub()
-    h.clone(h.billing.origin, "billing-service-again")
+    h.clone(h.billing.project, "billing-service-again")
 
     assert.throws(() => h.reopen().repoDir("billing-service"), /ambiguous/)
   })
