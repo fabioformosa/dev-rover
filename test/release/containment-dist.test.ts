@@ -21,7 +21,7 @@ test("the containment launcher resolves from source and is required in the built
   }
   assert.equal(pkg.scripts?.install, undefined, "no install step compiles or downloads a native helper")
   assert.equal(pkg.scripts?.postinstall, undefined, "no install-time native dependency")
-  assert.deepEqual(Object.keys(pkg.dependencies ?? {}).sort(), ["@opencode/plugin", "ajv", "jsonata", "jsonc-parser", "zod"])
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}).sort((left, right) => left.localeCompare(right)), ["@opencode/plugin", "ajv", "jsonata", "jsonc-parser", "zod"])
 })
 
 test("the compiled dist launcher runs and cleans descendants of a command started from dist", async () => {

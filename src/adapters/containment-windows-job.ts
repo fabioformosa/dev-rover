@@ -221,6 +221,7 @@ class ContainmentJob {
   static int Main() {
     string resultFile = Read("DEV_ROVER_CONTAINMENT_JOB_RESULT");
     string killFile = Read("DEV_ROVER_CONTAINMENT_JOB_KILL");
+    string startedFile = Read("DEV_ROVER_CONTAINMENT_JOB_STARTED");
     bool forceFailure = Read("DEV_ROVER_CONTAINMENT_JOB_FORCE_FAIL") == "1";
     bool shell = Read("DEV_ROVER_CONTAINMENT_JOB_MODE") == "shell";
     string target = FromBase64("DEV_ROVER_CONTAINMENT_JOB_TARGET");
@@ -290,6 +291,13 @@ class ContainmentJob {
       return 0;
     }
     ResumeThread(process.hThread);
+    if (startedFile.Length > 0) {
+      try {
+        File.WriteAllText(startedFile, "");
+      } catch {
+        // The started marker is only an optimization for timeout accounting.
+      }
+    }
 
     int managerPid;
     IntPtr manager = IntPtr.Zero;
@@ -355,15 +363,7 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-/**
- * Compiles once into a content-addressed cache under the OS temp folder. A lock file makes
- * concurrent processes wait for the single build instead of replacing an executable in use.
- */
-export function windowsJobHelperPath(): string {
-  const hash = createHash("sha256").update(WINDOWS_JOB_HELPER_SOURCE).digest("hex").slice(0, 16)
-  const cacheRoot = join(tmpdir(), "dev-rover-containment-helper")
-  const executable = join(cacheRoot, `containment-job-${hash}.exe`)
-  if (existsSync(executable)) return executable
+function findHelperCompiler(): string {
   const systemRoot = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows"
   const compilers = [
     join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
@@ -371,11 +371,13 @@ export function windowsJobHelperPath(): string {
   ]
   const compiler = compilers.find((candidate) => existsSync(candidate))
   if (!compiler) throw new Error("no .NET Framework C# compiler found to build the Windows containment helper")
-  mkdirSync(cacheRoot, { recursive: true })
-  const lock = `${executable}.lock`
-  const deadline = Date.now() + 90_000
+  return compiler
+}
+
+/** Returns the lock file we own, or undefined when another process already built the helper. */
+function acquireHelperBuildLock(executable: string, lock: string, deadline: number): string | undefined {
   for (;;) {
-    if (existsSync(executable)) return executable
+    if (existsSync(executable)) return undefined
     try {
       const fd = openSync(lock, "wx")
       try {
@@ -383,26 +385,34 @@ export function windowsJobHelperPath(): string {
       } finally {
         closeSync(fd)
       }
-      break
+      return lock
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
     }
-    try {
-      if (Date.now() - statSync(lock).mtimeMs > 30_000) {
-        rmSync(lock, { force: true })
-        continue
-      }
-    } catch {
-      continue
-    }
+    if (removeStaleBuildLock(lock)) continue
     if (Date.now() > deadline) throw new Error("timed out waiting for the Windows containment helper build lock")
     sleepSync(50)
   }
+}
+
+function removeStaleBuildLock(lock: string): boolean {
+  try {
+    if (Date.now() - statSync(lock).mtimeMs > 30_000) {
+      rmSync(lock, { force: true })
+      return true
+    }
+  } catch {
+    return true
+  }
+  return false
+}
+
+function compileHelper(compiler: string, cacheRoot: string, executable: string): void {
   const suffix = `${process.pid}-${Date.now()}`
   const source = join(cacheRoot, `containment-job-${suffix}.cs`)
   const temporary = join(cacheRoot, `containment-job-${suffix}.exe`)
   try {
-    if (existsSync(executable)) return executable
+    if (existsSync(executable)) return
     writeFileSync(source, WINDOWS_JOB_HELPER_SOURCE)
     const compiled = spawnSync(compiler, ["/nologo", "/optimize+", "/target:exe", `/out:${temporary}`, source], { encoding: "utf8", windowsHide: true })
     if (compiled.status !== 0 || !existsSync(temporary)) {
@@ -412,7 +422,27 @@ export function windowsJobHelperPath(): string {
   } finally {
     rmSync(source, { force: true })
     rmSync(temporary, { force: true })
-    rmSync(lock, { force: true })
+  }
+}
+
+/**
+ * Compiles once into a content-addressed cache under the OS temp folder. A lock file makes
+ * concurrent processes wait for the single build instead of replacing an executable in use.
+ */
+export function windowsJobHelperPath(): string {
+  const hash = createHash("sha256").update(WINDOWS_JOB_HELPER_SOURCE).digest("hex").slice(0, 16)
+  const cacheRoot = join(tmpdir(), "dev-rover-containment-helper")
+  const executable = join(cacheRoot, `containment-job-${hash}.exe`)
+  if (existsSync(executable)) return executable
+  const compiler = findHelperCompiler()
+  mkdirSync(cacheRoot, { recursive: true })
+  const lock = `${executable}.lock`
+  const acquired = acquireHelperBuildLock(executable, lock, Date.now() + 90_000)
+  if (acquired === undefined) return executable
+  try {
+    compileHelper(compiler, cacheRoot, executable)
+  } finally {
+    rmSync(acquired, { force: true })
   }
   return executable
 }

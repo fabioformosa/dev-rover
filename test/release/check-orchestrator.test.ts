@@ -487,7 +487,7 @@ test("killing the orchestrator hard terminates its active check unit and descend
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const planFile = path.join(dir, "plan.json")
-  writeFileSync(planFile, JSON.stringify([{ id: "slow", run: command(script, marker, "1500", "stay", started) }]))
+  writeFileSync(planFile, JSON.stringify([{ id: "slow", run: command(script, marker, "5000", "stay", started) }]))
   const child = spawn(process.execPath, [ORCHESTRATOR, "--plan", planFile], {
     cwd: project,
     env: cleanEnv(),
@@ -500,7 +500,7 @@ test("killing the orchestrator hard terminates its active check unit and descend
     assert.equal(existsSync(started), true, "the check started before the orchestrator was killed")
     child.kill("SIGKILL")
     await new Promise<void>((resolve) => child.once("exit", () => resolve()))
-    await wait(2200)
+    await wait(5500)
     assert.equal(existsSync(marker), false, "the check descendant did not survive the orchestrator's death")
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")

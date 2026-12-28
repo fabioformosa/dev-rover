@@ -12,7 +12,7 @@
  * launcher and compose: the outer tree kill or the inner owner-death disconnect ends both.
  */
 import { spawn, type ChildProcess } from "node:child_process"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { windowsJobHelperPath } from "./containment-windows-job.ts"
@@ -118,6 +118,11 @@ function waitForClose(child: ChildProcess, timeoutMs: number): Promise<void> {
   })
 }
 
+function sendStarted(): void {
+  if (typeof process.send !== "function" || !process.connected) return
+  process.send({ type: "started" }, () => {})
+}
+
 function sendResult(result: LauncherResult): Promise<void> {
   return new Promise((resolve) => {
     if (typeof process.send !== "function" || !process.connected) {
@@ -134,10 +139,6 @@ async function posixManager(spec: Spec): Promise<void> {
   let exitInfo: ExitLike | undefined
   let starting = true
   let cleaning: Promise<void> | undefined
-  let resolveMainExit: (() => void) | undefined
-  const mainExited = new Promise<void>((resolve) => {
-    resolveMainExit = resolve
-  })
 
   process.on("message", (message: OwnerMessage) => {
     if (message?.type !== "kill") return
@@ -151,6 +152,7 @@ async function posixManager(spec: Spec): Promise<void> {
 
   const child = spawnCommand(spec, spec.inherit ? "inherit" : "pipe")
   const pgid = child.pid
+  if (pgid !== undefined) sendStarted()
   if (spec.inherit !== true) {
     process.stdin.on("data", (chunk) => {
       try {
@@ -179,12 +181,10 @@ async function posixManager(spec: Spec): Promise<void> {
   })
   child.on("error", (error) => {
     spawnError = error
-    resolveMainExit?.()
     if (!killed && !ownerDead) void beginCleanup()
   })
   child.on("exit", (code, signal) => {
     exitInfo = { code, signal }
-    resolveMainExit?.()
     if (!killed && !ownerDead) void beginCleanup()
   })
 
@@ -262,7 +262,24 @@ function windowsManager(spec: Spec): Promise<void> {
     const workDir = join(tmpdir(), `dev-rover-containment-job-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
     const resultFile = join(workDir, "result.json")
     const killFile = join(workDir, "kill")
+    const startedFile = join(workDir, "started")
     mkdirSync(workDir, { recursive: true })
+    let startedSent = false
+    let startedTimer: NodeJS.Timeout | undefined
+    const stopStartedWatch = (): void => {
+      if (startedTimer !== undefined) clearTimeout(startedTimer)
+      startedTimer = undefined
+    }
+    const watchStarted = (): void => {
+      if (startedSent || ownerDead) return
+      if (existsSync(startedFile)) {
+        startedSent = true
+        stopStartedWatch()
+        sendStarted()
+        return
+      }
+      startedTimer = setTimeout(watchStarted, 10)
+    }
 
     const cleanupWorkDir = (): void => {
       rmSync(workDir, { recursive: true, force: true })
@@ -307,6 +324,7 @@ function windowsManager(spec: Spec): Promise<void> {
       DEV_ROVER_CONTAINMENT_JOB_COMMAND: spec.command ?? "",
       DEV_ROVER_CONTAINMENT_JOB_RESULT: resultFile,
       DEV_ROVER_CONTAINMENT_JOB_KILL: killFile,
+      DEV_ROVER_CONTAINMENT_JOB_STARTED: startedFile,
       DEV_ROVER_CONTAINMENT_JOB_MANAGER: String(process.pid),
       DEV_ROVER_CONTAINMENT_JOB_FORCE_FAIL: spec.testCleanupFailure === true ? "1" : "0",
     }
@@ -317,8 +335,10 @@ function windowsManager(spec: Spec): Promise<void> {
       stdio: "inherit",
       windowsHide: true,
     })
+    watchStarted()
 
     const finish = (): void => {
+      stopStartedWatch()
       const outcome = readHelperResult(resultFile)
       cleanupWorkDir()
       if (ownerDead) {
@@ -338,6 +358,7 @@ function windowsManager(spec: Spec): Promise<void> {
     let spawnError: Error | undefined
     helper.on("error", (error) => {
       spawnError = error
+      stopStartedWatch()
       if (ownerDead) process.exit(0)
       void sendResult({
         exitCode: null,

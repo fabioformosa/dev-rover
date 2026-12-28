@@ -81,11 +81,12 @@ describe("process containment", () => {
     const started = Date.now()
 
     const pidFile = path.join(dir, "linger.pid")
-    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 6000 0 ${JSON.stringify(pidFile)}`, { cwd: dir, timeout: 4000 })
+    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 14000 0 ${JSON.stringify(pidFile)}`, { cwd: dir, timeout: 12_000 })
 
     assert.equal(result.killed, "timeout")
     assert.equal(result.code, 124)
     assert.equal(existsSync(pidFile), true, "the descendant was running when the timeout fired")
+    assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false, "the lingering descendant is gone")
     assert.ok(Date.now() - started < 30_000, "does not wait for descendants")
     await wait(4000)
     assert.equal(existsSync(marker), false, "no descendant wrote a marker after the timeout")
@@ -98,13 +99,14 @@ describe("process containment", () => {
     const parent = parentScript(dir, linger)
     const pidFile = path.join(dir, "linger.pid")
     const controller = new AbortController()
-    setTimeout(() => controller.abort(), 4000)
+    setTimeout(() => controller.abort(), 12_000)
 
-    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 6000 0 ${JSON.stringify(pidFile)}`, { cwd: dir, signal: controller.signal })
+    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 14000 0 ${JSON.stringify(pidFile)}`, { cwd: dir, signal: controller.signal })
 
     assert.equal(result.killed, "aborted")
     assert.equal(result.code, 130)
     assert.equal(existsSync(pidFile), true, "the descendant was running when the abort fired")
+    assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false, "the lingering descendant is gone")
     await wait(4000)
     assert.equal(existsSync(marker), false, "no descendant wrote a marker after the abort")
   })

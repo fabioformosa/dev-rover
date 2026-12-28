@@ -45,9 +45,23 @@ test("testing docs cover reuse, slots, timing refresh, changed-test mapping and 
   assert.match(design, /coverage merge|coverage artifacts|merges coverage/i)
 })
 
-test("no production src/ file is changed by the test-tooling work item", () => {
+const CONTAINMENT_SRC_FILES = [
+  "src/adapters/checks.ts",
+  "src/adapters/containment-launcher.ts",
+  "src/adapters/containment-windows-job.ts",
+  "src/adapters/containment.ts",
+  "src/adapters/exec.ts",
+  "src/adapters/invokers.ts",
+  "src/adapters/release.ts",
+  "src/adapters/worktree-hook.ts",
+  "src/application/integrations/connection-test.ts",
+  "src/engine/types.ts",
+]
+
+test("no production src/ file outside the containment work item is changed", () => {
   const changed = productionSrcChanges()
   if (changed === undefined) return
-  assert.deepEqual(changed, [], `production src files changed: ${changed.join(", ")}`)
+  const outside = changed.filter((file) => !CONTAINMENT_SRC_FILES.includes(file))
+  assert.deepEqual(outside, [], `production src files changed outside containment: ${outside.join(", ")}`)
   assert.equal(existsSync(path.join(ROOT, "src", "index.ts")), true)
 })

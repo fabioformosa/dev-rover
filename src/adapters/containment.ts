@@ -56,10 +56,9 @@ interface LauncherResult {
   spawnError?: string
 }
 
-interface LauncherMessage {
-  type: "result"
-  result: LauncherResult
-}
+type LauncherMessage =
+  | { type: "started" }
+  | { type: "result"; result: LauncherResult }
 
 const ENTRY_SENTINEL = "DEV_ROVER_CONTAINED_ENTRY"
 const TEST_CLEANUP_FAILURE = "DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE"
@@ -71,6 +70,12 @@ export function containmentLauncherPath(): string {
   const current = fileURLToPath(import.meta.url)
   const extension = path.extname(current) === ".ts" ? ".ts" : ".js"
   return path.join(path.dirname(current), `containment-launcher${extension}`)
+}
+
+function stdioFor(mode: "capture" | "inherit" | { stdoutFd: number; stderrFd: number }): Array<"pipe" | "inherit" | "ignore" | "ipc" | number> {
+  if (mode === "capture") return ["pipe", "pipe", "pipe", "ipc"]
+  if (mode === "inherit") return ["inherit", "inherit", "inherit", "ipc"]
+  return ["ignore", mode.stdoutFd, mode.stderrFd, "ipc"]
 }
 
 function normalizeEnv(env: Record<string, string | undefined> | undefined): Record<string, string> {
@@ -111,11 +116,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
   const encoded = Buffer.from(JSON.stringify(spec), "utf8").toString("base64")
   const launcherEnv: Record<string, string> = { ...env, DEV_ROVER_CONTAINMENT_SPEC: encoded }
   const mode = options.stdio ?? "capture"
-  const stdio: Array<"pipe" | "inherit" | "ignore" | "ipc" | number> = mode === "capture"
-    ? ["pipe", "pipe", "pipe", "ipc"]
-    : mode === "inherit"
-      ? ["inherit", "inherit", "inherit", "ipc"]
-      : ["ignore", mode.stdoutFd, mode.stderrFd, "ipc"]
+  const stdio: Array<"pipe" | "inherit" | "ignore" | "ipc" | number> = stdioFor(mode)
 
   return new Promise((resolve, reject) => {
     let processor: ChildProcess
@@ -232,6 +233,13 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     }
 
     processor.on("message", (message: LauncherMessage) => {
+      if (message?.type === "started") {
+        // Start the command's own clock now, so launcher and helper startup are not charged to it.
+        if (settled || requestedKill || !options.timeout) return
+        clearTimeout(timer)
+        timer = setTimeout(() => kill("timeout"), options.timeout)
+        return
+      }
       if (message?.type !== "result") return
       result = message.result
       // Give the launcher's exit and any queued output a short window, then resolve on the result:

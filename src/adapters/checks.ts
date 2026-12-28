@@ -39,27 +39,40 @@ export class ShellChecks implements ChecksPort {
     mkdirSync(dir, { recursive: true })
     for (const check of checks) {
       const timeout = timeouts[check.id] ?? (check.timeout ? positiveDuration(check.timeout) : this.timeout)
-      const started = Date.now()
-      const result = await shell(check.run, { cwd: workspace.path, timeout, ...(this.signal ? { signal: this.signal } : {}) })
-      const durationMs = Date.now() - started
-      const timedOut = result.killed === "timeout"
-      let ending = `exit ${result.code}`
-      if (timedOut) ending = `timed out after ${formatDuration(timeout)}`
-      else if (result.killed === "aborted") ending = "killed: the run was stopped"
-      const stderr = result.stderr ? `\n${result.stderr}` : ""
-      const diagnostic = result.cleanupFailed ? result.cleanupDiagnostic ?? "containment cleanup failed" : undefined
-      const diagnosticLine = diagnostic ? `\n${diagnostic}` : ""
-      const output = `$ ${check.run}\n${result.stdout}${stderr}${diagnosticLine}\n(${ending}, ${durationMs} ms, ceiling ${formatDuration(timeout)})\n`
-      const logPath = path.join(dir, `${check.id}-${started}.log`)
-      writeFileSync(logPath, output)
-      const ok = result.code === 0 && !result.cleanupFailed
-      const why = `${timedOut ? `\n${check.id} timed out after ${formatDuration(timeout)} and was killed` : ""}${diagnosticLine}`
-      // A passing check carries its tail too: the review brief shows it as the evidence of the green.
-      results.push({
-        id: check.id, ok, blocking: check.blocking ?? true, logPath, tail: tail(`${result.stdout}\n${result.stderr}${why}`),
-        durationMs, timeoutMs: timeout, ...(timedOut ? { timedOut: true as const } : {}),
-      })
+      results.push(await this.runCheck(workspace, check, dir, timeout))
     }
     return results
   }
+
+  private async runCheck(workspace: Workspace, check: CheckConfig, dir: string, timeout: number): Promise<CheckResult> {
+    const started = Date.now()
+    const result = await shell(check.run, { cwd: workspace.path, timeout, ...(this.signal ? { signal: this.signal } : {}) })
+    const durationMs = Date.now() - started
+    const timedOut = result.killed === "timeout"
+    const ending = endingLabel(result.killed, result.code, timeout)
+    const stderr = result.stderr ? `\n${result.stderr}` : ""
+    const diagnostic = result.cleanupFailed ? result.cleanupDiagnostic ?? "containment cleanup failed" : undefined
+    const diagnosticLine = diagnostic ? `\n${diagnostic}` : ""
+    const output = `$ ${check.run}\n${result.stdout}${stderr}${diagnosticLine}\n(${ending}, ${durationMs} ms, ceiling ${formatDuration(timeout)})\n`
+    const logPath = path.join(dir, `${check.id}-${started}.log`)
+    writeFileSync(logPath, output)
+    const ok = result.code === 0 && !result.cleanupFailed
+    const why = timeoutLine(check.id, result.killed, timeout) + diagnosticLine
+    // A passing check carries its tail too: the review brief shows it as the evidence of the green.
+    return {
+      id: check.id, ok, blocking: check.blocking ?? true, logPath, tail: tail(`${result.stdout}\n${result.stderr}${why}`),
+      durationMs, timeoutMs: timeout, ...(timedOut ? { timedOut: true as const } : {}),
+    }
+  }
+}
+
+function endingLabel(killed: "timeout" | "aborted" | undefined, code: number, timeout: number): string {
+  if (killed === "timeout") return `timed out after ${formatDuration(timeout)}`
+  if (killed === "aborted") return "killed: the run was stopped"
+  return `exit ${code}`
+}
+
+function timeoutLine(id: string, killed: "timeout" | "aborted" | undefined, timeout: number): string {
+  if (killed !== "timeout") return ""
+  return `\n${id} timed out after ${formatDuration(timeout)} and was killed`
 }
