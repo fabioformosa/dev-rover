@@ -999,7 +999,8 @@ contract (so a single orchestrator check does not also run every derived check),
 disables all checks. Setting `"checks_mode": "merge"` in `.dev-rover/repo.jsonc` opts into per-id
 merging: a matching id replaces that entry in place and a new id appends while unmentioned derived
 and hub checks remain. An absent repository `checks` key inherits lower layers in either mode, and
-hub override checks always merge by id over derived checks and cannot select replace mode.
+an explicit `[]` disables all lower and detected checks. Hub override checks always merge by id
+over derived checks and cannot select replace mode.
 `checks_mode` is accepted only in the repository file and is rejected in user, project, local and
 hub override files. Each effective check keeps its own source, and the aggregate `sources.checks`
 remains the highest layer that supplied checks. Set checks in the repository's

@@ -203,11 +203,14 @@ function draftChecksOf(
   }
 }
 
+function initialLayerChecks(model: Repository, layer: "hub" | "repo"): LayerChecksState {
+  const base = overlayChecksOf(model, layer)
+  return { present: base.present, value: base.value as CheckDefinition[] | undefined }
+}
+
 function overlayStatesFromDraft(model: Repository, edits: readonly DraftEdit[]): { hub: LayerChecksState; repo: LayerChecksState } {
-  const hubBase = overlayChecksOf(model, "hub")
-  const repoBase = overlayChecksOf(model, "repo")
-  let hub: LayerChecksState = { present: hubBase.present, value: hubBase.value as CheckDefinition[] | undefined }
-  let repo: LayerChecksState = { present: repoBase.present, value: repoBase.value as CheckDefinition[] | undefined }
+  let hub = initialLayerChecks(model, "hub")
+  let repo = initialLayerChecks(model, "repo")
   for (const edit of edits) {
     if (edit.path !== "checks") continue
     if (edit.layer === "hub") hub = applyChecksEdit(hub.present, hub.value, edit)
