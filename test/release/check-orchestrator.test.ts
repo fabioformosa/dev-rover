@@ -191,11 +191,11 @@ function runNode(cwd: string, args: string[], env: NodeJS.ProcessEnv = cleanEnv(
   })
 }
 
-function runCli(cwd: string, plan: readonly CheckDefinition[], extraArgs: string[] = []): Promise<CliRun> {
+function runCli(cwd: string, plan: readonly CheckDefinition[], extraArgs: string[] = [], env: NodeJS.ProcessEnv = cleanEnv()): Promise<CliRun> {
   const dir = tempDir("dev-rover-check-plan-")
   const planFile = path.join(dir, "plan.json")
   writeFileSync(planFile, JSON.stringify(plan))
-  return runNode(cwd, [ORCHESTRATOR, "--plan", planFile, ...extraArgs])
+  return runNode(cwd, [ORCHESTRATOR, "--plan", planFile, ...extraArgs], env)
 }
 
 function keptLogDir(stdout: string): string {
@@ -299,10 +299,20 @@ test("green checks remove the run log directory and red checks keep one log per 
 
 test("the CLI runs checks once, prints per-check paths and durations, and exits non-zero on a failing child", async () => {
   const project = gitFixture("orchestrator-cli").project
+  // Keep the retained log directory under a private temp root: a concurrent suite's startup reaper
+  // would otherwise reclaim a dead orchestrator's directory before this test inspects it.
+  const tempRoot = tempDir("dev-rover-cli-temp-")
+  const env = cleanEnv({
+    TMPDIR: tempRoot,
+    TEMP: tempRoot,
+    TMP: tempRoot,
+    DEV_ROVER_SLOT_DIR: path.join(tempRoot, "slots"),
+    DEV_ROVER_CACHE_DIR: path.join(tempRoot, "cache"),
+  })
   const green = await runCli(project, [
     { id: "alpha", run: checkCommand("pass", "alpha") },
     { id: "beta", run: checkCommand("pass", "beta") },
-  ], ["--concurrency", "2"])
+  ], ["--concurrency", "2"], env)
   assert.equal(green.status, 0, green.stdout + green.stderr)
   assert.match(green.stdout, /PASS\s+alpha\s+[\d.]+s\s+log: .*alpha\.log/)
   assert.match(green.stdout, /PASS\s+beta\s+[\d.]+s\s+log: .*beta\.log/)
@@ -315,7 +325,7 @@ test("the CLI runs checks once, prints per-check paths and durations, and exits 
   const red = await runCli(project, [
     { id: "alpha", run: checkCommand("pass", "alpha") },
     { id: "broken", run: checkCommand("fail", "broken") },
-  ], ["--concurrency=2"])
+  ], ["--concurrency=2"], env)
   assert.notEqual(red.status, 0)
   assert.match(red.stdout, /FAIL\s+broken\s+[\d.]+s, exit 1\s+log: .*broken\.log/)
   assert.match(red.stdout, /1 of 2 checks failed: broken/)
@@ -329,7 +339,7 @@ test("the CLI runs checks once, prints per-check paths and durations, and exits 
 
   // The retained run directory carries the orchestrator's pid, so once that process is gone the
   // existing reaper removes it without waiting a day.
-  cleanStale()
+  cleanStale({ tempRoot })
   assert.equal(existsSync(retained), false, "npm run test:clean reaps a retained run directory")
 })
 

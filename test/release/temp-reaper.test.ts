@@ -12,8 +12,11 @@ test("the temp reaper never removes the shared check cache or live slot files", 
   assert.equal(isSharedCheckStateDirectory("dev-rover-check-slots-nuser"), true)
   assert.equal(isSharedCheckStateDirectory("dev-rover-123-cache"), false)
 
-  const cacheRoot = mkdtempSync(path.join(tmpdir(), "dev-rover-check-cache-reaper-"))
-  const slotRoot = mkdtempSync(path.join(tmpdir(), "dev-rover-check-slots-reaper-"))
+  // Scope the reaper to a private temp root: scanning the real machine temp folder would reap
+  // live suites' abandoned-child fixtures (for example a retained orchestrator log directory).
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "reaper-root-"))
+  const cacheRoot = mkdtempSync(path.join(tempRoot, "dev-rover-check-cache-reaper-"))
+  const slotRoot = mkdtempSync(path.join(tempRoot, "dev-rover-check-slots-reaper-"))
   const cacheEntry = path.join(cacheRoot, "checkout", "abc.json")
   const liveSlot = path.join(slotRoot, "slot-0.json")
   try {
@@ -25,14 +28,13 @@ test("the temp reaper never removes the shared check cache or live slot files", 
     utimesSync(cacheRoot, old, old)
     utimesSync(slotRoot, old, old)
 
-    reapStale({ legacyAgeMs: 0 })
+    reapStale({ legacyAgeMs: 0, tempRoot })
     assert.equal(existsSync(cacheEntry), true, "reapStale keeps the shared check cache")
     assert.equal(existsSync(liveSlot), true, "reapStale keeps live slot files")
-    cleanStale({ legacyAgeMs: 0 })
+    cleanStale({ legacyAgeMs: 0, tempRoot })
     assert.equal(existsSync(cacheEntry), true, "cleanStale keeps the shared check cache")
     assert.equal(existsSync(liveSlot), true, "cleanStale keeps live slot files")
   } finally {
-    rmSync(cacheRoot, { recursive: true, force: true })
-    rmSync(slotRoot, { recursive: true, force: true })
+    rmSync(tempRoot, { recursive: true, force: true })
   }
 })

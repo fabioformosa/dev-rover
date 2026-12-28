@@ -58,13 +58,13 @@ export function isSharedCheckStateDirectory(name: string): boolean {
 }
 
 /** Every `dev-rover-*` folder in the temp directory. One readdir, then a stat per entry. */
-function leftovers(): Leftover[] {
+function leftovers(tempRoot: string = tmpdir()): Leftover[] {
   const now = Date.now()
   const entries: Leftover[] = []
-  for (const entry of readdirSync(tmpdir(), { withFileTypes: true })) {
+  for (const entry of readdirSync(tempRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith("dev-rover-")) continue
     if (isSharedCheckStateDirectory(entry.name)) continue
-    const dir = path.join(tmpdir(), entry.name)
+    const dir = path.join(tempRoot, entry.name)
     const owner = /^dev-rover-(\d+)-/.exec(entry.name)?.[1]
     try {
       entries.push({ dir, ageMs: now - statSync(dir).mtimeMs, owner: owner === undefined ? undefined : Number(owner) })
@@ -197,13 +197,15 @@ function removeLog(log: string): boolean {
  * The safety net at suite start: removes a bounded batch of folders whose owner died and the check
  * logs a day old, so the guard costs milliseconds even when the temp folder is already full.
  */
-export function reapStale(options: { legacyAgeMs?: number; max?: number; logDir?: string } = {}): ReapResult {
+export function reapStale(options: { legacyAgeMs?: number; max?: number; logDir?: string; tempRoot?: string } = {}): ReapResult {
   const legacyAgeMs = options.legacyAgeMs ?? 60 * 60_000
   const max = options.max ?? 500
-  const orphans = leftovers().filter((entry) => abandoned(entry, legacyAgeMs))
+  const tempRoot = options.tempRoot ?? tmpdir()
+  const orphans = leftovers(tempRoot).filter((entry) => abandoned(entry, legacyAgeMs))
   const batch = orphans.slice(0, max)
   for (const entry of batch) remove(entry.dir)
-  const logs = reapLogs(options.logDir === undefined ? { max } : { max, logDir: options.logDir })
+  const logDir = options.logDir ?? (options.tempRoot === undefined ? DEFAULT_CHECK_LOG_DIR : path.join(tempRoot, "dev-rover", "logs"))
+  const logs = reapLogs({ max, logDir })
   return { removed: batch.length, remaining: orphans.length - batch.length, logs }
 }
 
@@ -211,15 +213,17 @@ export function reapStale(options: { legacyAgeMs?: number; max?: number; logDir?
  * Removes every abandoned folder and every check log no run can still be writing: the command the
  * suite's bounded reaper points at. It never takes a folder a live process owns, however old it looks.
  */
-export function cleanStale(options: { legacyAgeMs?: number; logDir?: string } = {}): ReapResult {
-  const orphans = leftovers().filter((entry) => abandoned(entry, options.legacyAgeMs ?? 60_000))
+export function cleanStale(options: { legacyAgeMs?: number; logDir?: string; tempRoot?: string } = {}): ReapResult {
+  const tempRoot = options.tempRoot ?? tmpdir()
+  const orphans = leftovers(tempRoot).filter((entry) => abandoned(entry, options.legacyAgeMs ?? 60_000))
   let removed = 0
   for (const entry of orphans) {
     remove(entry.dir)
     removed++
   }
-  const logs = reapLogs(options.logDir === undefined ? {} : { logDir: options.logDir })
-  return { removed, remaining: leftovers().length, logs }
+  const logDir = options.logDir ?? (options.tempRoot === undefined ? DEFAULT_CHECK_LOG_DIR : path.join(tempRoot, "dev-rover", "logs"))
+  const logs = reapLogs({ logDir })
+  return { removed, remaining: leftovers(tempRoot).length, logs }
 }
 
 /** Removes the directories of this process now, instead of at exit. */
