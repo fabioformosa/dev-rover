@@ -139,8 +139,9 @@ export function isOrchestratorChild(root = process.cwd(), env: NodeJS.ProcessEnv
 /** Resolves a `.git` file pointer, or undefined when the checkout uses a normal `.git` directory. */
 function pointerGitDir(root: string): string | undefined {
   const pointer = readFileSync(path.join(root, ".git"), "utf8")
-  const match = /^gitdir:\s*(.+)$/m.exec(pointer)
-  return match ? path.resolve(root, match[1]!.trim()) : undefined
+  const line = pointer.split("\n").find((entry) => entry.startsWith("gitdir:"))
+  const target = line?.slice("gitdir:".length).trim()
+  return target ? path.resolve(root, target) : undefined
 }
 
 /** True when this checkout is a linked worktree rather than the main one (`git worktree add`). */
@@ -160,43 +161,44 @@ export function isLinkedWorktree(root: string, gitExecutable: string): boolean {
   return path.resolve(root, gitDir) !== path.resolve(root, common)
 }
 
-/**
- * The first run worktree of this repository that is being written right now, if any.
- *
- * A stopped run leaves its worktree behind on purpose: only a change younger than the 15-minute
- * window means someone is working there now.
- */
-export function activeRun(root: string, gitExecutable: string, now = Date.now()): string | undefined {
+/** The git common directory of a checkout, or undefined when its `.git` metadata is unreadable. */
+function worktreeCommonDir(root: string): string | undefined {
   try {
     const dotGit = path.join(root, ".git")
-    let common = dotGit
-    if (!statSync(dotGit).isDirectory()) {
-      const gitDir = pointerGitDir(root)
-      if (gitDir) {
-        try {
-          const relative = readFileSync(path.join(gitDir, "commondir"), "utf8").trim()
-          if (relative) common = path.resolve(gitDir, relative)
-        } catch {
-          // A non-worktree pointer has no commondir: keep the pointer directory.
-          common = gitDir
-        }
-      }
-    }
-    // No linked worktrees exist at all: nothing can be a dirty dev-rover run worktree.
-    if (statSync(common).isDirectory()) {
-      let linked: string[] = []
-      try {
-        linked = readdirSync(path.join(common, "worktrees"))
-      } catch {
-        // Git creates the worktrees directory only when a linked worktree exists.
-      }
-      if (linked.length === 0) return undefined
+    if (statSync(dotGit).isDirectory()) return dotGit
+    const gitDir = pointerGitDir(root)
+    if (!gitDir) return undefined
+    try {
+      const relative = readFileSync(path.join(gitDir, "commondir"), "utf8").trim()
+      return relative ? path.resolve(gitDir, relative) : gitDir
+    } catch {
+      // A non-worktree pointer has no commondir: keep the pointer directory.
+      return gitDir
     }
   } catch {
-    // Missing or unusual worktree metadata: fall back to git worktree list.
+    return undefined
   }
+}
+
+/** True only when the checkout has no linked worktrees at all, so none can be a dirty run worktree. */
+function noLinkedWorktrees(common: string | undefined): boolean {
+  if (!common) return false
+  try {
+    if (!statSync(common).isDirectory()) return false
+  } catch {
+    return false
+  }
+  try {
+    return readdirSync(path.join(common, "worktrees")).length === 0
+  } catch {
+    // Git creates the worktrees directory only when a linked worktree exists.
+    return true
+  }
+}
+
+function listedRunWorktrees(root: string, gitExecutable: string): { path: string; branch: string }[] {
   const listed = execFileSync(gitExecutable, ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })
-  const worktrees = listed
+  return listed
     .split("\n\n")
     .map((block) => block.split("\n"))
     .map((lines) => ({
@@ -204,6 +206,18 @@ export function activeRun(root: string, gitExecutable: string, now = Date.now())
       branch: lines.find((line) => line.startsWith("branch "))?.slice("branch ".length) ?? "",
     }))
     .filter((entry) => entry.path && entry.branch.startsWith("refs/heads/dev-rover/") && path.resolve(entry.path) !== path.resolve(root))
+}
+
+/**
+ * The first run worktree of this repository that is being written right now, if any.
+ *
+ * A stopped run leaves its worktree behind on purpose: only a change younger than the 15-minute
+ * window means someone is working there now.
+ */
+export function activeRun(root: string, gitExecutable: string, now = Date.now()): string | undefined {
+  // No linked worktrees exist at all: nothing can be a dirty dev-rover run worktree.
+  if (noLinkedWorktrees(worktreeCommonDir(root))) return undefined
+  const worktrees = listedRunWorktrees(root, gitExecutable)
   for (const worktree of worktrees) {
     if (!existsSync(worktree.path)) continue
     const newest = newestChange(worktree.path, root, gitExecutable)
