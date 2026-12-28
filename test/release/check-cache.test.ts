@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import {
   CACHE_TTL_MS,
   cacheBaseDirectory,
@@ -49,6 +49,7 @@ function cacheFiles(project: string, env: NodeJS.ProcessEnv): string[] {
   return readdirSync(directory).filter((name) => name.endsWith(".json"))
 }
 
+describe("check cache", { concurrency: true }, () => {
 test("cache entries are keyed by content/facet/flags, bounded, atomic, tail-only and outside the worktree", () => {
   const project = tempDir("dev-rover-cache-project-")
   const env = cleanEnv({ DEV_ROVER_CACHE_DIR: tempDir("dev-rover-cache-") })
@@ -277,4 +278,5 @@ test("lookup rejects malformed entry fields and an untrusted per-checkout cache 
   symlinkSync(tempDir("dev-rover-cache-invalid-target-"), cacheDirectoryFor(linkedProject, linkedEnv), process.platform === "win32" ? "junction" : "dir")
   assert.equal(recordFacet({ root: linkedProject, facet: "lint", fingerprint: "fp-linked", durationMs: 1, env: linkedEnv, now }), false)
   assert.equal(lookupFacet({ root: linkedProject, facet: "lint", fingerprint: "fp-linked", env: linkedEnv, now }), undefined)
+})
 })

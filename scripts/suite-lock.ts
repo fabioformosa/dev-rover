@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -136,8 +136,25 @@ export function isOrchestratorChild(root = process.cwd(), env: NodeJS.ProcessEnv
   }
 }
 
+/** Resolves a `.git` file pointer, or undefined when the checkout uses a normal `.git` directory. */
+function pointerGitDir(root: string): string | undefined {
+  const pointer = readFileSync(path.join(root, ".git"), "utf8")
+  const match = /^gitdir:\s*(.+)$/m.exec(pointer)
+  return match ? path.resolve(root, match[1]!.trim()) : undefined
+}
+
 /** True when this checkout is a linked worktree rather than the main one (`git worktree add`). */
 export function isLinkedWorktree(root: string, gitExecutable: string): boolean {
+  try {
+    const dotGit = path.join(root, ".git")
+    if (statSync(dotGit).isDirectory()) return false
+    const gitDir = pointerGitDir(root)
+    // Linked worktrees point at `<common>/worktrees/<name>` with a `commondir` back-reference;
+    // submodules and unusual layouts fall through to git.
+    if (gitDir && path.basename(path.dirname(gitDir)) === "worktrees" && existsSync(path.join(gitDir, "commondir"))) return true
+  } catch {
+    // Not a checkout with a readable `.git` entry: let git decide.
+  }
   const gitDir = execFileSync(gitExecutable, ["rev-parse", "--git-dir"], { cwd: root, encoding: "utf8" }).trim()
   const common = execFileSync(gitExecutable, ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8" }).trim()
   return path.resolve(root, gitDir) !== path.resolve(root, common)
@@ -150,6 +167,34 @@ export function isLinkedWorktree(root: string, gitExecutable: string): boolean {
  * window means someone is working there now.
  */
 export function activeRun(root: string, gitExecutable: string, now = Date.now()): string | undefined {
+  try {
+    const dotGit = path.join(root, ".git")
+    let common = dotGit
+    if (!statSync(dotGit).isDirectory()) {
+      const gitDir = pointerGitDir(root)
+      if (gitDir) {
+        try {
+          const relative = readFileSync(path.join(gitDir, "commondir"), "utf8").trim()
+          if (relative) common = path.resolve(gitDir, relative)
+        } catch {
+          // A non-worktree pointer has no commondir: keep the pointer directory.
+          common = gitDir
+        }
+      }
+    }
+    // No linked worktrees exist at all: nothing can be a dirty dev-rover run worktree.
+    if (statSync(common).isDirectory()) {
+      let linked: string[] = []
+      try {
+        linked = readdirSync(path.join(common, "worktrees"))
+      } catch {
+        // Git creates the worktrees directory only when a linked worktree exists.
+      }
+      if (linked.length === 0) return undefined
+    }
+  } catch {
+    // Missing or unusual worktree metadata: fall back to git worktree list.
+  }
   const listed = execFileSync(gitExecutable, ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8" })
   const worktrees = listed
     .split("\n\n")

@@ -20,6 +20,10 @@ function command(script: string, ...args: string[]): string {
   return [quote(process.execPath), quote(script), ...args.map(quote)].join(" ")
 }
 
+function jitlessCommand(script: string, ...args: string[]): string {
+  return [quote(process.execPath), "--jitless", quote(script), ...args.map(quote)].join(" ")
+}
+
 function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = { ...process.env }
   for (const key of [
@@ -60,8 +64,7 @@ function writeWorker(dir: string): string {
     "  if (active >= 2) break",
     "  Atomics.wait(gate, 0, 0, 10)",
     "}",
-    "const end = Date.now() + Number(ms)",
-    "while (Date.now() < end) {}",
+    "Atomics.wait(gate, 0, 0, Number(ms))",
     "writeFileSync(`${out}/${id}.done`, String(Date.now()))",
     "appendFileSync(`${out}/runs.log`, `${id}\\n`)",
     "process.stdout.write(`output of ${id}\\n`)",
@@ -92,8 +95,7 @@ function writeDefaultPlanFixture(project: string): void {
     '  if (readdirSync(".").filter((name) => name.endsWith(".done")).length >= 6) break',
     "  Atomics.wait(gate, 0, 0, 10)",
     "}",
-    "const end = Date.now() + ms",
-    "while (Date.now() < end) {}",
+    "Atomics.wait(gate, 0, 0, ms)",
     "writeFileSync(`${id}.done`, String(Date.now()))",
     "appendFileSync(\"runs.log\", `${id}\\n`)",
     "process.stdout.write(`output of ${id}\\n`)",
@@ -104,10 +106,10 @@ function writeDefaultPlanFixture(project: string): void {
     private: true,
     type: "module",
     scripts: {
-      typecheck: "node stub.mjs typecheck 120",
-      lint: "node stub.mjs lint 120",
-      "test:web": "node stub.mjs test-web 120",
-      "test:e2e:web": "node stub.mjs test-e2e-web 120",
+      typecheck: "node stub.mjs typecheck 50",
+      lint: "node stub.mjs lint 50",
+      "test:web": "node stub.mjs test-web 50",
+      "test:e2e:web": "node stub.mjs test-e2e-web 50",
     },
   }))
   mkdirSync(path.join(project, "scripts"), { recursive: true })
@@ -123,8 +125,7 @@ function writeDefaultPlanFixture(project: string): void {
     '  if (readdirSync(".").filter((name) => name.endsWith(".done")).length >= 6) break',
     "  Atomics.wait(gate, 0, 0, 10)",
     "}",
-    "const end = Date.now() + 120",
-    "while (Date.now() < end) {}",
+    "Atomics.wait(gate, 0, 0, 50)",
     "writeFileSync(`${id}.done`, String(Date.now()))",
     "appendFileSync(\"runs.log\", `${id}\\n`)",
     "process.stdout.write(`output of ${id}\\n`)",
@@ -139,7 +140,7 @@ function writeDefaultPlanFixture(project: string): void {
       "set \"id=%~2\"",
       "if \"%id%\"==\"test:web\" set \"id=test-web\"",
       "if \"%id%\"==\"test:e2e:web\" set \"id=test-e2e-web\"",
-      `"${process.execPath}" "${stub}" "%id%" 120`,
+      `"${process.execPath}" --jitless "${stub}" "%id%" 50`,
       "",
     ].join("\r\n"))
   } else {
@@ -149,7 +150,7 @@ function writeDefaultPlanFixture(project: string): void {
       "id=\"$2\"",
       "[ \"$id\" = \"test:web\" ] && id=test-web",
       "[ \"$id\" = \"test:e2e:web\" ] && id=test-e2e-web",
-      `exec "${process.execPath}" "${stub}" "$id" 120`,
+      `exec "${process.execPath}" --jitless "${stub}" "$id" 50`,
       "",
     ].join("\n"))
     chmodSync(shim, 0o755)
@@ -239,7 +240,7 @@ test("runs every check command exactly once with bounded parallelism and reports
   const worker = writeWorker(dir)
   const checks: CheckDefinition[] = ["one", "two", "three", "four"].map((id) => ({
     id,
-    run: command(worker, id, dir, "300"),
+    run: jitlessCommand(worker, id, dir, "300"),
   }))
   const summary = await runChecks(checks, { root: dir, concurrency: 2, tempRoot: dir, env: cleanEnv() })
   assert.equal(summary.ok, true, `failed: ${summary.failed.join(", ")}`)

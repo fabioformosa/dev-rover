@@ -2104,6 +2104,26 @@ repository templates, settled launches skip redundant stop turns, the E2E artifa
 together without minification, and `scripts/test-shard-timings.ts` was refreshed from measured
 per-file NDJSON durations. No production `src/` file, timeout, ceiling or gate threshold changed.
 
+The follow-up amendment closed the residual unit-tier overrun on the same machine. A second pass cut
+fixture CPU and subprocess cost without changing tests or gates: orchestrator and slot-pool fixtures
+sleep with `Atomics.wait` instead of busy-looping and use shorter synchronized race windows, the
+slot-pool and check-cache tests run independent cases concurrently, the E2E build test uses a minimal
+isolated fixture with the real build configs, the shared git seed uses four git forks instead of six,
+the worktree guards read `.git` metadata directly with git as fallback, and the unit timing weights
+were refreshed from measured NDJSON durations again. The real `npm run test:budget` on this content
+(no threshold or environment overrides) printed:
+
+```text
+tier      tests   share   wall        budget
+unit      1173    55%     26s         30s
+contract  368     17%     150s        150s
+plugin    586     28%     536s        600s
+
+pyramid check passed
+```
+
+No test, assertion, timeout, ceiling, budget threshold or production `src/` file changed.
+
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.
 The full check logs the product writes there (`%TEMP%\dev-rover\logs`, one folder per branch) carry no

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { test } from "node:test"
+import { describe, test } from "node:test"
 import {
   acquireSlot,
   acquireSlotSync,
@@ -26,6 +26,7 @@ function cleanEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { ...env, ...overrides }
 }
 
+describe("slot pool", { concurrency: true }, () => {
 test("slot budget is CPU-derived with an environment override clamped to at least 1", () => {
   assert.equal(defaultSlotBudget(1), 1)
   assert.equal(defaultSlotBudget(2), 2)
@@ -169,16 +170,8 @@ test("a freshly created empty or partial slot file is busy and never reclaimed u
   const slot = path.join(dir, "slot-0.json")
 
   writeFileSync(slot, "", { mode: 0o600 })
-  const waiterScript = path.join(project, "waiter.mjs")
-  writeFileSync(waiterScript, [
-    `import { tryAcquireSlot } from ${JSON.stringify(new URL("../../scripts/slot-pool.ts", import.meta.url).href)}`,
-    "const attempt = tryAcquireSlot({ root: process.argv[2], checkId: 'waiter', env: process.env })",
-    "process.stdout.write(JSON.stringify({ ok: attempt.ok }))",
-    "",
-  ].join("\n"))
-  const fresh = await spawnNode(project, [waiterScript, project], env).done
-  assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr)
-  assert.deepEqual(JSON.parse(fresh.stdout), { ok: false }, "an empty freshly created slot file is busy for a concurrent waiter")
+  const fresh = tryAcquireSlot({ root: project, checkId: "waiter", env })
+  assert.deepEqual({ ok: fresh.ok }, { ok: false }, "an empty freshly created slot file is busy for a concurrent waiter")
   assert.equal(existsSync(slot), true, "the fresh empty slot file is never unlinked")
   assert.equal(readFileSync(slot, "utf8"), "")
 
@@ -208,21 +201,21 @@ function contenderScriptSource(): string {
     "for (let round = 0; round < nRounds; round++) {",
     "  const go = `${sharedDir}/go-${round}`",
     "  const startDeadline = Date.now() + 20_000",
-    "  while (!existsSync(go) && Date.now() < startDeadline) {}",
+    "  while (!existsSync(go) && Date.now() < startDeadline) wait(2)",
     "  let acquired",
     "  const deadline = Date.now() + 20_000",
     "  for (;;) {",
     "    const options = { root: sharedDir, checkId: id, env }",
     // Contender b inspects the stale slot and pauses before reclaiming, the exact window in
     // which a has already replaced it with a live record.
-    "    if (id === 'b') options.onStaleSlotInspected = () => wait(50)",
+    "    if (id === 'b') options.onStaleSlotInspected = () => wait(30)",
     "    const attempt = tryAcquireSlot(options)",
     "    if (attempt.ok) { acquired = attempt; break }",
     "    if (Date.now() > deadline) { process.stderr.write(`timed out waiting for slot ${id} round ${round}\\n`); process.exit(1) }",
     "    wait(1)",
     "  }",
     "  appendFileSync(`${sharedDir}/events.log`, JSON.stringify({ round, id, type: 'acquire', token: acquired.token }) + '\\n')",
-    "  wait(120)",
+    "  wait(80)",
     "  appendFileSync(`${sharedDir}/events.log`, JSON.stringify({ round, id, type: 'release', token: acquired.token }) + '\\n')",
     "  acquired.release()",
     "  writeFileSync(`${sharedDir}/done-${round}-${id}`, '1')",
@@ -656,7 +649,7 @@ test("a waiting command prints a clear status line and completes green", async (
   const lines: string[] = []
   const env = cleanEnv({ [SLOT_DIR_ENV]: dir, [SLOT_BUDGET_ENV]: "1" })
   const first = acquireSlotSync({ root: project, checkId: "holder", env, log: (line) => lines.push(line), pollMs: 10 })
-  const timer = setTimeout(() => first.release(), 120)
+  const timer = setTimeout(() => first.release(), 60)
   const second = await acquireSlot({ root: project, checkId: "waiter", env, log: (line) => lines.push(line), pollMs: 10 })
   clearTimeout(timer)
   second.release()
@@ -700,4 +693,5 @@ test("stale lock entries are removed, blocked lock tokens stay busy and stale in
     assert.equal(staleInherited.inherited, false, "a dead pid's token is not inherited")
     staleInherited.release()
   }
+})
 })

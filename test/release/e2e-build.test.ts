@@ -34,10 +34,26 @@ test("E2E runs Playwright with more than one bounded worker and full parallelism
 
 test("E2E builds one minimal isolated artifact without invoking the full build or touching dist/", async () => {
   const root = tempDir("dev-rover-e2e-minimal-")
-  const copies = ["src", "web", "templates", "skills", "presets", "schema", "scripts"]
-  for (const directory of copies) cpSync(path.join(ROOT, directory), path.join(root, directory), { recursive: true })
-  for (const file of ["tsconfig.json", "tsconfig.build.json", "vite.web.config.ts", "vite.tui.config.ts"]) {
+  mkdirSync(path.join(root, "src", "ui", "server"), { recursive: true })
+  mkdirSync(path.join(root, "src", "comms"), { recursive: true })
+  writeFileSync(path.join(root, "src", "ui", "server", "index.ts"), "export const server = true\n")
+  writeFileSync(path.join(root, "src", "comms", "rules.md"), "runtime rules\n")
+  mkdirSync(path.join(root, "web", "src"), { recursive: true })
+  writeFileSync(path.join(root, "web", "index.html"), [
+    "<!doctype html>",
+    "<html><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body></html>",
+    "",
+  ].join("\n"))
+  writeFileSync(path.join(root, "web", "src", "main.tsx"), "document.getElementById(\"root\")!.textContent = \"e2e\"\n")
+  for (const asset of ["templates", "skills", "presets", "schema"]) mkdirSync(path.join(root, asset), { recursive: true })
+  mkdirSync(path.join(root, "presets", "github"), { recursive: true })
+  writeFileSync(path.join(root, "presets", "github", "forge.ts"), "export {}\n")
+  for (const file of ["tsconfig.json", "tsconfig.build.json", "vite.web.config.ts"]) {
     cpSync(path.join(ROOT, file), path.join(root, file))
+  }
+  for (const file of ["contained-path.ts", "e2e-config.ts"]) {
+    mkdirSync(path.join(root, "scripts"), { recursive: true })
+    cpSync(path.join(ROOT, "scripts", file), path.join(root, "scripts", file))
   }
   linkDirectory(path.join(ROOT, "node_modules"), path.join(root, "node_modules"))
   writeFileSync(path.join(root, "full-build-sentinel.mjs"), [

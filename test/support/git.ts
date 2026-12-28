@@ -40,17 +40,23 @@ export function prepareTestSeed(): string {
 
 function buildSeed(): { root: string; origin: string; project: string } {
   const root = tempDir("dev-rover-seed-")
-  const origin = path.join(root, "origin.git")
-  mkdirSync(origin)
-  git(origin, "init", "--quiet", "--bare", "--initial-branch=main")
   const project = path.join(root, "repo")
-  git(root, "clone", "--quiet", origin, project)
+  git(root, "init", "--quiet", "--initial-branch=main", project)
   identity(project)
   writeFileSync(path.join(project, "README.md"), "# fixture\n")
   git(project, "add", ".")
   git(project, "commit", "--quiet", "-m", "init")
-  git(project, "push", "--quiet", "origin", "HEAD:main")
-  git(project, "remote", "set-head", "origin", "main")
+  const origin = path.join(root, "origin.git")
+  git(root, "clone", "--quiet", "--bare", project, origin)
+  // The seeded project keeps the same remote-tracking metadata a clone of origin would have, written
+  // directly instead of paying two more git forks for push and set-head.
+  const config = path.join(project, ".git", "config")
+  const url = origin.replaceAll(path.sep, "/")
+  writeFileSync(config, `${readFileSync(config, "utf8")}\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n`)
+  const remoteRefs = path.join(project, ".git", "refs", "remotes", "origin")
+  mkdirSync(remoteRefs, { recursive: true })
+  writeFileSync(path.join(remoteRefs, "main"), `${headSha(project)}\n`)
+  writeFileSync(path.join(remoteRefs, "HEAD"), "ref: refs/remotes/origin/main\n")
   return { root, origin, project }
 }
 

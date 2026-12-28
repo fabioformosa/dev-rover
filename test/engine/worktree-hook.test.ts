@@ -54,7 +54,7 @@ process.stdin.on("end", () => {
 });
 `)
   const config = testConfig((draft) => {
-    draft.worktree = { run: `node ${JSON.stringify(script)}`, watch: ["watched.txt"], timeout: "30s" }
+    draft.worktree = { run: `node --jitless ${JSON.stringify(script)}`, watch: ["watched.txt"], timeout: "30s" }
     edit?.(draft)
   })
   const hooks = new WorktreeHooks({ logDir })
