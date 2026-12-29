@@ -99,7 +99,7 @@ test("existing documented commands still cover the full corresponding suites thr
   assert.equal(pkg.scripts["typecheck"], "node scripts/check-facet.ts typecheck")
   assert.equal(pkg.scripts["lint"], "node scripts/check-facet.ts lint")
   assert.equal(pkg.scripts["test:web"], "node scripts/check-facet.ts test-web")
-  assert.equal(pkg.scripts["test:e2e:web"], "node scripts/e2e-build.ts && playwright test --config playwright.config.ts")
+  assert.equal(pkg.scripts["test:e2e:web"], "node scripts/run-contained.ts --shell \"node scripts/e2e-build.ts && playwright test --config playwright.config.ts\"")
   assert.equal(pkg.scripts["check:parallel"], "node scripts/check-orchestrator.ts")
   const facet = read("scripts/check-facet.ts")
   assert.match(facet, /typecheck: "tsc --noEmit && tsc -p web\/tsconfig\.json --noEmit"/)

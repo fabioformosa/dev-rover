@@ -141,7 +141,7 @@ function makeRepo(overrides: Partial<Repository> & { id: string }): Repository {
   const base: Repository = {
     id, name: id, names: [id], origin: `https://github.com/acme/${id}.git`, path: ".", kind: "root", hasHubLayer: false, valid: true,
     targetBranch: { effective: "main", detected: "main", detectedFrom: "current-branch", source: "detected", layer: "detected", owningFile: null, explicitlyConfigured: false },
-    checks: detectedChecks, detectedChecks, checksCleared: false,
+    checks: detectedChecks, detectedChecks, checksMode: "replace", checksCleared: false,
     worktree: {
       run: setting("worktree.run", null), watch: setting("worktree.watch", []), timeout: setting("worktree.timeout", null),
       effective: { run: null, watch: [], timeout: null }, owningFile: null, source: "default",
@@ -454,6 +454,7 @@ describe("Repositories view", () => {
   it("renders single-repository discovery, target branch, checks with provenance and owning files", async () => {
     const repo = makeRepo({
       id: "app",
+      checksMode: "merge",
       checks: [
         check("test", "npm test"),
         check("lint", "vitest --run", { configured: true, source: ".dev-rover/repo.jsonc", layer: "repo", owningFile: ".dev-rover/repo.jsonc", overridden: true }),
@@ -735,8 +736,8 @@ describe("Repositories view", () => {
     expect(server.state.selectors.every((selector) => selector === "hub")).toBe(true)
   })
 
-  it("adds, edits, resets and disables checks with explicit overrides only and immediate provenance", async () => {
-    const repo = makeRepo({ id: "app" })
+  it("adds, edits, resets and disables checks with explicit overrides only in merge mode", async () => {
+    const repo = makeRepo({ id: "app", checksMode: "merge" })
     const server = makeServer({ project: SINGLE, repositories: repositoryResponse({ kind: "single", repositories: [repo] }), configs: { "": configResponse("single", { checks: [] }) } })
     const user = await openRepos(server.fetchImpl)
 
@@ -773,10 +774,118 @@ describe("Repositories view", () => {
     expect(within(screen.getByRole("list", { name: "Effective checks" })).getAllByRole("listitem")).toHaveLength(2)
   })
 
+  it("edits the complete effective check list in replace mode and writes checks: [] when the last check is removed", async () => {
+    const inherited = check("test", "npm test")
+    const repo = makeRepo({
+      id: "app",
+      checksMode: "replace",
+      detectedChecks: [inherited],
+      checks: [inherited],
+    })
+    const server = makeServer({ project: SINGLE, repositories: repositoryResponse({ kind: "single", repositories: [repo] }), configs: { "": configResponse("single", { checks: [] }) } })
+    const user = await openRepos(server.fetchImpl)
+
+    const rows = within(await screen.findByRole("list", { name: "Effective checks" })).getAllByRole("listitem")
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]!).getByText("test")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Edit check test" }))
+    const editForm = screen.getByRole("form", { name: "Edit check test" })
+    fireEvent.change(within(editForm).getByLabelText("Check command"), { target: { value: "vitest --run" } })
+    await user.click(within(editForm).getByRole("button", { name: "Save check" }))
+    expect(edits().at(-1)).toEqual({ kind: "set", layer: "repo", path: "checks", value: [{ id: "test", run: "vitest --run" }] })
+
+    await user.click(screen.getByRole("button", { name: "Add check" }))
+    const form = screen.getByRole("form", { name: "Add check" })
+    fireEvent.change(within(form).getByLabelText("Check id"), { target: { value: "custom" } })
+    fireEvent.change(within(form).getByLabelText("Check command"), { target: { value: "echo custom" } })
+    await user.click(within(form).getByRole("button", { name: "Save check" }))
+    expect(edits().at(-1)).toEqual({
+      kind: "set", layer: "repo", path: "checks",
+      value: [{ id: "test", run: "vitest --run" }, { id: "custom", run: "echo custom" }],
+    })
+
+    await user.click(screen.getByRole("button", { name: "Remove check custom" }))
+    expect(edits().at(-1)).toEqual({ kind: "set", layer: "repo", path: "checks", value: [{ id: "test", run: "vitest --run" }] })
+
+    await user.click(screen.getByRole("button", { name: "Remove check test" }))
+    expect(edits().at(-1)).toEqual({ kind: "set", layer: "repo", path: "checks", value: [] })
+    expect(await screen.findByText("All checks are disabled")).toBeInTheDocument()
+    expect(screen.queryByRole("list", { name: "Effective checks" })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Remove explicit empty checks key" }))
+    expect(edits().at(-1)).toEqual({ kind: "remove", layer: "repo", path: "checks" })
+    const restored = within(await screen.findByRole("list", { name: "Effective checks" })).getAllByRole("listitem")
+    expect(restored).toHaveLength(1)
+    expect(within(restored[0]!).getByText("test")).toBeInTheDocument()
+  })
+
+  it("writes every inherited check when editing the first repository check in replace mode", async () => {
+    const repo = makeRepo({ id: "app", checksMode: "replace" })
+    const server = makeServer({ project: SINGLE, repositories: repositoryResponse({ kind: "single", repositories: [repo] }), configs: { "": configResponse("single", { checks: [] }) } })
+    const user = await openRepos(server.fetchImpl)
+
+    const rows = within(await screen.findByRole("list", { name: "Effective checks" })).getAllByRole("listitem")
+    expect(rows).toHaveLength(2)
+
+    await user.click(screen.getByRole("button", { name: "Edit check test" }))
+    const editForm = screen.getByRole("form", { name: "Edit check test" })
+    fireEvent.change(within(editForm).getByLabelText("Check command"), { target: { value: "vitest --run" } })
+    await user.click(within(editForm).getByRole("button", { name: "Save check" }))
+    expect(edits().at(-1)).toEqual({
+      kind: "set", layer: "repo", path: "checks",
+      value: [{ id: "test", run: "vitest --run" }, { id: "lint", run: "npm run lint" }],
+    })
+  })
+
+  it("writes every inherited check when adding the first repository check in replace mode", async () => {
+    const repo = makeRepo({ id: "app", checksMode: "replace" })
+    const server = makeServer({ project: SINGLE, repositories: repositoryResponse({ kind: "single", repositories: [repo] }), configs: { "": configResponse("single", { checks: [] }) } })
+    const user = await openRepos(server.fetchImpl)
+
+    const rows = within(await screen.findByRole("list", { name: "Effective checks" })).getAllByRole("listitem")
+    expect(rows).toHaveLength(2)
+
+    await user.click(screen.getByRole("button", { name: "Add check" }))
+    const form = screen.getByRole("form", { name: "Add check" })
+    fireEvent.change(within(form).getByLabelText("Check id"), { target: { value: "custom" } })
+    fireEvent.change(within(form).getByLabelText("Check command"), { target: { value: "echo custom" } })
+    await user.click(within(form).getByRole("button", { name: "Save check" }))
+    expect(edits().at(-1)).toEqual({
+      kind: "set", layer: "repo", path: "checks",
+      value: [
+        { id: "test", run: "npm test" },
+        { id: "lint", run: "npm run lint" },
+        { id: "custom", run: "echo custom" },
+      ],
+    })
+  })
+
+  it("removes inherited checks before any edit in replace mode and writes checks: [] when the last is removed", async () => {
+    const repo = makeRepo({ id: "app", checksMode: "replace" })
+    const server = makeServer({ project: SINGLE, repositories: repositoryResponse({ kind: "single", repositories: [repo] }), configs: { "": configResponse("single", { checks: [] }) } })
+    const user = await openRepos(server.fetchImpl)
+
+    const rows = within(await screen.findByRole("list", { name: "Effective checks" })).getAllByRole("listitem")
+    expect(rows).toHaveLength(2)
+
+    await user.click(screen.getByRole("button", { name: "Remove check lint" }))
+    expect(edits().at(-1)).toEqual({
+      kind: "set", layer: "repo", path: "checks",
+      value: [{ id: "test", run: "npm test" }],
+    })
+
+    await user.click(screen.getByRole("button", { name: "Remove check test" }))
+    expect(edits().at(-1)).toEqual({ kind: "set", layer: "repo", path: "checks", value: [] })
+    expect(await screen.findByText("All checks are disabled")).toBeInTheDocument()
+    expect(screen.queryByRole("list", { name: "Effective checks" })).not.toBeInTheDocument()
+  })
+
   it("keeps raw check substitution placeholders when adding, editing and resetting checks", async () => {
     const rawRun = "echo {env:DEV_ROVER_SECRET}"
     const repo = makeRepo({
       id: "app",
+      checksMode: "merge",
       checks: [
         check("test", "npm test"),
         check("secret", rawRun, {
@@ -822,7 +931,7 @@ describe("Repositories view", () => {
     expect(JSON.stringify(edits())).not.toContain("[redacted]")
   })
 
-  it("keeps raw hub-layer check placeholders when editing in explicit hub override mode", async () => {
+  it("keeps raw hub-layer check placeholders and explicit per-id overrides when editing in hub override mode", async () => {
     const hubSource = ".dev-rover/repos/alpha.jsonc"
     const rawRun = "echo {env:DEV_ROVER_SECRET}"
     const root = makeRepo({ id: "hub", origin: null })

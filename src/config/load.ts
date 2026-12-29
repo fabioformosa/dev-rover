@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import path from "node:path"
-import { mergeCheckLayers } from "./checks.ts"
+import { checksModeOf, mergeCheckLayers } from "./checks.ts"
 import { defaults } from "./defaults.ts"
 import { deriveChecks, derivedSource } from "./derive.ts"
 import { validateDiscoveryConfig } from "./discovery.ts"
@@ -200,11 +200,20 @@ export function readConfigLayers(options: LoadOptions, context: ReadContext): { 
   const localFile = path.join(options.projectDir, ".dev-rover", "config.local.jsonc")
   const hubFile = options.repoName && SAFE_NAME.test(options.repoName) ? hubRepoFile(options.projectDir, options.repoName) : undefined
   const repoFile = options.repoDir ? path.join(options.repoDir, ".dev-rover", "repo.jsonc") : undefined
+  let hub = hubFile ? readValidated(hubFile, label(hubFile), "repo", context, options.fileContents?.get(hubFile)) : undefined
+  if (hub && Object.prototype.hasOwnProperty.call(hub, "checks_mode")) {
+    context.issues.push({
+      source: label(hubFile!),
+      path: "checks_mode",
+      message: "checks_mode is repository-only: set it in the repository's .dev-rover/repo.jsonc, not in a hub override file",
+    })
+    hub = undefined
+  }
   const layers = {
     user: readValidated(userPath, label(userPath), "config", context, options.fileContents?.get(userPath)),
     project: readValidated(projectFile, label(projectFile), "config", context, options.fileContents?.get(projectFile)),
     local: readValidated(localFile, label(localFile), "config", context),
-    hub: hubFile ? readValidated(hubFile, label(hubFile), "repo", context, options.fileContents?.get(hubFile)) : undefined,
+    hub,
     repo: repoFile ? readValidated(repoFile, label(repoFile), "repo", context, options.fileContents?.get(repoFile), options.confineRepositoryFilesTo) : undefined,
   }
   return { layers, files: { user: userPath, project: projectFile, local: localFile, hub: hubFile, repo: repoFile } }
@@ -237,11 +246,13 @@ export function mergeConfigLayers(
     const base = replace || !Array.isArray(merged.checks) ? [] : merged.checks as CheckConfig[]
     const next = mergeCheckLayers(base, checks)
     merged.checks = next
-    if (checks.length === 0) {
+    if (replace || checks.length === 0) {
       for (const key of Object.keys(sources)) {
         if (key === "checks" || key.startsWith("checks.")) delete sources[key]
       }
       for (const key of Object.keys(checkSources)) delete checkSources[key]
+    }
+    if (checks.length === 0) {
       sources.checks = source
       return
     }
@@ -277,7 +288,8 @@ export function mergeConfigLayers(
     checkMergeModeTightening(merged, layer, label(file), sources, context.issues)
     explicit(layer, id, label(file))
     if (Object.prototype.hasOwnProperty.call(layer, "checks") && Array.isArray(layer.checks)) {
-      applyChecks(layer.checks as CheckConfig[], label(file), false)
+      const replace = id === "repo" && checksModeOf(layer) === "replace"
+      applyChecks(layer.checks as CheckConfig[], label(file), replace)
       const rest = { ...layer }
       delete rest.checks
       mergeLayer(merged, rest, label(file), sources)

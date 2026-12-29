@@ -789,6 +789,7 @@ function SelectedRepositorySection({
         effective={checks.effective}
         explicitTarget={checks.explicitTarget}
         cleared={checks.cleared}
+        checksMode={checks.mode}
         targetLayer={targetLayer}
         targetLabel={targetLabel}
         issues={issues}

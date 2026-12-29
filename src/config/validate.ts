@@ -21,6 +21,7 @@ function effectiveSchema() {
     definitions: { vcs: { properties: Record<string, unknown> } }
   }
   schema.$id = "urn:dev-rover:effective.schema.json"
+  schema.properties.checks_mode = (repoSchema.properties as Record<string, unknown>).checks_mode
   schema.properties.checks = { $ref: "#/definitions/checks" }
   schema.properties.worktree = { $ref: "#/definitions/worktree" }
   schema.properties.directions_group = { $ref: "#/definitions/directionsGroup" }

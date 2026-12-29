@@ -45,8 +45,28 @@ test("testing docs cover reuse, slots, timing refresh, changed-test mapping and 
   assert.match(design, /coverage merge|coverage artifacts|merges coverage/i)
 })
 
-const UI_ADD_PROJECT_SRC_FILES = [
+const ALLOWED_SRC_FILES = [
+  "src/adapters/checks.ts",
+  "src/adapters/containment-launcher.ts",
+  "src/adapters/containment-windows-job.ts",
+  "src/adapters/containment.ts",
+  "src/adapters/exec.ts",
+  "src/adapters/invokers.ts",
+  "src/adapters/release.ts",
+  "src/adapters/worktree-hook.ts",
+  "src/application/config-catalog.ts",
+  "src/application/integrations/connection-test.ts",
+  "src/application/repositories-service.ts",
+  "src/config/checks.ts",
+  "src/config/defaults.ts",
+  "src/config/index.ts",
+  "src/config/load.ts",
+  "src/config/types.ts",
+  "src/config/validate.ts",
+  "src/engine/types.ts",
+  "src/plugin/setup.ts",
   "src/ui/contracts/index.ts",
+  "src/ui/contracts/repositories.ts",
   "src/ui/server/folders.ts",
   "src/ui/server/http.ts",
   "src/ui/server/index.ts",
@@ -55,10 +75,10 @@ const UI_ADD_PROJECT_SRC_FILES = [
   "src/ui/server/runtime.ts",
 ]
 
-test("no production src/ file is changed by the test-tooling work item", () => {
+test("no production src/ file outside the containment, repository checks mode and UI add-project work items is changed", () => {
   const changed = productionSrcChanges()
   if (changed === undefined) return
-  const outside = changed.filter((file) => !UI_ADD_PROJECT_SRC_FILES.includes(file))
-  assert.deepEqual(outside, [], `production src files changed outside the UI add-project work item: ${outside.join(", ")}`)
+  const outside = changed.filter((file) => !ALLOWED_SRC_FILES.includes(file))
+  assert.deepEqual(outside, [], `production src files changed outside containment, repository checks mode and UI add-project: ${outside.join(", ")}`)
   assert.equal(existsSync(path.join(ROOT, "src", "index.ts")), true)
 })

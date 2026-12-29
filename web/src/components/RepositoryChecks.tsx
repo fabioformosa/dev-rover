@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import type { CheckDefinition, RepositoryCheck, WritableConfigLayer } from "../../../src/ui/contracts/index.ts"
 import { removeCheck, upsertCheck, type DraftEdit } from "../repositoryDraft.ts"
 
@@ -107,10 +107,22 @@ export interface RepositoryChecksProps {
   readonly effective: RepositoryCheck[]
   readonly explicitTarget: CheckDefinition[] | undefined
   readonly cleared: boolean
+  readonly checksMode: "replace" | "merge"
   readonly targetLayer: WritableConfigLayer
   readonly targetLabel: string
   readonly issues: readonly { readonly path?: string; readonly message: string }[]
   readonly appendEdit: (edit: DraftEdit) => void
+}
+
+function definitionOfCheck(check: RepositoryCheck): CheckDefinition {
+  return {
+    id: check.id,
+    run: check.run,
+    ...(check.targeted !== undefined ? { targeted: check.targeted } : {}),
+    ...(check.when !== undefined ? { when: check.when } : {}),
+    ...(check.blocking !== undefined ? { blocking: check.blocking } : {}),
+    ...(check.timeout !== undefined ? { timeout: check.timeout } : {}),
+  }
 }
 
 function checkSummary(check: RepositoryCheck): string {
@@ -128,18 +140,107 @@ function CheckLayerBadge({ layer }: { readonly layer: RepositoryCheck["layer"] }
   return null
 }
 
-/** Checks editor: explicit override entries only, merged by id over detected/lower layers, with reset and [] semantics. */
-export function RepositoryChecks({ effective, explicitTarget, cleared, targetLayer, targetLabel, issues, appendEdit }: RepositoryChecksProps) {
+function checksNote(completeList: boolean, targetLayer: WritableConfigLayer, targetLabel: string): ReactNode {
+  if (completeList) {
+    return (
+      <>
+        Checks replace detected and hub checks in <code>{targetLabel}</code>. Adding, editing or deleting a check writes the complete effective list; deleting the last check writes <code>checks: []</code>. Removing the <code>checks</code> key returns to inherited checks.
+      </>
+    )
+  }
+  if (targetLayer === "repo") {
+    return (
+      <>
+        Merge mode: adding or editing a check writes only that explicit entry to <code>{targetLabel}</code>. Detected, hub and repository checks merge by id; reset removes the entry so lower-layer checks return.
+      </>
+    )
+  }
+  return (
+    <>
+      Adding or editing a check writes only that check entry to <code>{targetLabel}</code>. Detected and lower-layer checks merge by id; reset removes the entry from the edited layer so detected checks return.
+    </>
+  )
+}
+
+function removeLabel(completeList: boolean, check: RepositoryCheck, targetLayer: WritableConfigLayer): string {
+  if (completeList) return "Remove"
+  return check.detected || check.layer !== targetLayer ? "Reset" : "Remove"
+}
+
+function removeTitle(completeList: boolean, checkId: string, targetLabel: string, isLast: boolean): string {
+  if (!completeList) return `Remove ${checkId} from ${targetLabel} so detected and lower-layer checks return`
+  return `Remove ${checkId} from the complete checks list${isLast ? " (writes checks: [])" : ""}`
+}
+
+function CheckRow(props: {
+  readonly check: RepositoryCheck
+  readonly explicit: boolean
+  readonly completeList: boolean
+  readonly effectiveCount: number
+  readonly targetLayer: WritableConfigLayer
+  readonly targetLabel: string
+  readonly onEdit: (check: RepositoryCheck) => void
+  readonly onRemove: (check: RepositoryCheck) => void
+}) {
+  const { check, explicit, completeList, effectiveCount, targetLayer, targetLabel, onEdit, onRemove } = props
+  const showRemove = completeList || explicit
+  const label = removeLabel(completeList, check, targetLayer)
+  return (
+    <li className={`repo-check-row${explicit ? " is-explicit" : ""}`}>
+      <div className="repo-check-main">
+        <b>{check.id}</b>
+        <code>{checkSummary(check)}</code>
+        <div className="repo-badges">
+          {check.detected ? <span className="badge">Detected</span> : null}
+          {check.configured ? <span className="badge vi">Configured</span> : null}
+          {check.overridden ? <span className="badge warn">Overrides detected</span> : null}
+          <CheckLayerBadge layer={check.layer} />
+          {explicit ? <span className="badge active-layer">In edited layer</span> : null}
+          <span className="badge muted">{check.source}</span>
+        </div>
+      </div>
+      <div className="repo-check-actions">
+        <button
+          type="button"
+          className="btn sm"
+          aria-label={`Edit check ${check.id}`}
+          onClick={() => onEdit(check)}
+        >
+          Edit
+        </button>
+        {showRemove ? (
+          <button
+            type="button"
+            className="btn sm"
+            aria-label={`${label} check ${check.id}`}
+            title={removeTitle(completeList, check.id, targetLabel, effectiveCount === 1)}
+            onClick={() => onRemove(check)}
+          >
+            {label}
+          </button>
+        ) : null}
+      </div>
+    </li>
+  )
+}
+
+/** Checks editor: complete-list replacement in effective repository replace mode, explicit per-id overrides otherwise. */
+export function RepositoryChecks({ effective, explicitTarget, cleared, checksMode, targetLayer, targetLabel, issues, appendEdit }: RepositoryChecksProps) {
+  const completeList = targetLayer === "repo" && checksMode === "replace"
   const [form, setForm] = useState<{ mode: "add" } | { mode: "edit"; id: string; initial: CheckDraft } | undefined>(undefined)
   const setChecks = (checks: CheckDefinition[]) => appendEdit({ kind: "set", layer: targetLayer, path: "checks", value: checks })
   const removeChecksKey = () => appendEdit({ kind: "remove", layer: targetLayer, path: "checks" })
   const submitCheck = (check: CheckDefinition) => {
-    const existing = explicitTarget ?? []
+    const existing = completeList ? effective.map(definitionOfCheck) : explicitTarget ?? []
     const next = upsertCheck(existing, check)
     setChecks(next)
     setForm(undefined)
   }
   const resetOrRemove = (check: RepositoryCheck) => {
+    if (completeList) {
+      setChecks(effective.map(definitionOfCheck).filter((entry) => entry.id !== check.id))
+      return
+    }
     const next = removeCheck(explicitTarget, check.id)
     if (next === undefined) removeChecksKey()
     else setChecks(next)
@@ -151,9 +252,7 @@ export function RepositoryChecks({ effective, explicitTarget, cleared, targetLay
         <h2 id="repo-checks-heading">Checks</h2>
         <span className="settings-count">{`${effective.length} effective`}</span>
       </div>
-      <p className="repo-note" role="note">
-        Adding or editing a check writes only that check entry to <code>{targetLabel}</code>. Detected and lower-layer checks merge by id; reset removes the entry from the edited layer so detected checks return.
-      </p>
+      <p className="repo-note" role="note">{checksNote(completeList, targetLayer, targetLabel)}</p>
       {cleared ? (
         <div className="repo-disabled-banner" role="status">
           <b>All checks are disabled</b>
@@ -166,47 +265,19 @@ export function RepositoryChecks({ effective, explicitTarget, cleared, targetLay
       ) : null}
       {effective.length > 0 ? (
         <ul className="repo-check-list" aria-label="Effective checks">
-          {effective.map((check) => {
-            const explicit = explicitTarget?.some((entry) => entry.id === check.id) ?? false
-            const resetLabel = check.detected || check.layer !== targetLayer ? "Reset" : "Remove"
-            return (
-              <li key={check.id} className={`repo-check-row${explicit ? " is-explicit" : ""}`}>
-                <div className="repo-check-main">
-                  <b>{check.id}</b>
-                  <code>{checkSummary(check)}</code>
-                  <div className="repo-badges">
-                    {check.detected ? <span className="badge">Detected</span> : null}
-                    {check.configured ? <span className="badge vi">Configured</span> : null}
-                    {check.overridden ? <span className="badge warn">Overrides detected</span> : null}
-                    <CheckLayerBadge layer={check.layer} />
-                    {explicit ? <span className="badge active-layer">In edited layer</span> : null}
-                    <span className="badge muted">{check.source}</span>
-                  </div>
-                </div>
-                <div className="repo-check-actions">
-                  <button
-                    type="button"
-                    className="btn sm"
-                    aria-label={`Edit check ${check.id}`}
-                    onClick={() => setForm({ mode: "edit", id: check.id, initial: draftOf(check) })}
-                  >
-                    Edit
-                  </button>
-                  {explicit ? (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      aria-label={`${resetLabel} check ${check.id}`}
-                      title={`Remove ${check.id} from ${targetLabel} so detected and lower-layer checks return`}
-                      onClick={() => resetOrRemove(check)}
-                    >
-                      {resetLabel}
-                    </button>
-                  ) : null}
-                </div>
-              </li>
-            )
-          })}
+          {effective.map((check) => (
+            <CheckRow
+              key={check.id}
+              check={check}
+              explicit={explicitTarget?.some((entry) => entry.id === check.id) ?? false}
+              completeList={completeList}
+              effectiveCount={effective.length}
+              targetLayer={targetLayer}
+              targetLabel={targetLabel}
+              onEdit={(selected) => setForm({ mode: "edit", id: selected.id, initial: draftOf(selected) })}
+              onRemove={resetOrRemove}
+            />
+          ))}
         </ul>
       ) : null}
       <div className="repo-check-toolbar">

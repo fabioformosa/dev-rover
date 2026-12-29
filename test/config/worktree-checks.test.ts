@@ -33,10 +33,22 @@ const input = (projectDir: string, worktree: string, repoName?: string) => ({
 })
 
 describe("resolveWorktreeChecks — layering with the worktree as repository directory", () => {
-  it("merges the repository layer from the worktree with the hub checks from the main project by id", () => {
+  it("replaces hub checks by default when the worktree repository declares checks", () => {
     const { projectDir, worktree } = dirs()
     write(projectDir, path.join(".dev-rover", "repos", "web.jsonc"), JSON.stringify({ checks: [{ id: "hub", run: "npm run hub" }] }))
     write(worktree, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({ checks: [{ id: "work", run: "npm test" }] }))
+
+    const resolved = resolveWorktreeChecks(input(projectDir, worktree, "web"))
+
+    assert.equal(resolved.ok, true)
+    assert.equal(resolved.hasRepositoryFile, true)
+    assert.deepEqual(resolved.checks, [{ id: "work", run: "npm test" }])
+  })
+
+  it("merges the repository layer from the worktree with the hub checks from the main project by id in merge mode", () => {
+    const { projectDir, worktree } = dirs()
+    write(projectDir, path.join(".dev-rover", "repos", "web.jsonc"), JSON.stringify({ checks: [{ id: "hub", run: "npm run hub" }] }))
+    write(worktree, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({ checks_mode: "merge", checks: [{ id: "work", run: "npm test" }] }))
 
     const resolved = resolveWorktreeChecks(input(projectDir, worktree, "web"))
 
@@ -48,11 +60,30 @@ describe("resolveWorktreeChecks — layering with the worktree as repository dir
     ])
   })
 
-  it("preserves unmentioned detected and hub checks alongside checks declared in the worktree repository file", () => {
+  it("replaces detected and hub checks by default when the worktree repository declares checks", () => {
     const { projectDir, worktree } = dirs()
     write(worktree, "package.json", JSON.stringify({ scripts: { lint: "eslint .", test: "node --test" } }))
     write(projectDir, path.join(".dev-rover", "repos", "web.jsonc"), JSON.stringify({ checks: [{ id: "e2e", run: "npm run e2e" }] }))
     write(worktree, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({
+      checks: [{ id: "test", run: "vitest" }, { id: "typecheck", run: "tsc --noEmit" }],
+    }))
+
+    const resolved = resolveWorktreeChecks(input(projectDir, worktree, "web"))
+
+    assert.equal(resolved.ok, true)
+    assert.equal(resolved.hasRepositoryFile, true)
+    assert.deepEqual(resolved.checks, [
+      { id: "test", run: "vitest" },
+      { id: "typecheck", run: "tsc --noEmit" },
+    ])
+  })
+
+  it("preserves unmentioned detected and hub checks in merge mode", () => {
+    const { projectDir, worktree } = dirs()
+    write(worktree, "package.json", JSON.stringify({ scripts: { lint: "eslint .", test: "node --test" } }))
+    write(projectDir, path.join(".dev-rover", "repos", "web.jsonc"), JSON.stringify({ checks: [{ id: "e2e", run: "npm run e2e" }] }))
+    write(worktree, path.join(".dev-rover", "repo.jsonc"), JSON.stringify({
+      checks_mode: "merge",
       checks: [{ id: "test", run: "vitest" }, { id: "typecheck", run: "tsc --noEmit" }],
     }))
 

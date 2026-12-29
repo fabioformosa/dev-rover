@@ -76,7 +76,7 @@ function responseOf(outcome: RepositoriesOutcome | RepositoriesPreviewOutcome): 
 }
 
 describe("RepositoriesService single repository", () => {
-  it("lists the root repository with detected branch, merged checks with per-check sources, hook, overrides and owning files", async () => {
+  it("lists the root repository with detected branch, replace-mode checks with per-check sources, hook, overrides and owning files", async () => {
     const ws = workspace("single")
     ws.git("", {
       HEAD: "ref: refs/heads/feature-x\n",
@@ -114,8 +114,8 @@ describe("RepositoriesService single repository", () => {
       ["build", "npm run build", true, false],
       ["test", "npm test", true, false],
     ])
+    assert.equal(repo.checksMode, "replace")
     assert.deepEqual(repo.checks.map((check) => [check.id, check.run, check.detected, check.configured, check.overridden, check.source]), [
-      ["build", "npm run build", true, false, false, "detected: package.json"],
       ["test", "vitest", true, true, true, ".dev-rover/repo.jsonc"],
     ])
     assert.equal(repo.worktree.effective.run, "npm install")
@@ -169,8 +169,52 @@ describe("RepositoriesService single repository", () => {
 
     const repo = responseOf(await ws.service().list("p_project")).repositories[0]!
     assert.deepEqual(repo.checks, [])
+    assert.equal(repo.checksMode, "replace")
     assert.equal(repo.checksCleared, true)
     assert.deepEqual(repo.detectedChecks.map((check) => check.id), ["test"])
+  })
+
+  it("reports replace and merge modes with their effective checks and sources on read and preview", async () => {
+    const ws = workspace("hub")
+    ws.write(".dev-rover/config.jsonc", JSON.stringify({ ...minimal, repos: { discovery: { roots: ["repos"] } } }))
+    ws.git("repos/web", { HEAD: "ref: refs/heads/main\n" })
+    ws.write("repos/web/package.json", { scripts: { lint: "eslint .", test: "node --test" } })
+    ws.write(".dev-rover/repos/web.jsonc", JSON.stringify({ checks: [{ id: "test", run: "hub-test" }, { id: "e2e", run: "npm run e2e" }] }))
+    ws.write("repos/web/.dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "lint", run: "repo-lint" }, { id: "typecheck", run: "tsc --noEmit" }] }))
+    ws.registry("hub")
+    const service = ws.service()
+
+    const replaced = responseOf(await service.list("p_project", "web")).repositories.find((repo) => repo.id === "web")!
+    assert.equal(replaced.checksMode, "replace")
+    assert.deepEqual(replaced.checks.map((check) => [check.id, check.run, check.source, check.layer]), [
+      ["lint", "repo-lint", "repos/web/.dev-rover/repo.jsonc", "repo"],
+      ["typecheck", "tsc --noEmit", "repos/web/.dev-rover/repo.jsonc", "repo"],
+    ])
+
+    const mergedPreview = responseOf(await service.preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "repo", path: "checks_mode", value: "merge" }],
+    })).repositories.find((repo) => repo.id === "web")!
+    assert.equal(mergedPreview.checksMode, "merge")
+    assert.deepEqual(mergedPreview.checks.map((check) => [check.id, check.run, check.source, check.layer]), [
+      ["lint", "repo-lint", "repos/web/.dev-rover/repo.jsonc", "repo"],
+      ["test", "hub-test", ".dev-rover/repos/web.jsonc", "hub"],
+      ["e2e", "npm run e2e", ".dev-rover/repos/web.jsonc", "hub"],
+      ["typecheck", "tsc --noEmit", "repos/web/.dev-rover/repo.jsonc", "repo"],
+    ])
+
+    const checkedPreview = responseOf(await service.preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "repo", path: "checks", value: [{ id: "checks", run: "npm run check" }] }],
+    })).repositories.find((repo) => repo.id === "web")!
+    assert.equal(checkedPreview.checksMode, "replace")
+    assert.deepEqual(checkedPreview.checks.map((check) => [check.id, check.run, check.source, check.layer]), [
+      ["checks", "npm run check", "repos/web/.dev-rover/repo.jsonc", "repo"],
+    ])
+
+    const hubRejected = responseOf(await service.preview("p_project", "web", {
+      edits: [{ kind: "set", layer: "hub", path: "checks_mode", value: "merge" }],
+    })).repositories.find((repo) => repo.id === "web")!
+    assert.equal(hubRejected.valid, false)
+    assert.ok(hubRejected.problems.some((problem) => problem.path === "checks_mode" && problem.layer === "hub"))
   })
 })
 
@@ -185,7 +229,7 @@ describe("RepositoriesService hub repositories and problems", () => {
     ws.git("repos/web", { HEAD: "ref: refs/heads/feature\n", "refs/remotes/origin/HEAD": "ref: refs/remotes/origin/develop\n", config: '[remote "origin"]\n\turl = https://github.com/acme/web.git\n' })
     ws.write("repos/web/package.json", { scripts: { lint: "eslint .", test: "node --test" } })
     ws.write(".dev-rover/repos/web.jsonc", JSON.stringify({ checks: [{ id: "test", run: "hub-test" }], vcs: { push_branch: false } }))
-    ws.write("repos/web/.dev-rover/repo.jsonc", JSON.stringify({ checks: [{ id: "lint", run: "repo-lint" }, { id: "e2e", run: "playwright" }] }))
+    ws.write("repos/web/.dev-rover/repo.jsonc", JSON.stringify({ checks_mode: "merge", checks: [{ id: "lint", run: "repo-lint" }, { id: "e2e", run: "playwright" }] }))
     ws.git("repos/api", { HEAD: "ref: refs/heads/main\n", config: '[remote "origin"]\n\turl = git@github.com:acme/api.git\n' })
     ws.write("repos/api/pom.xml", "<project/>")
     ws.write("repos/api/.dev-rover/repo.jsonc", "{ not valid jsonc")
@@ -218,6 +262,7 @@ describe("RepositoriesService hub repositories and problems", () => {
       ["hub", "checks"],
       ["repo", "checks"],
       ["hub", "vcs.push_branch"],
+      ["repo", "checks_mode"],
     ])
 
     const api = body.repositories.find((repo) => repo.id === "api")!

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync, type Dirent } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 
 /**
@@ -370,5 +371,6 @@ function runWebTests(root: string, files: readonly string[]): number {
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await ensureContainedEntry(import.meta.url, process.argv.slice(2))
   commandLine(process.cwd())
 }

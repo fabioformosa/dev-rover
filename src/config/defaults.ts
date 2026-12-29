@@ -26,6 +26,7 @@ export function defaults(): Record<string, unknown> {
       cleanup: ["worktree", "local-branch", "remote-branch"],
       worktrees: "../worktrees",
     },
+    checks_mode: "replace",
     checks: [],
     explore: {
       templates: { container: "builtin:initiative", item: "builtin:draft" },

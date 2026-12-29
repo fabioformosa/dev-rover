@@ -87,6 +87,7 @@ export const RepositorySchema = z.object({
   }).strict(),
   checks: z.array(RepositoryCheckSchema),
   detectedChecks: z.array(RepositoryCheckSchema),
+  checksMode: z.enum(["replace", "merge"]),
   checksCleared: z.boolean(),
   worktree: z.object({
     run: RepositorySettingSchema,

@@ -9,7 +9,9 @@ function outputFixture(): string {
   const root = tempDir("dev-rover-build-verify-")
   mkdirSync(path.join(root, "ui", "assets"), { recursive: true })
   mkdirSync(path.join(root, "src", "ui", "server"), { recursive: true })
+  mkdirSync(path.join(root, "src", "adapters"), { recursive: true })
   writeFileSync(path.join(root, "src", "ui", "server", "index.js"), "export {}\n")
+  writeFileSync(path.join(root, "src", "adapters", "containment-launcher.js"), "export {}\n")
   writeFileSync(path.join(root, "ui", "index.html"), [
     "<!doctype html><html><head>",
     "<link rel=\"stylesheet\" href=\"/assets/app.css\">",
@@ -43,6 +45,12 @@ describe("build verification", () => {
     const root = outputFixture()
     rmSync(path.join(root, "src", "ui", "server", "index.js"))
     assert.throws(() => verifyBuildOutput(root), /src\/ui\/server\/index\.js/)
+  })
+
+  it("fails when the containment launcher is missing", () => {
+    const root = outputFixture()
+    rmSync(path.join(root, "src", "adapters", "containment-launcher.js"))
+    assert.throws(() => verifyBuildOutput(root), /src\/adapters\/containment-launcher\.js/)
   })
 
   it("fails when index.html is missing", () => {

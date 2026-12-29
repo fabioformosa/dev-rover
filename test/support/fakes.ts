@@ -635,6 +635,7 @@ function syntheticProjectDir(): string {
 function projectConfigText(config: DevRoverConfig): string {
   const project = structuredClone(config) as unknown as Record<string, unknown>
   delete project.checks
+  delete project.checks_mode
   delete project.worktree
   delete project.directions_group
   const vcs = project.vcs as Record<string, unknown>

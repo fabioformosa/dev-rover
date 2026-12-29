@@ -21,6 +21,9 @@ export function verifyBuildOutput(outDir: string): void {
   const serverEntry = path.join(root, "src", "ui", "server", "index.js")
   if (!isFile(serverEntry)) missing.push("src/ui/server/index.js")
 
+  const containmentLauncher = path.join(root, "src", "adapters", "containment-launcher.js")
+  if (!isFile(containmentLauncher)) missing.push("src/adapters/containment-launcher.js")
+
   if (missing.length > 0) {
     throw new Error(`dist is incomplete, missing: ${[...new Set(missing)].join(", ")}`)
   }

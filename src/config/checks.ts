@@ -1,4 +1,9 @@
-import type { CheckConfig } from "./types.ts"
+import type { CheckConfig, ChecksMode } from "./types.ts"
+
+/** Effective repository checks mode: omitted or unknown reads as replace. */
+export function checksModeOf(layer: Record<string, unknown> | undefined): ChecksMode {
+  return layer?.checks_mode === "merge" ? "merge" : "replace"
+}
 
 /**
  * Effective checks start from the lower layers and merge higher layers by check id: a matching id
