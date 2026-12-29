@@ -235,6 +235,30 @@ describe("project folder inspection", () => {
   })
 })
 
+describe("typed folder path validation", () => {
+  it("expands home references, trims whitespace and resolves absolute paths", () => {
+    const workspace = makeWorkspace()
+    assert.equal(expandUserPath("~", workspace.home), path.resolve(workspace.home))
+    assert.equal(expandUserPath("  ~/dev/repo  ", workspace.home), path.join(workspace.home, "dev", "repo"))
+    assert.equal(expandUserPath("~/dev/alpha", workspace.home), path.join(workspace.home, "dev", "alpha"))
+    assert.equal(expandUserPath(path.join(workspace.work, "repo"), workspace.home), path.resolve(workspace.work, "repo"))
+    assert.equal(expandUserPath(` ${workspace.work}${path.sep}spaced  `, workspace.home), path.resolve(workspace.work, "spaced"))
+    assert.equal(expandUserPath("/", workspace.home), path.resolve("/"))
+  })
+
+  it("rejects empty, non-string, null-byte, relative and traversal paths with invalid-path", () => {
+    const workspace = makeWorkspace()
+    const invalid: unknown[] = ["", "   ", "relative/path", "../escape", "~/../escape", "a/../b", `${workspace.work}\0hidden`, 42, null, undefined]
+    for (const input of invalid) {
+      assert.throws(
+        () => expandUserPath(input as string, workspace.home),
+        (error: unknown) => error instanceof FolderInspectionError && error.reason === "invalid-path",
+        String(input),
+      )
+    }
+  })
+})
+
 describe("projects API", () => {
   it("lists an empty registry, inspects by typed path and adds single and hub projects with active persistence", async () => {
     const workspace = makeWorkspace()
@@ -572,6 +596,209 @@ describe("projects API", () => {
       const added = await api.post("/api/projects", { path: "~/dev/alpha-repo" })
       assert.equal(added.status, 201)
       assert.equal(added.json<{ project: { path: string } }>().project.path, realpathSync(single))
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("canonicalises symlinked typed paths for inspect and add without exposing surrounding files", async () => {
+    const workspace = makeWorkspace()
+    const outside = path.join(workspace.root, "outside-folder")
+    makeGitRepo(outside, SECRET_CONFIG)
+    writeFileSync(path.join(outside, "outside-secret.txt"), "OUTSIDE_SECRET_CONTENT")
+    const link = path.join(workspace.work, "escaping-link")
+    makeDirLink(outside, link)
+    const runtime = runtimeFor(workspace)
+    try {
+      const api = await connect(runtime)
+      const inspected = await api.post("/api/projects/inspect", { path: link })
+      assert.equal(inspected.status, 200)
+      const inspection = inspected.json<{ inspection: { canonicalPath: string; kind: string; hasConfig: boolean } }>().inspection
+      assert.equal(inspection.canonicalPath, realpathSync(outside))
+      assert.equal(inspection.kind, "single")
+      assert.equal(inspection.hasConfig, true)
+      assert.ok(!inspected.body.includes("outside-secret.txt"))
+      assert.ok(!inspected.body.includes("OUTSIDE_SECRET_CONTENT"))
+      assert.ok(!inspected.body.includes("SECRET_CONFIG_CONTENT_MUST_NOT_LEAK"))
+
+      const added = await api.post("/api/projects", { path: link })
+      assert.equal(added.status, 201)
+      const addedBody = added.json<{ project: { id: string; path: string; kind: string; metadata: Record<string, unknown> }; created: boolean }>()
+      assert.equal(addedBody.created, true)
+      assert.equal(addedBody.project.path, realpathSync(outside))
+      assert.equal(addedBody.project.kind, "single")
+      assert.deepEqual(addedBody.project.metadata, { repositoryCount: 1, maxDepth: 0, hasConfig: true })
+      assert.ok(!added.body.includes("OUTSIDE_SECRET_CONTENT"))
+      const stored = JSON.parse(readFileSync(workspace.registryPath, "utf8")) as { projects: Array<{ path: string }> }
+      assert.equal(stored.projects.length, 1)
+      assert.equal(stored.projects[0]!.path, realpathSync(outside))
+      const listed = await api.get("/api/projects")
+      assert.equal(listed.status, 200)
+      assert.equal(listed.json<{ projects: Array<{ path: string }> }>().projects[0]!.path, realpathSync(outside))
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("rejects missing, non-directory, control-character, relative and traversal path variants on inspect and add", async () => {
+    const workspace = makeWorkspace()
+    const file = path.join(workspace.work, "not-a-folder.txt")
+    writeFileSync(file, "x")
+    const runtime = runtimeFor(workspace)
+    try {
+      const api = await connect(runtime)
+      const rejected = [
+        path.join(workspace.work, "missing-folder"),
+        file,
+        "relative/folder",
+        "../parent-folder",
+        "~/../escape",
+        `${workspace.work}${path.sep}inner${path.sep}..${path.sep}secret`,
+        `${workspace.work}\0hidden`,
+        "   ",
+      ]
+      for (const input of rejected) {
+        const inspect = await api.post("/api/projects/inspect", { path: input })
+        assert.equal(inspect.status, 400, input)
+        assert.equal(errorEnvelope(inspect).code, "VALIDATION_ERROR", input)
+        const inspectDetails = errorEnvelope(inspect).details
+        assert.ok(Array.isArray(inspectDetails) && inspectDetails.length > 0, input)
+        assert.equal(inspectDetails?.[0]?.path, "path", input)
+        const add = await api.post("/api/projects", { path: input })
+        assert.equal(add.status, 400, input)
+        assert.equal(errorEnvelope(add).code, "VALIDATION_ERROR", input)
+        const addDetails = errorEnvelope(add).details
+        assert.ok(Array.isArray(addDetails) && addDetails.length > 0, input)
+        assert.equal(addDetails?.[0]?.path, "path", input)
+      }
+      assert.equal(existsSync(workspace.registryPath), false, "rejected paths never write the registry")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("rejects malformed JSON, non-object bodies, unknown fields and non-string paths without writing the registry", async () => {
+    const workspace = makeWorkspace()
+    const repo = path.join(workspace.work, "strict-repo")
+    makeGitRepo(repo)
+    const runtime = runtimeFor(workspace)
+    try {
+      const api = await connect(runtime)
+      const bodies: unknown[] = [
+        {},
+        { path: 42 },
+        { path: null },
+        { path: "" },
+        { path: repo, kind: "single" },
+        { path: repo, folderId: "p_repo" },
+        { folderId: "p_repo" },
+      ]
+      for (const route of ["/api/projects/inspect", "/api/projects"] as const) {
+        for (const body of bodies) {
+          const response = await api.post(route, body)
+          assert.equal(response.status, 400, `${route} ${JSON.stringify(body)}`)
+          assert.equal(errorEnvelope(response).code, "VALIDATION_ERROR", `${route} ${JSON.stringify(body)}`)
+          assert.ok((errorEnvelope(response).details?.length ?? 0) > 0, `${route} ${JSON.stringify(body)}`)
+        }
+      }
+      const malformed = await request({ port: api.port, method: "POST", path: "/api/projects/inspect", headers: { Cookie: api.cookie, "Content-Type": "application/json" }, body: "{ not json" })
+      assert.equal(malformed.status, 400)
+      assert.equal(errorEnvelope(malformed).code, "VALIDATION_ERROR")
+      assert.equal(errorEnvelope(malformed).details?.[0]?.path, "body")
+      const arrayBody = await request({ port: api.port, method: "POST", path: "/api/projects", headers: { Cookie: api.cookie, "Content-Type": "application/json" }, body: JSON.stringify(["array"]) })
+      assert.equal(arrayBody.status, 400)
+      assert.equal(errorEnvelope(arrayBody).code, "VALIDATION_ERROR")
+      const nullBody = await request({ port: api.port, method: "POST", path: "/api/projects", headers: { Cookie: api.cookie, "Content-Type": "application/json" }, body: JSON.stringify(null) })
+      assert.equal(nullBody.status, 400)
+      assert.equal(errorEnvelope(nullBody).code, "VALIDATION_ERROR")
+      assert.equal(existsSync(workspace.registryPath), false)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("classifies repositories at the scan depth boundary and rejects deeper or oversized trees as validation errors", async () => {
+    const workspace = makeWorkspace()
+    const within = path.join(workspace.work, "within-depth")
+    mkdirSync(within, { recursive: true })
+    let withinLeaf = within
+    for (let level = 0; level < 8; level++) {
+      withinLeaf = path.join(withinLeaf, `level-${level}`)
+      mkdirSync(withinLeaf)
+    }
+    makeGitRepo(withinLeaf)
+    const withinInspection = inspectFolderPath(within, { home: workspace.home })
+    assert.equal(withinInspection.kind, "hub")
+    assert.equal(withinInspection.repositoryCount, 1)
+    assert.equal(withinInspection.maxDepth, 8)
+
+    const beyond = path.join(workspace.work, "beyond-depth")
+    mkdirSync(beyond, { recursive: true })
+    let beyondLeaf = beyond
+    for (let level = 0; level < 9; level++) {
+      beyondLeaf = path.join(beyondLeaf, `level-${level}`)
+      mkdirSync(beyondLeaf)
+    }
+    makeGitRepo(beyondLeaf)
+    assert.throws(
+      () => inspectFolderPath(beyond, { home: workspace.home }),
+      (error: unknown) => error instanceof FolderInspectionError && error.reason === "not-a-repository",
+    )
+
+    const large = path.join(workspace.work, "oversized-hub")
+    for (let index = 0; index < 30; index++) mkdirSync(path.join(large, `folder-${index}`), { recursive: true })
+    makeGitRepo(path.join(large, "folder-0"))
+    const runtime = runtimeFor(workspace, { inspectionLimits: { maxEntries: 10, maxDurationMs: 5_000 } })
+    try {
+      const api = await connect(runtime)
+      const response = await api.post("/api/projects/inspect", { path: large })
+      assert.equal(response.status, 400)
+      assert.equal(errorEnvelope(response).code, "VALIDATION_ERROR")
+      assert.match(errorEnvelope(response).message, /too large/i)
+      assert.ok(errorEnvelope(response).details?.some((detail) => detail.path === "path"))
+      assert.equal(existsSync(workspace.registryPath), false)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("re-adds an existing canonical path as created false, refreshes metadata and switches the active project", async () => {
+    const workspace = makeWorkspace()
+    const single = path.join(workspace.work, "refresh-single")
+    makeGitRepo(single)
+    const hub = path.join(workspace.work, "refresh-hub")
+    makeGitRepo(path.join(hub, "alpha"))
+    makeGitRepo(path.join(hub, "beta"))
+    const link = path.join(workspace.work, "refresh-link")
+    makeDirLink(single, link)
+    const runtime = runtimeFor(workspace)
+    try {
+      const api = await connect(runtime)
+      const first = await api.post("/api/projects", { path: single })
+      assert.equal(first.status, 201)
+      const firstBody = first.json<{ project: { id: string; metadata: Record<string, unknown> }; created: boolean }>()
+      assert.equal(firstBody.created, true)
+      assert.deepEqual(firstBody.project.metadata, { repositoryCount: 1, maxDepth: 0, hasConfig: false })
+      const second = await api.post("/api/projects", { path: hub })
+      assert.equal(second.status, 201)
+      const secondBody = second.json<{ project: { id: string } }>()
+      assert.equal((await api.get("/api/projects/active")).json<{ active: { project: { id: string } } }>().active.project.id, secondBody.project.id)
+      makeGitRepo(single, SECRET_CONFIG)
+      const reAdded = await api.post("/api/projects", { path: link })
+      assert.equal(reAdded.status, 200)
+      const reAddedBody = reAdded.json<{ project: { id: string; path: string; metadata: Record<string, unknown> }; created: boolean }>()
+      assert.equal(reAddedBody.created, false)
+      assert.equal(reAddedBody.project.id, firstBody.project.id)
+      assert.equal(reAddedBody.project.path, realpathSync(single))
+      assert.deepEqual(reAddedBody.project.metadata, { repositoryCount: 1, maxDepth: 0, hasConfig: true })
+      const active = await api.get("/api/projects/active")
+      assert.equal(active.status, 200)
+      assert.equal(active.json<{ active: { state: string; project: { id: string } } }>().active.state, "usable")
+      assert.equal(active.json<{ active: { project: { id: string } } }>().active.project.id, firstBody.project.id)
+      const stored = JSON.parse(readFileSync(workspace.registryPath, "utf8")) as { activeProjectId: string; projects: Array<{ id: string }> }
+      assert.equal(stored.activeProjectId, firstBody.project.id)
+      assert.deepEqual(sortedStrings(stored.projects.map((entry) => entry.id)), sortedStrings([firstBody.project.id, secondBody.project.id]))
+      assert.equal(existsSync(path.join(single, ".dev-rover", "config.jsonc")), true)
     } finally {
       await runtime.dispose()
     }
