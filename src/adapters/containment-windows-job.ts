@@ -364,7 +364,7 @@ function sleepSync(ms: number): void {
 }
 
 function findHelperCompiler(): string {
-  const systemRoot = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows"
+  const systemRoot = process.env.SystemRoot ?? process.env.windir ?? String.raw`C:\Windows`
   const compilers = [
     join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
     join(systemRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),

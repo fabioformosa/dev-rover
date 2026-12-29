@@ -231,14 +231,12 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
         } catch {
           // Already gone.
         }
-        if (!result) {
-          result = {
-            exitCode: null,
-            signal: "SIGKILL",
-            ...(requestedKill ? { killed: requestedKill } : {}),
-            cleanupFailed: true,
-            cleanupDiagnostic: "the containment launcher did not answer",
-          }
+        result ??= {
+          exitCode: null,
+          signal: "SIGKILL",
+          ...(requestedKill ? { killed: requestedKill } : {}),
+          cleanupFailed: true,
+          cleanupDiagnostic: "the containment launcher did not answer",
         }
         finish()
       }, KILL_GRACE_MS).unref()
@@ -334,14 +332,12 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
           await terminateOrphanedUnit(orphanPgid)
         } finally {
           if (settled) return
-          if (!result) {
-            result = {
-              exitCode: null,
-              signal,
-              ...(requestedKill ? { killed: requestedKill } : {}),
-              cleanupFailed: true,
-              cleanupDiagnostic: "the containment launcher exited without reporting a result",
-            }
+          result ??= {
+            exitCode: null,
+            signal,
+            ...(requestedKill ? { killed: requestedKill } : {}),
+            cleanupFailed: true,
+            cleanupDiagnostic: "the containment launcher exited without reporting a result",
           }
           finish()
         }

@@ -199,7 +199,7 @@ function armAckWait(): Promise<void> {
   })
 }
 
-async function posixManager(spec: Spec): Promise<void> {
+function posixManager(spec: Spec): void {
   let killed: KillReason | undefined
   let ownerDead = false
   let exitInfo: ExitLike | undefined
@@ -478,5 +478,5 @@ function readHelperResult(resultFile: string): HelperResult {
 }
 
 const spec = readSpec()
-if (IS_WINDOWS) void windowsManager(spec)
+if (IS_WINDOWS) await windowsManager(spec)
 else posixManager(spec)
