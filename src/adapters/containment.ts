@@ -66,6 +66,7 @@ const TEST_CLEANUP_FAILURE = "DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE"
 const TEST_LAUNCHER_CRASH = "DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH"
 const RESULT_DRAIN_MS = 400
 const KILL_GRACE_MS = 12_000
+const STARTUP_TIMEOUT_MS = 30_000
 const ORPHAN_CLEANUP_DEADLINE_MS = 5_000
 
 function killProcessGroup(pgid: number | undefined): void {
@@ -178,6 +179,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     let result: LauncherResult | undefined
     let requestedKill: KilledReason | undefined
     let timer: NodeJS.Timeout | undefined
+    let startupTimer: NodeJS.Timeout | undefined
     let fallback: NodeJS.Timeout | undefined
     let drainTimer: NodeJS.Timeout | undefined
     let unitPgid: number | undefined
@@ -187,6 +189,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       if (settled || !result) return
       settled = true
       clearTimeout(timer)
+      clearTimeout(startupTimer)
       clearTimeout(fallback)
       clearTimeout(drainTimer)
       options.signal?.removeEventListener("abort", abort)
@@ -262,7 +265,9 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     const abort = (): void => kill("aborted")
     if (options.signal?.aborted) queueMicrotask(abort)
     else options.signal?.addEventListener("abort", abort, { once: true })
-    if (options.timeout) timer = setTimeout(() => kill("timeout"), options.timeout)
+    // Arm only a startup watchdog here: the command's own timeout starts when the launcher reports
+    // it has started, so launcher and helper startup are not charged to a short command timeout.
+    if (options.timeout) startupTimer = setTimeout(() => kill("timeout"), STARTUP_TIMEOUT_MS)
 
     if (mode === "capture") {
       processor.stdout?.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk))
@@ -278,8 +283,8 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       if (message?.type === "started") {
         if (typeof message.pgid === "number") unitPgid = message.pgid
         // Start the command's own clock now, so launcher and helper startup are not charged to it.
+        clearTimeout(startupTimer)
         if (settled || requestedKill || !options.timeout) return
-        clearTimeout(timer)
         timer = setTimeout(() => kill("timeout"), options.timeout)
         return
       }
@@ -346,6 +351,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       if (settled) return
       settled = true
       clearTimeout(timer)
+      clearTimeout(startupTimer)
       clearTimeout(fallback)
       clearTimeout(drainTimer)
       options.signal?.removeEventListener("abort", abort)
