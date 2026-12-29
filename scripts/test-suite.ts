@@ -3,6 +3,7 @@ import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { ensureContainedEntry } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
 import { reapStale } from "../test/support/temp.ts"
 import { coverageRequested, formatReuseLine, isFacet, lookupFacet, recordFacet, safeSnapshot, snapshotUnchanged, tailOf, type Facet, type TreeSnapshot } from "./check-cache.ts"
@@ -32,6 +33,7 @@ import { TEST_DURATION_MS } from "./test-shard-timings.ts"
  * cache so their lcov artifacts are always produced. Children inherit the slot token, so a test that
  * spawns a nested suite does not hold a second slot.
  */
+await ensureContainedEntry(import.meta.url, process.argv.slice(2))
 const args = process.argv.slice(2)
 const COVERAGE_EXCLUDE_GLOBS = ["**/node_modules/**", "test/**", "gui/**", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "web/src/test-setup.ts", "dist/**", "dist-e2e/**", "coverage/**"]
 const force = args.includes("--force") || process.env.DEV_ROVER_TESTS_ALLOW_RUN === "1"

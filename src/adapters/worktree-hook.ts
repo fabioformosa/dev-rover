@@ -45,6 +45,7 @@ export async function runWorktreeHook(
   let code = 1
   let timedOut = false
   let aborted = false
+  let cleanupDiagnostic: string | undefined
   try {
     const result = await shell(config.run, {
       cwd: context.worktree,
@@ -57,6 +58,7 @@ export async function runWorktreeHook(
     code = result.code
     timedOut = result.killed === "timeout"
     aborted = result.killed === "aborted"
+    if (result.cleanupFailed) cleanupDiagnostic = result.cleanupDiagnostic ?? "containment cleanup failed"
   } catch (error) {
     stderr = `could not start the worktree hook: ${error instanceof Error ? error.message : String(error)}`
     code = 1
@@ -65,14 +67,15 @@ export async function runWorktreeHook(
   let ending = `exit ${code}`
   if (timedOut) ending = `timed out after ${formatDuration(timeout)} and was killed`
   else if (aborted) ending = "killed: the run was stopped"
-  const output = `$ ${config.run}\n${stdout}${stderr}\n(${ending}, ${durationMs} ms, ceiling ${formatDuration(timeout)})\n`
+  const diagnostic = cleanupDiagnostic ? `\n${cleanupDiagnostic}` : ""
+  const output = `$ ${config.run}\n${stdout}${stderr}${diagnostic}\n(${ending}, ${durationMs} ms, ceiling ${formatDuration(timeout)})\n`
   const logDir = options.logDir ?? DEFAULT_CHECK_LOG_DIR
   const dir = path.join(logDir, safeSegment(context.branch || "worktree"))
   mkdirSync(dir, { recursive: true })
   const logPath = path.join(dir, `${event}-${started}-${++logSequence}.log`)
   writeFileSync(logPath, output)
-  if (code === 0 && !timedOut && !aborted) return { ok: true, logPath, durationMs }
-  const combined = `${stdout}\n${stderr}`
+  if (code === 0 && !timedOut && !aborted && !cleanupDiagnostic) return { ok: true, logPath, durationMs }
+  const combined = `${stdout}\n${stderr}${diagnostic}`
   const failure: WorktreeHookFailure = {
     ok: false,
     exitCode: code,
@@ -80,6 +83,7 @@ export async function runWorktreeHook(
     logPath,
     durationMs,
     ...(timedOut ? { timedOut: true as const, timeoutMs: timeout } : {}),
+    ...(cleanupDiagnostic ? { cleanupFailed: true as const, cleanupDiagnostic } : {}),
   }
   return failure
 }
@@ -89,7 +93,8 @@ export function formatWorktreeHookFailure(event: WorktreeHookEvent, failure: Wor
   const ending = failure.timedOut
     ? `timed out after ${formatDuration(failure.timeoutMs ?? 0)} and was killed (exit code ${failure.exitCode})`
     : `exit code ${failure.exitCode}`
-  const reason = `worktree hook "${event}" failed: ${ending}; full log: ${failure.logPath}`
+  const cleanup = failure.cleanupFailed && failure.cleanupDiagnostic ? ` (cleanup failed: ${failure.cleanupDiagnostic})` : ""
+  const reason = `worktree hook "${event}" failed: ${ending}${cleanup}; full log: ${failure.logPath}`
   const output = failure.tail.trim()
   return output ? `${output}\n${reason}` : reason
 }

@@ -54,7 +54,7 @@
     "build:web": "vite build --config vite.web.config.ts",
     "dev:web": "vite --config vite.web.config.ts",
     "test:web": "node scripts/check-facet.ts test-web",
-    "test:e2e:web": "node scripts/e2e-build.ts && playwright test --config playwright.config.ts",
+    "test:e2e:web": "node scripts/run-contained.ts --shell \"node scripts/e2e-build.ts && playwright test --config playwright.config.ts\"",
     "test:timings": "node scripts/refresh-shard-timings.ts",
     "typecheck": "node scripts/check-facet.ts typecheck",
     "docs:setup": "node scripts/setup-screens.ts",

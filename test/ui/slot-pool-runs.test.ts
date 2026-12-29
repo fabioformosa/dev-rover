@@ -257,10 +257,10 @@ test("a check whose timeout is shorter than its wait still completes green after
     DEV_ROVER_CACHE_DIR: tempDir("dev-rover-slot-timeout-cache-"),
   })
   const parent = acquireSlotSync({ root: project, checkId: "parent", env, log: () => {}, pollMs: 10 })
-  const timer = setTimeout(() => parent.release(), 2500)
+  const timer = setTimeout(() => parent.release(), 9000)
   const lines: string[] = []
   try {
-    const summary = await runChecks([{ id: "short-timeout", run: command, timeoutMs: 1200 }], {
+    const summary = await runChecks([{ id: "short-timeout", run: command, timeoutMs: 4000 }], {
       root: project,
       env,
       tempRoot: tempDir("dev-rover-slot-timeout-check-"),

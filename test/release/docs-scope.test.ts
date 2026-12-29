@@ -45,8 +45,17 @@ test("testing docs cover reuse, slots, timing refresh, changed-test mapping and 
   assert.match(design, /coverage merge|coverage artifacts|merges coverage/i)
 })
 
-const REPOSITORY_CHECKS_MODE_SRC_FILES = [
+const ALLOWED_SRC_FILES = [
+  "src/adapters/checks.ts",
+  "src/adapters/containment-launcher.ts",
+  "src/adapters/containment-windows-job.ts",
+  "src/adapters/containment.ts",
+  "src/adapters/exec.ts",
+  "src/adapters/invokers.ts",
+  "src/adapters/release.ts",
+  "src/adapters/worktree-hook.ts",
   "src/application/config-catalog.ts",
+  "src/application/integrations/connection-test.ts",
   "src/application/repositories-service.ts",
   "src/config/checks.ts",
   "src/config/defaults.ts",
@@ -54,14 +63,15 @@ const REPOSITORY_CHECKS_MODE_SRC_FILES = [
   "src/config/load.ts",
   "src/config/types.ts",
   "src/config/validate.ts",
+  "src/engine/types.ts",
   "src/plugin/setup.ts",
   "src/ui/contracts/repositories.ts",
 ]
 
-test("no production src/ file outside the repository checks mode work item is changed", () => {
+test("no production src/ file outside the containment and repository checks mode work items is changed", () => {
   const changed = productionSrcChanges()
   if (changed === undefined) return
-  const outside = changed.filter((file) => !REPOSITORY_CHECKS_MODE_SRC_FILES.includes(file))
-  assert.deepEqual(outside, [], `production src files changed outside repository checks mode: ${outside.join(", ")}`)
+  const outside = changed.filter((file) => !ALLOWED_SRC_FILES.includes(file))
+  assert.deepEqual(outside, [], `production src files changed outside containment and repository checks mode: ${outside.join(", ")}`)
   assert.equal(existsSync(path.join(ROOT, "src", "index.ts")), true)
 })

@@ -173,6 +173,7 @@ export async function defaultGhAuthProbe(cwd: string, timeoutMs = GH_AUTH_TIMEOU
     const answer = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command)
       ? await shell(`"${command}" ${GH_AUTH_ARGS.join(" ")}`, options)
       : await exec(command, [...GH_AUTH_ARGS], options)
+    if (answer.cleanupFailed) return { ok: false, detail: answer.cleanupDiagnostic ?? "containment cleanup failed" }
     if (answer.code === 0) return { ok: true }
     const detail = answer.killed === "timeout" ? "gh auth status timed out" : (answer.stderr || answer.stdout).trim()
     return { ok: false, ...(detail.length > 0 ? { detail } : {}) }

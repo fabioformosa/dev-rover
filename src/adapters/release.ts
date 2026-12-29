@@ -68,6 +68,7 @@ export class CommandRelease implements ReleasePort {
   async check(input: Omit<ReleaseInput, "workspace">): Promise<string | undefined> {
     if (!this.operations.check) return undefined
     const result = await this.call(this.operations.check, this.cwd(input.repo), input)
+    if (result.cleanupFailed) return result.cleanupDiagnostic ?? "containment cleanup failed"
     return result.code === 0 ? undefined : tail(`${result.stdout}\n${result.stderr}`, 10) || `exit ${result.code}`
   }
 
@@ -75,11 +76,13 @@ export class CommandRelease implements ReleasePort {
   async preview(input: ReleaseInput): Promise<string> {
     if (!this.operations.preview) return ""
     const result = await this.call(this.operations.preview, input.workspace.path, input)
+    if (result.cleanupFailed) return `the preview failed: ${result.cleanupDiagnostic ?? "containment cleanup failed"}`
     return result.code === 0 ? result.stdout.trim() : `the preview failed (exit ${result.code}): ${tail(result.stderr || result.stdout, 10)}`
   }
 
   async publish(input: ReleaseInput & { sha: string }): Promise<Publication> {
     const result = await this.call(this.operations.publish, input.workspace.path, input)
+    if (result.cleanupFailed) return { status: "failed", summary: result.cleanupDiagnostic ?? "containment cleanup failed", artifacts: [] }
     if (result.code !== 0) return { status: "failed", summary: tail(`${result.stdout}\n${result.stderr}`, 15) || `exit ${result.code}`, artifacts: [] }
     try {
       const value = JSON.parse(result.stdout) as Partial<Publication>

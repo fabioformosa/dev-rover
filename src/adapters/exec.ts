@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
+import { runContainedCommand } from "./containment.ts"
 
 export interface ExecResult {
   code: number
@@ -8,6 +9,12 @@ export interface ExecResult {
   stderr: string
   /** The command was killed: it ran past its timeout, or the run was stopped. */
   killed?: "timeout" | "aborted"
+  /** Cleanup of the command's process unit could not be confirmed. */
+  cleanupFailed?: boolean
+  /** Diagnostic of an unconfirmed cleanup, naming the main command's original exit code. */
+  cleanupDiagnostic?: string
+  /** The main command's original exit code when cleanup failed. */
+  originalCode?: number
 }
 
 export interface ExecOptions {
@@ -44,18 +51,43 @@ export function resolveExecutable(name: string): string {
 
 /** Runs a program without a shell. Never throws on a non-zero exit: the caller decides. */
 export function exec(file: string, args: string[], options: ExecOptions): Promise<ExecResult> {
-  return collect(spawn(file, args, spawnOptions(options, false)), options)
+  return collect(spawn(file, args, spawnOptions(options)), options)
 }
 
-/** Runs a command line through the platform shell, as written in the configuration. */
-export function shell(command: string, options: ExecOptions): Promise<ExecResult> {
-  return collect(spawn(command, [], spawnOptions(options, true)), options)
+/**
+ * Runs a command line through the platform shell, as written in the configuration.
+ * Every shell command runs through the shared containment layer: it and its descendants form one
+ * owned unit, ended as a whole on timeout, abort, normal exit or the death of this process.
+ */
+export async function shell(command: string, options: ExecOptions): Promise<ExecResult> {
+  const result = await runContainedCommand({
+    shell: true,
+    command,
+    cwd: options.cwd,
+    ...(options.input !== undefined ? { input: options.input } : {}),
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  })
+  return {
+    code: result.code,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    ...(result.killed ? { killed: result.killed } : {}),
+    ...(result.cleanupFailed
+      ? {
+          cleanupFailed: true,
+          cleanupDiagnostic: result.cleanupDiagnostic,
+          originalCode: result.originalCode,
+        }
+      : {}),
+  }
 }
 
-function spawnOptions(options: ExecOptions, useShell: boolean) {
+function spawnOptions(options: ExecOptions) {
   return {
     cwd: options.cwd,
-    shell: useShell,
+    shell: false,
     windowsHide: true,
     // Its own process group on POSIX, so that a timeout kills the children of the shell too.
     detached: process.platform !== "win32",

@@ -38,7 +38,9 @@ test("E2E builds one minimal isolated artifact without invoking the full build o
   const root = realpathSync.native(tempDir("dev-rover-e2e-minimal-"))
   mkdirSync(path.join(root, "src", "ui", "server"), { recursive: true })
   mkdirSync(path.join(root, "src", "comms"), { recursive: true })
+  mkdirSync(path.join(root, "src", "adapters"), { recursive: true })
   writeFileSync(path.join(root, "src", "ui", "server", "index.ts"), "export const server = true\n")
+  writeFileSync(path.join(root, "src", "adapters", "containment-launcher.ts"), "export {}\n")
   writeFileSync(path.join(root, "src", "comms", "rules.md"), "runtime rules\n")
   mkdirSync(path.join(root, "web", "src"), { recursive: true })
   writeFileSync(path.join(root, "web", "index.html"), [
@@ -180,7 +182,7 @@ test("the vite web configuration refuses an outDir outside dist/ or the validate
 
 test("every Playwright spec reads the isolated artifact through e2eOutDir", () => {
   const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> }
-  assert.equal(pkg.scripts["test:e2e:web"], "node scripts/e2e-build.ts && playwright test --config playwright.config.ts")
+  assert.equal(pkg.scripts["test:e2e:web"], "node scripts/run-contained.ts --shell \"node scripts/e2e-build.ts && playwright test --config playwright.config.ts\"")
   assert.doesNotMatch(pkg.scripts["test:e2e:web"]!, /npm run build/)
   const support = read("test/e2e/support.ts")
   assert.match(support, /export const E2E_OUT = e2eOutDir\(\)/)

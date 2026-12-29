@@ -59,6 +59,9 @@ export class CommandInvoker implements Invoker {
       ...(step.timeout ? { timeout: step.timeout * 1000 } : {}),
       ...(this.signal ? { signal: this.signal } : {}),
     })
+    if (result.cleanupFailed) {
+      throw new Error(`\`${command}\` cleanup failed: ${result.cleanupDiagnostic ?? "containment cleanup failed"}`)
+    }
     if (result.code !== 0) throw new Error(`\`${command}\` exited with ${result.code}: ${tail(result.stderr || result.stdout, 10)}`)
     return result.stdout
   }

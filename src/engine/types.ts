@@ -236,6 +236,10 @@ export interface WorktreeHookFailure {
   timedOut?: boolean
   timeoutMs?: number
   durationMs?: number
+  /** Cleanup of the hook's process unit could not be confirmed. */
+  cleanupFailed?: boolean
+  /** Diagnostic of an unconfirmed cleanup, naming the hook command's original exit code. */
+  cleanupDiagnostic?: string
 }
 
 export type WorktreeHookResult = { ok: true; logPath?: string; durationMs?: number } | WorktreeHookFailure
