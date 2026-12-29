@@ -43,7 +43,6 @@ const MAX_DIALOG_OUTPUT = 64 * 1024
 
 const WINDOWS_FOLDER_SCRIPT = [
   "Add-Type -AssemblyName System.Windows.Forms",
-  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
   "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
   "$dialog.Description = 'Choose a project folder'",
   "$dialog.ShowNewFolderButton = $true",

@@ -125,7 +125,6 @@ describe("native folder dialog adapters", () => {
     const encoded = selected.calls[0]!.args.at(-1)!
     const script = Buffer.from(encoded, "base64").toString("utf16le")
     assert.match(script, /System\.Windows\.Forms\.FolderBrowserDialog/)
-    assert.match(script, /\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8/)
     assert.match(script, /\[System\.Text\.Encoding\]::UTF8\.GetBytes/)
     assert.ok(!selected.calls[0]!.args.some((arg) => arg.includes("C:\\work\\repo")), "no request path reaches the command line")
 
