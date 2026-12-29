@@ -29,7 +29,8 @@ interface Spec {
   env: Record<string, string>
   inherit?: boolean
   testCleanupFailure?: boolean
-  testLauncherCrash?: boolean
+  /** Test-only trigger file: the launcher dies hard once this file exists. */
+  testLauncherCrash?: string
 }
 
 interface LauncherResult {
@@ -41,15 +42,15 @@ interface LauncherResult {
   spawnError?: string
 }
 
-interface OwnerMessage {
-  type: "kill"
-  reason: KillReason
-}
+type OwnerMessage =
+  | { type: "kill"; reason: KillReason }
+  | { type: "ack" }
 
 type CleanupVerification = { confirmed: true } | { confirmed: false; reason: string }
 
 const CLEANUP_DEADLINE_MS = 8_000
 const DRAIN_MS = 500
+const ACK_TIMEOUT_MS = 30_000
 const IS_WINDOWS = process.platform === "win32"
 
 function readSpec(): Spec {
@@ -124,16 +125,26 @@ function sendStarted(pgid?: number): void {
   process.send({ type: "started", ...(pgid !== undefined ? { pgid } : {}) }, () => {})
 }
 
-/** Test-only: die hard some time after the command started, leaving its unit without cleanup. */
+/** Test-only: die hard once the trigger file exists, leaving its unit without cleanup. */
 function crashForTest(spec: Spec): void {
-  if (spec.testLauncherCrash !== true) return
-  setTimeout(() => {
+  const trigger = spec.testLauncherCrash
+  if (!trigger) return
+  const crash = (): void => {
     try {
       process.kill(process.pid, "SIGKILL")
     } catch {
       process.exit(1)
     }
-  }, 800)
+  }
+  if (existsSync(trigger)) {
+    crash()
+    return
+  }
+  const timer = setInterval(() => {
+    if (!existsSync(trigger)) return
+    clearInterval(timer)
+    crash()
+  }, 20)
 }
 
 /** Resolves once buffered launcher output has been handed to the OS, so process.exit cannot drop it. */
@@ -156,6 +167,35 @@ function sendResult(result: LauncherResult): Promise<void> {
       return
     }
     process.send({ type: "result", result }, () => resolve())
+  })
+}
+
+/**
+ * Waits until the owner has received the result before the launcher exits, so the result message is
+ * never lost to an owner that observes the launcher's exit first. The owner acks on receipt, and an
+ * owner that died closes the channel and resolves this wait.
+ */
+function armAckWait(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof process.send !== "function" || !process.connected) {
+      resolve()
+      return
+    }
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      process.off("message", onMessage)
+      process.off("disconnect", finish)
+      resolve()
+    }
+    const onMessage = (message: OwnerMessage): void => {
+      if (message?.type === "ack") finish()
+    }
+    const timer = setTimeout(finish, ACK_TIMEOUT_MS)
+    process.on("message", onMessage)
+    process.on("disconnect", finish)
   })
 }
 
@@ -239,8 +279,10 @@ async function posixManager(spec: Spec): Promise<void> {
         ...(spawnError ? { spawnError: spawnError.message } : {}),
         ...(confirmed.confirmed ? {} : { cleanupDiagnostic: cleanupDiagnostic(confirmed.reason) }),
       }
+      const acked = armAckWait()
       await flushOutput()
       await sendResult(result)
+      await acked
       process.exit(0)
     })()
     return cleaning
@@ -313,7 +355,11 @@ function windowsManager(spec: Spec): Promise<void> {
     }
 
     const cleanupWorkDir = (): void => {
-      rmSync(workDir, { recursive: true, force: true })
+      try {
+        rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      } catch {
+        // A leftover work dir is reaped later; it must not keep the result from reaching the owner.
+      }
     }
     const requestKill = (): void => {
       if (killSent) return
@@ -383,7 +429,8 @@ function windowsManager(spec: Spec): Promise<void> {
         ...(outcome.spawnError ? { spawnError: outcome.spawnError } : {}),
         ...(outcome.cleanupDiagnostic ? { cleanupDiagnostic: outcome.cleanupDiagnostic } : {}),
       }
-      void flushOutput().then(() => sendResult(result)).then(() => process.exit(0), () => process.exit(0))
+      const acked = armAckWait()
+      void flushOutput().then(() => sendResult(result)).then(() => acked).then(() => process.exit(0), () => process.exit(0))
     }
 
     let spawnError: Error | undefined
@@ -391,13 +438,14 @@ function windowsManager(spec: Spec): Promise<void> {
       spawnError = error
       stopStartedWatch()
       if (ownerDead) process.exit(0)
+      const acked = armAckWait()
       void flushOutput().then(() => sendResult({
         exitCode: null,
         signal: null,
         ...(killed ? { killed } : {}),
         cleanupFailed: true,
         cleanupDiagnostic: `containment cleanup could not be confirmed: the Windows containment helper could not start: ${error.message}`,
-      })).then(() => process.exit(0), () => process.exit(0))
+      })).then(() => acked).then(() => process.exit(0), () => process.exit(0))
     })
     helper.on("exit", () => {
       if (spawnError) return

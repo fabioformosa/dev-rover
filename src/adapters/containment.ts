@@ -45,7 +45,7 @@ interface Spec {
   env: Record<string, string>
   inherit?: boolean
   testCleanupFailure?: boolean
-  testLauncherCrash?: boolean
+  testLauncherCrash?: string
 }
 
 interface LauncherResult {
@@ -148,7 +148,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     env,
     ...(options.stdio === "inherit" ? { inherit: true } : {}),
     ...(env[TEST_CLEANUP_FAILURE] === "1" ? { testCleanupFailure: true } : {}),
-    ...(env[TEST_LAUNCHER_CRASH] === "1" ? { testLauncherCrash: true } : {}),
+    ...(env[TEST_LAUNCHER_CRASH] ? { testLauncherCrash: env[TEST_LAUNCHER_CRASH] } : {}),
   }
   const encoded = Buffer.from(JSON.stringify(spec), "utf8").toString("base64")
   const launcherEnv: Record<string, string> = { ...env, DEV_ROVER_CONTAINMENT_SPEC: encoded }
@@ -285,6 +285,14 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       }
       if (message?.type !== "result") return
       result = message.result
+      // Acknowledge receipt so a launcher never exits before this result is delivered.
+      if (typeof processor.send === "function" && processor.connected) {
+        try {
+          processor.send({ type: "ack" }, () => {})
+        } catch {
+          // The launcher is already gone.
+        }
+      }
       if (closeReceived) {
         finish()
         return

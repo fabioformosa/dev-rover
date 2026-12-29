@@ -161,9 +161,9 @@ describe("process containment", () => {
     const linger = lingerScript(dir)
     const parent = parentScript(dir, linger)
     const pidFile = path.join(dir, "linger.pid")
-    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 1500 0 ${JSON.stringify(pidFile)}`, {
+    const result = await shell(`node ${JSON.stringify(parent)} stay ${JSON.stringify(marker)} 3500 0 ${JSON.stringify(pidFile)}`, {
       cwd: dir,
-      env: { DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH: "1" },
+      env: { DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH: pidFile },
       timeout: 60_000,
     })
     assert.equal(result.cleanupFailed, true)
@@ -171,7 +171,7 @@ describe("process containment", () => {
     assert.match(result.cleanupDiagnostic ?? "", /launcher/)
     assert.equal(existsSync(pidFile), true, "the descendant was running before the launcher crashed")
     const pid = Number(readFileSync(pidFile, "utf8"))
-    await wait(2200)
+    await wait(4000)
     assert.equal(alive(pid), false, "the dead launcher's unit was terminated")
     assert.equal(existsSync(marker), false, "no descendant of the dead launcher wrote a marker")
   })

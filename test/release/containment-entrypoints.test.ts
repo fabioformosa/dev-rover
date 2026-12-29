@@ -14,8 +14,8 @@ const TEST_SHARD = fileURLToPath(new URL("../../scripts/test-shard.ts", import.m
 const TEST_CHANGED = fileURLToPath(new URL("../../scripts/test-changed.ts", import.meta.url))
 const TEST_BUDGET = fileURLToPath(new URL("../../scripts/test-budget.ts", import.meta.url))
 const CHECK_FACET = fileURLToPath(new URL("../../scripts/check-facet.ts", import.meta.url))
-const LINGER_DELAY_MS = 1000
-const SURVIVOR_WAIT_MS = 1400
+const LINGER_DELAY_MS = 1500
+const SURVIVOR_WAIT_MS = 2000
 
 function read(relative: string): string {
   return readFileSync(path.join(ROOT, relative), "utf8")
@@ -49,15 +49,22 @@ function cleanEnv(): NodeJS.ProcessEnv {
 function writeLinger(dir: string): string {
   const file = path.join(dir, "linger.mjs")
   writeFileSync(file, [
-    'import { writeFileSync } from "node:fs"',
-    "const [marker, delay, started, pidFile] = process.argv.slice(2)",
+    'import { existsSync, writeFileSync } from "node:fs"',
+    "const [marker, delay, started, pidFile, armFile] = process.argv.slice(2)",
     "if (pidFile) writeFileSync(pidFile, String(process.pid))",
     "if (started) writeFileSync(started, 'started')",
-    "setTimeout(() => writeFileSync(marker, 'survived'), Number(delay))",
+    "const schedule = () => setTimeout(() => writeFileSync(marker, 'survived'), Number(delay))",
+    "if (armFile) {",
+    "  const watcher = setInterval(() => { if (existsSync(armFile)) { clearInterval(watcher); schedule() } }, 20)",
+    "} else schedule()",
     "setTimeout(() => {}, 60_000)",
     "",
   ].join("\n"))
   return file
+}
+
+function arm(armFile: string): void {
+  writeFileSync(armFile, "armed")
 }
 
 function writeFileAt(dir: string, relative: string, content: string): string {
@@ -68,8 +75,8 @@ function writeFileAt(dir: string, relative: string, content: string): string {
 }
 
 /** A script that starts a lingering child in its own tree and stays alive until killed. */
-function spawnerSource(linger: string, marker: string, started: string, pidFile: string, esm = false): string {
-  const args = [linger, marker, String(LINGER_DELAY_MS), started, pidFile].map((value) => JSON.stringify(value)).join(", ")
+function spawnerSource(linger: string, marker: string, started: string, pidFile: string, armFile: string, esm = false): string {
+  const args = [linger, marker, String(LINGER_DELAY_MS), started, pidFile, armFile].map((value) => JSON.stringify(value)).join(", ")
   if (esm) {
     return [
       'import { spawn } from "node:child_process"',
@@ -112,9 +119,10 @@ function killFromPidFile(pidFile: string): void {
 }
 
 /** Kills the directly invoked entry hard and proves no child tree descendant survived to write a marker. */
-async function killEntryAndAssertClean(child: ChildProcess, marker: string, started: string, pidFile: string, message: string): Promise<void> {
+async function killEntryAndAssertClean(child: ChildProcess, marker: string, started: string, pidFile: string, armFile: string, message: string): Promise<void> {
   try {
     await waitForFile(started)
+    arm(armFile)
     await killHard(child)
     await wait(SURVIVOR_WAIT_MS)
     assert.equal(existsSync(marker), false, message)
@@ -151,12 +159,13 @@ test("a directly invoked test-suite is contained: killing it hard leaves no chil
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
+  const armFile = path.join(dir, "arm.marker")
   const fixture = path.join(project, "containment-fixture.test.ts")
   writeFileSync(fixture, [
     'import { spawn } from "node:child_process"',
     'import { test } from "node:test"',
     `test("spawns a lingering child", async () => {`,
-    `  spawn(process.execPath, [${JSON.stringify(linger)}, ${JSON.stringify(marker)}, "${LINGER_DELAY_MS}", ${JSON.stringify(started)}, ${JSON.stringify(pidFile)}], { stdio: "ignore" })`,
+    `  spawn(process.execPath, [${JSON.stringify(linger)}, ${JSON.stringify(marker)}, "${LINGER_DELAY_MS}", ${JSON.stringify(started)}, ${JSON.stringify(pidFile)}, ${JSON.stringify(armFile)}], { stdio: "ignore" })`,
     "  await new Promise(() => setTimeout(() => {}, 60_000))",
     "})",
     "",
@@ -164,6 +173,7 @@ test("a directly invoked test-suite is contained: killing it hard leaves no chil
   const child = spawnEntry(TEST_SUITE, ["--force", "containment-fixture.test.ts"], project)
   try {
     await waitForFile(started)
+    arm(armFile)
     await killHard(child)
     await wait(SURVIVOR_WAIT_MS + 200)
     assert.equal(existsSync(marker), false, "the test tree did not survive the directly invoked suite's death")
@@ -179,7 +189,8 @@ test("a direct run-contained invocation kills its child tree when killed hard", 
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
-  const command = `node ${JSON.stringify(linger)} ${JSON.stringify(marker)} ${LINGER_DELAY_MS} ${JSON.stringify(started)} ${JSON.stringify(pidFile)}`
+  const armFile = path.join(dir, "arm.marker")
+  const command = `node ${JSON.stringify(linger)} ${JSON.stringify(marker)} ${LINGER_DELAY_MS} ${JSON.stringify(started)} ${JSON.stringify(pidFile)} ${JSON.stringify(armFile)}`
   const child = spawn(process.execPath, [RUN_CONTAINED, "--shell", command], {
     cwd: ROOT,
     env: cleanEnv(),
@@ -188,6 +199,7 @@ test("a direct run-contained invocation kills its child tree when killed hard", 
   })
   try {
     await waitForFile(started)
+    arm(armFile)
     await killHard(child)
     await wait(SURVIVOR_WAIT_MS + 200)
     assert.equal(existsSync(marker), false, "the child tree did not survive the wrapper's death")
@@ -203,9 +215,10 @@ test("a directly invoked test-shard is contained: killing it hard leaves no chil
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
-  writeFileAt(dir, "scripts/test-suite.ts", spawnerSource(linger, marker, started, pidFile))
+  const armFile = path.join(dir, "arm.marker")
+  writeFileAt(dir, "scripts/test-suite.ts", spawnerSource(linger, marker, started, pidFile, armFile))
   const child = spawnEntry(TEST_SHARD, ["rest"], dir)
-  await killEntryAndAssertClean(child, marker, started, pidFile, "the shard tree did not survive the directly invoked script's death")
+  await killEntryAndAssertClean(child, marker, started, pidFile, armFile, "the shard tree did not survive the directly invoked script's death")
 })
 
 test("a directly invoked test-changed is contained: killing it hard leaves no child descendant", async () => {
@@ -214,12 +227,13 @@ test("a directly invoked test-changed is contained: killing it hard leaves no ch
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
+  const armFile = path.join(dir, "arm.marker")
   const fixture = gitFixture("entry-changed", {
-    files: { "scripts/test-suite.ts": spawnerSource(linger, marker, started, pidFile) },
+    files: { "scripts/test-suite.ts": spawnerSource(linger, marker, started, pidFile, armFile) },
   })
   writeFileAt(fixture.project, "test/containment-fixture.test.ts", "// fixture test file\n")
   const child = spawnEntry(TEST_CHANGED, [], fixture.project)
-  await killEntryAndAssertClean(child, marker, started, pidFile, "the changed-test tree did not survive the directly invoked script's death")
+  await killEntryAndAssertClean(child, marker, started, pidFile, armFile, "the changed-test tree did not survive the directly invoked script's death")
 })
 
 test("a directly invoked test-budget is contained: killing it hard leaves no child descendant", async () => {
@@ -228,9 +242,10 @@ test("a directly invoked test-budget is contained: killing it hard leaves no chi
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
-  writeFileAt(dir, "scripts/test-suite.ts", spawnerSource(linger, marker, started, pidFile))
+  const armFile = path.join(dir, "arm.marker")
+  writeFileAt(dir, "scripts/test-suite.ts", spawnerSource(linger, marker, started, pidFile, armFile))
   const child = spawnEntry(TEST_BUDGET, [], dir)
-  await killEntryAndAssertClean(child, marker, started, pidFile, "the budget tree did not survive the directly invoked script's death")
+  await killEntryAndAssertClean(child, marker, started, pidFile, armFile, "the budget tree did not survive the directly invoked script's death")
 })
 
 test("a directly invoked check-facet is contained: killing it hard leaves no child descendant", async () => {
@@ -239,9 +254,10 @@ test("a directly invoked check-facet is contained: killing it hard leaves no chi
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
-  writeFileAt(dir, "node_modules/vitest/vitest.mjs", spawnerSource(linger, marker, started, pidFile, true))
+  const armFile = path.join(dir, "arm.marker")
+  writeFileAt(dir, "node_modules/vitest/vitest.mjs", spawnerSource(linger, marker, started, pidFile, armFile, true))
   const child = spawnEntry(CHECK_FACET, ["test-web"], dir)
-  await killEntryAndAssertClean(child, marker, started, pidFile, "the facet tree did not survive the directly invoked script's death")
+  await killEntryAndAssertClean(child, marker, started, pidFile, armFile, "the facet tree did not survive the directly invoked script's death")
 })
 
 test("a directly invoked e2e-build is contained: killing it hard leaves no child descendant", async () => {
@@ -261,10 +277,11 @@ test("a directly invoked e2e-build is contained: killing it hard leaves no child
   const marker = path.join(dir, "survivor.marker")
   const started = path.join(dir, "started.marker")
   const pidFile = path.join(dir, "linger.pid")
-  writeFileAt(dir, "node_modules/typescript/bin/tsc", spawnerSource(linger, marker, started, pidFile))
+  const armFile = path.join(dir, "arm.marker")
+  writeFileAt(dir, "node_modules/typescript/bin/tsc", spawnerSource(linger, marker, started, pidFile, armFile))
   writeFileAt(dir, "node_modules/vite/bin/vite.js", "process.exit(0)\n")
   const child = spawnEntry(path.join(dir, "scripts", "e2e-build.ts"), [], dir)
-  await killEntryAndAssertClean(child, marker, started, pidFile, "the E2E build tree did not survive the directly invoked script's death")
+  await killEntryAndAssertClean(child, marker, started, pidFile, armFile, "the E2E build tree did not survive the directly invoked script's death")
 })
 })
 
