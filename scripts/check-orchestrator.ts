@@ -45,28 +45,24 @@ export interface RunChecksOptions {
   readonly write?: (line: string) => void
 }
 
-/**
- * The per-shard ceilings, the pre-orchestrator values scaled by 2.5x so up to three concurrent
- * dev-rover sessions on one machine finish before the timeout (plugin rounds 45m * 2.5 up to 113m
- * to keep headroom over chat.test.ts). Never raise them further to hide contention.
- */
+/** The per-shard ceilings declared before the orchestrator (plugin keeps 45m headroom over chat.test.ts): never raise them to hide contention. */
 const SHARD_TIMEOUT_MS: Readonly<Record<ShardName, number>> = {
-  plugin: 113 * 60_000,
-  contract: 50 * 60_000,
-  rest: 75 * 60_000,
+  plugin: 45 * 60_000,
+  contract: 20 * 60_000,
+  rest: 30 * 60_000,
 }
 
-/** The repository checks, in the order their results are reported; ceilings scaled 2.5x for shared-machine load. */
+/** The repository checks, in the order their results are reported. */
 export const REPOSITORY_CHECKS: readonly CheckDefinition[] = [
-  { id: "typecheck", run: "npm run typecheck", timeoutMs: 25 * 60_000 },
-  { id: "lint", run: "npm run lint", timeoutMs: 50 * 60_000 },
+  { id: "typecheck", run: "npm run typecheck", timeoutMs: 10 * 60_000 },
+  { id: "lint", run: "npm run lint", timeoutMs: 20 * 60_000 },
   ...Object.keys(SHARDS).map((shard) => ({
     id: `test-${shard}`,
     run: `node scripts/test-shard.ts ${shard}`,
     timeoutMs: SHARD_TIMEOUT_MS[shard as ShardName],
   })),
-  { id: "test-web", run: "npm run test:web", timeoutMs: 25 * 60_000 },
-  { id: "test-e2e-web", run: "npm run test:e2e:web", timeoutMs: 75 * 60_000 },
+  { id: "test-web", run: "npm run test:web", timeoutMs: 10 * 60_000 },
+  { id: "test-e2e-web", run: "npm run test:e2e:web", timeoutMs: 30 * 60_000 },
 ]
 
 /** Bounded parallelism: never more workers than available CPUs, and never an unbounded fan-out. */
@@ -108,7 +104,7 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
       next += 1
       if (index >= checks.length) return
       const check = checks[index]!
-      results[index] = await runOne(check, { root, env: checkEnv, slotEnv, coverage, logDir, write, defaultTimeoutMs: 75 * 60_000 })
+      results[index] = await runOne(check, { root, env: checkEnv, slotEnv, coverage, logDir, write, defaultTimeoutMs: 30 * 60_000 })
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, checks.length) }, () => worker()))

@@ -12,18 +12,13 @@
 // parallel in one workspace. CI sets `DEV_ROVER_COVERAGE=1` and each shard writes its own
 // `coverage/lcov-<shard>.info` before CI merges them with the web coverage report.
 //
-// The orchestrator (150m) and `npm test` (75m) ceilings are the single-session ones scaled 2.5x so
-// up to three concurrent dev-rover sessions on one machine can finish their checks; the
-// orchestrator's per-check ceilings in scripts/check-orchestrator.ts are scaled the same way.
-//
 // The declared run does not match the derived ones (`npm run build`, `npm run typecheck`,
 // `npm run lint`, `npm test`), so the set is CUSTOM and not STALE: a subset of the derived set
 // stops the run before the worktree (src/engine/check-readiness.ts).
 {
   "$schema": "https://raw.githubusercontent.com/fabioformosa/dev-rover/main/schema/repo.schema.json",
   "checks": [
-    { "id": "checks", "run": "node scripts/check-orchestrator.ts", "timeout": "150m" },
-    { "id": "test", "run": "npm test", "timeout": "75m" }
+    { "id": "checks", "run": "node scripts/check-orchestrator.ts", "timeout": "60m" }
   ],
   "worktree": {
     "run": "node .dev-rover/worktree-setup.mjs",
