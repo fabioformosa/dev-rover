@@ -66,13 +66,20 @@ const ALLOWED_SRC_FILES = [
   "src/config/validate.ts",
   "src/engine/types.ts",
   "src/plugin/setup.ts",
+  "src/ui/contracts/index.ts",
   "src/ui/contracts/repositories.ts",
+  "src/ui/server/folders.ts",
+  "src/ui/server/http.ts",
+  "src/ui/server/index.ts",
+  "src/ui/server/inspect.ts",
+  "src/ui/server/projects.ts",
+  "src/ui/server/runtime.ts",
 ]
 
-test("no production src/ file outside the containment and repository checks mode work items is changed", () => {
+test("no production src/ file outside the containment, repository checks mode and UI add-project work items is changed", () => {
   const changed = productionSrcChanges()
   if (changed === undefined) return
   const outside = changed.filter((file) => !ALLOWED_SRC_FILES.includes(file))
-  assert.deepEqual(outside, [], `production src files changed outside containment and repository checks mode: ${outside.join(", ")}`)
+  assert.deepEqual(outside, [], `production src files changed outside containment, repository checks mode and UI add-project: ${outside.join(", ")}`)
   assert.equal(existsSync(path.join(ROOT, "src", "index.ts")), true)
 })

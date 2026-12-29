@@ -108,7 +108,6 @@ async function startFixture(browser: Browser): Promise<{
     env: { XDG_CONFIG_HOME: xdg },
     home,
     registryPath,
-    browseRoots: [{ label: "Home", kind: "home", path: home }],
     now: () => (clock += 1000),
   })
   const opened = await runtime.open()

@@ -9,9 +9,10 @@ import { IntegrationService, type GhAuthProbe } from "../../application/integrat
 import { RepositoriesService } from "../../application/repositories-service.ts"
 import type { ToolCaller } from "../../adapters/invokers.ts"
 import { AuthStore } from "./auth.ts"
-import { FolderBrowser, type BrowseRootInput } from "./folders.ts"
+import { SystemFolderPicker, type FolderPickerPort } from "./folders.ts"
 import { createUiHttpServer } from "./http.ts"
 import type { UiHost } from "./host.ts"
+import type { InspectionLimits } from "./inspect.ts"
 import { ProjectService } from "./projects.ts"
 import { defaultProjectsRegistryPath } from "./registry.ts"
 
@@ -20,12 +21,14 @@ export interface UiRuntimeOptions {
   readonly sessionTtlMs?: number
   readonly now?: () => number
   readonly secret?: Buffer
-  /** Environment used to resolve the per-user config directory; defaults to `process.env`. */
+  /** Environment used to resolve the per-user config directory and the picker's display session; defaults to `process.env`. */
   readonly env?: Record<string, string | undefined>
-  /** Host home directory for `~/…` typed paths and the default browse root. */
+  /** Host home directory for `~/…` typed paths and the Linux dialog helper start folder. */
   readonly home?: string
-  /** Explicit browse roots for the folder picker; defaults to the host home and filesystem roots. */
-  readonly browseRoots?: readonly BrowseRootInput[]
+  /** Overrides the native folder dialog, for tests or another host. */
+  readonly folderPicker?: FolderPickerPort
+  /** Bounds asynchronous folder inspection; defaults to the server's safe entry and time limits. */
+  readonly inspectionLimits?: Partial<InspectionLimits>
   /** Overrides the registry path resolved from `env` and `home`. */
   readonly registryPath?: string
   /** Deterministic project id generator for tests. */
@@ -47,6 +50,8 @@ export interface UiOpenResult {
 interface RunningServer {
   readonly server: Server
   readonly auth: AuthStore
+  readonly picker: FolderPickerPort
+  readonly abort: AbortController
   readonly port: number
   readonly origin: string
 }
@@ -116,7 +121,9 @@ export class UiRuntime {
       }
     }
     if (running) {
+      running.abort.abort()
       running.auth.dispose()
+      await running.picker.dispose().catch(() => undefined)
       await closeServer(running.server)
     }
     this.running = undefined
@@ -141,14 +148,13 @@ export class UiRuntime {
     const env = this.options.env ?? process.env
     const home = this.options.home ?? homedir()
     const registryPath = this.options.registryPath ?? defaultProjectsRegistryPath(env, home)
-    const folders = new FolderBrowser({
-      home,
-      ...(this.options.browseRoots ? { roots: this.options.browseRoots } : {}),
-    })
+    const abort = new AbortController()
+    const picker = this.options.folderPicker ?? new SystemFolderPicker({ env, home })
     const projects = new ProjectService({
       registryPath,
-      folders,
       home,
+      signal: abort.signal,
+      ...(this.options.inspectionLimits ? { inspectionLimits: this.options.inspectionLimits } : {}),
       ...(this.options.generateProjectId ? { generateId: this.options.generateProjectId } : {}),
     })
     const configs = new ConfigReadService({ registryPath, env, home })
@@ -187,7 +193,7 @@ export class UiRuntime {
       auth,
       assetRoot: this.host.assetRoot,
       projects,
-      folders,
+      picker,
       configs,
       configEdits,
       repositories,
@@ -218,23 +224,31 @@ export class UiRuntime {
         server.listen({ host: "127.0.0.1", port: 0 })
       })
     } catch (error) {
+      abort.abort()
       auth.dispose()
+      await picker.dispose().catch(() => undefined)
       await closeServer(server)
       throw error
     }
     if (port === undefined) {
+      abort.abort()
       auth.dispose()
+      await picker.dispose().catch(() => undefined)
       await closeServer(server)
       throw new Error("dev-rover UI could not determine its loopback port")
     }
     if (this.disposed) {
+      abort.abort()
       auth.dispose()
+      await picker.dispose().catch(() => undefined)
       await closeServer(server)
       throw new Error("dev-rover UI is not running")
     }
     const running: RunningServer = {
       server,
       auth,
+      picker,
+      abort,
       port,
       origin: `http://127.0.0.1:${port}`,
     }

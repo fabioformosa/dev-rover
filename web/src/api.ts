@@ -2,7 +2,6 @@ import {
   ACTIVE_PROJECT_PATH,
   ActiveProjectResponseSchema,
   AddProjectResponseSchema,
-  BrowseResponseSchema,
   ConfigPreviewResponseSchema,
   ConfigResponseSchema,
   ConfigSaveResponseSchema,
@@ -12,11 +11,11 @@ import {
   DiscoverySnapshotSchema,
   ErrorEnvelopeSchema,
   IntegrationCatalogSchema,
-  FOLDERS_BROWSE_PATH,
-  FOLDERS_SUGGESTIONS_PATH,
   FolderTargetRequestSchema,
   INSPECT_PROJECT_PATH,
   InspectProjectResponseSchema,
+  PICK_FOLDER_PATH,
+  PickFolderResponseSchema,
   PROJECTS_PATH,
   ProjectsResponseSchema,
   RehearsalCatalogResponseSchema,
@@ -25,7 +24,6 @@ import {
   RepositoriesResponseSchema,
   STATUS_PATH,
   StatusResponseSchema,
-  SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeResponseSchema,
   TemplateInventorySchema,
@@ -59,7 +57,6 @@ import {
   projectWorkflowPreviewPath,
   type ActiveProjectState,
   type AddProjectResponse,
-  type BrowseResponse,
   type ConfigPreviewRequest,
   type ConfigPreviewResponse,
   type ConfigResponse,
@@ -72,6 +69,7 @@ import {
   type IntegrationCatalog,
   type ErrorDetail,
   type FolderTargetRequest,
+  type PickFolderResponse,
   type ProjectInspection,
   type ProjectsResponse,
   type RehearsalCatalogRequest,
@@ -81,7 +79,6 @@ import {
   type RemoveProjectResponse,
   type RepositoriesResponse,
   type StatusResponse,
-  type SuggestionsResponse,
   type TemplateInventory,
   type TemplateOverrideRequest,
   type TemplateOverrideResponse,
@@ -257,7 +254,7 @@ export async function fetchActiveProject(fetchImpl: FetchLike = fetch): Promise<
   return response.active
 }
 
-/** Inspects a folder by typed path or server-issued picker identifier, without reading config contents. */
+/** Inspects a folder by path, without reading config contents. */
 export async function inspectProject(target: FolderTargetRequest, fetchImpl: FetchLike = fetch): Promise<ProjectInspection> {
   const request = FolderTargetRequestSchema.parse(target)
   const response = await requestJson(
@@ -269,7 +266,7 @@ export async function inspectProject(target: FolderTargetRequest, fetchImpl: Fet
   return response.inspection
 }
 
-/** Adds a folder to the personal registry by typed path or picker identifier; duplicates return the existing entry. */
+/** Adds a folder to the personal registry by path; duplicates return the existing entry. */
 export function addProject(target: FolderTargetRequest, fetchImpl: FetchLike = fetch): Promise<AddProjectResponse> {
   const request = FolderTargetRequestSchema.parse(target)
   return requestJson(
@@ -278,6 +275,11 @@ export function addProject(target: FolderTargetRequest, fetchImpl: FetchLike = f
     { method: "POST", body: JSON.stringify(request) },
     AddProjectResponseSchema,
   )
+}
+
+/** Opens the host's native folder dialog; the request carries no path or command input. */
+export function pickFolder(fetchImpl: FetchLike = fetch): Promise<PickFolderResponse> {
+  return requestJson(fetchImpl, PICK_FOLDER_PATH, { method: "POST" }, PickFolderResponseSchema)
 }
 
 /** Switches the active project by registry id; the server re-validates it before persisting. */
@@ -298,22 +300,6 @@ export function removeProject(id: string, fetchImpl: FetchLike = fetch): Promise
     `${PROJECTS_PATH}/${encodeURIComponent(id)}`,
     { method: "DELETE" },
     RemoveProjectResponseSchema,
-  )
-}
-
-/** Browses the folder picker from its home root or from a server-issued directory identifier. */
-export function browseFolders(folderId?: string, fetchImpl: FetchLike = fetch): Promise<BrowseResponse> {
-  const query = folderId === undefined ? "" : `?id=${encodeURIComponent(folderId)}`
-  return requestJson(fetchImpl, `${FOLDERS_BROWSE_PATH}${query}`, { method: "GET" }, BrowseResponseSchema)
-}
-
-/** Suggests nearby Git/hub folders around a typed path parent through the same inspection. */
-export function suggestFolders(path: string, fetchImpl: FetchLike = fetch): Promise<SuggestionsResponse> {
-  return requestJson(
-    fetchImpl,
-    FOLDERS_SUGGESTIONS_PATH,
-    { method: "POST", body: JSON.stringify({ path }) },
-    SuggestionsResponseSchema,
   )
 }
 

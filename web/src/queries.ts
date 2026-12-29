@@ -10,7 +10,6 @@ import type {
 } from "../../src/ui/contracts/index.ts"
 import {
   addProject,
-  browseFolders,
   fetchConfig,
   fetchDiagnostics,
   fetchDiscovery,
@@ -22,6 +21,7 @@ import {
   fetchWorkflow,
   inspectProject,
   loadTemplateInventory,
+  pickFolder,
   previewConfig,
   previewRepositories,
   previewTemplateContent,
@@ -32,7 +32,6 @@ import {
   removeProject,
   saveConfig,
   selectActiveProject,
-  suggestFolders,
   testIntegrationConnection,
   type FetchLike,
 } from "./api.ts"
@@ -40,9 +39,6 @@ import { recordConfigurationSaved } from "./configuration-revision.ts"
 
 export const queryKeys = {
   projects: ["projects"] as const,
-  browse: (folderId?: string) => ["folders", "browse", folderId ?? "root"] as const,
-  inspect: (folderId: string | null) => ["folders", "inspect", folderId ?? ""] as const,
-  suggestions: (path: string | null) => ["folders", "suggestions", path ?? ""] as const,
   config: (projectId: string | null, repo?: string) => ["config", projectId ?? "", repo ?? ""] as const,
   configPreview: (projectId: string | null, repo: string | undefined, baseKey: string, requestKey: string) =>
     ["config-preview", projectId ?? "", repo ?? "", baseKey, requestKey] as const,
@@ -102,26 +98,17 @@ export function useRemoveProject(fetchImpl?: FetchLike) {
   })
 }
 
-export function useBrowseFolders(folderId: string | undefined, fetchImpl?: FetchLike) {
-  return useQuery({
-    queryKey: queryKeys.browse(folderId),
-    queryFn: () => browseFolders(folderId, fetchImpl),
+/** Opens the host native folder dialog; a cancelled dialog is a normal result, not an error. */
+export function usePickFolder(fetchImpl?: FetchLike) {
+  return useMutation({
+    mutationFn: () => pickFolder(fetchImpl),
   })
 }
 
-export function useInspectFolder(folderId: string | null, fetchImpl?: FetchLike) {
-  return useQuery({
-    queryKey: queryKeys.inspect(folderId),
-    queryFn: () => inspectProject({ folderId: folderId! }, fetchImpl),
-    enabled: Boolean(folderId),
-  })
-}
-
-export function useSuggestions(path: string | null, fetchImpl?: FetchLike) {
-  return useQuery({
-    queryKey: queryKeys.suggestions(path),
-    queryFn: () => suggestFolders(path!, fetchImpl),
-    enabled: Boolean(path),
+/** Inspects one chosen or typed folder path on demand through the existing inspection endpoint. */
+export function useInspectProject(fetchImpl?: FetchLike) {
+  return useMutation({
+    mutationFn: (path: string) => inspectProject({ path }, fetchImpl),
   })
 }
 

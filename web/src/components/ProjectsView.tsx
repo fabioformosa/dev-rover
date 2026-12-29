@@ -95,7 +95,6 @@ export function ProjectsView({ fetchImpl, data, error, pending, onRetry, onOpenP
             <button type="button" className="btn pri big" onClick={onOpenPicker}>Choose a folder.</button>
             <PathAddForm
               fetchImpl={fetchImpl}
-              showSuggestions
               onAdded={(result) => onNotify(result.created ? "Project added." : "Already in the list — switched to it.")}
             />
           </div>

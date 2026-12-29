@@ -5,7 +5,6 @@ import {
   ACTIVE_PROJECT_PATH,
   ActiveProjectResponseSchema,
   AddProjectResponseSchema,
-  BrowseResponseSchema,
   CONFIG_CONFLICT_STATUS,
   CONFIG_INVALID_STATUS,
   ConfigPreviewRequestSchema,
@@ -21,11 +20,11 @@ import {
   ERROR_CODES,
   ErrorDetailSchema,
   ErrorEnvelopeSchema,
-  FOLDERS_BROWSE_PATH,
-  FOLDERS_SUGGESTIONS_PATH,
   FolderTargetRequestSchema,
   INSPECT_PROJECT_PATH,
   InspectProjectResponseSchema,
+  PICK_FOLDER_PATH,
+  PickFolderResponseSchema,
   PROJECTS_PATH,
   ProjectIdSchema,
   ProjectsResponseSchema,
@@ -34,8 +33,6 @@ import {
   SESSION_COOKIE,
   STATUS_PATH,
   StatusResponseSchema,
-  SuggestionsRequestSchema,
-  SuggestionsResponseSchema,
   TOKEN_EXCHANGE_PATH,
   TokenExchangeRequestSchema,
   TokenExchangeResponseSchema,
@@ -55,7 +52,7 @@ import type { AuthStore } from "./auth.ts"
 import { notFoundError, RegistryCorruptError, UiServiceError } from "./errors.ts"
 import { handleRehearsalApi } from "./rehearsal-routes.ts"
 import { handleWorkItemsApi } from "./work-items-routes.ts"
-import type { FolderBrowser } from "./folders.ts"
+import type { FolderPickerPort } from "./folders.ts"
 import type { UiHost } from "./host.ts"
 import type { ProjectService } from "./projects.ts"
 import { readAsset, resolveAsset } from "./static.ts"
@@ -82,7 +79,7 @@ export interface HttpServerContext {
   readonly auth: AuthStore
   readonly assetRoot: string
   readonly projects: ProjectService
-  readonly folders: FolderBrowser
+  readonly picker: FolderPickerPort
   readonly configs: ConfigReadService
   readonly configEdits: ConfigEditService
   readonly repositories: RepositoriesService
@@ -810,7 +807,7 @@ async function handleInspectProject(
   }
   const body = await readBody(request, response, FolderTargetRequestSchema)
   if (!body) return true
-  const inspection = context.projects.inspect(body)
+  const inspection = await context.projects.inspect(body)
   sendJson(response, 200, InspectProjectResponseSchema.parse({ inspection }))
   return true
 }
@@ -846,32 +843,16 @@ async function handleFoldersApi(
   method: string,
   pathname: string,
 ): Promise<boolean> {
-  if (pathname === FOLDERS_BROWSE_PATH) {
-    if (method !== "GET") {
-      methodNotAllowed(response, "GET")
-      return true
-    }
-    const url = new URL(request.url ?? "/", "http://127.0.0.1")
-    const ids = url.searchParams.getAll("id")
-    if (ids.length > 1) {
-      sendError(response, 400, "VALIDATION_ERROR", "Invalid folder identifier.", [{ path: "id", message: "Invalid folder identifier." }])
-      return true
-    }
-    sendJson(response, 200, BrowseResponseSchema.parse(context.folders.browse(ids[0])))
+  if (pathname !== PICK_FOLDER_PATH) return false
+  if (method !== "POST") {
+    methodNotAllowed(response, "POST")
     return true
   }
-  if (pathname === FOLDERS_SUGGESTIONS_PATH) {
-    if (method !== "POST") {
-      methodNotAllowed(response, "POST")
-      return true
-    }
-    const body = await readBody(request, response, SuggestionsRequestSchema)
-    if (!body) return true
-    const suggestions = context.projects.suggestions(body.path)
-    sendJson(response, 200, SuggestionsResponseSchema.parse({ suggestions }))
-    return true
-  }
-  return false
+  if (rejectUnsupportedQuery(request, response)) return true
+  if (await rejectRefreshBody(request, response)) return true
+  const result = await context.picker.pick()
+  sendJson(response, 200, PickFolderResponseSchema.parse(result))
+  return true
 }
 
 interface BodySchema<T> {

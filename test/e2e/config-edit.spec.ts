@@ -78,7 +78,6 @@ async function openFixture(
     env: { XDG_CONFIG_HOME: xdg },
     home,
     registryPath,
-    browseRoots: [{ label: "Home", kind: "home", path: home }],
   })
   const opened = await runtime.open()
   const context = await browser.newContext({ colorScheme: "light" })

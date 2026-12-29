@@ -760,7 +760,6 @@ function makeServer(state: FakeState, project: ProjectEntry = PROJECT) {
     if (url === "/api/session") return response({ authenticated: true })
     if (url === "/api/status") return response(STATUS)
     if (url === "/api/projects") return response({ projects: [project], active: { state: "usable", project } })
-    if (url === "/api/folders/suggestions") return response({ suggestions: [] })
     if (url.startsWith(`/api/projects/${project.id}/workflow/preview`)) {
       const request = JSON.parse(String(init?.body)) as ConfigPreviewRequest
       state.workflowPreviewRequests.push(request)

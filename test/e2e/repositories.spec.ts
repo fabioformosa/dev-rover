@@ -91,7 +91,6 @@ async function openRepositories(browser: Browser): Promise<Fixture> {
     env: { XDG_CONFIG_HOME: xdg, DEV_ROVER_LANG: "it", DEV_ROVER_SECRET: "super-secret-value" },
     home,
     registryPath: path.join(xdg, "dev-rover", "projects.json"),
-    browseRoots: [{ label: "Home", kind: "home", path: home }],
   })
   const opened = await runtime.open()
   const context = await browser.newContext({ colorScheme: "light" })

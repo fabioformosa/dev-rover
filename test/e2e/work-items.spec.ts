@@ -92,7 +92,6 @@ async function openFixture(browser: Browser, setup: (projectDir: string, root: s
     env: { XDG_CONFIG_HOME: xdg },
     home,
     registryPath: path.join(xdg, "dev-rover/projects.json"),
-    browseRoots: [{ label: "Home", kind: "home", path: home }],
   })
   const opened = await runtime.open()
   const context = await browser.newContext({ colorScheme: "light" })

@@ -4,10 +4,8 @@ import path from "node:path"
 import { describe, it } from "node:test"
 import { defaultUserConfigDir, defaultUserConfigPath } from "../../src/config/load.ts"
 import {
-  defaultBrowseRoots,
   defaultProjectsRegistryPath,
   expandUserPath,
-  filesystemRoots,
   FolderInspectionError,
   inspectFolderPath,
   parseRegistry,
@@ -62,7 +60,6 @@ function runtimeFor(workspace: WorkspaceFixture, extra: Partial<UiRuntimeOptions
   return new UiRuntime(fakeHost(), {
     env: workspace.env,
     home: workspace.home,
-    browseRoots: [{ label: "Home", kind: "home", path: workspace.home }],
     ...extra,
   })
 }
@@ -235,6 +232,30 @@ describe("project folder inspection", () => {
     renameSync(retargeted, path.join(workspace.work, "moved-away-repo"))
     makeDirLink(replacement, retargeted)
     assert.deepEqual(revalidateActivePath(canonicalRetargeted), { ok: false, reason: "path-changed" }, "a retargeted link never redirects the stored canonical path")
+  })
+})
+
+describe("typed folder path validation", () => {
+  it("expands home references, trims whitespace and resolves absolute paths", () => {
+    const workspace = makeWorkspace()
+    assert.equal(expandUserPath("~", workspace.home), path.resolve(workspace.home))
+    assert.equal(expandUserPath("  ~/dev/repo  ", workspace.home), path.join(workspace.home, "dev", "repo"))
+    assert.equal(expandUserPath("~/dev/alpha", workspace.home), path.join(workspace.home, "dev", "alpha"))
+    assert.equal(expandUserPath(path.join(workspace.work, "repo"), workspace.home), path.resolve(workspace.work, "repo"))
+    assert.equal(expandUserPath(` ${workspace.work}${path.sep}spaced  `, workspace.home), path.resolve(workspace.work, "spaced"))
+    assert.equal(expandUserPath("/", workspace.home), path.resolve("/"))
+  })
+
+  it("rejects empty, non-string, null-byte, relative and traversal paths with invalid-path", () => {
+    const workspace = makeWorkspace()
+    const invalid: unknown[] = ["", "   ", "relative/path", "../escape", "~/../escape", "a/../b", `${workspace.work}\0hidden`, 42, null, undefined]
+    for (const input of invalid) {
+      assert.throws(
+        () => expandUserPath(input as string, workspace.home),
+        (error: unknown) => error instanceof FolderInspectionError && error.reason === "invalid-path",
+        String(input),
+      )
+    }
   })
 })
 
@@ -533,6 +554,7 @@ describe("projects API", () => {
       assert.equal((await request({ port, method: "POST", path: "/api/projects/inspect", body: { path: "~" } })).status, 401)
       assert.equal((await request({ port, path: "/api/folders/browse" })).status, 401)
       assert.equal((await request({ port, method: "POST", path: "/api/folders/suggestions", body: { path: "~" } })).status, 401)
+      assert.equal((await request({ port, method: "POST", path: "/api/folders/pick" })).status, 401)
       const foreignOrigin = await request({
         port,
         method: "POST",
@@ -545,212 +567,240 @@ describe("projects API", () => {
       await runtime.dispose()
     }
   })
-})
 
-describe("folder picker API", () => {
-  it("starts from explicit host roots and exposes only directory names and Git/hub metadata", async () => {
+  it("removes the browse and suggestion routes as structured unknown-route 404s and accepts paths only", async () => {
     const workspace = makeWorkspace()
-    const repo = path.join(workspace.work, "alpha-repo")
-    makeGitRepo(repo, SECRET_CONFIG)
-    const hub = path.join(workspace.work, "beta-hub")
-    makeGitRepo(path.join(hub, "one"))
-    makeGitRepo(path.join(hub, "two"))
-    const plain = path.join(workspace.work, "plain-folder")
-    mkdirSync(plain)
-    const secretFile = path.join(workspace.work, "private-notes.txt")
-    writeFileSync(secretFile, "TOP-SECRET-FILE-CONTENT")
-
+    const single = path.join(workspace.work, "alpha-repo")
+    makeGitRepo(single)
     const runtime = runtimeFor(workspace)
     try {
       const api = await connect(runtime)
       const browse = await api.get("/api/folders/browse")
-      assert.equal(browse.status, 200)
-      const body = browse.json<{
-        roots: Array<{ id: string; label: string; kind: string }>
-        current: { id: string; name: string; marker: string | null }
-        crumbs: Array<{ id: string; name: string }>
-        entries: Array<{ id: string | null; name: string; marker: string | null; navigable: boolean }>
-        suggestions: Array<{ name: string }>
-      }>()
-      assert.deepEqual(body.roots.map((root) => ({ label: root.label, kind: root.kind })), [{ label: "Home", kind: "home" }])
-      assert.equal(body.current.name, "~")
-      assert.equal(body.current.marker, "hub", "a home containing nested repositories is itself a hub folder")
-      assert.deepEqual(body.crumbs.map((crumb) => crumb.name), ["~"])
-      assert.deepEqual(body.entries.map((entry) => [entry.name, entry.marker]), [["dev", "hub"]])
-      assert.equal(body.entries.every((entry) => entry.navigable && typeof entry.id === "string"), true)
-      assert.ok(!browse.body.includes("private-notes.txt"), "file names are never exposed")
-      assert.ok(!browse.body.includes("TOP-SECRET-FILE-CONTENT"), "file contents are never exposed")
-      assert.ok(!browse.body.includes("SECRET_CONFIG_CONTENT_MUST_NOT_LEAK"))
-
-      const top = body.entries.find((entry) => entry.name === "dev")
-      assert.ok(top?.id)
-      const dev = await api.get(`/api/folders/browse?id=${top!.id}`)
-      assert.equal(dev.status, 200)
-      const devBody = dev.json<{ current: { name: string; marker: string | null }; crumbs: Array<{ name: string }>; entries: Array<{ id: string | null; name: string; marker: string | null }>; suggestions: Array<{ name: string }> }>()
-      assert.equal(devBody.current.name, "dev")
-      assert.equal(devBody.current.marker, "hub")
-      assert.deepEqual(devBody.crumbs.map((crumb) => crumb.name), ["~", "dev"])
-      assert.deepEqual(devBody.entries.map((entry) => [entry.name, entry.marker]), [
-        ["alpha-repo", "git"],
-        ["beta-hub", "hub"],
-        ["plain-folder", null],
-      ])
-      assert.deepEqual(devBody.suggestions.map((entry) => entry.name), ["alpha-repo", "beta-hub"])
-      assert.equal(devBody.entries.some((entry) => entry.marker === null && entry.name === "plain-folder"), true)
-      assert.ok(!dev.body.includes("private-notes.txt"))
-      assert.ok(!dev.body.includes("TOP-SECRET-FILE-CONTENT"))
-
-      const hubEntry = devBody.entries.find((entry) => entry.name === "beta-hub")!
-      const inspected = await api.post("/api/projects/inspect", { folderId: hubEntry.id })
-      assert.equal(inspected.status, 200)
-      const inspectedBody = inspected.json<{ inspection: { canonicalPath: string; kind: string; repositoryCount: number; maxDepth: number; hasConfig: boolean } }>().inspection
-      assert.equal(inspectedBody.kind, "hub")
-      assert.equal(inspectedBody.repositoryCount, 2)
-      assert.equal(inspectedBody.canonicalPath, realpathSync(hub))
-
-      const addedByFolder = await api.post("/api/projects", { folderId: hubEntry.id })
-      assert.equal(addedByFolder.status, 201)
-      assert.equal(addedByFolder.json<{ project: { path: string; kind: string } }>().project.path, realpathSync(hub))
-      const stored = JSON.parse(readFileSync(workspace.registryPath, "utf8")) as { projects: Array<{ path: string }> }
-      assert.equal(stored.projects[0]!.path, realpathSync(hub))
-    } finally {
-      await runtime.dispose()
-    }
-  })
-
-  it("lists both home and filesystem roots and rejects traversal or unknown folder identifiers", async () => {
-    const workspace = makeWorkspace()
-    const otherRoot = path.join(workspace.root, "other-root")
-    mkdirSync(otherRoot, { recursive: true })
-    const runtime = runtimeFor(workspace, {
-      browseRoots: [
-        { label: "Home", kind: "home", path: workspace.home },
-        { label: "Other", kind: "filesystem", path: otherRoot },
-      ],
-    })
-    try {
-      const api = await connect(runtime)
-      const browse = await api.get("/api/folders/browse")
-      const roots = browse.json<{ roots: Array<{ id: string; kind: string }> }>().roots
-      assert.deepEqual(roots.map((root) => root.kind), ["home", "filesystem"])
-      const other = await api.get(`/api/folders/browse?id=${roots[1]!.id}`)
-      assert.equal(other.status, 200)
-      assert.equal(other.json<{ current: { name: string } }>().current.name, "Other")
-
-      for (const bad of ["../escape", "a/b", "..%2Fescape", "abc", "id.with.dots", "a\\b"]) {
-        const response = await api.get(`/api/folders/browse?id=${encodeURIComponent(bad)}`)
-        assert.equal(response.status, 400, bad)
+      assert.equal(browse.status, 404)
+      assert.equal(errorEnvelope(browse).code, "NOT_FOUND")
+      const suggestions = await api.post("/api/folders/suggestions", { path: "~/dev" })
+      assert.equal(suggestions.status, 404)
+      assert.equal(errorEnvelope(suggestions).code, "NOT_FOUND")
+      for (const [route, body] of [
+        ["/api/projects/inspect", { folderId: "d_repo" }],
+        ["/api/projects", { folderId: "d_repo" }],
+        ["/api/projects/inspect", { path: "~/dev/alpha-repo", folderId: "d_repo" }],
+        ["/api/projects", { path: "~/dev/alpha-repo", folderId: "d_repo" }],
+      ] as const) {
+        const response = await api.post(route, body)
+        assert.equal(response.status, 400, `${route} ${JSON.stringify(body)}`)
         assert.equal(errorEnvelope(response).code, "VALIDATION_ERROR")
+        assert.ok(errorEnvelope(response).details?.some((detail) => detail.path === "folderId" || detail.path === "path"), JSON.stringify(errorEnvelope(response)))
       }
-      const emptyId = await api.get("/api/folders/browse?id=")
-      assert.equal(emptyId.status, 400)
-      const unknown = await api.get("/api/folders/browse?id=ds_does_not_exist")
-      assert.equal(unknown.status, 404)
-      assert.equal(errorEnvelope(unknown).code, "NOT_FOUND")
-      const unknownInspect = await api.post("/api/projects/inspect", { folderId: "ds_missing_folder" })
-      assert.equal(unknownInspect.status, 404)
-      const traversalInspect = await api.post("/api/projects/inspect", { folderId: "../escape" })
-      assert.equal(traversalInspect.status, 400)
-      assert.equal(errorEnvelope(traversalInspect).code, "VALIDATION_ERROR")
+      assert.equal(existsSync(workspace.registryPath), false, "invalid targets write no registry")
+      const added = await api.post("/api/projects", { path: "~/dev/alpha-repo" })
+      assert.equal(added.status, 201)
+      assert.equal(added.json<{ project: { path: string } }>().project.path, realpathSync(single))
     } finally {
       await runtime.dispose()
     }
   })
 
-  it("shows links resolving outside the browse root as non-navigable without inspecting their targets", async () => {
+  it("canonicalises symlinked typed paths for inspect and add without exposing surrounding files", async () => {
     const workspace = makeWorkspace()
     const outside = path.join(workspace.root, "outside-folder")
     makeGitRepo(outside, SECRET_CONFIG)
     writeFileSync(path.join(outside, "outside-secret.txt"), "OUTSIDE_SECRET_CONTENT")
     const link = path.join(workspace.work, "escaping-link")
     makeDirLink(outside, link)
-    const insideRepo = path.join(workspace.work, "inside-repo")
-    makeGitRepo(insideRepo)
     const runtime = runtimeFor(workspace)
     try {
       const api = await connect(runtime)
-      const root = (await api.get("/api/folders/browse")).json<{ entries: Array<{ id: string | null; name: string; marker: string | null; navigable: boolean }>; suggestions: Array<{ name: string }> }>()
-      const dev = root.entries.find((entry) => entry.name === "dev")!
-      const devBrowse = (await api.get(`/api/folders/browse?id=${dev.id}`)).json<{ entries: Array<{ id: string | null; name: string; marker: string | null; navigable: boolean; reason?: string }>; suggestions: Array<{ name: string }> }>()
-      const escaping = devBrowse.entries.find((entry) => entry.name === "escaping-link")!
-      assert.equal(escaping.navigable, false)
-      assert.equal(escaping.id, null)
-      assert.equal(escaping.marker, null)
-      assert.ok(escaping.reason)
-      assert.deepEqual(devBrowse.suggestions.map((entry) => entry.name), ["inside-repo"])
-      assert.ok(!JSON.stringify(devBrowse).includes("OUTSIDE_SECRET_CONTENT"))
-      assert.ok(!JSON.stringify(devBrowse).includes("outside-secret.txt"))
-      assert.ok(!JSON.stringify(devBrowse).includes("outside-folder"))
+      const inspected = await api.post("/api/projects/inspect", { path: link })
+      assert.equal(inspected.status, 200)
+      const inspection = inspected.json<{ inspection: { canonicalPath: string; kind: string; hasConfig: boolean } }>().inspection
+      assert.equal(inspection.canonicalPath, realpathSync(outside))
+      assert.equal(inspection.kind, "single")
+      assert.equal(inspection.hasConfig, true)
+      assert.ok(!inspected.body.includes("outside-secret.txt"))
+      assert.ok(!inspected.body.includes("OUTSIDE_SECRET_CONTENT"))
+      assert.ok(!inspected.body.includes("SECRET_CONFIG_CONTENT_MUST_NOT_LEAK"))
 
-      const forged = await api.get("/api/folders/browse?id=ds_forged_link")
-      assert.equal(forged.status, 404)
-      const inspectEscaping = await api.post("/api/projects", { path: link })
-      assert.equal(inspectEscaping.status, 201, "a typed path resolves through realpath to its canonical repository")
-      assert.equal(inspectEscaping.json<{ project: { path: string } }>().project.path, realpathSync(outside))
+      const added = await api.post("/api/projects", { path: link })
+      assert.equal(added.status, 201)
+      const addedBody = added.json<{ project: { id: string; path: string; kind: string; metadata: Record<string, unknown> }; created: boolean }>()
+      assert.equal(addedBody.created, true)
+      assert.equal(addedBody.project.path, realpathSync(outside))
+      assert.equal(addedBody.project.kind, "single")
+      assert.deepEqual(addedBody.project.metadata, { repositoryCount: 1, maxDepth: 0, hasConfig: true })
+      assert.ok(!added.body.includes("OUTSIDE_SECRET_CONTENT"))
+      const stored = JSON.parse(readFileSync(workspace.registryPath, "utf8")) as { projects: Array<{ path: string }> }
+      assert.equal(stored.projects.length, 1)
+      assert.equal(stored.projects[0]!.path, realpathSync(outside))
+      const listed = await api.get("/api/projects")
+      assert.equal(listed.status, 200)
+      assert.equal(listed.json<{ projects: Array<{ path: string }> }>().projects[0]!.path, realpathSync(outside))
     } finally {
       await runtime.dispose()
     }
   })
 
-  it("suggests nearby Git folders from a typed path parent through the same inspection and hides them when unavailable", async () => {
+  it("rejects missing, non-directory, control-character, relative and traversal path variants on inspect and add", async () => {
     const workspace = makeWorkspace()
-    const parent = path.join(workspace.work, "neighbours")
-    makeGitRepo(path.join(parent, "repo-a"), SECRET_CONFIG)
-    makeGitRepo(path.join(parent, "repo-b"))
-    makeGitRepo(path.join(parent, "repo-b", "nested"))
-    const hubSibling = path.join(parent, "hub-c")
-    makeGitRepo(path.join(hubSibling, "one"))
-    makeGitRepo(path.join(hubSibling, "two"))
-    mkdirSync(path.join(parent, "plain-dir"))
-    writeFileSync(path.join(parent, "not-a-folder.txt"), "SECRET_FILE_CONTENT")
+    const file = path.join(workspace.work, "not-a-folder.txt")
+    writeFileSync(file, "x")
     const runtime = runtimeFor(workspace)
     try {
       const api = await connect(runtime)
-      const missingSibling = await api.post("/api/folders/suggestions", { path: path.join(parent, "new-folder") })
-      assert.equal(missingSibling.status, 200)
-      const suggestions = missingSibling.json<{ suggestions: Array<{ name: string; kind: string; canonicalPath: string; repositoryCount: number; maxDepth: number; hasConfig: boolean }> }>().suggestions
-      assert.deepEqual(suggestions.map((entry) => [entry.name, entry.kind]), [["hub-c", "hub"], ["repo-a", "single"], ["repo-b", "single"]])
-      assert.equal(suggestions.find((entry) => entry.name === "repo-a")!.hasConfig, true)
-      assert.equal(suggestions.find((entry) => entry.name === "repo-b")!.maxDepth, 0)
-      assert.equal(suggestions.find((entry) => entry.name === "repo-b")!.repositoryCount, 1)
-      assert.ok(!missingSibling.body.includes("not-a-folder.txt"))
-      assert.ok(!missingSibling.body.includes("SECRET_FILE_CONTENT"))
-      assert.ok(!missingSibling.body.includes("SECRET_CONFIG_CONTENT_MUST_NOT_LEAK"))
-
-      const fromProject = await api.post("/api/folders/suggestions", { path: path.join(parent, "repo-a") })
-      assert.deepEqual(
-        fromProject.json<{ suggestions: Array<{ name: string }> }>().suggestions.map((entry) => entry.name),
-        ["hub-c", "repo-b"],
-        "the typed project itself is excluded from its parent suggestions",
-      )
-
-      const fromParent = await api.post("/api/folders/suggestions", { path: parent })
-      assert.deepEqual(
-        fromParent.json<{ suggestions: Array<{ name: string }> }>().suggestions.map((entry) => entry.name),
-        ["hub-c", "repo-a", "repo-b"],
-      )
-
-      const unavailable = await api.post("/api/folders/suggestions", { path: path.join(workspace.home, "no-such-parent", "child") })
-      assert.equal(unavailable.status, 200)
-      assert.deepEqual(unavailable.json(), { suggestions: [] })
-      const traversal = await api.post("/api/folders/suggestions", { path: "~/../escape" })
-      assert.equal(traversal.status, 400)
-      assert.equal(errorEnvelope(traversal).code, "VALIDATION_ERROR")
+      const rejected = [
+        path.join(workspace.work, "missing-folder"),
+        file,
+        "relative/folder",
+        "../parent-folder",
+        "~/../escape",
+        `${workspace.work}${path.sep}inner${path.sep}..${path.sep}secret`,
+        `${workspace.work}\0hidden`,
+        "   ",
+      ]
+      for (const input of rejected) {
+        const inspect = await api.post("/api/projects/inspect", { path: input })
+        assert.equal(inspect.status, 400, input)
+        assert.equal(errorEnvelope(inspect).code, "VALIDATION_ERROR", input)
+        const inspectDetails = errorEnvelope(inspect).details
+        assert.ok(Array.isArray(inspectDetails) && inspectDetails.length > 0, input)
+        assert.equal(inspectDetails?.[0]?.path, "path", input)
+        const add = await api.post("/api/projects", { path: input })
+        assert.equal(add.status, 400, input)
+        assert.equal(errorEnvelope(add).code, "VALIDATION_ERROR", input)
+        const addDetails = errorEnvelope(add).details
+        assert.ok(Array.isArray(addDetails) && addDetails.length > 0, input)
+        assert.equal(addDetails?.[0]?.path, "path", input)
+      }
+      assert.equal(existsSync(workspace.registryPath), false, "rejected paths never write the registry")
     } finally {
       await runtime.dispose()
     }
   })
-})
 
-describe("host browse roots helpers", () => {
-  it("derives the home and filesystem roots explicitly", () => {
+  it("rejects malformed JSON, non-object bodies, unknown fields and non-string paths without writing the registry", async () => {
     const workspace = makeWorkspace()
-    const roots = defaultBrowseRoots(workspace.home)
-    assert.equal(roots[0]?.kind, "home")
-    assert.equal(roots[0]?.path, workspace.home)
-    assert.ok(filesystemRoots().length > 0)
-    assert.ok(roots.some((root) => root.kind === "filesystem"))
-    assert.deepEqual(expandUserPath("~", workspace.home), path.resolve(workspace.home))
-    assert.throws(() => expandUserPath("~/..\\x", workspace.home), (error: unknown) => error instanceof FolderInspectionError)
+    const repo = path.join(workspace.work, "strict-repo")
+    makeGitRepo(repo)
+    const runtime = runtimeFor(workspace)
+    try {
+      const api = await connect(runtime)
+      const bodies: unknown[] = [
+        {},
+        { path: 42 },
+        { path: null },
+        { path: "" },
+        { path: repo, kind: "single" },
+        { path: repo, folderId: "p_repo" },
+        { folderId: "p_repo" },
+      ]
+      for (const route of ["/api/projects/inspect", "/api/projects"] as const) {
+        for (const body of bodies) {
+          const response = await api.post(route, body)
+          assert.equal(response.status, 400, `${route} ${JSON.stringify(body)}`)
+          assert.equal(errorEnvelope(response).code, "VALIDATION_ERROR", `${route} ${JSON.stringify(body)}`)
+          assert.ok((errorEnvelope(response).details?.length ?? 0) > 0, `${route} ${JSON.stringify(body)}`)
+        }
+      }
+      const malformed = await request({ port: api.port, method: "POST", path: "/api/projects/inspect", headers: { Cookie: api.cookie, "Content-Type": "application/json" }, body: "{ not json" })
+      assert.equal(malformed.status, 400)
+      assert.equal(errorEnvelope(malformed).code, "VALIDATION_ERROR")
+      assert.equal(errorEnvelope(malformed).details?.[0]?.path, "body")
+      const arrayBody = await request({ port: api.port, method: "POST", path: "/api/projects", headers: { Cookie: api.cookie, "Content-Type": "application/json" }, body: JSON.stringify(["array"]) })
+      assert.equal(arrayBody.status, 400)
+      assert.equal(errorEnvelope(arrayBody).code, "VALIDATION_ERROR")
+      const nullBody = await request({ port: api.port, method: "POST", path: "/api/projects", headers: { Cookie: api.cookie, "Content-Type": "application/json" }, body: JSON.stringify(null) })
+      assert.equal(nullBody.status, 400)
+      assert.equal(errorEnvelope(nullBody).code, "VALIDATION_ERROR")
+      assert.equal(existsSync(workspace.registryPath), false)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("classifies repositories at the scan depth boundary and rejects deeper or oversized trees as validation errors", async () => {
+    const workspace = makeWorkspace()
+    const within = path.join(workspace.work, "within-depth")
+    mkdirSync(within, { recursive: true })
+    let withinLeaf = within
+    for (let level = 0; level < 8; level++) {
+      withinLeaf = path.join(withinLeaf, `level-${level}`)
+      mkdirSync(withinLeaf)
+    }
+    makeGitRepo(withinLeaf)
+    const withinInspection = inspectFolderPath(within, { home: workspace.home })
+    assert.equal(withinInspection.kind, "hub")
+    assert.equal(withinInspection.repositoryCount, 1)
+    assert.equal(withinInspection.maxDepth, 8)
+
+    const beyond = path.join(workspace.work, "beyond-depth")
+    mkdirSync(beyond, { recursive: true })
+    let beyondLeaf = beyond
+    for (let level = 0; level < 9; level++) {
+      beyondLeaf = path.join(beyondLeaf, `level-${level}`)
+      mkdirSync(beyondLeaf)
+    }
+    makeGitRepo(beyondLeaf)
+    assert.throws(
+      () => inspectFolderPath(beyond, { home: workspace.home }),
+      (error: unknown) => error instanceof FolderInspectionError && error.reason === "not-a-repository",
+    )
+
+    const large = path.join(workspace.work, "oversized-hub")
+    for (let index = 0; index < 30; index++) mkdirSync(path.join(large, `folder-${index}`), { recursive: true })
+    makeGitRepo(path.join(large, "folder-0"))
+    const runtime = runtimeFor(workspace, { inspectionLimits: { maxEntries: 10, maxDurationMs: 5_000 } })
+    try {
+      const api = await connect(runtime)
+      const response = await api.post("/api/projects/inspect", { path: large })
+      assert.equal(response.status, 400)
+      assert.equal(errorEnvelope(response).code, "VALIDATION_ERROR")
+      assert.match(errorEnvelope(response).message, /too large/i)
+      assert.ok(errorEnvelope(response).details?.some((detail) => detail.path === "path"))
+      assert.equal(existsSync(workspace.registryPath), false)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("re-adds an existing canonical path as created false, refreshes metadata and switches the active project", async () => {
+    const workspace = makeWorkspace()
+    const single = path.join(workspace.work, "refresh-single")
+    makeGitRepo(single)
+    const hub = path.join(workspace.work, "refresh-hub")
+    makeGitRepo(path.join(hub, "alpha"))
+    makeGitRepo(path.join(hub, "beta"))
+    const link = path.join(workspace.work, "refresh-link")
+    makeDirLink(single, link)
+    const runtime = runtimeFor(workspace)
+    try {
+      const api = await connect(runtime)
+      const first = await api.post("/api/projects", { path: single })
+      assert.equal(first.status, 201)
+      const firstBody = first.json<{ project: { id: string; metadata: Record<string, unknown> }; created: boolean }>()
+      assert.equal(firstBody.created, true)
+      assert.deepEqual(firstBody.project.metadata, { repositoryCount: 1, maxDepth: 0, hasConfig: false })
+      const second = await api.post("/api/projects", { path: hub })
+      assert.equal(second.status, 201)
+      const secondBody = second.json<{ project: { id: string } }>()
+      assert.equal((await api.get("/api/projects/active")).json<{ active: { project: { id: string } } }>().active.project.id, secondBody.project.id)
+      makeGitRepo(single, SECRET_CONFIG)
+      const reAdded = await api.post("/api/projects", { path: link })
+      assert.equal(reAdded.status, 200)
+      const reAddedBody = reAdded.json<{ project: { id: string; path: string; metadata: Record<string, unknown> }; created: boolean }>()
+      assert.equal(reAddedBody.created, false)
+      assert.equal(reAddedBody.project.id, firstBody.project.id)
+      assert.equal(reAddedBody.project.path, realpathSync(single))
+      assert.deepEqual(reAddedBody.project.metadata, { repositoryCount: 1, maxDepth: 0, hasConfig: true })
+      const active = await api.get("/api/projects/active")
+      assert.equal(active.status, 200)
+      assert.equal(active.json<{ active: { state: string; project: { id: string } } }>().active.state, "usable")
+      assert.equal(active.json<{ active: { project: { id: string } } }>().active.project.id, firstBody.project.id)
+      const stored = JSON.parse(readFileSync(workspace.registryPath, "utf8")) as { activeProjectId: string; projects: Array<{ id: string }> }
+      assert.equal(stored.activeProjectId, firstBody.project.id)
+      assert.deepEqual(sortedStrings(stored.projects.map((entry) => entry.id)), sortedStrings([firstBody.project.id, secondBody.project.id]))
+      assert.equal(existsSync(path.join(single, ".dev-rover", "config.jsonc")), true)
+    } finally {
+      await runtime.dispose()
+    }
   })
 })

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type {
   ActiveProjectState,
-  BrowseResponse,
+  PickFolderResponse,
   ProjectEntry,
   ProjectInspection,
   ProjectKind,
@@ -18,12 +18,15 @@ const DEMO_STATUS = {
 
 const NO_GIT = "No Git repository was found in this folder or its subfolders."
 const CORRUPT_MESSAGE = "The projects registry is malformed. Fix or remove projects.json before continuing."
+const PICKER_UNAVAILABLE = "No native folder dialog is available on this computer."
 
 interface ErrorSpec {
   readonly status: number
   readonly code: string
   readonly message: string
 }
+
+type PickResult = PickFolderResponse | ErrorSpec
 
 function response(body: unknown, status = 200): Response {
   const payload = JSON.stringify(body)
@@ -76,8 +79,7 @@ interface FakeServerOptions {
   readonly projects?: ProjectEntry[]
   readonly active?: ActiveProjectState
   readonly inspections?: Record<string, ProjectInspection>
-  readonly browse?: Record<string, BrowseResponse>
-  readonly suggestions?: Record<string, ProjectInspection[]>
+  readonly pickResults?: PickResult[]
   readonly addErrors?: Record<string, ErrorSpec>
   readonly inspectErrors?: Record<string, ErrorSpec>
   readonly removeErrors?: Record<string, ErrorSpec>
@@ -85,6 +87,7 @@ interface FakeServerOptions {
   readonly staleIds?: readonly string[]
   readonly projectsError?: ErrorSpec
   readonly projectsErrorCount?: number
+  readonly addNetworkError?: boolean
 }
 
 interface FakeState {
@@ -97,6 +100,7 @@ interface FakeRuntime {
   readonly projectsError: ErrorSpec | null
   projectsErrorsRemaining: number
   nextId: number
+  pickIndex: number
 }
 
 interface FakeContext {
@@ -107,13 +111,31 @@ interface FakeContext {
 }
 
 function targetKey(target: Record<string, unknown>): string {
-  return typeof target.path === "string" ? `path:${target.path}` : `folder:${String(target.folderId)}`
+  return `path:${String(target.path)}`
+}
+
+function rejectFolderId(body: Record<string, unknown> | undefined): Response | undefined {
+  if (body && "folderId" in body) {
+    return errorResponse({ status: 400, code: "VALIDATION_ERROR", message: "Invalid request body." })
+  }
+  if (body && typeof body.path !== "string") {
+    return errorResponse({ status: 400, code: "VALIDATION_ERROR", message: "Invalid request body." })
+  }
+  return undefined
 }
 
 function handleSession(pathname: string, method: string): Response | undefined {
   if (pathname === "/api/session" && method === "POST") return response({ authenticated: true })
   if (pathname === "/api/status" && method === "GET") return response(DEMO_STATUS)
   return undefined
+}
+
+function handlePickFolder(context: FakeContext, pathname: string, method: string): Response | undefined {
+  if (pathname !== "/api/folders/pick" || method !== "POST") return undefined
+  const result = context.options.pickResults?.[context.runtime.pickIndex++]
+  if (!result) return errorResponse({ status: 503, code: "PICKER_UNAVAILABLE", message: PICKER_UNAVAILABLE })
+  if (typeof result.status === "number") return errorResponse(result)
+  return response(result)
 }
 
 function handleProjectsCollection(context: FakeContext, pathname: string, method: string, body: Record<string, unknown> | undefined): Response | undefined {
@@ -127,6 +149,8 @@ function handleProjectsCollection(context: FakeContext, pathname: string, method
     return response({ projects: state.projects, active: state.active })
   }
   if (method !== "POST") return undefined
+  const rejected = rejectFolderId(body)
+  if (rejected) return rejected
   const key = targetKey(body ?? {})
   const configured = context.options.addErrors?.[key]
   if (configured) return errorResponse(configured)
@@ -151,6 +175,8 @@ function handleProjectsCollection(context: FakeContext, pathname: string, method
 
 function handleInspectProject(context: FakeContext, pathname: string, method: string, body: Record<string, unknown> | undefined): Response | undefined {
   if (pathname !== "/api/projects/inspect" || method !== "POST") return undefined
+  const rejected = rejectFolderId(body)
+  if (rejected) return rejected
   const key = targetKey(body ?? {})
   const configured = context.options.inspectErrors?.[key]
   if (configured) return errorResponse(configured)
@@ -187,29 +213,14 @@ function handleDeleteProject(context: FakeContext, pathname: string, method: str
   return response({ removedId: id, active: context.state.active })
 }
 
-function handleBrowse(context: FakeContext, url: URL, method: string): Response | undefined {
-  if (url.pathname !== "/api/folders/browse" || method !== "GET") return undefined
-  const key = url.searchParams.get("id") ?? "root"
-  const data = context.options.browse?.[key]
-  if (!data) return errorResponse({ status: 404, code: "NOT_FOUND", message: "Folder is not available." })
-  return response(data)
-}
-
-function handleSuggestions(context: FakeContext, pathname: string, method: string, body: Record<string, unknown> | undefined): Response | undefined {
-  if (pathname !== "/api/folders/suggestions" || method !== "POST") return undefined
-  const path = String(body?.path ?? "")
-  return response({ suggestions: context.options.suggestions?.[path] ?? [] })
-}
-
 function routeRequest(context: FakeContext, url: URL, method: string, body: Record<string, unknown> | undefined): Response {
   const pathname = url.pathname
   return handleSession(pathname, method)
+    ?? handlePickFolder(context, pathname, method)
     ?? handleProjectsCollection(context, pathname, method, body)
     ?? handleInspectProject(context, pathname, method, body)
     ?? handleActiveProject(context, pathname, method, body)
     ?? handleDeleteProject(context, pathname, method)
-    ?? handleBrowse(context, url, method)
-    ?? handleSuggestions(context, pathname, method, body)
     ?? errorResponse({ status: 404, code: "NOT_FOUND", message: "Not found." })
 }
 
@@ -227,12 +238,14 @@ function createFakeServer(options: FakeServerOptions = {}) {
       projectsError: options.projectsError ?? null,
       projectsErrorsRemaining: options.projectsErrorCount ?? (options.projectsError ? Number.POSITIVE_INFINITY : 0),
       nextId: state.projects.length + 1,
+      pickIndex: 0,
     },
   }
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     const method = (init?.method ?? "GET").toUpperCase()
     const parsedBody = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined
     state.calls.push({ method, url, ...(parsedBody === undefined ? {} : { body: parsedBody }) })
+    if (options.addNetworkError && method === "POST" && url === "/api/projects") throw new TypeError("fetch failed")
     return routeRequest(context, new URL(url, "http://127.0.0.1"), method, parsedBody)
   }) as ReturnType<typeof vi.fn> & FetchLike
   return { state, fetchImpl }
@@ -252,6 +265,11 @@ function topbarElement(): HTMLElement {
   return header
 }
 
+function hasCall(server: ReturnType<typeof createFakeServer>, method: string, url: string, body?: unknown): boolean {
+  return server.state.calls.some((call) =>
+    call.method === method && call.url === url && (body === undefined || JSON.stringify(call.body) === JSON.stringify(body)))
+}
+
 beforeEach(() => {
   window.matchMedia = vi.fn().mockImplementation(() => ({
     matches: false,
@@ -262,10 +280,9 @@ beforeEach(() => {
 })
 
 describe("Projects home", () => {
-  it("shows the empty state, hides empty suggestions and adds a suggested nearby Git folder", async () => {
-    const suggestion = inspection("alpha", { hasConfig: true })
-    const hiddenServer = createFakeServer()
-    const hidden = render(<App fetchImpl={hiddenServer.fetchImpl} />)
+  it("shows the empty state with the typed-path fallback and the native Choose a folder action", async () => {
+    const server = createFakeServer()
+    const hidden = render(<App fetchImpl={server.fetchImpl} />)
     expect(await screen.findByRole("heading", { level: 2, name: "Add your first project" })).toBeInTheDocument()
     expect(screen.getByText(/Pick a local folder with a Git repository/)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Choose a folder." })).toBeInTheDocument()
@@ -273,25 +290,9 @@ describe("Projects home", () => {
     expect(screen.getByText("Health: not checked")).toBeInTheDocument()
     expect(screen.queryByRole("heading", { name: "Git folders found nearby" })).not.toBeInTheDocument()
     hidden.unmount()
-
-    const server = createFakeServer({
-      suggestions: { "~/dev/missing": [suggestion] },
-      inspections: { "path:/home/u/dev/alpha": suggestion },
-      addErrors: { "path:~/dev/missing": { status: 400, code: "VALIDATION_ERROR", message: "Folder not found." } },
-    })
-    const user = userEvent.setup()
-    render(<App fetchImpl={server.fetchImpl} />)
-    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
-    await user.type(screen.getByRole("textbox", { name: "Folder path" }), "~/dev/missing")
-    await user.click(screen.getByRole("button", { name: "Add" }))
-    expect(await screen.findByRole("heading", { name: "Git folders found nearby" })).toBeInTheDocument()
-    const suggestionButton = screen.getByRole("button", { name: /alpha/ })
-    await user.click(suggestionButton)
-    expect(await screen.findByText("Single repository · max depth 0")).toBeInTheDocument()
-    expect(server.state.calls.some((call) => call.method === "POST" && call.url === "/api/projects" && JSON.stringify(call.body) === JSON.stringify({ path: "/home/u/dev/alpha" }))).toBe(true)
   })
 
-  it("adds by typed path with inspection feedback, filters client-side and removes only from the list", async () => {
+  it("adds by typed path with feedback, filters client-side and removes only from the list", async () => {
     const alpha = inspection("alpha", { hasConfig: true })
     const hub = inspection("hub", { kind: "hub", repositoryCount: 2, maxDepth: 3, hasConfig: false })
     const server = createFakeServer({
@@ -321,7 +322,7 @@ describe("Projects home", () => {
     expect(alphaRow).not.toBeNull()
     expect(within(alphaRow!).getByText("dev-rover config")).toBeInTheDocument()
     expect(within(alphaRow!).getByText("/home/u/dev/alpha")).toBeInTheDocument()
-    expect(screen.getByText("Project added.")).toBeInTheDocument()
+    expect(screen.getAllByText("Project added.").length).toBeGreaterThan(0)
 
     const topbar = topbarElement()
     await waitFor(() => {
@@ -329,6 +330,9 @@ describe("Projects home", () => {
     })
     await user.click(within(topbar).getByRole("button", { name: "+ Add project" }))
     const picker = await screen.findByRole("dialog", { name: "Add a project" })
+    expect(within(picker).getByRole("button", { name: "Choose folder" })).toBeInTheDocument()
+    expect(within(picker).queryByRole("list", { name: "Folders" })).not.toBeInTheDocument()
+    expect(within(picker).queryByRole("heading", { name: "Git folders here" })).not.toBeInTheDocument()
     const addForm = await within(picker).findByRole("textbox", { name: "Folder path" })
     await user.type(addForm, "~/dev/hub")
     await user.click(within(picker).getByRole("button", { name: "Add" }))
@@ -513,111 +517,109 @@ describe("top-bar project switcher", () => {
   })
 })
 
-const ROOT_BROWSE: BrowseResponse = {
-  roots: [{ id: "d_home", label: "Home", kind: "home" }],
-  current: { id: "d_home", name: "~", marker: "hub" },
-  crumbs: [{ id: "d_home", name: "~" }],
-  entries: [
-    { id: "d_repo", name: "alpha", marker: "git", navigable: true },
-    { id: "d_hub", name: "hub", marker: "hub", navigable: true },
-    { id: "d_plain", name: "plain", marker: null, navigable: true },
-    { id: null, name: "escape", marker: null, navigable: false, reason: "Link points outside the browse root." },
-  ],
-  suggestions: [
-    { id: "d_repo", name: "alpha", marker: "git", navigable: true },
-    { id: "d_hub", name: "hub", marker: "hub", navigable: true },
-  ],
-}
-
-const HUB_BROWSE: BrowseResponse = {
-  roots: [{ id: "d_home", label: "Home", kind: "home" }],
-  current: { id: "d_hub", name: "hub", marker: "hub" },
-  crumbs: [{ id: "d_home", name: "~" }, { id: "d_hub", name: "hub" }],
-  entries: [{ id: "d_child", name: "service-a", marker: "git", navigable: true }],
-  suggestions: [],
-}
-
-describe("folder picker", () => {
-  it("browses directories with markers, inspects by folder id, adds and navigates without file contents", async () => {
-    const repoInspection = inspection("alpha", { canonicalPath: "/home/u/dev/alpha", hasConfig: true })
-    const hubInspection = inspection("hub", { canonicalPath: "/home/u/dev/hub", kind: "hub", repositoryCount: 2, maxDepth: 2 })
+describe("native folder picker dialog", () => {
+  it("chooses a folder, shows its inspection, adds only on confirmation and closes with feedback", async () => {
+    const hubInspection = inspection("hub", { kind: "hub", repositoryCount: 2, maxDepth: 3, hasConfig: false })
     const server = createFakeServer({
-      browse: { root: ROOT_BROWSE, d_home: ROOT_BROWSE, d_hub: HUB_BROWSE },
-      inspections: { "folder:d_repo": repoInspection, "folder:d_hub": hubInspection },
-      inspectErrors: { "folder:d_plain": { status: 400, code: "VALIDATION_ERROR", message: NO_GIT } },
+      pickResults: [{ status: "selected", path: "/home/u/dev/hub" }],
+      inspections: { "path:/home/u/dev/hub": hubInspection },
     })
     const user = userEvent.setup()
     render(<App fetchImpl={server.fetchImpl} />)
     await screen.findByRole("heading", { level: 2, name: "Add your first project" })
     await user.click(screen.getByRole("button", { name: "Choose a folder." }))
     const dialog = await screen.findByRole("dialog", { name: "Add a project" })
-    await within(dialog).findByRole("list", { name: "Folders" })
-    const alphaButton = within(dialog).getByRole("button", { name: "alpha" })
-    expect(within(alphaButton).getByText("Git")).toBeInTheDocument()
-    expect(within(within(dialog).getByRole("button", { name: "hub" })).getByText("Hub")).toBeInTheDocument()
-    const escaping = within(dialog).getByRole("button", { name: /escape/ })
-    expect(escaping).toBeDisabled()
-    expect(escaping).toHaveTextContent("Link points outside the browse root.")
-    expect(within(dialog).getByRole("heading", { name: "Git folders here" })).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
 
-    await user.click(alphaButton)
-    expect(await within(dialog).findByText("/home/u/dev/alpha")).toBeInTheDocument()
-    expect(within(dialog).getByText("Single repository")).toBeInTheDocument()
-    expect(within(dialog).getByText("Present")).toBeInTheDocument()
-    expect(within(dialog).getByText(/contents are not read here/)).toBeInTheDocument()
-    expect(server.state.calls.some((call) => call.method === "POST" && call.url === "/api/projects/inspect" && JSON.stringify(call.body) === JSON.stringify({ folderId: "d_repo" }))).toBe(true)
+    expect(await within(dialog).findByText("/home/u/dev/hub")).toBeInTheDocument()
+    expect(within(dialog).getByText("Hub · 2 repositories")).toBeInTheDocument()
+    expect(within(dialog).getByText("Repositories")).toBeInTheDocument()
+    expect(within(dialog).getByText("2")).toBeInTheDocument()
+    expect(within(dialog).getByText("Max depth")).toBeInTheDocument()
+    expect(within(dialog).getByText("3")).toBeInTheDocument()
+    expect(within(dialog).getByText("Configuration")).toBeInTheDocument()
+    expect(within(dialog).getByText("Not found")).toBeInTheDocument()
+    expect(dialog.querySelector(".cfgb")?.textContent).toContain("No .dev-rover/config.jsonc yet.")
+    expect(hasCall(server, "POST", "/api/projects/inspect", { path: "/home/u/dev/hub" })).toBe(true)
+    expect(hasCall(server, "POST", "/api/projects")).toBe(false)
 
     await user.click(within(dialog).getByRole("button", { name: "Add project" }))
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
     })
-    expect(server.state.calls.some((call) => call.method === "POST" && call.url === "/api/projects" && JSON.stringify(call.body) === JSON.stringify({ folderId: "d_repo" }))).toBe(true)
-    expect(await screen.findByText("Single repository · max depth 0")).toBeInTheDocument()
-
-    await user.click(screen.getByRole("button", { name: "+ Add project" }))
-    const picker = await screen.findByRole("dialog", { name: "Add a project" })
-    await within(picker).findByRole("list", { name: "Folders" })
-    const hubButton = within(picker).getByRole("button", { name: "hub" })
-    await user.click(hubButton)
-    expect(await within(picker).findByText("Hub · 2 repositories")).toBeInTheDocument()
-    await user.click(within(picker).getByRole("button", { name: "Open folder" }))
-    await waitFor(() => {
-      expect(within(picker).getByText("hub", { selector: ".last" })).toBeInTheDocument()
-    })
-    expect(server.state.calls.some((call) => call.method === "GET" && call.url === "/api/folders/browse?id=d_hub")).toBe(true)
-    expect(await within(picker).findByRole("button", { name: "service-a" })).toBeInTheDocument()
-    expect(within(picker).queryByRole("heading", { name: "Git folders here" })).not.toBeInTheDocument()
-
-    await user.click(within(picker).getByRole("button", { name: "Home" }))
-    await waitFor(() => {
-      expect(within(picker).getByRole("button", { name: "plain" })).toBeInTheDocument()
-    })
-    await user.click(within(picker).getByRole("button", { name: "plain" }))
-    expect(await within(picker).findByRole("alert")).toHaveTextContent(NO_GIT)
-    expect(within(picker).queryByRole("button", { name: "Add project" })).not.toBeInTheDocument()
-    await user.keyboard("{Escape}")
-    expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
+    expect(hasCall(server, "POST", "/api/projects", { path: "/home/u/dev/hub" })).toBe(true)
+    expect(screen.getAllByText("Project added.").length).toBeGreaterThan(0)
+    await waitFor(() => expect(listRow("/home/u/dev/hub")).not.toBeNull())
+    expect(within(listRow("/home/u/dev/hub")!).getByText("Active")).toBeInTheDocument()
   })
 
-  it("shows add failures inside the picker and adds a typed path from the modal", async () => {
-    const repoInspection = inspection("alpha", { canonicalPath: "/home/u/dev/alpha" })
-    const betaInspection = inspection("beta", { canonicalPath: "/home/u/dev/beta" })
+  it("shows inspection details for a single repository with configuration present and reports an already-listed project", async () => {
+    const existing = entry("p_alpha", "alpha", "single", {
+      metadata: { repositoryCount: 1, maxDepth: 0, hasConfig: true },
+    })
+    const alpha = inspection("alpha", { canonicalPath: "/home/u/dev/alpha", hasConfig: true })
     const server = createFakeServer({
-      browse: { root: ROOT_BROWSE, d_home: ROOT_BROWSE },
-      inspections: { "folder:d_repo": repoInspection, "path:~/dev/beta": betaInspection },
-      addErrors: { "folder:d_repo": { status: 400, code: "VALIDATION_ERROR", message: "Folder not found." } },
+      projects: [existing],
+      active: { state: "usable", project: existing },
+      pickResults: [{ status: "selected", path: "/home/u/dev/alpha" }],
+      inspections: { "path:/home/u/dev/alpha": alpha },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await waitFor(() => expect(listRow("/home/u/dev/alpha")).not.toBeNull())
+    await user.click(within(topbarElement()).getByRole("button", { name: "+ Add project" }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    expect(await within(dialog).findByText("Single repository")).toBeInTheDocument()
+    expect(within(dialog).getByText("Present")).toBeInTheDocument()
+    expect(dialog.querySelector(".cfgb")?.textContent).toContain("Existing .dev-rover/config.jsonc was found.")
+    await user.click(within(dialog).getByRole("button", { name: "Add project" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
+    })
+    expect(screen.getAllByText("Already in the list — switched to it.").length).toBeGreaterThan(0)
+    expect(server.state.projects).toHaveLength(1)
+  })
+
+  it("treats a cancelled native dialog as a no-op and Cancel changes nothing", async () => {
+    const server = createFakeServer({
+      pickResults: [{ status: "cancelled" }],
+      inspections: { "path:/home/u/dev/alpha": inspection("alpha") },
     })
     const user = userEvent.setup()
     render(<App fetchImpl={server.fetchImpl} />)
     await screen.findByRole("heading", { level: 2, name: "Add your first project" })
     await user.click(screen.getByRole("button", { name: "Choose a folder." }))
     const dialog = await screen.findByRole("dialog", { name: "Add a project" })
-    await within(dialog).findByRole("list", { name: "Folders" })
-    await user.click(within(dialog).getByRole("button", { name: "alpha" }))
-    await within(dialog).findByText("/home/u/dev/alpha")
-    await user.click(within(dialog).getByRole("button", { name: "Add project" }))
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Folder not found.")
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    await waitFor(() => expect(hasCall(server, "POST", "/api/folders/pick")).toBe(true))
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole("button", { name: "Add project" })).not.toBeInTheDocument()
+    expect(hasCall(server, "POST", "/api/projects/inspect")).toBe(false)
+    expect(hasCall(server, "POST", "/api/projects")).toBe(false)
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
+    })
+    expect(server.state.projects).toHaveLength(0)
+    expect(hasCall(server, "POST", "/api/projects")).toBe(false)
+  })
+
+  it("shows an inline alert when no native dialog is available while the typed-path fallback adds a project", async () => {
+    const beta = inspection("beta", { canonicalPath: "/home/u/dev/beta" })
+    const server = createFakeServer({
+      pickResults: [{ status: 503, code: "PICKER_UNAVAILABLE", message: PICKER_UNAVAILABLE }],
+      inspections: { "path:~/dev/beta": beta },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(PICKER_UNAVAILABLE)
     expect(screen.getByRole("dialog", { name: "Add a project" })).toBeInTheDocument()
+    expect(within(dialog).queryByRole("button", { name: "Add project" })).not.toBeInTheDocument()
 
     const pathInput = within(dialog).getByRole("textbox", { name: "Folder path" })
     await user.type(pathInput, "~/dev/beta")
@@ -626,6 +628,85 @@ describe("folder picker", () => {
       expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
     })
     await waitFor(() => expect(listRow("/home/u/dev/beta")).not.toBeNull())
-    expect(server.state.calls.some((call) => call.method === "POST" && call.url === "/api/projects" && JSON.stringify(call.body) === JSON.stringify({ path: "~/dev/beta" }))).toBe(true)
+    expect(hasCall(server, "POST", "/api/projects", { path: "~/dev/beta" })).toBe(true)
+    expect(screen.getAllByText("Project added.").length).toBeGreaterThan(0)
+  })
+
+  it("keeps the dialog open with the alert when inspection fails and lets the user choose another folder", async () => {
+    const alpha = inspection("alpha")
+    const server = createFakeServer({
+      pickResults: [
+        { status: "selected", path: "/home/u/dev/plain" },
+        { status: "selected", path: "/home/u/dev/alpha" },
+      ],
+      inspections: { "path:/home/u/dev/alpha": alpha },
+      inspectErrors: { "path:/home/u/dev/plain": { status: 400, code: "VALIDATION_ERROR", message: NO_GIT } },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(NO_GIT)
+    expect(within(dialog).queryByRole("button", { name: "Add project" })).not.toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Add a project" })).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    expect(await within(dialog).findByText("/home/u/dev/alpha")).toBeInTheDocument()
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Add project" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
+    })
+    expect(hasCall(server, "POST", "/api/projects", { path: "/home/u/dev/alpha" })).toBe(true)
+  })
+
+  it("keeps the dialog open with the alert when adding the inspected folder fails", async () => {
+    const alpha = inspection("alpha")
+    const server = createFakeServer({
+      pickResults: [{ status: "selected", path: "/home/u/dev/alpha" }],
+      inspections: { "path:/home/u/dev/alpha": alpha },
+      addErrors: { "path:/home/u/dev/alpha": { status: 400, code: "VALIDATION_ERROR", message: "Folder not found." } },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    await within(dialog).findByText("/home/u/dev/alpha")
+    await user.click(within(dialog).getByRole("button", { name: "Add project" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Folder not found.")
+    expect(screen.getByRole("dialog", { name: "Add a project" })).toBeInTheDocument()
+    expect(server.state.projects).toHaveLength(0)
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
+    })
+  })
+
+  it("replaces the shell with Local server unavailable when a later add request fails with NETWORK_ERROR", async () => {
+    const alpha = inspection("alpha")
+    const server = createFakeServer({
+      pickResults: [{ status: "selected", path: "/home/u/dev/alpha" }],
+      inspections: { "path:/home/u/dev/alpha": alpha },
+      addNetworkError: true,
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    await within(dialog).findByText("/home/u/dev/alpha")
+    await user.click(within(dialog).getByRole("button", { name: "Add project" }))
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByRole("heading", { name: "Local server unavailable" })).toBeInTheDocument()
+    expect(alert).toHaveTextContent("stopped or the OpenCode plugin reloaded")
+    expect(alert).toHaveTextContent("/dev-rover-ui")
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument()
+    expect(screen.queryByText("/home/u/dev/alpha")).not.toBeInTheDocument()
   })
 })
