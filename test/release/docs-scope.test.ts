@@ -1,11 +1,33 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
+import { resolveExecutable } from "../../src/adapters/exec.ts"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const read = (relative: string) => readFileSync(path.join(ROOT, relative), "utf8")
+
+function git(args: string[]): string {
+  return execFileSync(resolveExecutable("git"), args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+}
+
+function productionSrcChanges(): string[] | undefined {
+  let base: string
+  try {
+    base = git(["merge-base", "HEAD", "origin/main"])
+  } catch {
+    try {
+      base = git(["merge-base", "HEAD", "main"])
+    } catch {
+      return undefined
+    }
+  }
+  const modified = git(["diff", "--name-only", base, "--", "src"]).split(/\r?\n/).filter(Boolean)
+  const untracked = git(["ls-files", "--others", "--exclude-standard", "--", "src"]).split(/\r?\n/).filter(Boolean)
+  return [...new Set([...modified, ...untracked])].sort((left, right) => left.localeCompare(right))
+}
 
 test("testing docs cover reuse, slots, timing refresh, changed-test mapping and the CI layout", () => {
   const contributing = read("CONTRIBUTING.md")
@@ -21,4 +43,25 @@ test("testing docs cover reuse, slots, timing refresh, changed-test mapping and 
   assert.match(contributing, /DEFAULT_WEIGHT_MS/)
   assert.match(reference, /coverage\/web\/lcov\.info/)
   assert.match(design, /coverage merge|coverage artifacts|merges coverage/i)
+})
+
+const REPOSITORY_CHECKS_MODE_SRC_FILES = [
+  "src/application/config-catalog.ts",
+  "src/application/repositories-service.ts",
+  "src/config/checks.ts",
+  "src/config/defaults.ts",
+  "src/config/index.ts",
+  "src/config/load.ts",
+  "src/config/types.ts",
+  "src/config/validate.ts",
+  "src/plugin/setup.ts",
+  "src/ui/contracts/repositories.ts",
+]
+
+test("no production src/ file outside the repository checks mode work item is changed", () => {
+  const changed = productionSrcChanges()
+  if (changed === undefined) return
+  const outside = changed.filter((file) => !REPOSITORY_CHECKS_MODE_SRC_FILES.includes(file))
+  assert.deepEqual(outside, [], `production src files changed outside repository checks mode: ${outside.join(", ")}`)
+  assert.equal(existsSync(path.join(ROOT, "src", "index.ts")), true)
 })
