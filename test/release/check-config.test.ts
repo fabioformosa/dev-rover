@@ -21,7 +21,10 @@ test("repo.jsonc declares the check orchestrator as its repository check without
   const errors: ParseError[] = []
   const config = parse(text, errors) as { checks?: Array<{ id: string; run: string; timeout?: string }> }
   assert.deepEqual(errors, [])
-  assert.deepEqual(config.checks, [{ id: "checks", run: "node scripts/check-orchestrator.ts", timeout: "60m" }])
+  assert.deepEqual(config.checks, [
+    { id: "checks", run: "node scripts/check-orchestrator.ts", timeout: "150m" },
+    { id: "test", run: "npm test", timeout: "75m" },
+  ])
   const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string> }
   assert.equal(pkg.scripts["check:parallel"], config.checks![0]!.run)
   assert.doesNotMatch(text, /Separate checks, not one/)
@@ -44,24 +47,24 @@ test("the orchestrator's default plan runs every repository check command exactl
   for (const shard of Object.keys(SHARDS)) assert.ok(runs.includes(`node scripts/test-shard.ts ${shard}`))
 })
 
-test("no orchestrator check timeout exceeds the timeout declared before the orchestrator", () => {
-  const previous: Record<string, number> = {
-    typecheck: 10 * 60_000,
-    lint: 20 * 60_000,
-    "test-plugin": 45 * 60_000,
-    "test-contract": 20 * 60_000,
-    "test-rest": 30 * 60_000,
-    "test-web": 10 * 60_000,
-    "test-e2e-web": 30 * 60_000,
+test("orchestrator check timeouts stay within the ceilings scaled 2.5x for concurrent sessions", () => {
+  const ceilings: Record<string, number> = {
+    typecheck: 25 * 60_000,
+    lint: 50 * 60_000,
+    "test-plugin": 113 * 60_000,
+    "test-contract": 50 * 60_000,
+    "test-rest": 75 * 60_000,
+    "test-web": 25 * 60_000,
+    "test-e2e-web": 75 * 60_000,
   }
   assert.deepEqual(
     REPOSITORY_CHECKS.map((check) => check.id).sort((left, right) => left.localeCompare(right)),
-    Object.keys(previous).sort((left, right) => left.localeCompare(right)),
+    Object.keys(ceilings).sort((left, right) => left.localeCompare(right)),
   )
   for (const check of REPOSITORY_CHECKS) {
-    const before = previous[check.id]!
+    const ceiling = ceilings[check.id]!
     assert.ok(check.timeoutMs !== undefined, `${check.id} declares an explicit timeout`)
-    assert.ok(check.timeoutMs <= before, `${check.id} timeout ${check.timeoutMs}ms exceeds the previous ${before}ms`)
+    assert.ok(check.timeoutMs <= ceiling, `${check.id} timeout ${check.timeoutMs}ms exceeds the ceiling ${ceiling}ms`)
   }
 })
 
@@ -81,16 +84,19 @@ test("the plugin shard ceiling covers the chat suite timeout and stays under the
   assert.ok(plugin)
   const ceiling = plugin.timeoutMs
   assert.ok(ceiling !== undefined)
-  assert.equal(ceiling, 45 * 60_000)
+  assert.equal(ceiling, 113 * 60_000)
   const chat = read("test/plugin/chat.test.ts")
   const chatMatch = /describe\("plugin in OpenCode — chat",\s*\{\s*timeout:\s*(\d[\d_]*)\s*\}/.exec(chat)
   assert.ok(chatMatch, "chat.test.ts declares its whole-file timeout")
   const chatTimeout = Number(chatMatch[1]!.replaceAll("_", ""))
   assert.ok(ceiling > chatTimeout, `plugin shard ceiling ${ceiling}ms leaves no headroom over chat timeout ${chatTimeout}ms`)
   const repo = read(".dev-rover/repo.jsonc")
-  const outer = /"timeout":\s*"(\d+)m"/.exec(repo)
+  const repoErrors: ParseError[] = []
+  const parsed = parse(repo, repoErrors) as { checks?: Array<{ id: string; timeout?: string }> }
+  assert.deepEqual(repoErrors, [])
+  const outer = /^(\d+)m$/.exec(parsed.checks?.find((check) => check.id === "checks")?.timeout ?? "")
   assert.ok(outer, "repo.jsonc declares the orchestrator check timeout")
-  assert.ok(Number(outer[1]) * 60_000 > ceiling, "the 60m outer check timeout leaves headroom above the plugin shard ceiling")
+  assert.ok(Number(outer[1]) * 60_000 > ceiling, "the 150m outer check timeout leaves headroom above the plugin shard ceiling")
 })
 
 test("existing documented commands still cover the full corresponding suites through the reuse layer", () => {
