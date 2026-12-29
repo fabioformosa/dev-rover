@@ -13,18 +13,19 @@ function git(args: string[]): string {
   return execFileSync(resolveExecutable("git"), args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
 }
 
+/**
+ * The test-tooling work item is 124: its commits carry the `124:` subject prefix. Checking only
+ * those commits keeps the scope guard meaningful after 124 merged onto main, instead of flagging
+ * every later work item whose branch changes src/.
+ */
 function productionSrcChanges(): string[] | undefined {
-  let base: string
+  let log: string
   try {
-    base = git(["merge-base", "HEAD", "origin/main"])
+    log = git(["log", "--format=%H", "--name-only", "--grep=^124:", "HEAD", "--", "src"])
   } catch {
-    try {
-      base = git(["merge-base", "HEAD", "main"])
-    } catch {
-      return undefined
-    }
+    return undefined
   }
-  const modified = git(["diff", "--name-only", base, "--", "src"]).split(/\r?\n/).filter(Boolean)
+  const modified = log.split(/\r?\n/).filter((line) => line && !/^[0-9a-f]{40}$/.test(line))
   const untracked = git(["ls-files", "--others", "--exclude-standard", "--", "src"]).split(/\r?\n/).filter(Boolean)
   return [...new Set([...modified, ...untracked])].sort((left, right) => left.localeCompare(right))
 }

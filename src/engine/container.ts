@@ -96,10 +96,10 @@ async function outsideBlockers(
 }
 
 /** A valid order of the "blocks" inside the container; blockers outside it are already done. */
-function order(items: ContainerPlan["runnable"]): ContainerPlan["runnable"] {
+export function order<T extends { task: Pick<Task, "id" | "blockedBy"> }>(items: T[]): T[] {
   const ids = new Set(items.map(({ task }) => task.id))
   const placed = new Set<string>()
-  const sorted: ContainerPlan["runnable"] = []
+  const sorted: T[] = []
   while (sorted.length < items.length) {
     const next = items.find(({ task }) => !placed.has(task.id) && (task.blockedBy ?? []).every((b) => !ids.has(b) || placed.has(b)))
     if (!next) break

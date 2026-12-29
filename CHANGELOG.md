@@ -153,6 +153,7 @@ release replaces the marker with its version and date.
   mutates the tracker. New endpoints: `GET /api/projects/<projectId>/work-items/lifecycle`,
   `POST .../work-items/lifecycle/preview`, `GET|POST .../work-items/templates`, `POST
   .../work-items/templates/preview`, `.../override`, `.../reset` and `.../remove`.
+- **`/dev-rover plan <container> --auto` now plans the container's eligible direct sub-issues one after another.** Instead of refusing a container, automatic planning runs each eligible direct child through the unchanged per-sub-issue automatic plan in the same session, with a fresh questioner/answerer pair per child and the container left untouched. Children already finished, themselves containers, already carrying a `[dev-rover] Planned` comment, with an active run, or outside `plan.entry_states` are skipped with a reason, and eligible children follow their `blocks` dependency order. A read-only opening notice lists the eligible order and skipped children before any dialogue; a declined approval gate, a stop at the exchange cap or an error stops the batch and lists the remaining children as `not started after a stop`, with a read-only final report grouping planned, stopped, not started and skipped children. Plain `/dev-rover plan <container>` is still refused, and a container-type item with no children keeps its ordinary single-item plan. Remaining sub-issues can still be planned individually later.
 
 ### Changed
 

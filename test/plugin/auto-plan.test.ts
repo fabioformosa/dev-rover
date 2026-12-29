@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it } from "node:test"
 import { LocalMdTracker } from "../../src/adapters/local-md.ts"
@@ -1284,3 +1284,893 @@ describe("plugin in OpenCode — automatic plan", { timeout: 1_500_000 }, () => 
     assert.ok(existsSync(path.join(f.project, ".dev-rover", "config.jsonc")))
   })
 })
+
+const BATCH_MARKER = "dev-rover▸ automatic plan batch -"
+
+async function batchNotices(sessionID: string): Promise<string[]> {
+  const delivered = (await history(sessionID))
+    .filter((message) => message.type === "synthetic")
+    .map((message) => message.text ?? "")
+  const pending = await host.session.inbox.list({ sessionID }) as Array<{ type: string; payload?: { text?: string; description?: string } }>
+  const notices = pending
+    .filter((item) => item.type === "synthetic")
+    .map((item) => item.payload?.text ?? item.payload?.description ?? "")
+  return [...delivered, ...notices].filter((text) => text.includes(BATCH_MARKER))
+}
+
+function lastToolText(request: LlmRequest): string | undefined {
+  const messages = request.body.messages ?? []
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.role !== "tool") continue
+    return typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "")
+  }
+  return undefined
+}
+
+function plainRequestText(request: LlmRequest): string {
+  return (request.body.messages ?? [])
+    .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? ""))
+    .join("\n")
+}
+
+function childIdOf(request: LlmRequest): string {
+  const match = /"taskId":\s*"([^"]+)"/.exec(plainRequestText(request))
+  assert.ok(match, "the helper prompt names the child work item")
+  return match[1]!
+}
+
+function containerBatchMain(request: LlmRequest): LlmAnswer {
+  const last = request.body.messages?.at(-1)
+  const lastText = messageText(request, true)
+  const tool = lastToolText(request)
+  if (last?.role === "tool") {
+    if (lastText.includes('"status":"draft"')) {
+      const result = JSON.parse(lastText) as { draft: unknown }
+      return { tool: { name: "dev_rover_plan", input: result.draft } }
+    }
+    if (lastText.includes("Next sub-issue:")) return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    if (lastText.includes("Automatic plan batch complete.") || lastText.includes("Automatic plan stopped")) return { text: "Batch finished." }
+    return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+  }
+  if (tool?.includes("Next sub-issue:")) return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+  if (tool?.includes("Automatic plan batch complete.") || tool?.includes("Automatic plan stopped") || tool?.includes("runs only in a /dev-rover plan session")) return { text: "Batch finished." }
+  return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+}
+
+async function epicWithDescription(tracker: LocalMdTracker, title = "Invoices epic") {
+  const description = "## Summary\n\nExports stay in the billing boundary.\n\n## Acceptance criteria\n\n- Exports remain deterministic"
+  return (await tracker.create({ type: "epic", title, description })).id
+}
+
+async function draftChildTask(tracker: LocalMdTracker, title: string, parent: string, options: { type?: string; status?: string } = {}) {
+  const { id } = await tracker.create({ title, description: "## Summary\n\nTo do.", parent, ...(options.type ? { type: options.type } : {}) })
+  if (options.status !== undefined) await tracker.transition(id, options.status)
+  else await tracker.transition(id, "draft")
+  return id
+}
+
+function taskFilePath(project: string, id: string): string {
+  const files = readdirSync(path.join(project, "tasks")).filter((name) => name.startsWith(`${id}-`))
+  assert.equal(files.length, 1)
+  return path.join(project, "tasks", files[0]!)
+}
+
+function taskFileText(project: string, id: string): string {
+  return readFileSync(taskFilePath(project, id), "utf8")
+}
+
+interface HelperTurnObserver {
+  opening?: string
+  byHelper: Map<string, Array<{ task: string; role: string }>>
+}
+
+/** Records the opening notice and the helper sessions present when a helper session makes its first turn. */
+async function noteFirstHelperTurn(sessionID: string, sid: string, observer: HelperTurnObserver): Promise<void> {
+  if (!observer.opening) {
+    const synthetic = (await history(sessionID)).filter((message) => message.type === "synthetic").map((message) => message.text ?? "")
+    observer.opening = synthetic.find((text) => text.includes("· opening"))
+  }
+  if (observer.byHelper.has(sid)) return
+  const children = await childrenOf(sessionID)
+  observer.byHelper.set(sid, children.map((child) => {
+    const devRover = child.metadata?.devRover as { task?: string; role?: string } | undefined
+    return { task: String(devRover?.task ?? ""), role: String(devRover?.role ?? "") }
+  }))
+}
+
+/** Asserts that each child's first helper turn sees its fresh pair and only the pairs of earlier children. */
+function assertFreshPairsPerTurn(expectedOrder: string[], helpersByChild: Map<string, { questioners: Set<string>; answerers: Set<string> }>, childrenAtFirstHelperTurn: Map<string, Array<{ task: string; role: string }>>): void {
+  for (const [index, childId] of expectedOrder.entries()) {
+    const seen = helpersByChild.get(childId)!
+    for (const sid of [...seen.questioners, ...seen.answerers]) {
+      const snapshot = childrenAtFirstHelperTurn.get(sid)
+      assert.ok(snapshot, `${childId}: its helper turn was observed`)
+      const prefix = expectedOrder.slice(0, index + 1)
+      assert.equal(snapshot.length, prefix.length * 2, `${childId}: only pairs of this and earlier sub-issues exist when its first helper turn starts`)
+      assert.deepEqual(new Set(snapshot.map((child) => child.task)), new Set(prefix))
+      for (const later of expectedOrder.slice(index + 1)) {
+        assert.ok(!snapshot.some((child) => child.task === later), `${childId}: the pair of later sub-issue ${later} does not open before its turn`)
+      }
+    }
+  }
+}
+
+describe("plugin in OpenCode — automatic plan of a container", { timeout: 1_500_000 }, () => {
+  it("plans eligible direct sub-issues sequentially in blocks order in one session with fresh pairs, separate logs, the container untouched and the final report", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const epic = await epicWithDescription(f.tracker)
+    const epicBefore = await f.tracker.fetch(epic)
+    const epicFileBefore = taskFileText(f.project, epic)
+    // Tracker order is C, A, B; C is blocked by A and B, so the dependency order is A, B, C.
+    const report = await draftChildTask(f.tracker, "Report", epic)
+    const exportChild = await draftChildTask(f.tracker, "Export", epic)
+    const importChild = await draftChildTask(f.tracker, "Import", epic)
+    await f.tracker.link(exportChild, report, "blocks")
+    await f.tracker.link(importChild, report, "blocks")
+    const alreadyPlanned = await draftChildTask(f.tracker, "Already planned", epic)
+    await f.tracker.comment(alreadyPlanned, "Planned", "**[dev-rover] Planned**")
+    const expectedOrder = [exportChild, importChild, report]
+    const sessionID = await mainSession(f.project)
+
+    const helpersByChild = new Map<string, { questioners: Set<string>; answerers: Set<string> }>()
+    const questionerTurns = new Map<string, number>()
+    const drafts: string[] = []
+    const helperTurns: HelperTurnObserver = { byHelper: new Map() }
+    const citations = [{ kind: "container", path: "parent.description", quote: "Exports stay in the billing boundary." }]
+    state.script = async (request) => {
+      const text = requestText(request)
+      const sid = String(request.headers["x-session-id"] ?? "")
+      if (text.includes("Auto-plan Questioner")) {
+        const childId = childIdOf(request)
+        const seen = helpersByChild.get(childId) ?? { questioners: new Set<string>(), answerers: new Set<string>() }
+        seen.questioners.add(sid)
+        helpersByChild.set(childId, seen)
+        await noteFirstHelperTurn(sessionID, sid, helperTurns)
+        const turn = (questionerTurns.get(sid) ?? 0) + 1
+        questionerTurns.set(sid, turn)
+        if (childId === exportChild && turn === 2) {
+          return { text: readableDraft("Invalid draft", { title: "Invalid draft", repos: ["."], sections: { Summary: "Incomplete" } }) }
+        }
+        if (turn === 1) return { text: readableQuestion(`Which approach for ${childId}?`) }
+        drafts.push(childId)
+        return { text: readableDraft(`Plan for ${childId}`, { title: `Plan for ${childId}`, repos: ["."], sections }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        const childId = childIdOf(request)
+        const seen = helpersByChild.get(childId) ?? { questioners: new Set<string>(), answerers: new Set<string>() }
+        seen.answerers.add(sid)
+        helpersByChild.set(childId, seen)
+        await noteFirstHelperTurn(sessionID, sid, helperTurns)
+        return {
+          text: readableAnswer(`Which approach for ${childId}?`, {
+            answer: `Reuse exportCsv for ${childId}`,
+            reversibility: "reversible",
+            citations,
+          }),
+        }
+      }
+      return containerBatchMain(request)
+    }
+
+    const sessionCalls: Array<{ method: "create" | "synthetic"; input: Record<string, unknown> }> = []
+    state.onSessionCall = (call) => {
+      if (call.method === "synthetic" && call.input.sessionID === sessionID) sessionCalls.push(call)
+      if (call.method === "create" && call.input.parentID === sessionID) sessionCalls.push(call)
+    }
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+      await until("every sub-issue to be planned", async () => {
+        const written = await Promise.all(expectedOrder.map((id) => f.tracker.markers(id).then((markers) => markers.some((marker) => marker.marker === "Planned"))))
+        return written.every(Boolean) ? true : undefined
+      })
+      await host.session.wait({ sessionID })
+    } finally {
+      state.onSessionCall = undefined
+    }
+
+    const openingCallIndex = sessionCalls.findIndex((call) => call.method === "synthetic" && String(call.input.text ?? "").includes("· opening"))
+    const firstHelperCallIndex = sessionCalls.findIndex((call) => call.method === "create")
+    assert.ok(openingCallIndex !== -1, "the opening synthetic notice was posted")
+    assert.ok(firstHelperCallIndex !== -1, "the first helper session was created")
+    assert.ok(openingCallIndex < firstHelperCallIndex, "the opening notice is posted before any questioner/answerer session opens")
+    const noticeCalls = sessionCalls.filter((call) => call.method === "synthetic" && String(call.input.text ?? "").includes(BATCH_MARKER))
+    assert.ok(noticeCalls.length >= 2, "the opening notice and final report were posted as synthetic notices")
+    assert.ok(noticeCalls.every((call) => call.input.resume === false), "batch notices are posted with resume:false, adding no model turn")
+
+    const notices = await batchNotices(sessionID)
+    const opening = notices.find((text) => text.includes("· opening"))!
+    const reportNotice = notices.find((text) => text.includes("· report"))!
+    assert.ok(opening && reportNotice, JSON.stringify(notices))
+    const openingIndex = opening.indexOf(expectedOrder[0]!)
+    assert.ok(openingIndex !== -1)
+    assert.ok(expectedOrder.every((id, index) => opening.indexOf(id) > (index === 0 ? openingIndex - 1 : opening.indexOf(expectedOrder[index - 1]!))), "eligible sub-issues are listed in dependency order")
+    assert.match(opening, new RegExp(`Skipped:\\n- ${alreadyPlanned}: already planned \\(has a \\[dev-rover\\] Planned comment\\)`))
+    assert.match(reportNotice, /Planned:\n- [^\n]+\n- [^\n]+\n- [^\n]+/)
+    assert.match(reportNotice, /Stopped:\nnone/)
+    assert.match(reportNotice, /Not started:\nnone/)
+    assert.match(reportNotice, new RegExp(`Skipped:\\n- ${alreadyPlanned}: already planned`))
+    for (const childId of expectedOrder) {
+      const plannedIndex = reportNotice.indexOf(childId)
+      assert.ok(plannedIndex !== -1, `the final report lists ${childId} as planned`)
+    }
+    assert.ok(helperTurns.opening, "the synthetic opening notice is already in session history before the first questioner/answerer turn starts")
+    assert.match(helperTurns.opening!, new RegExp(`Eligible sub-issues \\(dependency order\\):\\n- ${expectedOrder[0]} · `))
+
+    // Every eligible child got its own fresh helper pair and its own record/log, in order.
+    const allChildren = await childrenOf(sessionID)
+    const questionerIds = allChildren.filter((child) => (child.metadata?.devRover as { role?: string } | undefined)?.role === "auto-plan.questioner")
+    const answererIds = allChildren.filter((child) => (child.metadata?.devRover as { role?: string } | undefined)?.role === "auto-plan.answerer")
+    assert.equal(questionerIds.length, 3, "one fresh questioner per sub-issue")
+    assert.equal(answererIds.length, 3, "one fresh answerer per sub-issue")
+    assert.equal(new Set(allChildren.map((child) => child.id)).size, 6, "earlier pairs stay as inactive linked children")
+    for (const childId of expectedOrder) {
+      const seen = helpersByChild.get(childId)
+      assert.ok(seen)
+      assert.equal(seen.questioners.size, 1, `${childId}: its own questioner reused across its exchanges`)
+      assert.equal(seen.answerers.size, 1, `${childId}: its own answerer reused across its exchanges`)
+      const questioner = allChildren.find((child) => seen.questioners.has(child.id))
+      const answerer = allChildren.find((child) => seen.answerers.has(child.id))
+      assert.ok(questioner && answerer)
+      assert.equal((questioner.metadata?.devRover as { task?: string }).task, childId)
+      assert.equal((answerer.metadata?.devRover as { task?: string }).task, childId)
+      assert.equal(questioner.parentID, sessionID)
+      assert.equal(answerer.parentID, sessionID)
+      for (const child of [questioner, answerer]) {
+        const rules = child.permissions ?? []
+        for (const action of ["question", "subagent", "edit", "shell", "webfetch", "websearch"]) {
+          assert.ok(rules.some((rule) => rule.action === action && rule.resource === "*" && rule.effect === "deny"), `${action} stays denied`)
+        }
+      }
+    }
+    assertFreshPairsPerTurn(expectedOrder, helpersByChild, helperTurns.byHelper)
+    assert.deepEqual(drafts, expectedOrder, "sub-issues are drafted and written in dependency order")
+
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    for (const childId of expectedOrder) {
+      const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(childId)}/${encodeURIComponent(sessionID)}`) as {
+        taskId: string; planSessionId: string; status: string; parent?: { id: string; description: string; acceptanceCriteria: string[] }; brief: { parent?: { task: { id: string } } }
+      }
+      assert.equal(record.taskId, childId)
+      assert.equal(record.planSessionId, sessionID)
+      assert.equal(record.status, "draft-ready")
+      assert.equal(record.parent?.id, epic)
+      assert.match(record.parent?.description ?? "", /Exports stay in the billing boundary/)
+      assert.ok(record.parent?.acceptanceCriteria.includes("Exports remain deterministic"), "the container acceptance criteria reach the child brief as parent context")
+      assert.equal(record.brief.parent?.task.id, epic)
+      const logs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(childId)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+      assert.ok(logs.some((entry) => entry.type === "draft"))
+      const task = await f.tracker.fetch(childId)
+      assert.equal(task.title, `Plan for ${childId}`)
+      assert.equal(task.status, "ready")
+    }
+    const exportLogs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(exportChild)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+    assert.ok(exportLogs.some((entry) => entry.type === "draft-rejected"), "a validation rejection retried within the sub-issue without stopping the batch")
+    assert.ok(exportLogs.some((entry) => entry.type === "draft"))
+    const importLogs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(importChild)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+    assert.ok(!importLogs.some((entry) => entry.type === "draft-rejected"), "the sibling starts with its own fresh log")
+
+    // The container and the skipped child were never changed.
+    assert.deepEqual(await f.tracker.fetch(epic), epicBefore)
+    assert.equal(taskFileText(f.project, epic), epicFileBefore)
+    assert.deepEqual(await f.tracker.markers(epic), [])
+    assert.equal((await f.tracker.fetch(alreadyPlanned)).title, "Already planned")
+    assert.deepEqual((await f.tracker.markers(alreadyPlanned)).map((marker) => marker.marker), ["Planned"])
+
+    // Per-child summary lines and read-only notices stay out of model requests.
+    const summaries = await summaryTexts(sessionID)
+    assert.equal(summaries.length, 3, "one existing summary line per planned sub-issue")
+    for (const childId of expectedOrder) assert.ok(summaries.some((line) => line.includes(childId)), `summary line for ${childId}`)
+    const instructionEntries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string; value?: string }>
+    assert.ok(!instructionEntries.some((entry) => entry.key === AUTO_PLAN_KEY), "the AUTO_PLAN_KEY entry leaves the session at batch end")
+    const requests = requestsOf(sessionID)
+    assert.equal(requests.length, 7, "the opening notice and final report add no model turn")
+    for (const request of requests) {
+      const text = requestText(request)
+      assert.ok(!text.includes(BATCH_MARKER), "batch notices never enter model requests")
+      assert.ok(!text.includes("Eligible sub-issues (dependency order):"), "the opening notice is not in model requests")
+      assert.ok(!text.includes('<background-result kind="subagent"'), "helper reports stay out of model requests")
+    }
+    const sessionRecord = await state.pluginContext!.storage.get(`sessions/${sessionID}`) as { activePlan?: unknown } | undefined
+    assert.equal(sessionRecord?.activePlan, undefined, "the active plan is cleared at batch end")
+    const storedBatch = await state.pluginContext!.storage.get(`${prefix}/auto-plan-batch/${encodeURIComponent(sessionID)}`) as { status: string; planned: Array<{ id: string }>; current?: string }
+    assert.equal(storedBatch.status, "complete")
+    assert.deepEqual(storedBatch.planned.map((entry) => entry.id), expectedOrder)
+    assert.equal(storedBatch.current, undefined)
+  })
+
+  it("stops with only the opening list when no child is eligible: no binding, record, helper sessions, model turn or tracker write", async () => {
+    const f = fixture()
+    const epic = await epicWithDescription(f.tracker)
+    const finished = await draftChildTask(f.tracker, "Finished", epic, { status: "done" })
+    const planned = await draftChildTask(f.tracker, "Planned", epic)
+    await f.tracker.comment(planned, "Planned", "**[dev-rover] Planned**")
+    const nested = await draftChildTask(f.tracker, "Nested", epic, { type: "epic" })
+    await draftChildTask(f.tracker, "Deep", nested)
+    const outside = await draftChildTask(f.tracker, "Outside", epic, { status: "new" })
+    const before = new Map<string, string>()
+    for (const id of [epic, finished, planned, nested, outside]) before.set(id, taskFileText(f.project, id))
+    const sessionID = await mainSession(f.project, "main", false)
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+    const opening = await until("the zero-eligible opening list", async () => (await batchNotices(sessionID)).find((text) => text.includes("· opening")))
+    await host.session.wait({ sessionID })
+
+    assert.match(opening, /Eligible sub-issues \(dependency order\):\nnone/)
+    assert.match(opening, new RegExp(`Skipped:\\n- ${finished}: already finished\\n- ${planned}: already planned \\(has a \\[dev-rover\\] Planned comment\\)\\n- ${nested}: it is a container itself\\n- ${outside}: ${outside} is in "new"; a plan starts only from: draft, ready, in_progress, blocked`))
+    assert.deepEqual(await batchNotices(sessionID), [opening], "only the opening list is posted; no final report and no model turn")
+    assert.equal(requestsOf(sessionID).length, 0, "no model turn starts")
+    assert.deepEqual(await childrenOf(sessionID), [], "no questioner or answerer opens")
+    assert.equal(await state.pluginContext!.storage.get(`sessions/${sessionID}`), undefined, "the session is not bound to a plan")
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    assert.deepEqual((await state.pluginContext!.storage.scan({ prefix: `${prefix}/auto-plan/` })).entries, [], "no auto-plan record is saved")
+    assert.deepEqual((await state.pluginContext!.storage.scan({ prefix: `${prefix}/auto-plan-batch/` })).entries, [], "no batch state is saved")
+    const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string }>
+    assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY))
+    for (const [id, text] of before) {
+      assert.equal(taskFileText(f.project, id), text, `${id}: no tracker write`)
+    }
+    for (const id of [epic, finished, nested, outside]) assert.deepEqual(await f.tracker.markers(id), [], `${id}: no comment`)
+    assert.deepEqual((await f.tracker.markers(planned)).map((marker) => marker.marker), ["Planned"], "the already-planned child keeps its own marker")
+  })
+
+  it("refuses plain plan on a container and keeps a container-type item with no children on the ordinary path", async () => {
+    const f = fixture({ directions: "- Export files stay deterministic.\n" })
+    const epic = await epicWithDescription(f.tracker)
+    const child = await draftChildTask(f.tracker, "Export", epic)
+    const childBefore = taskFileText(f.project, child)
+    const plainSession = await mainSession(f.project, "main", false)
+    state.script = commandReport
+
+    await host.session.command({ sessionID: plainSession, name: "dev-rover", text: `plan ${epic}` })
+    const refusal = await assistantSays(plainSession, /holds other work items/)
+    await host.session.wait({ sessionID: plainSession })
+    assert.match(refusal, new RegExp(`${epic} is a epic: it holds other work items`))
+    assert.equal(taskFileText(f.project, child), childBefore)
+    assert.deepEqual(await childrenOf(plainSession), [])
+
+    const emptyEpic = (await f.tracker.create({ type: "epic", title: "Empty epic", description: "## Summary\n\nTo do." })).id
+    await f.tracker.transition(emptyEpic, "draft")
+    const sessionID = await mainSession(f.project)
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        if (text.includes("Latest answered question")) return { text: readableDraft("Plan for empty epic", { title: "Plan for empty epic", repos: ["."], sections }) }
+        return { text: readableQuestion("Which helper should export use?") }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return { text: readableAnswer("Which helper should export use?", { answer: "Reuse exportCsv.", reversibility: "reversible", citations: [{ kind: "direction", path: ".dev-rover/directions.md", quote: "Export files stay deterministic." }] }) }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      const tool = lastToolText(request)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"draft"')) return { tool: { name: "dev_rover_plan", input: JSON.parse(lastText).draft } }
+        return { text: "Plan complete." }
+      }
+      if (tool?.includes("runs only in a /dev-rover plan session")) return { text: "Plan complete." }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${emptyEpic} --auto` })
+    await until("the empty container-type item to be planned as an ordinary item", async () => ((await f.tracker.markers(emptyEpic)).some((marker) => marker.marker === "Planned") ? true : undefined))
+    await host.session.wait({ sessionID })
+    assert.equal((await f.tracker.fetch(emptyEpic)).status, "ready", "the empty container-type item follows the ordinary single-item plan path")
+    assert.deepEqual(await batchNotices(sessionID), [], "no container batch notice for an item that is not a container")
+  })
+
+  it("stops the batch on a declined approval gate and leaves remaining sub-issues not started and individually plannable", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const epic = await epicWithDescription(f.tracker)
+    const first = await draftChildTask(f.tracker, "Export", epic)
+    const second = await draftChildTask(f.tracker, "Import", epic)
+    const skipped = await draftChildTask(f.tracker, "Skipped planned", epic)
+    await f.tracker.comment(skipped, "Planned", "**[dev-rover] Planned**")
+    const firstBefore = taskFileText(f.project, first)
+    const secondBefore = taskFileText(f.project, second)
+    const sessionID = await mainSession(f.project, "main", false)
+    const helperTasks: string[] = []
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        helperTasks.push(childIdOf(request))
+        const sid = String(request.headers["x-session-id"] ?? "")
+        return { text: (questionerTurnsBySession(sid).next() === 1) ? readableQuestion(`Which approach for ${childIdOf(request)}?`) : readableDraft("Plan for export", { title: "Plan for export", repos: ["."], sections }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        helperTasks.push(childIdOf(request))
+        return { text: readableAnswer(`Which approach for ${first}?`, { answer: "secret-declined-container-answer", reversibility: "reversible", citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }] }) }
+      }
+      const toolText = lastToolText(request)
+      if (toolText !== undefined) {
+        if (toolText.includes('"status":"draft"')) return { tool: { name: "dev_rover_plan", input: JSON.parse(toolText).draft } }
+        if (toolText.includes("Automatic plan stopped")) return { text: "Batch stopped." }
+        return { text: "Continue." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+    const approval = await until("the first child plan approval", async () => (await host.permission.list({ sessionID })).find((request: PermissionRequest) => request.action === "dev-rover.plan"))
+    await host.permission.reply({ sessionID, requestID: approval.id, decision: "reject" })
+    const reportNotice = await until("the final report after the declined gate", async () => (await batchNotices(sessionID)).find((text) => text.includes("· report")))
+    await host.session.wait({ sessionID })
+
+    assert.deepEqual(helperTasks, [first, first, first], "no helper pair opens for the next sub-issue after the stop")
+    const children = await childrenOf(sessionID)
+    assert.equal(children.length, 2, "only the stopped sub-issue has a questioner/answerer pair")
+    assert.ok(children.every((child) => (child.metadata?.devRover as { task?: string }).task === first))
+    assert.match(reportNotice, /Planned:\nnone/)
+    assert.match(reportNotice, new RegExp(`Stopped:\\n- ${first}: the approval gate was declined`))
+    assert.match(reportNotice, new RegExp(`Not started:\\n- ${second}: not started after a stop`))
+    assert.match(reportNotice, new RegExp(`Skipped:\\n- ${skipped}: already planned`))
+    assert.equal(taskFileText(f.project, first), firstBefore, "the declined sub-issue is unwritten")
+    assert.equal(taskFileText(f.project, second), secondBefore, "the not-started sub-issue is unwritten")
+    assert.deepEqual(await f.tracker.markers(first), [], "no comment or transition on the stopped sub-issue")
+    assert.deepEqual(await f.tracker.markers(second), [])
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as { status: string; error?: string }
+    assert.equal(record.status, "stopped")
+    assert.equal(record.error, "the approval gate was declined")
+    const logs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string; message?: string }>
+    assert.equal(logs.at(-1)?.type, "stopped")
+    assert.equal(logs.at(-1)?.message, "the approval gate was declined")
+    assert.equal((await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(second)}/${encodeURIComponent(sessionID)}`)), undefined, "the not-started sub-issue has no record")
+    assert.equal((await summaryTexts(sessionID)).length, 1, "the per-child summary line is still shown")
+    const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string }>
+    assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY), "the auto-plan entry leaves at batch end")
+    assert.equal(((await state.pluginContext!.storage.get(`sessions/${sessionID}`)) as { activePlan?: unknown } | undefined)?.activePlan, undefined, "the active plan is cleared")
+    assert.equal(requestsOf(sessionID).length, 3, "the opening notice, summary and final report add no model turn")
+    for (const request of requestsOf(sessionID)) assert.ok(!requestText(request).includes(BATCH_MARKER))
+
+    // The not-started sub-issue can still be planned individually in a new session.
+    const secondSession = await mainSession(f.project)
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        const sid = String(request.headers["x-session-id"] ?? "")
+        return { text: questionerTurnsBySession(sid).next() === 1 ? readableQuestion("Which approach for import?") : readableDraft("Plan for import", { title: "Plan for import", repos: ["."], sections }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return { text: readableAnswer("Which approach for import?", { answer: "Reuse exportCsv.", reversibility: "reversible", citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }] }) }
+      }
+      const last = request.body.messages?.at(-1)
+      const lastText = messageText(request, true)
+      if (last?.role === "tool") {
+        if (lastText.includes('"status":"draft"')) return { tool: { name: "dev_rover_plan", input: JSON.parse(lastText).draft } }
+        return { text: "Plan complete." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+    await host.session.command({ sessionID: secondSession, name: "dev-rover", text: `plan ${second} --auto` })
+    await until("the not-started sub-issue to be planned individually", async () => ((await f.tracker.markers(second)).some((marker) => marker.marker === "Planned") ? true : undefined))
+    await host.session.wait({ sessionID: secondSession })
+    assert.equal((await f.tracker.fetch(second)).title, "Plan for import")
+    assert.equal(taskFileText(f.project, first), firstBefore, "the stopped sub-issue stays unwritten")
+  })
+
+  it("stops the batch at the exchange cap and on a dialogue error, keeping remaining sub-issues unwritten", async () => {
+    for (const mode of ["cap", "error"] as const) {
+      const f = fixture({
+        directions: "- Export files stay deterministic.\n",
+        source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+      })
+      const epic = await epicWithDescription(f.tracker)
+      const first = await draftChildTask(f.tracker, "Export", epic)
+      const second = await draftChildTask(f.tracker, "Import", epic)
+      const sessionID = await mainSession(f.project)
+      const recordKey = `projects/${projectKeyOf(f.project)}/auto-plan/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`
+      const helperTasks: string[] = []
+      let questionerCalls = 0
+      state.script = async (request) => {
+        const text = requestText(request)
+        if (text.includes("Auto-plan Questioner")) {
+          helperTasks.push(childIdOf(request))
+          questionerCalls++
+          if (mode === "error" && questionerCalls > 1) return { text: "not json" }
+          return { text: readableQuestion(`Question ${questionerCalls}?`) }
+        }
+        if (text.includes("Auto-plan Answerer")) {
+          helperTasks.push(childIdOf(request))
+          return {
+            text: readableAnswer(`Question ${questionerCalls}?`, {
+              answer: "secret-stop-batch-answer",
+              reversibility: "reversible",
+              citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+            }),
+          }
+        }
+        const toolText = lastToolText(request)
+        if (toolText !== undefined) {
+          if (toolText.includes('"reason":"cap"')) return { tool: { name: AUTO_PLAN_TOOL, input: { answer: "stop" } } }
+          if (toolText.includes('"status":"stopped"') || toolText.includes('"status":"error"')) return { text: "Stopped." }
+          return { text: "Continue." }
+        }
+        if (mode === "cap") {
+          const record = await state.pluginContext!.storage.get(recordKey) as Record<string, unknown>
+          await state.pluginContext!.storage.set(recordKey, { ...record, cap: 1 } as never)
+        }
+        return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+      }
+
+      await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+      const reportNotice = await until(`the final report after the ${mode} stop`, async () => (await batchNotices(sessionID)).find((text) => text.includes("· report")))
+      await host.session.wait({ sessionID })
+
+      assert.ok(helperTasks.every((task) => task === first), `${mode}: no helper pair opens for the next sub-issue`)
+      const children = await childrenOf(sessionID)
+      assert.equal(children.length, 2, `${mode}: only the stopped sub-issue has a helper pair`)
+      const expectedReason = mode === "cap" ? /Automatic planning stopped at 1 exchanges on the human's request\./ : /the questioner produced malformed output twice/
+      assert.match(reportNotice, new RegExp(`Stopped:\\n- ${first}: `))
+      assert.match(reportNotice, expectedReason)
+      assert.match(reportNotice, new RegExp(`Not started:\\n- ${second}: not started after a stop`))
+      assert.match(reportNotice, /Planned:\nnone/)
+      assert.equal((await f.tracker.fetch(first)).description, "## Summary\n\nTo do.")
+      assert.equal((await f.tracker.fetch(second)).description, "## Summary\n\nTo do.")
+      assert.deepEqual(await f.tracker.markers(first), [])
+      assert.deepEqual(await f.tracker.markers(second), [])
+      const prefix = `projects/${projectKeyOf(f.project)}`
+      const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as { status: string }
+      assert.equal(record.status, mode === "cap" ? "stopped" : "failed")
+      const logs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+      assert.equal(logs.at(-1)?.type, mode === "cap" ? "stopped" : "error")
+      assert.equal((await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(second)}/${encodeURIComponent(sessionID)}`)), undefined)
+      assert.equal((await summaryTexts(sessionID)).length, 1, `${mode}: the per-child summary line is shown`)
+      assert.equal(((await state.pluginContext!.storage.get(`sessions/${sessionID}`)) as { activePlan?: unknown } | undefined)?.activePlan, undefined)
+      assert.equal(requestsOf(sessionID).length, mode === "cap" ? 3 : 2, `${mode}: the opening notice, summary and final report add no model turn`)
+      for (const request of requestsOf(sessionID)) {
+        assert.ok(!requestText(request).includes(BATCH_MARKER), `${mode}: batch notices never enter model requests`)
+        assert.ok(!requestText(request).includes("secret-stop-batch-answer"), `${mode}: helper dialogue never enters model requests`)
+      }
+    }
+  })
+
+  it("stops the batch when a sub-issue is interrupted during a child turn, leaving the remaining sub-issue not started", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const epic = await epicWithDescription(f.tracker)
+    const first = await draftChildTask(f.tracker, "Export", epic)
+    const second = await draftChildTask(f.tracker, "Import", epic)
+    const sessionID = await mainSession(f.project)
+    let questionerCalls = 0
+    let enteredSecondQuestioner!: () => void
+    const secondQuestionerStarted = new Promise<void>((resolve) => { enteredSecondQuestioner = resolve })
+    let releaseQuestioner: ((answer: LlmAnswer) => void) | undefined
+    state.script = (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        questionerCalls++
+        if (questionerCalls === 1) return { text: readableQuestion("Which helper should export use?") }
+        enteredSecondQuestioner()
+        return new Promise<LlmAnswer>((resolve) => { releaseQuestioner = resolve })
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        return {
+          text: readableAnswer("Which helper should export use?", {
+            answer: "secret-interrupted-batch-answer: reuse exportCsv",
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const last = request.body.messages?.at(-1)
+      if (last?.role === "tool") return { text: "Plan interrupted." }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+      await secondQuestionerStarted
+      const interrupted = await host.session.interrupt({ sessionID })
+      assert.equal(interrupted.interrupted, true, "the main plan turn was interrupted")
+      const reportNotice = await until("the final report after the interruption", async () => (await batchNotices(sessionID)).find((text) => text.includes("· report")), 30_000)
+      await host.session.wait({ sessionID })
+      assert.match(reportNotice, /Planned:\nnone/)
+      assert.match(reportNotice, new RegExp(`Stopped:\\n- ${first}: the plan was stopped`))
+      assert.match(reportNotice, new RegExp(`Not started:\\n- ${second}: not started after a stop`))
+    } finally {
+      releaseQuestioner?.({ text: readableDraft("Late export draft", { title: "Late export draft", repos: ["."], sections }) })
+    }
+
+    const children = await childrenOf(sessionID)
+    assert.equal(children.length, 2, "only the interrupted sub-issue has a helper pair")
+    assert.ok(children.every((child) => (child.metadata?.devRover as { task?: string }).task === first))
+    assert.equal((await f.tracker.fetch(first)).description, "## Summary\n\nTo do.")
+    assert.equal((await f.tracker.fetch(second)).description, "## Summary\n\nTo do.")
+    assert.deepEqual(await f.tracker.markers(first), [])
+    assert.deepEqual(await f.tracker.markers(second), [])
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    const record = await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as { status: string }
+    assert.equal(record.status, "failed")
+    const logs = await state.pluginContext!.storage.get(`${prefix}/auto-plan-log/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as Array<{ type: string }>
+    assert.equal(logs.at(-1)?.type, "error")
+    assert.equal((await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(second)}/${encodeURIComponent(sessionID)}`)), undefined)
+    assert.equal((await sessionSummaryTexts(sessionID)).length, 1, "the per-child summary line is shown at the interruption")
+    assert.equal(requestsOf(sessionID).length, 1, "the opening notice, summary and final report add no model turn")
+    for (const request of requestsOf(sessionID)) {
+      assert.ok(!requestText(request).includes(BATCH_MARKER))
+      assert.ok(!requestText(request).includes("secret-interrupted-batch-answer"))
+    }
+  })
+
+  it("stops the batch when activating the next sub-issue fails after a prior write, leaving later sub-issues not started and unwritten", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const epic = await epicWithDescription(f.tracker)
+    const first = await draftChildTask(f.tracker, "Export", epic)
+    const second = await draftChildTask(f.tracker, "Import", epic)
+    const third = await draftChildTask(f.tracker, "Report", epic)
+    const epicBefore = taskFileText(f.project, epic)
+    const secondBefore = taskFileText(f.project, second)
+    const thirdBefore = taskFileText(f.project, third)
+    const sessionID = await mainSession(f.project)
+    const helperTasks: string[] = []
+    const drafts: string[] = []
+    const turns = new Map<string, number>()
+    let activatedSecondRun = false
+    state.script = async (request) => {
+      const text = requestText(request)
+      if (text.includes("Auto-plan Questioner")) {
+        const childId = childIdOf(request)
+        helperTasks.push(childId)
+        const sid = String(request.headers["x-session-id"] ?? "")
+        const turn = (turns.get(sid) ?? 0) + 1
+        turns.set(sid, turn)
+        if (turn === 1) return { text: readableQuestion(`Which approach for ${childId}?`) }
+        drafts.push(childId)
+        return { text: readableDraft(`Plan for ${childId}`, { title: `Plan for ${childId}`, repos: ["."], sections }) }
+      }
+      if (text.includes("Auto-plan Answerer")) {
+        const childId = childIdOf(request)
+        helperTasks.push(childId)
+        return {
+          text: readableAnswer(`Which approach for ${childId}?`, {
+            answer: `Reuse exportCsv for ${childId}`,
+            reversibility: "reversible",
+            citations: [{ kind: "code", path: "src/export.ts", startLine: 1, endLine: 3, excerpt: "return rows.join(',')" }],
+          }),
+        }
+      }
+      const toolText = lastToolText(request)
+      if (toolText !== undefined) {
+        if (toolText.includes('"status":"draft"')) {
+          if (!activatedSecondRun) {
+            activatedSecondRun = true
+            // Between the first child's draft and its approval, the next sub-issue gets an active run,
+            // so its activation fails inside the batch's next-child step after the first write.
+            await state.pluginContext!.storage.set(`projects/${projectKeyOf(f.project)}/runs/${second}`, { taskId: second, status: "active" } as never)
+          }
+          return { tool: { name: "dev_rover_plan", input: JSON.parse(toolText).draft } }
+        }
+        if (toolText.includes("Automatic plan stopped")) return { text: "Batch stopped." }
+        return { text: "Continue." }
+      }
+      return { tool: { name: AUTO_PLAN_TOOL, input: {} } }
+    }
+
+    await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+    const reportNotice = await until("the final report after the activation error", async () => (await batchNotices(sessionID)).find((text) => text.includes("· report")))
+    await host.session.wait({ sessionID })
+
+    assert.ok(helperTasks.length > 0)
+    assert.ok(helperTasks.every((task) => task === first), "no later sub-issue opens a questioner/answerer pair")
+    assert.deepEqual(drafts, [first], "only the first sub-issue drafts")
+    const children = await childrenOf(sessionID)
+    assert.equal(children.length, 2, "only the written sub-issue has a helper pair")
+    assert.ok(children.every((child) => (child.metadata?.devRover as { task?: string }).task === first))
+    assert.match(reportNotice, new RegExp(`Planned:\\n- ${first} · `))
+    assert.match(reportNotice, new RegExp(`Stopped:\\n- ${second}: a run on ${second} is active`))
+    assert.match(reportNotice, new RegExp(`Not started:\\n- ${third}: not started after a stop`))
+    assert.equal(taskFileText(f.project, first).includes(`title: Plan for ${first}`), true, "the first sub-issue was written through the unchanged gate")
+    assert.equal(taskFileText(f.project, second), secondBefore, "the stopped sub-issue has no tracker write")
+    assert.equal(taskFileText(f.project, third), thirdBefore, "the not-started sub-issue has no tracker write")
+    assert.equal(taskFileText(f.project, epic), epicBefore, "the container is untouched")
+    assert.deepEqual(await f.tracker.markers(second), [], "the stopped sub-issue has no comment or transition")
+    assert.deepEqual(await f.tracker.markers(third), [], "the not-started sub-issue has no comment or transition")
+    assert.deepEqual(await f.tracker.markers(epic), [], "the container has no comment")
+    const prefix = `projects/${projectKeyOf(f.project)}`
+    assert.equal((await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(first)}/${encodeURIComponent(sessionID)}`) as { status: string }).status, "draft-ready")
+    assert.equal(await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(second)}/${encodeURIComponent(sessionID)}`), undefined, "the failed activation wrote no record for the next sub-issue")
+    assert.equal(await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(third)}/${encodeURIComponent(sessionID)}`), undefined, "the not-started sub-issue has no record")
+    const storedBatch = await state.pluginContext!.storage.get(`${prefix}/auto-plan-batch/${encodeURIComponent(sessionID)}`) as {
+      status: string
+      planned: Array<{ id: string }>
+      stopped: Array<{ id: string; reason: string }>
+      notStarted: Array<{ id: string; reason: string }>
+      current?: string
+    }
+    assert.equal(storedBatch.status, "complete")
+    assert.deepEqual(storedBatch.planned.map((entry) => entry.id), [first])
+    assert.deepEqual(storedBatch.stopped.map((entry) => entry.id), [second])
+    assert.match(storedBatch.stopped[0]!.reason, new RegExp(`a run on ${second} is active`))
+    assert.deepEqual(storedBatch.notStarted, [{ id: third, reason: "not started after a stop" }])
+    assert.equal(storedBatch.current, undefined)
+    assert.equal(requestsOf(sessionID).length, 3, "the opening notice, summary and final report add no model turn")
+    for (const request of requestsOf(sessionID)) assert.ok(!requestText(request).includes(BATCH_MARKER))
+    const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string }>
+    assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY), "the auto-plan entry leaves at batch end")
+    assert.equal(((await state.pluginContext!.storage.get(`sessions/${sessionID}`)) as { activePlan?: unknown } | undefined)?.activePlan, undefined, "the active plan is cleared")
+  })
+
+  it("stops the batch when activating the first sub-issue fails after preflight, leaving the container and every sub-issue unwritten and later sub-issues not started", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const epic = await epicWithDescription(f.tracker)
+    const first = await draftChildTask(f.tracker, "Export", epic)
+    const second = await draftChildTask(f.tracker, "Import", epic)
+    const third = await draftChildTask(f.tracker, "Report", epic)
+    const epicBefore = taskFileText(f.project, epic)
+    const firstBefore = taskFileText(f.project, first)
+    const secondBefore = taskFileText(f.project, second)
+    const thirdBefore = taskFileText(f.project, third)
+    const sessionID = await mainSession(f.project)
+    const attempt = "the first helper session could not be created"
+    let createAttempts = 0
+    state.onSessionCall = (call) => {
+      if (call.method !== "create" || call.input.parentID !== sessionID) return
+      createAttempts++
+      throw new Error(attempt)
+    }
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+      const reportNotice = await until("the final report after the first-child activation error", async () => (await batchNotices(sessionID)).find((text) => text.includes("· report")))
+      await host.session.wait({ sessionID })
+
+      assert.equal(createAttempts, 1, "only the first sub-issue attempts to open a helper session")
+      assert.equal((await childrenOf(sessionID)).length, 0, "no questioner/answerer pair opens")
+      const notices = await batchNotices(sessionID)
+      const opening = notices.find((text) => text.includes("· opening"))
+      assert.ok(opening, "the opening notice was posted before activation")
+      assert.match(opening, new RegExp(`Eligible sub-issues \\(dependency order\\):\\n- ${first} · `))
+      assert.match(opening, new RegExp(`- ${second} · `))
+      assert.match(opening, new RegExp(`- ${third} · `))
+      assert.match(reportNotice, /Planned:\nnone/)
+      assert.match(reportNotice, new RegExp(`Stopped:\\n- ${first}: [^\\n]*${attempt}`))
+      assert.match(reportNotice, new RegExp(`Not started:\\n- ${second}: not started after a stop\\n- ${third}: not started after a stop`))
+      assert.match(reportNotice, /Skipped:\nnone/)
+
+      assert.equal(taskFileText(f.project, epic), epicBefore, "the container is untouched")
+      assert.equal(taskFileText(f.project, first), firstBefore, "the stopped sub-issue has no tracker write")
+      assert.equal(taskFileText(f.project, second), secondBefore, "the first not-started sub-issue has no tracker write")
+      assert.equal(taskFileText(f.project, third), thirdBefore, "the second not-started sub-issue has no tracker write")
+      assert.deepEqual(await f.tracker.markers(epic), [], "the container has no comment or transition")
+      assert.deepEqual(await f.tracker.markers(first), [], "the stopped sub-issue has no comment or transition")
+      assert.deepEqual(await f.tracker.markers(second), [], "the first not-started sub-issue has no comment or transition")
+      assert.deepEqual(await f.tracker.markers(third), [], "the second not-started sub-issue has no comment or transition")
+      const prefix = `projects/${projectKeyOf(f.project)}`
+      for (const childId of [first, second, third]) {
+        assert.equal(await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(childId)}/${encodeURIComponent(sessionID)}`), undefined, `${childId}: no auto-plan record is written`)
+      }
+      const storedBatch = await state.pluginContext!.storage.get(`${prefix}/auto-plan-batch/${encodeURIComponent(sessionID)}`) as {
+        status: string
+        planned: Array<{ id: string }>
+        stopped: Array<{ id: string; reason: string }>
+        notStarted: Array<{ id: string; reason: string }>
+        current?: string
+      }
+      assert.equal(storedBatch.status, "complete")
+      assert.deepEqual(storedBatch.planned, [])
+      assert.deepEqual(storedBatch.stopped.map((entry) => entry.id), [first])
+      assert.ok(storedBatch.stopped[0]!.reason.includes(attempt))
+      assert.deepEqual(storedBatch.notStarted, [
+        { id: second, reason: "not started after a stop" },
+        { id: third, reason: "not started after a stop" },
+      ])
+      assert.equal(storedBatch.current, undefined)
+      assert.equal(requestsOf(sessionID).length, 0, "the opening notice and final report add no model turn")
+      const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string }>
+      assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY), "no auto-plan entry is left behind")
+      assert.equal(((await state.pluginContext!.storage.get(`sessions/${sessionID}`)) as { activePlan?: unknown } | undefined)?.activePlan, undefined, "the active plan is cleared")
+    } finally {
+      state.onSessionCall = undefined
+    }
+  })
+
+  it("preserves pre-container checks: directions fail before preflight, an active container run is refused and a preflight read failure opens nothing", async () => {
+    // Missing directions group fails before the preflight and before any notice, tracker read or helper session.
+    // A broken tasks entry would fail the preflight if it were reached; the directions refusal must win.
+    const missing = fixture({ group: true })
+    const missingEpic = await epicWithDescription(missing.tracker)
+    const missingChild = await draftChildTask(missing.tracker, "Export", missingEpic)
+    const missingBefore = taskFileText(missing.project, missingChild)
+    const missingSession = await mainSession(missing.project, "main", false)
+    const brokenMissing = path.join(missing.project, "tasks", "broken.md")
+    mkdirSync(brokenMissing)
+    const missingReads: string[] = []
+    const originalFetch = LocalMdTracker.prototype.fetch
+    const originalChildren = LocalMdTracker.prototype.children
+    const originalMarkers = LocalMdTracker.prototype.markers
+    LocalMdTracker.prototype.fetch = async function (this: LocalMdTracker, id: string) {
+      missingReads.push(`fetch:${id}`)
+      return originalFetch.call(this, id)
+    }
+    LocalMdTracker.prototype.children = async function (this: LocalMdTracker, id: string) {
+      missingReads.push(`children:${id}`)
+      return originalChildren.call(this, id)
+    }
+    LocalMdTracker.prototype.markers = async function (this: LocalMdTracker, id: string) {
+      missingReads.push(`markers:${id}`)
+      return originalMarkers.call(this, id)
+    }
+    try {
+      state.script = commandReport
+      await host.session.command({ sessionID: missingSession, name: "dev-rover", text: `plan ${missingEpic} --auto` })
+      const refusal = await assistantSays(missingSession, /automatic plan cannot start/)
+      await host.session.wait({ sessionID: missingSession })
+      assert.match(refusal, /directions group "backend".*does not exist/)
+      assert.deepEqual(missingReads, [], "directions validate before any tracker read of the preflight")
+      assert.deepEqual(await batchNotices(missingSession), [], "no opening list before directions validate")
+      assert.deepEqual(await childrenOf(missingSession), [])
+      assert.equal(taskFileText(missing.project, missingChild), missingBefore)
+      assert.deepEqual((await state.pluginContext!.storage.scan({ prefix: `projects/${projectKeyOf(missing.project)}/auto-plan/` })).entries, [])
+    } finally {
+      LocalMdTracker.prototype.fetch = originalFetch
+      LocalMdTracker.prototype.children = originalChildren
+      LocalMdTracker.prototype.markers = originalMarkers
+      rmSync(brokenMissing, { recursive: true, force: true })
+    }
+
+    // An active run on the target container is refused before container handling.
+    const active = fixture()
+    const activeEpic = await epicWithDescription(active.tracker)
+    const activeChild = await draftChildTask(active.tracker, "Export", activeEpic)
+    const activeBefore = taskFileText(active.project, activeChild)
+    const activeSession = await mainSession(active.project, "main", false)
+    await state.pluginContext!.storage.set(`projects/${projectKeyOf(active.project)}/runs/${activeEpic}`, { taskId: activeEpic, status: "active" } as never)
+    state.script = commandReport
+    await host.session.command({ sessionID: activeSession, name: "dev-rover", text: `plan ${activeEpic} --auto` })
+    const activeRefusal = await assistantSays(activeSession, /a run on/)
+    await host.session.wait({ sessionID: activeSession })
+    assert.match(activeRefusal, new RegExp(`a run on ${activeEpic} is active`))
+    assert.deepEqual(await batchNotices(activeSession), [])
+    assert.deepEqual(await childrenOf(activeSession), [])
+    assert.equal(taskFileText(active.project, activeChild), activeBefore)
+
+    // A preflight read failure opens no helper sessions and writes nothing.
+    const failing = fixture()
+    const failingEpic = await epicWithDescription(failing.tracker)
+    const failingChild = await draftChildTask(failing.tracker, "Export", failingEpic)
+    const failingBefore = taskFileText(failing.project, failingChild)
+    const failingSession = await mainSession(failing.project, "main", false)
+    state.script = commandReport
+    // A directory posing as a work item file makes the tracker read fail during the preflight.
+    const broken = path.join(failing.project, "tasks", "broken.md")
+    mkdirSync(broken)
+    try {
+      await host.session.command({ sessionID: failingSession, name: "dev-rover", text: `plan ${failingEpic} --auto` })
+      const failure = await assistantSays(failingSession, /EISDIR|directory|read|failed/i)
+      await host.session.wait({ sessionID: failingSession })
+      assert.ok(failure.length > 0)
+    } finally {
+      rmSync(broken, { recursive: true, force: true })
+    }
+    assert.deepEqual(await batchNotices(failingSession), [], "no opening list and no final report")
+    assert.deepEqual(await childrenOf(failingSession), [], "no questioner or answerer opens")
+    assert.equal(taskFileText(failing.project, failingChild), failingBefore, "no tracker write")
+    assert.deepEqual((await state.pluginContext!.storage.scan({ prefix: `projects/${projectKeyOf(failing.project)}/auto-plan/` })).entries, [])
+    assert.deepEqual((await state.pluginContext!.storage.scan({ prefix: `projects/${projectKeyOf(failing.project)}/auto-plan-batch/` })).entries, [])
+  })
+})
+
+const questionerTurnsBySession = (() => {
+  const counters = new Map<string, number>()
+  return (sessionID: string) => ({
+    next: () => {
+      const value = (counters.get(sessionID) ?? 0) + 1
+      counters.set(sessionID, value)
+      return value
+    },
+  })
+})()

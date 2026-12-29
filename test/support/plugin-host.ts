@@ -57,11 +57,13 @@ export const state: {
   placementFault: ((session: SessionInfo) => SessionInfo) | undefined
   formScripts: FormScript[]
   pluginContext: Plugin.Context | undefined
+  onSessionCall: ((call: { method: "create" | "synthetic"; input: Record<string, unknown> }) => void) | undefined
 } = {
   script: commandReport,
   placementFault: undefined,
   formScripts: [],
   pluginContext: undefined,
+  onSessionCall: undefined,
 }
 
 const roverWithPlacementProbe = Plugin.define({
@@ -73,6 +75,14 @@ const roverWithPlacementProbe = Plugin.define({
       async get(input, options) {
         const session = await ctx.session.get(input, options)
         return state.placementFault?.(session) ?? session
+      },
+      async create(input, options) {
+        state.onSessionCall?.({ method: "create", input: input as Record<string, unknown> })
+        return ctx.session.create(input, options)
+      },
+      async synthetic(input, options) {
+        state.onSessionCall?.({ method: "synthetic", input: input as Record<string, unknown> })
+        return ctx.session.synthetic(input, options)
       },
     } })
   },
@@ -288,6 +298,8 @@ afterEach(async () => {
     await host.session.wait({ sessionID })
   }
   launched.clear()
+  autoApproved.clear()
+  formSessions.clear()
 })
 
 after(async () => {

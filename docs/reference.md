@@ -811,8 +811,34 @@ flags; `--auto` opts that one invocation into automatic planning.
 
 | Argument | Effect |
 |---|---|
-| `<ID>` | The [ID](#work-item-ids) of one implementable work item, not the epic that contains it. You can plan an existing issue without running `explore` first. |
-| `--auto` | Opts into automatic planning: two read-only child sessions (a questioner and an answerer) hold the dialogue grounded in loaded directions, repository code and the parent container's written indications. Only a sensitive category (`contract`, `data`, `security`, `shared-environment`, `irreversible`) or an answer that still fails verification after one retry becomes one concrete question for you. Your answer resumes the same two sessions and is recorded in Context; a question you leave open goes in Open questions. At most 25 exchanges run before you are asked to continue or stop. The draft still goes through the unchanged `dev_rover_plan` approval gate and write path. Missing or unknown `directions_group` files fail before any child session opens. Every exchange is logged in the plugin store keyed to the work item and plan session, never in the tracker or repository. When the dialogue ends — after the gate returns its outcome (written or declined) or when it stops early (error, interruption or human stop) — the plan session automatically shows one read-only transcript of the recorded questions, answers with all their citations and human interventions in order, without a model turn and without touching the work item, tracker, repository, plan record or recording. A plan paused on a blocking question shows no transcript yet, and a retried validation rejection is not an end. A transcript that cannot be read or rendered adds one short failure line and leaves the plan outcome unchanged. |
+| `<ID>` | The [ID](#work-item-ids) of one implementable work item, or with `--auto` a container whose direct sub-issues are planned one after another. Plain `plan` on a container is refused. You can plan an existing issue without running `explore` first. |
+| `--auto` | Opts into automatic planning: two read-only child sessions (a questioner and an answerer) hold the dialogue grounded in loaded directions, repository code and the parent container's written indications. Only a sensitive category (`contract`, `data`, `security`, `shared-environment`, `irreversible`) or an answer that still fails verification after one retry becomes one concrete question for you. Your answer resumes the same two sessions and is recorded in Context; a question you leave open goes in Open questions. At most 25 exchanges run before you are asked to continue or stop. The draft still goes through the unchanged `dev_rover_plan` approval gate and write path. Missing or unknown `directions_group` files fail before any child session opens. Every exchange is logged in the plugin store keyed to the work item and plan session, never in the tracker or repository. When the dialogue ends - after the gate returns its outcome (written or declined) or when it stops early (error, interruption or human stop) - the plan session automatically shows one read-only transcript of the recorded questions, answers with all their citations and human interventions in order, without a model turn and without touching the work item, tracker, repository, plan record or recording. A plan paused on a blocking question shows no transcript yet, and a retried validation rejection is not an end. A transcript that cannot be read or rendered adds one short failure line and leaves the plan outcome unchanged. On a container, `--auto` plans its eligible direct sub-issues one after another in the same plan session, as described below. |
+
+On a container, `/dev-rover plan <ID> --auto` propagates the automatic plan to the container's
+direct sub-issues only, never recursively. Each direct child is skipped with a reason, and gets no
+helper sessions, dialogue, draft or gate, when it is finished, is itself a container, already
+carries a `[dev-rover] Planned` marker, has an active run, or is outside `plan.entry_states`
+(checked in that order). Eligible children are planned one at a time in the dependency order of
+their `blocks` links, with cycles and remaining items in tracker order. Before the first dialogue
+the engine posts a read-only synthetic opening notice listing the ordered eligible sub-issues and
+every skipped child with its reason; when none is eligible it posts only that list and stops
+without binding the plan session, opening helper sessions, saving records or starting a model
+turn. Otherwise each sub-issue runs the unchanged automatic plan in the same plan session with a
+fresh questioner/answerer pair opened when its turn begins, its own record and exchange log keyed
+to that sub-issue and the plan session, and its own unchanged `dev_rover_plan` approval gate and
+write path acting only on that sub-issue; the container is never changed. After a write the main
+model continues with the next eligible sub-issue through `dev_rover_auto_plan` without a new human
+command. A declined gate, a human stop at the exchange cap, or a dialogue, validation, activation
+or interruption error on a sub-issue stops the batch: the sub-issue is recorded stopped or failed
+with its reason, no later sub-issue starts, and the remaining eligible children are listed as
+`not started after a stop` and can still be planned individually later; a draft rejected by
+validation still retries within its sub-issue. When the batch ends the engine posts one read-only
+synthetic final report grouping planned, stopped (with reasons), not started and skipped children,
+alongside the existing per-sub-issue automatic-plan summary lines; neither notice adds a model
+turn or enters model requests. Missing or unknown directions and an active run on the container
+are refused before container handling, and a preflight read failure opens no helper sessions and
+writes nothing. Plain `/dev-rover plan <container>` stays refused, and a container-type work item
+with no children keeps the ordinary single-item path.
 
 ### `directions`
 
