@@ -298,6 +298,8 @@ afterEach(async () => {
     await host.session.wait({ sessionID })
   }
   launched.clear()
+  autoApproved.clear()
+  formSessions.clear()
 })
 
 after(async () => {
