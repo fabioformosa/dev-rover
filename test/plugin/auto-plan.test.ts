@@ -2002,6 +2002,82 @@ describe("plugin in OpenCode — automatic plan of a container", { timeout: 1_50
     assert.equal(((await state.pluginContext!.storage.get(`sessions/${sessionID}`)) as { activePlan?: unknown } | undefined)?.activePlan, undefined, "the active plan is cleared")
   })
 
+  it("stops the batch when activating the first sub-issue fails after preflight, leaving the container and every sub-issue unwritten and later sub-issues not started", async () => {
+    const f = fixture({
+      directions: "- Export files stay deterministic.\n",
+      source: "export function exportCsv(rows: string[]) {\n  return rows.join(',')\n}\n",
+    })
+    const epic = await epicWithDescription(f.tracker)
+    const first = await draftChildTask(f.tracker, "Export", epic)
+    const second = await draftChildTask(f.tracker, "Import", epic)
+    const third = await draftChildTask(f.tracker, "Report", epic)
+    const epicBefore = taskFileText(f.project, epic)
+    const firstBefore = taskFileText(f.project, first)
+    const secondBefore = taskFileText(f.project, second)
+    const thirdBefore = taskFileText(f.project, third)
+    const sessionID = await mainSession(f.project)
+    const attempt = "the first helper session could not be created"
+    let createAttempts = 0
+    state.onSessionCall = (call) => {
+      if (call.method !== "create" || call.input.parentID !== sessionID) return
+      createAttempts++
+      throw new Error(attempt)
+    }
+    try {
+      await host.session.command({ sessionID, name: "dev-rover", text: `plan ${epic} --auto` })
+      const reportNotice = await until("the final report after the first-child activation error", async () => (await batchNotices(sessionID)).find((text) => text.includes("· report")))
+      await host.session.wait({ sessionID })
+
+      assert.equal(createAttempts, 1, "only the first sub-issue attempts to open a helper session")
+      assert.equal((await childrenOf(sessionID)).length, 0, "no questioner/answerer pair opens")
+      const notices = await batchNotices(sessionID)
+      const opening = notices.find((text) => text.includes("· opening"))
+      assert.ok(opening, "the opening notice was posted before activation")
+      assert.match(opening, new RegExp(`Eligible sub-issues \\(dependency order\\):\\n- ${first} · `))
+      assert.match(opening, new RegExp(`- ${second} · `))
+      assert.match(opening, new RegExp(`- ${third} · `))
+      assert.match(reportNotice, /Planned:\nnone/)
+      assert.match(reportNotice, new RegExp(`Stopped:\\n- ${first}: [^\\n]*${attempt}`))
+      assert.match(reportNotice, new RegExp(`Not started:\\n- ${second}: not started after a stop\\n- ${third}: not started after a stop`))
+      assert.match(reportNotice, /Skipped:\nnone/)
+
+      assert.equal(taskFileText(f.project, epic), epicBefore, "the container is untouched")
+      assert.equal(taskFileText(f.project, first), firstBefore, "the stopped sub-issue has no tracker write")
+      assert.equal(taskFileText(f.project, second), secondBefore, "the first not-started sub-issue has no tracker write")
+      assert.equal(taskFileText(f.project, third), thirdBefore, "the second not-started sub-issue has no tracker write")
+      assert.deepEqual(await f.tracker.markers(epic), [], "the container has no comment or transition")
+      assert.deepEqual(await f.tracker.markers(first), [], "the stopped sub-issue has no comment or transition")
+      assert.deepEqual(await f.tracker.markers(second), [], "the first not-started sub-issue has no comment or transition")
+      assert.deepEqual(await f.tracker.markers(third), [], "the second not-started sub-issue has no comment or transition")
+      const prefix = `projects/${projectKeyOf(f.project)}`
+      for (const childId of [first, second, third]) {
+        assert.equal(await state.pluginContext!.storage.get(`${prefix}/auto-plan/${encodeURIComponent(childId)}/${encodeURIComponent(sessionID)}`), undefined, `${childId}: no auto-plan record is written`)
+      }
+      const storedBatch = await state.pluginContext!.storage.get(`${prefix}/auto-plan-batch/${encodeURIComponent(sessionID)}`) as {
+        status: string
+        planned: Array<{ id: string }>
+        stopped: Array<{ id: string; reason: string }>
+        notStarted: Array<{ id: string; reason: string }>
+        current?: string
+      }
+      assert.equal(storedBatch.status, "complete")
+      assert.deepEqual(storedBatch.planned, [])
+      assert.deepEqual(storedBatch.stopped.map((entry) => entry.id), [first])
+      assert.ok(storedBatch.stopped[0]!.reason.includes(attempt))
+      assert.deepEqual(storedBatch.notStarted, [
+        { id: second, reason: "not started after a stop" },
+        { id: third, reason: "not started after a stop" },
+      ])
+      assert.equal(storedBatch.current, undefined)
+      assert.equal(requestsOf(sessionID).length, 0, "the opening notice and final report add no model turn")
+      const entries = await host.session.instructions.entry.list({ sessionID }) as ReadonlyArray<{ key: string }>
+      assert.ok(!entries.some((entry) => entry.key === AUTO_PLAN_KEY), "no auto-plan entry is left behind")
+      assert.equal(((await state.pluginContext!.storage.get(`sessions/${sessionID}`)) as { activePlan?: unknown } | undefined)?.activePlan, undefined, "the active plan is cleared")
+    } finally {
+      state.onSessionCall = undefined
+    }
+  })
+
   it("preserves pre-container checks: directions fail before preflight, an active container run is refused and a preflight read failure opens nothing", async () => {
     // Missing directions group fails before the preflight and before any notice, tracker read or helper session.
     // A broken tasks entry would fail the preflight if it were reached; the directions refusal must win.
