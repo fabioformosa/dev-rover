@@ -43,10 +43,11 @@ const MAX_DIALOG_OUTPUT = 64 * 1024
 
 const WINDOWS_FOLDER_SCRIPT = [
   "Add-Type -AssemblyName System.Windows.Forms",
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
   "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
   "$dialog.Description = 'Choose a project folder'",
   "$dialog.ShowNewFolderButton = $true",
-  "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) }",
+  "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $bytes = [System.Text.Encoding]::UTF8.GetBytes($dialog.SelectedPath); $stream = [Console]::OpenStandardOutput(); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush() }",
 ].join("; ")
 
 /** Windows PowerShell/Windows Forms folder dialog with fixed, encoded, non-shell arguments. */
@@ -217,8 +218,18 @@ export class SystemFolderPicker implements FolderPickerPort {
       }
       this.active = child
       let settled = false
-      let stdout = ""
-      let stderr = ""
+      const stdoutChunks: Buffer[] = []
+      const stderrChunks: Buffer[] = []
+      let stdoutSize = 0
+      let stderrSize = 0
+      const collect = (chunks: Buffer[], size: number, chunk: unknown): number => {
+        if (size >= MAX_DIALOG_OUTPUT) return size
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+        const remaining = MAX_DIALOG_OUTPUT - size
+        const slice = buffer.length > remaining ? buffer.subarray(0, remaining) : buffer
+        chunks.push(slice)
+        return size + slice.length
+      }
       const finish = (outcome: DialogOutcome) => {
         if (settled) return
         settled = true
@@ -226,17 +237,22 @@ export class SystemFolderPicker implements FolderPickerPort {
         resolve(outcome)
       }
       child.stdout?.on("data", (chunk: unknown) => {
-        if (stdout.length < MAX_DIALOG_OUTPUT) stdout += String(chunk)
+        stdoutSize = collect(stdoutChunks, stdoutSize, chunk)
       })
       child.stderr?.on("data", (chunk: unknown) => {
-        if (stderr.length < MAX_DIALOG_OUTPUT) stderr += String(chunk)
+        stderrSize = collect(stderrChunks, stderrSize, chunk)
       })
       child.on("error", (error: Error) => {
         const code = (error as NodeJS.ErrnoException).code
         finish(code === "ENOENT" ? { kind: "missing" } : { kind: "failed" })
       })
       child.on("close", (code, signal) => {
-        finish(classify({ code, signal, stdout, stderr }))
+        finish(classify({
+          code,
+          signal,
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        }))
       })
     })
   }

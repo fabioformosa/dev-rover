@@ -36,6 +36,12 @@ class FakeDialogChild extends EventEmitter {
     queueMicrotask(() => this.emit("close", code, signal))
   }
 
+  completeBytes(code: number | null, stdoutChunks: readonly Buffer[], signal: NodeJS.Signals | null = null): void {
+    for (const chunk of stdoutChunks) this.stdout.write(chunk)
+    this.stdout.end()
+    queueMicrotask(() => this.emit("close", code, signal))
+  }
+
   fail(code: string): void {
     queueMicrotask(() => this.emit("error", Object.assign(new Error(code), { code })))
   }
@@ -119,7 +125,16 @@ describe("native folder dialog adapters", () => {
     const encoded = selected.calls[0]!.args.at(-1)!
     const script = Buffer.from(encoded, "base64").toString("utf16le")
     assert.match(script, /System\.Windows\.Forms\.FolderBrowserDialog/)
+    assert.match(script, /\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8/)
+    assert.match(script, /\[System\.Text\.Encoding\]::UTF8\.GetBytes/)
     assert.ok(!selected.calls[0]!.args.some((arg) => arg.includes("C:\\work\\repo")), "no request path reaches the command line")
+
+    const nonAsciiPath = "C:\\Utenti\\Città\\repo"
+    const nonAsciiBytes = Buffer.from(`${nonAsciiPath}\r\n`, "utf8")
+    const splitAt = nonAsciiBytes.indexOf(Buffer.from("à", "utf8")) + 1
+    const unicode = createFakeSpawn((_call, child) => child.completeBytes(0, [nonAsciiBytes.subarray(0, splitAt), nonAsciiBytes.subarray(splitAt)]))
+    const unicodePicker = new SystemFolderPicker({ platform: "win32", env: {}, spawn: unicode.spawn })
+    assert.deepEqual(await unicodePicker.pick(), { status: "selected", path: nonAsciiPath })
 
     const cancelled = createFakeSpawn((_call, child) => child.complete(0, "", ""))
     const cancelling = new SystemFolderPicker({ platform: "win32", env: {}, spawn: cancelled.spawn })
