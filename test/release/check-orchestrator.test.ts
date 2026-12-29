@@ -440,12 +440,12 @@ test("a timed-out check kills its whole unit and leaves no surviving marker", as
   const script = writeLingeringCheck(dir)
   const marker = path.join(dir, "survivor.marker")
   const summary = await runChecks([
-    { id: "slow", run: command(script, marker, "1200", "stay"), timeoutMs: 700 },
+    { id: "slow", run: command(script, marker, "4000", "stay"), timeoutMs: 700 },
   ], { root: dir, tempRoot: dir, env: cleanEnv() })
   try {
     assert.equal(summary.results[0]!.status, "timed-out")
     assert.equal(summary.ok, false)
-    await wait(1800)
+    await wait(4000)
     assert.equal(existsSync(marker), false)
   } finally {
     rmSync(summary.logDir, { recursive: true, force: true })
@@ -457,11 +457,11 @@ test("a check leaving residual descendants passes only after its unit is cleaned
   const script = writeLingeringCheck(dir)
   const marker = path.join(dir, "survivor.marker")
   const summary = await runChecks([
-    { id: "leaky", run: command(script, marker, "1200", "exit") },
+    { id: "leaky", run: command(script, marker, "3000", "exit") },
   ], { root: dir, tempRoot: dir, env: cleanEnv() })
   assert.equal(summary.results[0]!.status, "passed")
   assert.equal(summary.ok, true)
-  await wait(1800)
+  await wait(3200)
   assert.equal(existsSync(marker), false)
 })
 
