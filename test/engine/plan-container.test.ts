@@ -23,17 +23,21 @@ function activeState(taskId: string): RunState {
 
 describe("plan container — direct children preflight", () => {
   it("classifies each direct child with the precedence finished, nested container, planned, active run, entry state", async () => {
+    // Every condition overlaps the later ones it precedes: finished is also nested and planned;
+    // nested is also planned; planned also has an active run; active is also outside entry states.
     const { h } = containerHarness([
       testTask({ id: "FINISHED", parent: "EPIC", status: "Done", type: "Epic" }),
       testTask({ id: "NESTED", parent: "EPIC", status: "Draft", type: "Epic" }),
       testTask({ id: "PLANNED", parent: "EPIC", status: "Draft" }),
-      testTask({ id: "ACTIVE", parent: "EPIC", status: "Draft" }),
+      testTask({ id: "ACTIVE", parent: "EPIC", status: "Backlog" }),
       testTask({ id: "OUTSIDE", parent: "EPIC", status: "Backlog" }),
       testTask({ id: "ELIGIBLE", parent: "EPIC", status: "Draft" }),
     ], (tracker, store) => {
       tracker.log.set("FINISHED", [{ marker: "Planned", body: "planned" }])
       tracker.items.set("DEEP", testTask({ id: "DEEP", parent: "NESTED", status: "Draft" }))
+      tracker.log.set("NESTED", [{ marker: "Planned", body: "**[dev-rover] Planned**" }])
       tracker.log.set("PLANNED", [{ marker: "Planned", body: "**[dev-rover] Planned**" }])
+      store.states.set("PLANNED", activeState("PLANNED"))
       store.states.set("ACTIVE", activeState("ACTIVE"))
     })
 
