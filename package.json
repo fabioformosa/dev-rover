@@ -62,7 +62,9 @@
     "check": "npm run typecheck && npm test && npm run test:web && npm run lint",
     "check:parallel": "node scripts/check-orchestrator.ts",
     "check:changed": "npm run typecheck && npm run test:changed",
-    "check:budget": "npm run typecheck && npm run test:budget"
+    "check:budget": "npm run typecheck && npm run test:budget",
+    "check:baseline": "node scripts/check-baseline.ts",
+    "check:ci-map": "node scripts/check-ci-map.ts"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.4",
