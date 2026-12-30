@@ -41,7 +41,7 @@ export interface SystemFolderPickerOptions {
 
 const MAX_DIALOG_OUTPUT = 64 * 1024
 
-const WINDOWS_FOLDER_SCRIPT = [
+const WINDOWS_LEGACY_FOLDER_SCRIPT = [
   "Add-Type -AssemblyName System.Windows.Forms",
   "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
   "$dialog.Description = 'Choose a project folder'",
@@ -49,17 +49,122 @@ const WINDOWS_FOLDER_SCRIPT = [
   "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $bytes = [System.Text.Encoding]::UTF8.GetBytes($dialog.SelectedPath); $stream = [Console]::OpenStandardOutput(); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush() }",
 ].join("; ")
 
-/** Windows PowerShell/Windows Forms folder dialog with fixed, encoded, non-shell arguments. */
-export const WINDOWS_DIALOG_INVOCATION: DialogInvocation = {
+const WINDOWS_MODERN_FOLDER_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "try {",
+  "Add-Type -TypeDefinition @'",
+  "using System;",
+  "using System.Runtime.InteropServices;",
+  "",
+  "[ComImport, Guid(\"42F85136-DB7E-439C-85F1-E4075D135FC8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]",
+  "public interface IFileOpenDialog {",
+  "  [PreserveSig] int Show(IntPtr parent);",
+  "  void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);",
+  "  void SetFileTypeIndex(uint iFileType);",
+  "  void GetFileTypeIndex(out uint piFileType);",
+  "  void Advise(IntPtr pfde, out uint pdwCookie);",
+  "  void Unadvise(uint dwCookie);",
+  "  void SetOptions(uint fos);",
+  "  void GetOptions(out uint pfos);",
+  "  void SetDefaultFolder(IShellItem psi);",
+  "  void SetFolder(IShellItem psi);",
+  "  void GetFolder(out IShellItem ppsi);",
+  "  void GetCurrentSelection(out IShellItem ppsi);",
+  "  void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);",
+  "  void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);",
+  "  void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);",
+  "  void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);",
+  "  void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);",
+  "  void GetResult(out IShellItem ppsi);",
+  "  void AddPlace(IShellItem psi, int fdap);",
+  "  void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);",
+  "  void Close(int hr);",
+  "  void SetClientGuid(ref Guid guid);",
+  "  void ClearClientData();",
+  "  void SetFilter(IntPtr pFilter);",
+  "  void GetResults(out IntPtr ppenum);",
+  "  void GetSelectedItems(out IntPtr ppsai);",
+  "}",
+  "",
+  "[ComImport, Guid(\"43826D1E-E718-42EE-BC55-A1E261C37BFE\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]",
+  "public interface IShellItem {",
+  "  void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);",
+  "  void GetParent(out IShellItem ppsi);",
+  "  void GetDisplayName(uint sigdnName, out IntPtr ppszName);",
+  "  void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);",
+  "  void Compare(IShellItem psi, uint hint, out int piOrder);",
+  "}",
+  "",
+  "[ComImport, Guid(\"DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7\")]",
+  "public class FileOpenDialog { }",
+  "",
+  "public static class DevRoverFolderPicker {",
+  "  private const uint FOS_PICKFOLDERS = 0x20;",
+  "  private const uint FOS_FORCEFILESYSTEM = 0x40;",
+  "  private const uint FOS_PATHMUSTEXIST = 0x800;",
+  "  private const uint SIGDN_FILESYSPATH = 0x80058000;",
+  "  private const int ERROR_CANCELLED = unchecked((int)0x800704C7);",
+  "",
+  "  public static string Pick(string title) {",
+  "    IFileOpenDialog dialog = (IFileOpenDialog)new FileOpenDialog();",
+  "    uint options;",
+  "    dialog.GetOptions(out options);",
+  "    dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);",
+  "    dialog.SetTitle(title);",
+  "    int hr = dialog.Show(IntPtr.Zero);",
+  "    if (hr == ERROR_CANCELLED) return null;",
+  "    if (hr != 0) Marshal.ThrowExceptionForHR(hr);",
+  "    IShellItem item;",
+  "    dialog.GetResult(out item);",
+  "    IntPtr namePtr;",
+  "    item.GetDisplayName(SIGDN_FILESYSPATH, out namePtr);",
+  "    try {",
+  "      return Marshal.PtrToStringUni(namePtr);",
+  "    } finally {",
+  "      Marshal.FreeCoTaskMem(namePtr);",
+  "    }",
+  "  }",
+  "}",
+  "'@",
+  "$selected = [DevRoverFolderPicker]::Pick('Choose a project folder')",
+  "if ($null -eq $selected -or $selected.Length -eq 0) { exit 0 }",
+  "$bytes = [System.Text.Encoding]::UTF8.GetBytes($selected)",
+  "$stream = [Console]::OpenStandardOutput()",
+  "$stream.Write($bytes, 0, $bytes.Length)",
+  "$stream.Flush()",
+  "exit 0",
+  "} catch {",
+  "[Console]::Error.WriteLine($_.Exception.Message)",
+  "exit 2",
+  "}",
+].join("\n")
+
+/** Windows PowerShell Common Item Dialog in folder-picking mode with fixed, encoded, non-shell arguments. */
+export const WINDOWS_MODERN_DIALOG_INVOCATION: DialogInvocation = {
   command: "powershell.exe",
   args: [
     "-NoProfile",
     "-NonInteractive",
     "-STA",
     "-EncodedCommand",
-    Buffer.from(WINDOWS_FOLDER_SCRIPT, "utf16le").toString("base64"),
+    Buffer.from(WINDOWS_MODERN_FOLDER_SCRIPT, "utf16le").toString("base64"),
   ],
 }
+
+/** Legacy Windows PowerShell/Windows Forms folder dialog kept as the pre-display fallback. */
+export const WINDOWS_LEGACY_DIALOG_INVOCATION: DialogInvocation = {
+  command: "powershell.exe",
+  args: [
+    "-NoProfile",
+    "-NonInteractive",
+    "-STA",
+    "-EncodedCommand",
+    Buffer.from(WINDOWS_LEGACY_FOLDER_SCRIPT, "utf16le").toString("base64"),
+  ],
+}
+
+/** The primary Windows folder dialog invocation. */
+export const WINDOWS_DIALOG_INVOCATION: DialogInvocation = WINDOWS_MODERN_DIALOG_INVOCATION
 
 /** macOS AppleScript choose-folder dialog with fixed, non-shell arguments. */
 export const MACOS_DIALOG_INVOCATION: DialogInvocation = {
@@ -96,10 +201,12 @@ function unavailableError(message = "No native folder dialog is available on thi
 }
 
 /**
- * Opens the host operating system's native folder dialog. Windows uses a fixed PowerShell/Windows
- * Forms script, macOS a fixed `osascript` expression and Linux `zenity` or `kdialog` when present.
- * Commands never go through a shell and never receive request input. A second concurrent call is
- * rejected with `PICKER_BUSY`; disposal terminates any open dialog so no child stays behind.
+ * Opens the host operating system's native folder dialog. Windows prefers the fixed PowerShell
+ * Common Item Dialog (`IFileOpenDialog` with `FOS_PICKFOLDERS`) and falls back to the legacy
+ * Windows Forms `FolderBrowserDialog` only when the modern helper fails before showing, macOS uses
+ * a fixed `osascript` expression and Linux `zenity` or `kdialog` when present. Commands never go
+ * through a shell and never receive request input. A second concurrent call is rejected with
+ * `PICKER_BUSY`; disposal terminates any open dialog so no child stays behind.
  */
 export class SystemFolderPicker implements FolderPickerPort {
   private readonly platform: NodeJS.Platform
@@ -144,8 +251,11 @@ export class SystemFolderPicker implements FolderPickerPort {
 
   private async openDialog(): Promise<PickFolderResponse> {
     if (this.platform === "win32") {
-      const outcome = await this.run(WINDOWS_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
-      return this.finish(outcome, this.platform)
+      const modern = await this.run(WINDOWS_MODERN_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
+      if (modern.kind !== "failed" && modern.kind !== "missing") return this.finish(modern, this.platform)
+      if (this.disposed) return this.finish(modern, this.platform)
+      const legacy = await this.run(WINDOWS_LEGACY_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
+      return this.finish(legacy, this.platform)
     }
     if (this.platform === "darwin") {
       const outcome = await this.run(MACOS_DIALOG_INVOCATION, (exit) => this.classifyMac(exit))

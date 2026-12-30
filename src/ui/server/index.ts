@@ -6,6 +6,8 @@ export {
   MACOS_DIALOG_INVOCATION,
   SystemFolderPicker,
   WINDOWS_DIALOG_INVOCATION,
+  WINDOWS_LEGACY_DIALOG_INVOCATION,
+  WINDOWS_MODERN_DIALOG_INVOCATION,
   type DialogChild,
   type DialogInvocation,
   type DialogSpawn,

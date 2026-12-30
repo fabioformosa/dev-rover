@@ -166,11 +166,13 @@ a model turn.
   removed and answer the structured unknown-route `404`. `POST /api/folders/pick` requires the
   session cookie and exact Host/Origin, rejects a concurrent call with `409`/`PICKER_BUSY` and an
   unsupported, headless, missing-helper or failing dialog with `503`/`PICKER_UNAVAILABLE`, invokes
-  the host OS folder dialog with fixed, non-shell arguments (Windows PowerShell/Windows Forms
-  FolderBrowserDialog, macOS `osascript` choose folder, Linux `zenity` or `kdialog`), accepts no
-  path or command input from the request, returns `{ status: "selected", path }` for a chosen
-  absolute path or `{ status: "cancelled" }` for cancellation, and terminates any open child dialog
-  when the server disposes. Clients select and mutate the active project only by
+  the host OS folder dialog with fixed, non-shell arguments (on Windows the PowerShell Common Item
+  Dialog `IFileOpenDialog` with `FOS_PICKFOLDERS`, falling back to the legacy PowerShell/Windows
+  Forms `FolderBrowserDialog` only when the modern helper cannot start or fails before showing;
+  cancellation never triggers the fallback; macOS `osascript` choose folder; Linux `zenity` or
+  `kdialog`), accepts no path or command input from the request, returns `{ status: "selected",
+  path }` for a chosen absolute path or `{ status: "cancelled" }` for cancellation, and terminates
+  any open child dialog when the server disposes. Clients select and mutate the active project only by
   registry id, never by directory path. `GET /api/projects/<projectId>/config` (optional
   `?repo=<name>`) is read-only: it resolves the project from the registry and, in a hub, the
   repository by name through discovery (never a path), returns ordered layer descriptors, grouped
@@ -446,7 +448,11 @@ a model turn.
   canonical path, single-repository versus hub kind, repository count, maximum depth and
   configuration presence, and writes only when the user confirms with Add project; Cancel changes
   nothing, a cancelled native dialog is a no-op, and a structured inspection or add error keeps the
-  modal open with an inline alert while the typed-path form remains usable. Each row shows
+  modal open with an inline alert while the typed-path form remains usable. When the picker answers
+  `409`/`PICKER_BUSY` the modal immediately shows an inline alert saying a folder dialog is already
+  open and to finish or close it and try again, makes no automatic retry, and re-enables Choose
+  folder once the failed request settles so the user can retry manually (including after closing
+  and reopening the modal while the prior dialog process is still pending). Each row shows
   whether the folder is a single Git repository or a multi-repository hub, its repository count,
   maximum discovered depth and whether `.dev-rover/config.jsonc` exists (presence only; the file is
   never read or returned). The top-bar switcher lists the registry with a filter by name or path,
@@ -487,9 +493,17 @@ a model turn.
   suggestions were removed; inspect and add accept a path only. Choose folder calls the
   authenticated loopback picker endpoint, which opens one native OS dialog with fixed non-shell
   command arguments and no request-supplied path or command, and returns either the selected path or
-  a cancelled result. When no dialog can open (unsupported or headless platform, missing helper,
-  helper failure, or another dialog already open) the endpoint returns a structured error and the
-  modal shows an inline alert while the typed-path form remains usable. Removing a project changes
+  a cancelled result. On Windows the primary dialog is the modern Explorer-style Common Item Dialog
+  (`IFileOpenDialog` with `FOS_PICKFOLDERS`) invoked through a fixed PowerShell helper; the legacy
+  Windows Forms `FolderBrowserDialog` is used only when the modern helper cannot start or fails
+  before showing, while cancelling the modern dialog is a normal cancelled result that never opens
+  the fallback. The one-dialog-at-a-time lock and `409`/`PICKER_BUSY` contract are unchanged, with
+  no automatic retry and no server-side removal of the brief post-close busy window. When no dialog
+  can open (unsupported or headless platform, missing helper, helper failure, or another dialog
+  already open) the endpoint returns a structured error and the modal shows an inline alert while
+  the typed-path form remains usable; for `PICKER_BUSY` the alert explains that a folder dialog is
+  already open and to finish or close it and try again, re-enables Choose folder after the failed
+  request and leaves retrying to the user. Removing a project changes
   only the registry and never deletes, moves or modifies files on disk.
 - **Server-unavailable recovery.** On a bootstrap failure or when any later API query or mutation
   fails with `NETWORK_ERROR`, the React shell replaces the interactive shell with a full-screen
