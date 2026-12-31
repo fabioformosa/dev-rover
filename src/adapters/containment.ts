@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process"
-import { statSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { windowsJobHelperPath } from "./containment-windows-job.ts"
@@ -58,18 +59,33 @@ interface LauncherResult {
   spawnError?: string
 }
 
-type LauncherMessage =
-  | { type: "started"; pgid?: number }
-  | { type: "result"; result: LauncherResult }
-
 const NODE_EXECUTABLE_NAME = /^node(?:js)?(?:\.exe)?$/i
 const ENTRY_SENTINEL = "DEV_ROVER_CONTAINED_ENTRY"
 const TEST_CLEANUP_FAILURE = "DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE"
 const TEST_LAUNCHER_CRASH = "DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH"
+const CONTROL_DIR_ENV = "DEV_ROVER_CONTAINMENT_CONTROL"
+const OWNER_PID_ENV = "DEV_ROVER_CONTAINMENT_OWNER_PID"
+const CONTROL_POLL_MS = 20
 const RESULT_DRAIN_MS = 400
 const KILL_GRACE_MS = 12_000
 const STARTUP_TIMEOUT_MS = 30_000
 const ORPHAN_CLEANUP_DEADLINE_MS = 5_000
+
+/** Reads a control file persisted by the launcher; an absent or half-written file reads as missing. */
+function readControlJson<T>(file: string): T | undefined {
+  if (!existsSync(file)) return undefined
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as T
+  } catch {
+    return undefined
+  }
+}
+
+function writeKillFile(file: string, reason: KilledReason): void {
+  const temporary = `${file}.${process.pid}.tmp`
+  writeFileSync(temporary, reason)
+  renameSync(temporary, file)
+}
 
 function killProcessGroup(pgid: number | undefined): void {
   if (pgid === undefined || process.platform === "win32") return
@@ -156,10 +172,10 @@ export function resolveNodeExecutable(options: NodeExecutableOptions = {}): stri
   )
 }
 
-function stdioFor(mode: "capture" | "inherit" | { stdoutFd: number; stderrFd: number }): Array<"pipe" | "inherit" | "ignore" | "ipc" | number> {
-  if (mode === "capture") return ["pipe", "pipe", "pipe", "ipc"]
-  if (mode === "inherit") return ["inherit", "inherit", "inherit", "ipc"]
-  return ["ignore", mode.stdoutFd, mode.stderrFd, "ipc"]
+function stdioFor(mode: "capture" | "inherit" | { stdoutFd: number; stderrFd: number }): Array<"pipe" | "inherit" | "ignore" | number> {
+  if (mode === "capture") return ["pipe", "pipe", "pipe"]
+  if (mode === "inherit") return ["inherit", "inherit", "inherit"]
+  return ["ignore", mode.stdoutFd, mode.stderrFd]
 }
 
 function normalizeEnv(env: Record<string, string | undefined> | undefined): Record<string, string> {
@@ -199,9 +215,31 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     ...(env[TEST_LAUNCHER_CRASH] ? { testLauncherCrash: env[TEST_LAUNCHER_CRASH] } : {}),
   }
   const encoded = Buffer.from(JSON.stringify(spec), "utf8").toString("base64")
-  const launcherEnv: Record<string, string> = { ...env, DEV_ROVER_CONTAINMENT_SPEC: encoded }
   const mode = options.stdio ?? "capture"
-  const stdio: Array<"pipe" | "inherit" | "ignore" | "ipc" | number> = stdioFor(mode)
+  const stdio: Array<"pipe" | "inherit" | "ignore" | number> = stdioFor(mode)
+  let controlDir: string
+  try {
+    controlDir = mkdtempSync(path.join(tmpdir(), "dev-rover-containment-"))
+  } catch (error) {
+    return Promise.reject(error)
+  }
+  const startedFile = path.join(controlDir, "started.json")
+  const resultFile = path.join(controlDir, "result.json")
+  const killFile = path.join(controlDir, "kill")
+  const launcherEnv: Record<string, string> = {
+    ...env,
+    DEV_ROVER_CONTAINMENT_SPEC: encoded,
+    [CONTROL_DIR_ENV]: controlDir,
+    [OWNER_PID_ENV]: String(process.pid),
+  }
+
+  const removeControlDir = (): void => {
+    try {
+      rmSync(controlDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    } catch {
+      // A leftover control directory is reaped later; it must not keep the result from settling.
+    }
+  }
 
   return new Promise((resolve, reject) => {
     let processor: ChildProcess
@@ -212,10 +250,11 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
         stdio,
         windowsHide: true,
         // The launcher gets its own process group and survives its owner's death so it can end the
-        // unit after the owner's IPC channel closes; nesting is handled by each launcher's own unit.
+        // unit after the owner disappears; nesting is handled by each launcher's own unit.
         detached: true,
       })
     } catch (error) {
+      removeControlDir()
       reject(error)
       return
     }
@@ -229,7 +268,9 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     let startupTimer: NodeJS.Timeout | undefined
     let fallback: NodeJS.Timeout | undefined
     let drainTimer: NodeJS.Timeout | undefined
+    let poll: NodeJS.Timeout | undefined
     let unitPgid: number | undefined
+    let startedSeen = false
     let closeReceived = false
 
     const finish = (): void => {
@@ -239,6 +280,8 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       clearTimeout(startupTimer)
       clearTimeout(fallback)
       clearTimeout(drainTimer)
+      if (poll) clearInterval(poll)
+      removeControlDir()
       options.signal?.removeEventListener("abort", abort)
       const killed = result.killed ?? requestedKill
       const rawExit = result.exitCode ?? (result.signal ? 128 : 1)
@@ -289,14 +332,12 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       }, KILL_GRACE_MS).unref()
     }
 
-    const send = (message: { type: "kill"; reason: KilledReason }): void => {
+    const requestKill = (reason: KilledReason): void => {
       if (settled) return
-      if (typeof processor.send === "function" && processor.connected) {
-        try {
-          processor.send(message)
-        } catch {
-          // The launcher is already gone.
-        }
+      try {
+        writeKillFile(killFile, reason)
+      } catch {
+        // The launcher is already gone.
       }
       armFallback()
     }
@@ -304,7 +345,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
     const kill = (why: KilledReason): void => {
       if (settled || requestedKill) return
       requestedKill = why
-      send({ type: "kill", reason: why })
+      requestKill(why)
     }
 
     const abort = (): void => kill("aborted")
@@ -324,25 +365,17 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       processor.stdin.end(options.input)
     }
 
-    processor.on("message", (message: LauncherMessage) => {
-      if (message?.type === "started") {
-        if (typeof message.pgid === "number") unitPgid = message.pgid
-        // Start the command's own clock now, so launcher and helper startup are not charged to it.
-        clearTimeout(startupTimer)
-        if (settled || requestedKill || !options.timeout) return
-        timer = setTimeout(() => kill("timeout"), options.timeout)
-        return
-      }
-      if (message?.type !== "result") return
-      result = message.result
-      // Acknowledge receipt so a launcher never exits before this result is delivered.
-      if (typeof processor.send === "function" && processor.connected) {
-        try {
-          processor.send({ type: "ack" }, () => {})
-        } catch {
-          // The launcher is already gone.
-        }
-      }
+    const onStarted = (message: { pgid?: number }): void => {
+      if (typeof message.pgid === "number") unitPgid = message.pgid
+      // Start the command's own clock now, so launcher and helper startup are not charged to it.
+      clearTimeout(startupTimer)
+      if (settled || requestedKill || !options.timeout) return
+      timer = setTimeout(() => kill("timeout"), options.timeout)
+    }
+
+    const acceptResult = (received: LauncherResult): void => {
+      if (result) return
+      result = received
       if (closeReceived) {
         finish()
         return
@@ -364,12 +397,38 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
         }, RESULT_DRAIN_MS)
         drainTimer.unref()
       }
-    })
+    }
+
+    const pollControl = (): void => {
+      if (settled) return
+      if (!startedSeen) {
+        const message = readControlJson<{ pgid?: number }>(startedFile)
+        if (message) {
+          startedSeen = true
+          onStarted(message)
+        }
+      }
+      if (!result) {
+        const received = readControlJson<LauncherResult>(resultFile)
+        if (received) acceptResult(received)
+      }
+    }
+    poll = setInterval(pollControl, CONTROL_POLL_MS)
+    poll.unref()
+
     processor.on("close", () => {
       closeReceived = true
+      if (!result) {
+        const received = readControlJson<LauncherResult>(resultFile)
+        if (received) acceptResult(received)
+      }
       if (result) finish()
     })
     processor.on("exit", (_code, signal) => {
+      if (!result) {
+        const received = readControlJson<LauncherResult>(resultFile)
+        if (received) acceptResult(received)
+      }
       if (result) return
       const orphanPgid = unitPgid
       // The launcher died without reporting a result (crash, hard kill or startup failure): terminate
@@ -397,6 +456,8 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
       clearTimeout(startupTimer)
       clearTimeout(fallback)
       clearTimeout(drainTimer)
+      if (poll) clearInterval(poll)
+      removeControlDir()
       options.signal?.removeEventListener("abort", abort)
       reject(error)
     })

@@ -204,7 +204,7 @@ class ContainmentJob {
     SortedDictionary<string, string> variables = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables()) {
       string key = (string)entry.Key;
-      if (key == "DEV_ROVER_CONTAINMENT_SPEC" || key.StartsWith("DEV_ROVER_CONTAINMENT_JOB_")) continue;
+      if (key == "DEV_ROVER_CONTAINMENT_SPEC" || key.StartsWith("DEV_ROVER_CONTAINMENT_JOB_") || key == "DEV_ROVER_CONTAINMENT_CONTROL" || key == "DEV_ROVER_CONTAINMENT_OWNER_PID") continue;
       variables[key] = (string)entry.Value ?? "";
     }
     StringBuilder block = new StringBuilder();

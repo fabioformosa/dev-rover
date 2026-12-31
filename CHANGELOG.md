@@ -160,11 +160,14 @@ release replaces the marker with its version and date.
 
 ### Fixed
 
-- **Contained commands, worktree hooks and check runs now start inside OpenCode**, where dev-rover
-  runs in the OpenCode host process rather than under Node. The containment launcher was started with
-  the host executable, so it never ran and every contained command failed with a cleanup diagnostic.
-  It now uses a Node.js executable: the current one when dev-rover runs under Node, otherwise the
-  first `node` found on `PATH`.
+- **Contained commands, worktree hooks and check runs now run to completion inside OpenCode**, where
+  dev-rover runs in the OpenCode host process rather than under Node. The containment launcher was
+  started with the host executable, so it never ran and every contained command failed with a cleanup
+  diagnostic; it now uses a Node.js executable (the current one when dev-rover runs under Node,
+  otherwise the first `node` found on `PATH`). The launcher also reports its start, result and kill
+  request through a per-run control directory instead of a Node IPC channel, which the OpenCode host
+  does not relay, so a contained command no longer hangs until the startup timeout with a cleanup
+  failure.
 - **Local UI adding a project no longer crashes or reloads the plugin, and the native folder dialog replaces the in-browser picker.** Project inspection now runs in a bounded worker thread off the OpenCode plugin event loop with entry and time budgets plus cancellation on disposal, so adding a valid single repository or hub, a missing or non-directory path, an unreadable or non-repository folder, or a huge/deep tree returns either a normal add response or a structured `400 VALIDATION_ERROR` while the UI server stays reachable and `/dev-rover` remains registered and undisposed; the regression suite covers the blocking scan, bounded large/deep trees and plugin lifetime. The in-browser folder list, `GET /api/folders/browse`, `POST /api/folders/suggestions`, folder-id targeting and their schemas/tests were removed (both routes now answer the structured unknown-route `404`, and inspect/add accept `{ path }` only). The Add-project modal offers Choose folder through the new authenticated loopback `POST /api/folders/pick` endpoint, which requires the session cookie and exact Host/Origin, accepts no path or command input, allows one dialog at a time (`409 PICKER_BUSY`), opens fixed non-shell OS dialogs (Windows PowerShell/Windows Forms FolderBrowserDialog, macOS `osascript` choose folder, Linux `zenity` or `kdialog`), returns a selected absolute path or a cancelled result, rejects unsupported/headless/missing-helper/failing environments with `503 PICKER_UNAVAILABLE`, and terminates an open child dialog on server disposal; after selection the modal shows the existing inspection details and waits for explicit Add project confirmation, while Cancel changes nothing and the typed-path fallback stays usable with inline alerts. On bootstrap failure or any later API query or mutation failing with `NETWORK_ERROR`, the React shell replaces the interactive shell with a full-screen `role="alert"` `Local server unavailable` state explaining that the server stopped or the OpenCode plugin reloaded, instructing the user to run `/dev-rover-ui` again and open the fresh sign-in link, with a Retry button that re-runs session bootstrap and never leaves stale data presented as live, while the `401` session-expired state stays unchanged.
 - **Declared checks are read from the task branch under review** on every check and review round,
   instead of the main checkout's list read once at startup. A branch, or an alignment merge with
