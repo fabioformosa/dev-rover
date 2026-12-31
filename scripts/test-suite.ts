@@ -153,8 +153,8 @@ try {
     status = failed?.status ?? 0
     stdout = results.map((result) => result.stdout).join("")
     stderr = results.map((result) => result.stderr).join("")
-    if (stdout) process.stdout.write(stdout)
-    if (stderr) process.stderr.write(stderr)
+    await writeFully(process.stdout, stdout)
+    await writeFully(process.stderr, stderr)
   } else {
     const result = spawnSync(
       process.execPath,
@@ -164,8 +164,8 @@ try {
     status = result.status
     stdout = result.stdout ?? ""
     stderr = result.stderr ?? ""
-    if (stdout) process.stdout.write(stdout)
-    if (stderr) process.stderr.write(stderr)
+    await writeFully(process.stdout, stdout)
+    await writeFully(process.stderr, stderr)
   }
 } finally {
   slot.release()
@@ -279,6 +279,14 @@ function resolveCoverageDestination(root: string, requested: string): string {
   if (!isStrictlyWithin(rootReal, coverageRoot)) fail(`the coverage directory ${path.join(root, "coverage")} escapes the checkout`)
   if (!isStrictlyWithin(coverageRoot, candidateReal)) fail(`coverage destination "${requested}" must be strictly inside ${path.join(root, "coverage")}`)
   return candidateReal
+}
+
+/** Writes all text and waits for the stream to drain, so process.exit cannot drop buffered output. */
+function writeFully(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  if (!text) return Promise.resolve()
+  return new Promise((resolve) => {
+    stream.write(text, () => resolve())
+  })
 }
 
 function fail(message: string): never {

@@ -49,6 +49,7 @@
     "test:contract": "node scripts/test-suite.ts \"test/adapters/*.test.ts\" \"test/repos/*.test.ts\"",
     "test:plugin": "node scripts/test-suite.ts \"test/plugin/*.test.ts\"",
     "test:changed": "node scripts/test-changed.ts",
+    "check:selection": "node scripts/check-selection.ts",
     "test:clean": "node scripts/test-clean.ts",
     "test:budget": "node scripts/test-budget.ts",
     "build:web": "vite build --config vite.web.config.ts",
@@ -62,7 +63,9 @@
     "check": "npm run typecheck && npm test && npm run test:web && npm run lint",
     "check:parallel": "node scripts/check-orchestrator.ts",
     "check:changed": "npm run typecheck && npm run test:changed",
-    "check:budget": "npm run typecheck && npm run test:budget"
+    "check:budget": "npm run typecheck && npm run test:budget",
+    "check:baseline": "node scripts/check-baseline.ts",
+    "check:ci-map": "node scripts/check-ci-map.ts"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.4",

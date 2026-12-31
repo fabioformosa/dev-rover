@@ -2037,12 +2037,18 @@ responses in tests). `engine/` imports nothing from OpenCode.
 
 Three things keep that table honest instead of aspirational:
 
-- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts`,
-  web sources and web tests to their relevant Vitest files, and scripts/tooling/test-support/test-only
-  changes to the tests that cover or import them. Shared/core changes (schema, templates, presets,
-  skills, package files, root build/test configs, `types.ts`) still fall back to the full suite, and
-  documentation-only changes run nothing. It is how a commit gets the tier it touches in seconds,
-  which is what makes "every commit" true for levels 1-3.
+- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts`, to
+  transitive reverse dependents and to tests that reference runtime assets or fixtures; web sources and
+  web tests map to their relevant Vitest files, changed web inputs (`web/index.html`, styles, setup) to
+  all web tests, and scripts/tooling/test-support/test-only changes to the tests that cover or import
+  them. Shared/core changes (schema, templates, presets, skills, package files, root build/test configs,
+  `types.ts`), uncertain contracts (`gui/plugin.toml`), unmapped changes and a missing merge base fall
+  back to the complete plan with an explicit reason; documentation-only changes run nothing.
+  `npm run check:selection` prints the typecheck/lint/Node/web/E2E plan and
+  `check-orchestrator.ts --shadow-selection` records it alongside the unchanged complete check without
+  authorising a merge. The selector vs npm-workspaces/Nx trial decision and evidence are in
+  `docs/check-selection.md`: keep the existing runners and in-repo selector. It is how a commit gets the
+  tier it touches in seconds, which is what makes "every commit" true for levels 1-3.
 - Documented full scripts and the orchestrator share a content-keyed green-result cache in a
   user-private uid-scoped (username-scoped on Windows) OS temp root per checkout (cache facets keyed by
   the content fingerprint of tracked and untracked non-ignored files plus facet/scope/flags; 0700
@@ -2133,6 +2139,20 @@ pyramid check passed
 ```
 
 No test, assertion, timeout, ceiling, budget threshold or production `src/` file changed.
+
+Baseline #129 recorded before changing test selection (clean `11bb76b` checkout, Node `v24.11.1`,
+12 logical CPUs, isolated slot budget 12 and isolated cache; full method, per-task wall/queue/critical
+path/reused tables and the CI gate map in `docs/check-latency.md`): `check:changed` cold / warm /
+contended totals were web 12.4s / 7.36s / 16.5s, engine 8.57s / 2.37s / 10.0s, adapter 7.11s / 1.45s /
+10.2s, docs 10.9s / 0.589s / 11.1s, while the shared-types full-suite fallback was 984.8s / 2.01s /
+1124.8s (the contended run failed with exit 1 under 3 CPU workers and 2 tests failed). Warm reuse covered
+only canonical facets (`typecheck`, `test-node`), not targeted `test:changed` tests; contended queue
+waits were 0.6–1.6s. The full `check:parallel` plan passed all checks cold in 1213.6s
+(typecheck -> test-rest critical path) and reused all facets in 4.89s warm. `node scripts/check-orchestrator.ts
+--report <file>` exports per-task wall, queue, critical path and reused timing; `npm run check:baseline`
+and `npm run check:ci-map` reproduce the baseline and the facet-to-CI map. The map flagged
+`test:e2e-web` (Playwright) missing from CI, packaging/build only on release tags, `test-budget` absent
+from CI and changed-selection local-only.
 
 Every fixture creates its temporary directories through `test/support/temp.ts`: a hook on process exit
 removes them and the suite reaps what a hard kill left behind, so a run leaves nothing in `%TEMP%`.

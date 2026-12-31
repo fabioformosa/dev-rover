@@ -19,6 +19,8 @@ npm run test:changed  # while editing an adapter, web, tooling or the plugin: on
 npm run check         # typecheck and full test suite
 npm run check:parallel # every repository check with bounded parallelism and per-check timing
 npm run test:timings  # optional: refresh scripts/test-shard-timings.ts from saved TAP/NDJSON durations
+npm run check:baseline # pinned cold/warm/contended check latency baseline (docs/check-latency.md)
+npm run check:ci-map   # map local check facets to CI and flag missing integration gates
 ```
 
 `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web` and `npm run check:parallel` reuse a green
@@ -49,11 +51,28 @@ Refresh the weights explicitly from real output with
 `node --test --no-warnings --test-reporter=./scripts/file-duration-reporter.ts --test-reporter-destination=timings.ndjson <files>`
 followed by `npm run test:timings -- timings.ndjson`; ordinary test runs never edit the tracked table.
 
+`npm run check:baseline` records the check latency baseline before changing test selection. It requires a
+clean tree (pin the revision, Node version, CPU count, slot budget and cache state in the report), runs the
+representative web, engine, adapter, shared-types and docs changes plus the full check plan, and separates
+per-task wall time, slot queue time, critical path and reused results. Cold uses a fresh isolated cache,
+warm reuses the cold folder, and contended starts cold while a contender holds every machine slot for the
+configured hold time and CPU-bound workers load the machine. Use `--scenario`, `--mode`, `--json <file>` and
+`--markdown <file>` for a targeted comparison; the recorded baseline lives in `docs/check-latency.md`.
+`npm run check:ci-map` reads `.github/workflows` and `package.json` to map every local check facet to its
+CI job and flags missing, release-only or partial integration gates (`--json` prints the same map).
+`node scripts/check-orchestrator.ts --report <file>` writes the per-check timing summary as JSON.
+
 `npm run test:changed` maps changed `src/<area>/<file>.ts` to `test/<area>/<file>.test.ts`, web sources and
-web test files to their relevant Vitest files, and scripts/tooling/test-support/test-only changes to the tests
-that cover or import them (support helpers transitively). Shared/core changes (`schema/`, `templates/`,
-`presets/`, `skills/`, package files, root build/test configs, core types) still run the full suite;
-documentation-only changes run nothing. `--dry-run` prints the mapping without running it.
+web test files to their relevant Vitest files, runtime assets and fixtures to their importers/referencers,
+and scripts/tooling/test-support/test-only changes to the tests that cover or import them (reverse
+dependencies and support helpers transitively). Changed web inputs (`web/index.html`, `web/src/styles.css`,
+web assets) select all web tests; shared infrastructure (`schema/`, `templates/`, `presets/`, `skills/`,
+package files, root build/test configs, core types), uncertain contracts (`gui/plugin.toml`), unmapped files
+and a missing merge base select the complete fallback plan with an explicit reason; documentation-only
+changes run nothing. `--dry-run` prints the mapping and reasons without running it. `npm run check:selection`
+prints the full plan for typecheck, lint, Node/web/E2E checks (`--json`, `--files`, `--base`/`--head`), and
+`node scripts/check-orchestrator.ts --shadow-selection` records the plan alongside the unchanged complete
+check without authorising a merge. The decision record and trial evidence are in `docs/check-selection.md`.
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, the three test shards and a separate `web` job in
 parallel with consistent npm install caching; shard test concurrency is derived from the available CPUs

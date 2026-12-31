@@ -7,7 +7,19 @@ import { tempDir } from "./temp.ts"
 const gitExecutable = resolveExecutable("git")
 
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync(gitExecutable, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  return execFileSync(gitExecutable, args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    // CI runners have no global git identity: fixture repositories can commit without configuring one.
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME ?? "dev-rover test",
+      GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL ?? "test@dev-rover.dev",
+      GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME ?? "dev-rover test",
+      GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL ?? "test@dev-rover.dev",
+    },
+  }).trim()
 }
 
 function identity(dir: string): void {
