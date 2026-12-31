@@ -11,5 +11,11 @@
     "harness": "node src/cli.ts",
     "test": "node --test --no-warnings \"test/*.test.ts\"",
     "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opencode/cli": "2.7.0",
+    "@opencode/client": "2.7.0",
+    "@opencode/plugin": "2.7.0",
+    "@opencode/sdk": "2.7.0"
   }
 }
