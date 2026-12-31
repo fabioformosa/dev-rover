@@ -76,7 +76,7 @@ test("SonarQube analyzes pushes and trusted pull requests with full history", ()
   assert.match(properties, /^sonar\.sources=\.$/m)
   assert.match(properties, /^sonar\.tests=test,web\/src$/m)
   assert.match(properties, /^sonar\.test\.inclusions=test\/\*\*,\*\*\/\*\.test\.ts,\*\*\/\*\.test\.tsx$/m)
-  assert.match(properties, /^sonar\.exclusions=test\/\*\*,gui\/\*\*,\*\*\/\*\.test\.ts,\*\*\/\*\.test\.tsx,web\/src\/test-setup\.ts$/m)
+  assert.match(properties, /^sonar\.exclusions=test\/\*\*,gui\/\*\*,experiments\/\*\*,\*\*\/\*\.test\.ts,\*\*\/\*\.test\.tsx,web\/src\/test-setup\.ts$/m)
 })
 
 test("release checks the tagged commit before tokenless trusted publishing", () => {
