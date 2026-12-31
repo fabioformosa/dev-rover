@@ -8,7 +8,7 @@ package, the root checks, CI and the plugin do not use it. Delete the folder whe
 
 ```sh
 cd experiments/agent-runtime
-npm ci                                       # the packages of the OpenCode drivers, about 1.1 GB
+npm ci                                       # the agents under test: OpenCode about 1.1 GB, Claude Code 313 MiB on Windows
 npm test                                     # the harness against itself, offline
 npm run typecheck                            # needs `npm ci` in the repository root
 node src/cli.ts list
@@ -70,6 +70,20 @@ to the root one.
   user and host names, but **read `evidence.json` before you commit it**.
 - OpenCode has three drivers and its own probes: see [opencode/README.md](opencode/README.md).
 - `RESULTS-TEMPLATE.md` is the page to fill in by hand for a transport the harness cannot drive.
+
+## Claude Code (#137)
+
+The findings and the recommendation are in [results/claude/EVIDENCE.md](results/claude/EVIDENCE.md).
+
+| Driver in `drivers/` | Transport | Executable |
+| --- | --- | --- |
+| `claude-sdk-bundled.ts` | Agent SDK | The one npm installs with the SDK |
+| `claude-sdk-installed.ts` | Agent SDK | The user's, or `CLAUDE_BIN` |
+| `claude-cli.ts` | `claude -p`, one process per turn | The user's, or `CLAUDE_BIN` |
+
+Each one has a `-scripted` twin: the same Claude Code with a scripted Messages API on this machine in place of the
+model. It needs no account and costs nothing, although `--live` is still required because it starts a real agent.
+`probes/claude.ts` uses the same endpoint for what the cases do not cover: settings, permissions, effort, failures.
 
 ## Limits
 

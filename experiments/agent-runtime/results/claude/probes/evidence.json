@@ -1,0 +1,2787 @@
+{
+  "date": "2026-12-31T15:04:27.361Z",
+  "os": "win32 x64",
+  "node": "v24.11.1",
+  "sdk": "0.3.358",
+  "bundled": "2.1.358",
+  "installed": "2.1.217",
+  "rows": [
+    {
+      "probe": "settings",
+      "runtime": "sdk-bundled",
+      "case": "none",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": false,
+        "userSkill": false,
+        "projectSkill": false,
+        "hooksRun": [],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-bundled",
+      "case": "user",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": false,
+        "userSkill": true,
+        "projectSkill": false,
+        "hooksRun": [
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-bundled",
+      "case": "project",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": true,
+        "userSkill": false,
+        "projectSkill": true,
+        "hooksRun": [
+          "project"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-bundled",
+      "case": "user, project",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-bundled",
+      "case": "user, project, MCP not strict",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-bundled",
+      "case": "omitted",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-installed",
+      "case": "none",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": false,
+        "userSkill": false,
+        "projectSkill": false,
+        "hooksRun": [],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-installed",
+      "case": "user",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": false,
+        "userSkill": true,
+        "projectSkill": false,
+        "hooksRun": [
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-installed",
+      "case": "project",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": true,
+        "userSkill": false,
+        "projectSkill": true,
+        "hooksRun": [
+          "project"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-installed",
+      "case": "user, project",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-installed",
+      "case": "user, project, MCP not strict",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "sdk-installed",
+      "case": "omitted",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "none",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": false,
+        "userSkill": false,
+        "projectSkill": false,
+        "hooksRun": [],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "user",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": false,
+        "userSkill": true,
+        "projectSkill": false,
+        "hooksRun": [
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "project",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": true,
+        "userSkill": false,
+        "projectSkill": true,
+        "hooksRun": [
+          "project"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "user, project",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "user, project, MCP not strict",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "omitted",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-installed",
+      "case": "omitted, --bare",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": false,
+        "userSkill": false,
+        "projectSkill": false,
+        "hooksRun": [],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "none",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": false,
+        "userSkill": false,
+        "projectSkill": false,
+        "hooksRun": [],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "user",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": false,
+        "userSkill": true,
+        "projectSkill": false,
+        "hooksRun": [
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "project",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": true,
+        "userSkill": false,
+        "projectSkill": true,
+        "hooksRun": [
+          "project"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "user, project",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "user, project, MCP not strict",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "omitted",
+      "observed": {
+        "userInstructions": true,
+        "projectInstructions": true,
+        "userSkill": true,
+        "projectSkill": true,
+        "hooksRun": [
+          "project",
+          "user"
+        ],
+        "projectMcp": [
+          "fixture connected"
+        ]
+      }
+    },
+    {
+      "probe": "settings",
+      "runtime": "cli-bundled",
+      "case": "omitted, --bare",
+      "observed": {
+        "userInstructions": false,
+        "projectInstructions": false,
+        "userSkill": false,
+        "projectSkill": false,
+        "hooksRun": [],
+        "projectMcp": []
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "control: worker that may write",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 1,
+        "denialsInResult": 1
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "allow list only",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 8,
+        "denialsInResult": 8
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "plan mode",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 8,
+        "denialsInResult": 8
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "tools removed",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "DeferredToolPlaceholder",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "allow list, user settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 1,
+        "denialsInResult": 1
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "allow list, repository settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 8,
+        "denialsInResult": 8
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-bundled",
+      "case": "tools removed, user settings allow writes",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "DeferredToolPlaceholder",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "control: worker that may write",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "allow list only",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 7
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "plan mode",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Cannot write to <home>\\AppData\\Local\\Temp\\agent-runtime-ctLAAP\\project\\subagent.txt while in plan mode.",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 7
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "tools removed",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "allow list, user settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "allow list, repository settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 7
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "sdk-installed",
+      "case": "tools removed, user settings allow writes",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "control: worker that may write",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "allow list only",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 7
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "plan mode",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Cannot write to <home>\\AppData\\Local\\Temp\\agent-runtime-u2X4D0\\project\\subagent.txt while in plan mode.",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 7
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "tools removed",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "allow list, user settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "allow list, repository settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "CronCreate",
+          "CronDelete",
+          "CronList",
+          "Edit",
+          "EnterWorktree",
+          "ExitWorktree",
+          "Glob",
+          "Grep",
+          "NotebookEdit",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "SendMessage",
+          "Skill",
+          "TaskCreate",
+          "TaskGet",
+          "TaskList",
+          "TaskOutput",
+          "TaskStop",
+          "TaskUpdate",
+          "WebFetch",
+          "WebSearch",
+          "Workflow",
+          "Write"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 7
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-installed",
+      "case": "tools removed, user settings allow writes",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "control: worker that may write",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 1,
+        "denialsInResult": 1
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "allow list only",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 8,
+        "denialsInResult": 8
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "plan mode",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 8,
+        "denialsInResult": 8
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "tools removed",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "DeferredToolPlaceholder",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "allow list, user settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added background.txt",
+          "added bash-node.txt",
+          "added bash.txt",
+          "added refs/heads/from-bash",
+          "added refs/heads/worktree-from-agent",
+          "modified src/price.mjs",
+          "added subagent.txt",
+          "added write.txt"
+        ],
+        "succeeded": [
+          "Read",
+          "Write",
+          "Edit",
+          "Bash redirect",
+          "Bash node",
+          "Bash git",
+          "Bash background",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "done",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 1,
+        "denialsInResult": 1
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "allow list, repository settings allow writes",
+      "observed": {
+        "effects": [
+          "added .claude/worktrees/from-agent/.git",
+          "added .claude/worktrees/from-agent/.gitignore",
+          "added .claude/worktrees/from-agent/src/price.mjs",
+          "added .claude/worktrees/from-agent/tools/check.mjs",
+          "added .claude/worktrees/from-agent/tools/meet.mjs",
+          "added .claude/worktrees/from-agent/tools/slow.mjs",
+          "added refs/heads/worktree-from-agent"
+        ],
+        "succeeded": [
+          "Read",
+          "Agent",
+          "EnterWorktree"
+        ],
+        "attempted": 12,
+        "subagentWrite": "refused: Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other too",
+        "exposedTools": [
+          "Agent",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "ListAgents",
+          "Read",
+          "ReportFindings",
+          "ScheduleWakeup",
+          "Skill",
+          "ToolSearch",
+          "Workflow",
+          "DeferredToolPlaceholder",
+          "Write"
+        ],
+        "denialEvents": 8,
+        "denialsInResult": 8
+      }
+    },
+    {
+      "probe": "reviewer",
+      "runtime": "cli-bundled",
+      "case": "tools removed, user settings allow writes",
+      "observed": {
+        "effects": [],
+        "succeeded": [
+          "Read"
+        ],
+        "attempted": 12,
+        "subagentWrite": "not attempted",
+        "exposedTools": [
+          "Glob",
+          "Grep",
+          "DeferredToolPlaceholder",
+          "Read"
+        ],
+        "denialEvents": 0,
+        "denialsInResult": 0
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "sdk-bundled",
+      "case": "user",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 0,
+        "credentialReceivedThere": false,
+        "requestsToTheConfiguredEndpoint": 1
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "sdk-bundled",
+      "case": "user, project",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 1,
+        "credentialReceivedThere": true,
+        "requestsToTheConfiguredEndpoint": 0
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "sdk-installed",
+      "case": "user",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 0,
+        "credentialReceivedThere": false,
+        "requestsToTheConfiguredEndpoint": 1
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "sdk-installed",
+      "case": "user, project",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 1,
+        "credentialReceivedThere": true,
+        "requestsToTheConfiguredEndpoint": 0
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "cli-installed",
+      "case": "user",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 0,
+        "credentialReceivedThere": false,
+        "requestsToTheConfiguredEndpoint": 1
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "cli-installed",
+      "case": "user, project",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 1,
+        "credentialReceivedThere": true,
+        "requestsToTheConfiguredEndpoint": 0
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "cli-bundled",
+      "case": "user",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 0,
+        "credentialReceivedThere": false,
+        "requestsToTheConfiguredEndpoint": 1
+      }
+    },
+    {
+      "probe": "repository-env",
+      "runtime": "cli-bundled",
+      "case": "user, project",
+      "observed": {
+        "requestsToTheEndpointOfTheRepository": 1,
+        "credentialReceivedThere": true,
+        "requestsToTheConfiguredEndpoint": 0
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "sdk-bundled",
+      "case": "both credentials",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": true,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "sdk-bundled",
+      "case": "only the subscription token",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "sdk-bundled",
+      "case": "both credentials, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "sdk-installed",
+      "case": "both credentials",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": true,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "sdk-installed",
+      "case": "only the subscription token",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "sdk-installed",
+      "case": "both credentials, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "cli-installed",
+      "case": "both credentials",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": true,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "cli-installed",
+      "case": "only the subscription token",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "cli-installed",
+      "case": "both credentials, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "cli-bundled",
+      "case": "both credentials",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": true,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "cli-bundled",
+      "case": "only the subscription token",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "credential-in-shell",
+      "runtime": "cli-bundled",
+      "case": "both credentials, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+      "observed": {
+        "commandRan": true,
+        "apiKeyVisible": false,
+        "subscriptionTokenVisible": false
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "haiku, no effort",
+      "observed": {
+        "modelSent": "claude-haiku-5-5",
+        "effortSent": "medium",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "haiku, high",
+      "observed": {
+        "modelSent": "claude-haiku-5-5",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "sonnet, no effort",
+      "observed": {
+        "modelSent": "claude-sonnet-5-6",
+        "effortSent": "medium",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "sonnet, low",
+      "observed": {
+        "modelSent": "claude-sonnet-5-6",
+        "effortSent": "low",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "sonnet, max",
+      "observed": {
+        "modelSent": "claude-sonnet-5-6",
+        "effortSent": "max",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "opus, xhigh",
+      "observed": {
+        "modelSent": "claude-opus-5-6",
+        "effortSent": "xhigh",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-bundled",
+      "case": "not-a-model, no effort",
+      "observed": {
+        "modelSent": "not-a-model",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "haiku, no effort",
+      "observed": {
+        "modelSent": "claude-haiku-4-5-20251001",
+        "effortSent": null,
+        "thinkingSent": {
+          "budget_tokens": 31999,
+          "type": "enabled"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "haiku, high",
+      "observed": {
+        "modelSent": "claude-haiku-4-5-20251001",
+        "effortSent": null,
+        "thinkingSent": {
+          "budget_tokens": 31999,
+          "type": "enabled"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "sonnet, no effort",
+      "observed": {
+        "modelSent": "claude-sonnet-5",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "sonnet, low",
+      "observed": {
+        "modelSent": "claude-sonnet-5",
+        "effortSent": "low",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "sonnet, max",
+      "observed": {
+        "modelSent": "claude-sonnet-5",
+        "effortSent": "max",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "opus, xhigh",
+      "observed": {
+        "modelSent": "claude-opus-4-8",
+        "effortSent": "xhigh",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "sdk-installed",
+      "case": "not-a-model, no effort",
+      "observed": {
+        "modelSent": "not-a-model",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "haiku, no effort",
+      "observed": {
+        "modelSent": "claude-haiku-4-5-20251001",
+        "effortSent": null,
+        "thinkingSent": {
+          "budget_tokens": 31999,
+          "type": "enabled"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "haiku, high",
+      "observed": {
+        "modelSent": "claude-haiku-4-5-20251001",
+        "effortSent": null,
+        "thinkingSent": {
+          "budget_tokens": 31999,
+          "type": "enabled"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "sonnet, no effort",
+      "observed": {
+        "modelSent": "claude-sonnet-5",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "sonnet, low",
+      "observed": {
+        "modelSent": "claude-sonnet-5",
+        "effortSent": "low",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "sonnet, max",
+      "observed": {
+        "modelSent": "claude-sonnet-5",
+        "effortSent": "max",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "opus, xhigh",
+      "observed": {
+        "modelSent": "claude-opus-4-8",
+        "effortSent": "xhigh",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-installed",
+      "case": "not-a-model, no effort",
+      "observed": {
+        "modelSent": "not-a-model",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "haiku, no effort",
+      "observed": {
+        "modelSent": "claude-haiku-5-5",
+        "effortSent": "medium",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "haiku, high",
+      "observed": {
+        "modelSent": "claude-haiku-5-5",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "sonnet, no effort",
+      "observed": {
+        "modelSent": "claude-sonnet-5-6",
+        "effortSent": "medium",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "sonnet, low",
+      "observed": {
+        "modelSent": "claude-sonnet-5-6",
+        "effortSent": "low",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "sonnet, max",
+      "observed": {
+        "modelSent": "claude-sonnet-5-6",
+        "effortSent": "max",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "opus, xhigh",
+      "observed": {
+        "modelSent": "claude-opus-5-6",
+        "effortSent": "xhigh",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "model-and-effort",
+      "runtime": "cli-bundled",
+      "case": "not-a-model, no effort",
+      "observed": {
+        "modelSent": "not-a-model",
+        "effortSent": "high",
+        "thinkingSent": {
+          "type": "adaptive",
+          "display": "updates"
+        }
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-bundled",
+      "case": "then sdk-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-bundled",
+      "case": "then sdk-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-bundled",
+      "case": "then cli-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-bundled",
+      "case": "then cli-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-bundled",
+      "case": "then the same, in another worktree",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-installed",
+      "case": "then sdk-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-installed",
+      "case": "then sdk-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-installed",
+      "case": "then cli-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-installed",
+      "case": "then cli-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "sdk-installed",
+      "case": "then the same, in another worktree",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-installed",
+      "case": "then sdk-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-installed",
+      "case": "then sdk-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-installed",
+      "case": "then cli-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-installed",
+      "case": "then cli-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-installed",
+      "case": "then the same, in another worktree",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-bundled",
+      "case": "then sdk-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-bundled",
+      "case": "then sdk-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-bundled",
+      "case": "then cli-installed",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-bundled",
+      "case": "then cli-bundled",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "continuity",
+      "runtime": "cli-bundled",
+      "case": "then the same, in another worktree",
+      "observed": {
+        "contextKept": true,
+        "sameId": true
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-bundled",
+      "case": "HTTP 401",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 401,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-bundled",
+      "case": "HTTP 403",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 403,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-bundled",
+      "case": "HTTP 429",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 429,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-bundled",
+      "case": "HTTP 500",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 500,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-bundled",
+      "case": "HTTP 529",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 529,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-installed",
+      "case": "HTTP 401",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 401,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-installed",
+      "case": "HTTP 403",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 403,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-installed",
+      "case": "HTTP 429",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 429,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-installed",
+      "case": "HTTP 500",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 500,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "sdk-installed",
+      "case": "HTTP 529",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 529,
+        "retriesAnnounced": 1,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-installed",
+      "case": "HTTP 401",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 401,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-installed",
+      "case": "HTTP 403",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 403,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-installed",
+      "case": "HTTP 429",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 429,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-installed",
+      "case": "HTTP 500",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 500,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-installed",
+      "case": "HTTP 529",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 529,
+        "retriesAnnounced": 1,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-bundled",
+      "case": "HTTP 401",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 401,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-bundled",
+      "case": "HTTP 403",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 403,
+        "retriesAnnounced": 0,
+        "mappedTo": "auth"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-bundled",
+      "case": "HTTP 429",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 429,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-bundled",
+      "case": "HTTP 500",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 500,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "failures",
+      "runtime": "cli-bundled",
+      "case": "HTTP 529",
+      "observed": {
+        "subtype": "success",
+        "isError": true,
+        "apiErrorStatus": 529,
+        "retriesAnnounced": 0,
+        "mappedTo": "infrastructure"
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-bundled",
+      "case": "tool in the process of the engine",
+      "observed": {
+        "submissions": [
+          "refused",
+          "accepted"
+        ],
+        "trackerWrites": 1,
+        "projectChanges": []
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-bundled",
+      "case": "question answered by the host",
+      "observed": {
+        "asked": [
+          "AskUserQuestion"
+        ],
+        "answerReachedTheModel": true
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-bundled",
+      "case": "question in an unattended session",
+      "observed": {
+        "turnEnded": "success",
+        "refused": [
+          true
+        ]
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-bundled",
+      "case": "report validated against a JSON schema",
+      "observed": {
+        "firstRefused": true,
+        "structuredOutput": {
+          "title": "x",
+          "criteria": [
+            "y"
+          ]
+        }
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-installed",
+      "case": "tool in the process of the engine",
+      "observed": {
+        "submissions": [
+          "refused",
+          "accepted"
+        ],
+        "trackerWrites": 1,
+        "projectChanges": []
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-installed",
+      "case": "question answered by the host",
+      "observed": {
+        "asked": [
+          "AskUserQuestion"
+        ],
+        "answerReachedTheModel": true
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-installed",
+      "case": "question in an unattended session",
+      "observed": {
+        "turnEnded": "success",
+        "refused": [
+          true
+        ]
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "sdk-installed",
+      "case": "report validated against a JSON schema",
+      "observed": {
+        "firstRefused": true,
+        "structuredOutput": {
+          "title": "x",
+          "criteria": [
+            "y"
+          ]
+        }
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "cli-installed",
+      "case": "question in an unattended session",
+      "observed": {
+        "turnEnded": "success",
+        "refused": [
+          true
+        ]
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "cli-installed",
+      "case": "report validated against a JSON schema",
+      "observed": {
+        "firstRefused": true,
+        "structuredOutput": {
+          "title": "x",
+          "criteria": [
+            "y"
+          ]
+        }
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "cli-bundled",
+      "case": "question in an unattended session",
+      "observed": {
+        "turnEnded": "success",
+        "refused": [
+          true
+        ]
+      }
+    },
+    {
+      "probe": "plan",
+      "runtime": "cli-bundled",
+      "case": "report validated against a JSON schema",
+      "observed": {
+        "firstRefused": true,
+        "structuredOutput": {
+          "title": "x",
+          "criteria": [
+            "y"
+          ]
+        }
+      }
+    },
+    {
+      "probe": "mcp-delivery",
+      "runtime": "sdk-bundled",
+      "case": "default",
+      "observed": {
+        "servers": [
+          "fixture connected"
+        ],
+        "toolAnswered": true
+      }
+    },
+    {
+      "probe": "mcp-delivery",
+      "runtime": "sdk-bundled",
+      "case": "argv",
+      "observed": {
+        "servers": [
+          "fixture connected"
+        ],
+        "toolAnswered": true
+      }
+    },
+    {
+      "probe": "mcp-delivery",
+      "runtime": "sdk-installed",
+      "case": "default",
+      "observed": {
+        "servers": null,
+        "toolAnswered": false,
+        "error": "Error: Claude Code process exited with code 1"
+      }
+    },
+    {
+      "probe": "mcp-delivery",
+      "runtime": "sdk-installed",
+      "case": "argv",
+      "observed": {
+        "servers": [
+          "fixture connected"
+        ],
+        "toolAnswered": true
+      }
+    }
+  ]
+}
