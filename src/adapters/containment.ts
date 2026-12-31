@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process"
+import { statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { windowsJobHelperPath } from "./containment-windows-job.ts"
@@ -61,6 +62,7 @@ type LauncherMessage =
   | { type: "started"; pgid?: number }
   | { type: "result"; result: LauncherResult }
 
+const NODE_EXECUTABLE_NAME = /^node(?:js)?(?:\.exe)?$/i
 const ENTRY_SENTINEL = "DEV_ROVER_CONTAINED_ENTRY"
 const TEST_CLEANUP_FAILURE = "DEV_ROVER_CONTAINMENT_TEST_CLEANUP_FAILURE"
 const TEST_LAUNCHER_CRASH = "DEV_ROVER_CONTAINMENT_TEST_LAUNCHER_CRASH"
@@ -107,6 +109,51 @@ export function containmentLauncherPath(): string {
   const current = fileURLToPath(import.meta.url)
   const extension = path.extname(current) === ".ts" ? ".ts" : ".js"
   return path.join(path.dirname(current), `containment-launcher${extension}`)
+}
+
+export interface NodeExecutableOptions {
+  execPath?: string
+  env?: Record<string, string | undefined>
+  platform?: NodeJS.Platform
+  isFile?: (candidate: string) => boolean
+}
+
+function fileExists(candidate: string): boolean {
+  try {
+    return statSync(candidate).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The Node.js executable that runs the containment launcher.
+ *
+ * dev-rover also runs inside an OpenCode host process (a bundled Bun executable): there
+ * `process.execPath` is the host CLI, not a Node interpreter, and starting the launcher with it
+ * treats the launcher script as a host argument. Only a Node `execPath` is used directly; otherwise
+ * the executable is looked up on `PATH` like any other tool dev-rover runs.
+ */
+export function resolveNodeExecutable(options: NodeExecutableOptions = {}): string {
+  const execPath = options.execPath ?? process.execPath
+  if (NODE_EXECUTABLE_NAME.test(path.basename(execPath))) return execPath
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const exists = options.isFile ?? fileExists
+  const pathValue = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? ""
+  const separator = platform === "win32" ? ";" : ":"
+  const names = platform === "win32" ? ["node.exe"] : ["node", "nodejs"]
+  for (const entry of pathValue.split(separator)) {
+    const directory = entry.trim().replace(/^"(.*)"$/, "$1")
+    if (!directory) continue
+    for (const name of names) {
+      const candidate = path.join(directory, name)
+      if (exists(candidate)) return candidate
+    }
+  }
+  throw new Error(
+    `Node.js executable not found: dev-rover needs Node.js on PATH to start its process containment launcher (current executable: ${execPath})`,
+  )
 }
 
 function stdioFor(mode: "capture" | "inherit" | { stdoutFd: number; stderrFd: number }): Array<"pipe" | "inherit" | "ignore" | "ipc" | number> {
@@ -159,7 +206,7 @@ export function runContainedCommand(options: ContainedCommandOptions): Promise<C
   return new Promise((resolve, reject) => {
     let processor: ChildProcess
     try {
-      processor = spawn(process.execPath, [containmentLauncherPath()], {
+      processor = spawn(resolveNodeExecutable(), [containmentLauncherPath()], {
         cwd: options.cwd,
         env: launcherEnv,
         stdio,
@@ -366,7 +413,7 @@ export async function ensureContainedEntry(moduleUrl: string, args: readonly str
   const script = fileURLToPath(moduleUrl)
   const result = await runContainedCommand({
     shell: false,
-    file: process.execPath,
+    file: resolveNodeExecutable(),
     args: [script, ...args],
     cwd: process.cwd(),
     env: { ...process.env, [ENTRY_SENTINEL]: "1" },

@@ -1,16 +1,17 @@
 import assert from "node:assert/strict"
-import { spawn, type ChildProcess } from "node:child_process"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
-import { runContainedCommand } from "../../src/adapters/containment.ts"
+import { resolveNodeExecutable, runContainedCommand } from "../../src/adapters/containment.ts"
 import { exec, shell } from "../../src/adapters/exec.ts"
 import { tempDir } from "../support/temp.ts"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const EXEC_MODULE = pathToFileURL(path.join(ROOT, "src", "adapters", "exec.ts")).href
+const CONTAINMENT_MODULE = pathToFileURL(path.join(ROOT, "src", "adapters", "containment.ts")).href
 // On Windows Node ends non-detached children when their parent exits, so a residual fixture detaches.
 const DETACH_RESIDUAL = process.platform === "win32"
 
@@ -298,5 +299,65 @@ describe("process containment", () => {
     assert.equal(result.code, 3)
     assert.equal(result.exitCode, 3)
     assert.equal(result.cleanupFailed, undefined)
+  })
+
+  it("uses process.execPath directly when it is a Node executable", () => {
+    const nodePath = path.join(path.sep, "opt", "nodejs", "node.exe")
+    assert.equal(resolveNodeExecutable({ execPath: nodePath, env: { PATH: "" }, isFile: () => false }), nodePath)
+  })
+
+  it("resolves a Node executable from PATH when the host executable is not Node", () => {
+    const dir = tempDir("dev-rover-node-resolve-")
+    const bin = path.join(dir, "bin")
+    mkdirSync(bin, { recursive: true })
+    const expected = path.join(bin, process.platform === "win32" ? "node.exe" : "node")
+    writeFileSync(expected, "")
+    const missing = path.join(dir, "missing")
+    const found = resolveNodeExecutable({
+      execPath: path.join(dir, "opencode-cli.exe"),
+      env: { Path: `${missing}${path.delimiter}"${bin}"` },
+      platform: process.platform,
+    })
+    assert.equal(found, expected)
+  })
+
+  it("fails clearly when the host executable is not Node and PATH has no Node executable", () => {
+    const execPath = "/opt/opencode/opencode-cli.exe"
+    assert.throws(
+      () => resolveNodeExecutable({ execPath, env: { PATH: "" }, platform: "linux", isFile: () => false }),
+      /Node\.js executable not found.*opencode-cli\.exe/,
+    )
+  })
+
+  it("starts containment from a non-Node host executable using Node found on PATH", async () => {
+    const dir = tempDir("dev-rover-contain-host-executable-")
+    const command = `node -e "process.stdout.write('host-runtime-ok')"`
+    const owner = write(dir, "owner.mjs", [
+      'process.execPath = "/opt/opencode/opencode-cli.exe"',
+      `const { shell } = await import(${JSON.stringify(EXEC_MODULE)})`,
+      `const result = await shell(${JSON.stringify(command)}, { cwd: ${JSON.stringify(dir)} })`,
+      "process.stdout.write(JSON.stringify(result))",
+      "",
+    ].join("\n"))
+    const child = spawnSync(process.execPath, [owner], { cwd: dir, encoding: "utf8", timeout: 60_000, windowsHide: true })
+    assert.equal(child.status, 0, child.stderr)
+    const result = JSON.parse(child.stdout) as { code: number; stdout: string; cleanupFailed?: boolean }
+    assert.equal(result.code, 0)
+    assert.match(result.stdout, /host-runtime-ok/)
+    assert.equal(result.cleanupFailed, undefined)
+  })
+
+  it("contains a direct script entry from a non-Node host executable using Node found on PATH", () => {
+    const dir = tempDir("dev-rover-contain-entry-")
+    const entry = write(dir, "entry.mjs", [
+      `import { ensureContainedEntry } from ${JSON.stringify(CONTAINMENT_MODULE)}`,
+      'process.execPath = "/opt/opencode/opencode-cli.exe"',
+      "await ensureContainedEntry(import.meta.url, [])",
+      'process.stdout.write("entry-ran\\n")',
+      "",
+    ].join("\n"))
+    const child = spawnSync(process.execPath, [entry], { cwd: dir, encoding: "utf8", timeout: 60_000, windowsHide: true })
+    assert.equal(child.status, 0, child.stderr)
+    assert.equal(child.stdout, "entry-ran\n")
   })
 })
