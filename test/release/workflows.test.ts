@@ -31,7 +31,7 @@ test("CI runs typecheck, lint, the declared test shards, web tests and Playwrigh
   const webJob = ci.split("\n  web:\n")[1]!.split("\n  e2e:\n")[0]!
   assert.doesNotMatch(webJob, /^ {4}needs:/m, "the web job runs parallel and off the critical path")
   const e2eJob = ci.split("\n  e2e:\n")[1]!.split("\n  check:\n")[0]!
-  assert.match(e2eJob, /- run: npx playwright install --with-deps chromium/, "the E2E job installs the Chromium browser and system deps")
+  assert.match(e2eJob, /- run: \.\/node_modules\/\.bin\/playwright install --with-deps chromium/, "the E2E job installs the Chromium browser and system deps through the locked package")
   assert.match(e2eJob, /- run: npm run test:e2e:web/)
   assert.doesNotMatch(e2eJob, /^ {4}needs:/m, "the E2E job runs parallel and off the critical path")
   assert.match(ci, /check:\s+needs: \[typecheck, lint, test, web, e2e\]/)
