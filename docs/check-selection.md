@@ -143,14 +143,46 @@ For the Nx trial, copy a clean checkout to a temporary directory, add `nx.json`,
 `node node_modules/nx/dist/bin/nx.js show projects --affected --withTarget=test-node --files=<file> --json`
 with default `{projectRoot}/**/*` inputs and again with explicit `src/**`/`test/**`/`web/**` inputs.
 
-## Follow-up for #132 and #134
+## Verified-input reuse (#132)
 
-- **#132 (verified-input reuse):** scope green reuse to declared task inputs and commands; reuse
-  the selector's explicit reasons/fallback and never reuse red, cancelled, incomplete or coverage
-  runs. The current checkout-wide fingerprint is safe but invalidates unrelated results; Nx is not
-  a shortcut because its inputs were the manual part that missed fixtures and dynamic surfaces.
+The green-result cache now binds each entry to a verified task identity instead of the whole checkout
+fingerprint (`scripts/check-inputs.ts`, `scripts/check-cache.ts`, entry version `2`). The identity includes
+the task, canonical command (with facet arguments), relevant transitive source closure, configuration,
+Node/tool versions, lock inputs and an allow-listed declared environment. Only SHA-256 digests are stored:
+raw environment values and secrets never reach the cache entry, and undeclared secrets or per-run
+suite/slot tokens do not change it.
+
+- **Declared inputs per facet.** `typecheck` covers the repository code files and imported assets;
+  `lint` covers non-documentation, non-ignored files; `test-web` covers `web/` plus the closure of web
+  tests; `test-e2e-web` covers web, source, GUI, E2E tests, build/config scripts and shared dynamic
+  surfaces; Node tests and shards cover the union of their test files' forward imports, runtime assets,
+  literal path references (including directory prefixes of template literals) and shared dynamic
+  surfaces (`skills/`, `templates/`, `presets/`, `schema/`, `.dev-rover/`). A closure that cannot be
+  declared completely (no tests, import leaving the checkout) scopes to repository content.
+- **Full invalidation on uncertainty.** When the selector reports `shared`, `uncertain`, `unmapped` or
+  `missing-base` for the current change set, every facet scopes its inputs to the whole checkout content
+  and prints/reports the uncertainty reason in the scope analysis. The repository-wide fingerprint stays
+  the safe fallback.
+- **Never reuse incomplete work.** Only green runs that left the tree unchanged (content and
+  modification snapshot) are recorded, with an explicit `outcome: "passed"`. Failed, timed-out,
+  cancelled/signalled, incomplete/old-format, coverage and tree-modifying runs are never reused;
+  `test:web` still requires `coverage/web/lcov.info`, and full-suite/shard satisfaction remains.
+- **Resource limits preserved.** Checkout suite locks, machine-wide slots, process containment, log
+  tails, per-check timeouts and the existing trust/privacy rules for cache and slot folders are
+  unchanged; cache hits still skip taking a slot, misses take one before running contained.
+- **Evidence.** `test/ui/check-inputs-reuse.test.ts` proves identity components and secret exclusion,
+  an unrelated docs edit hitting and an unrelated source edit hitting `test-web` while `test-node`/
+  `typecheck` miss, transitive dependency edits and dirty snapshots missing, uncertainty forcing
+  repository invalidation, coverage bypass, red/aborted/incomplete runs never cached, two linked
+  worktrees with separate per-checkout caches (including concurrent runs and one-worktree edits) and a
+  concurrent edit during a check not being cached. `test/release/check-cache.test.ts` proves version-2
+  entry validation and component-keyed storage; `test/ui/check-facet.test.ts` proves the documented
+  script and orchestrator still reuse each other's green results.
+
+## Follow-up for #134
+
 - **#134 (rollout):** keep the complete plan as the authority; the shadow report and full-plan
   fallback are the rollback path. The ordinary-change target under three minutes is plausible with
   typecheck full, lint on changed files, selected Node/web tests and full E2E (`1213.6 s` cold full
-  baseline in #129), but only after #132 binds reuse and #133 closes CI parity. Do not equate
+  baseline in #129), now that #132 binds reuse to verified inputs; #133 closes CI parity. Do not equate
   selected green with full green; keep reporting deferred/full-fallback checks explicitly.

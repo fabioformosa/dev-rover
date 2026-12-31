@@ -4,7 +4,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { runContainedCommand } from "../src/adapters/containment.ts"
 import { resolveExecutable } from "../src/adapters/exec.ts"
-import { CHECK_FACET, coverageRequested, lookupFacet, readOutputTail, recordFacet, safeSnapshot, snapshotUnchanged, type Facet, type TreeSnapshot } from "./check-cache.ts"
+import { CHECK_FACET, coverageRequested, readOutputTail, safeSnapshot, snapshotUnchanged, type Facet, type TreeSnapshot } from "./check-cache.ts"
+import { createTaskInputContext, lookupTaskFacet, recordTaskFacet, type TaskInputContext } from "./check-inputs.ts"
 import { acquireSlot, childSlotEnvironment, SLOT_TOKEN_ENV } from "./slot-pool.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
 import { planChangedChecksFromGit, type CheckSelectionPlan } from "./test-changed.ts"
@@ -116,6 +117,7 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
   // parent check must not make all its workers share one slot.
   const slotEnv = { ...checkEnv }
   delete slotEnv[SLOT_TOKEN_ENV]
+  const inputContexts = new Map<string, TaskInputContext | undefined>()
   let next = 0
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -124,7 +126,7 @@ export async function runChecks(checks: readonly CheckDefinition[], options: Run
       if (index >= checks.length) return
       const check = checks[index]!
       const queuedAt = Date.now()
-      results[index] = await runOne(check, { root, env: checkEnv, slotEnv, coverage, logDir, write, defaultTimeoutMs: 30 * 60_000 }, queuedAt)
+      results[index] = await runOne(check, { root, env: checkEnv, slotEnv, coverage, logDir, write, defaultTimeoutMs: 30 * 60_000, inputContexts }, queuedAt)
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, checks.length) }, () => worker()))
@@ -191,6 +193,14 @@ interface CheckContext {
   logDir: string
   write: (line: string) => void
   defaultTimeoutMs: number
+  inputContexts: Map<string, TaskInputContext | undefined>
+}
+
+function inputContextFor(context: CheckContext, snapshot: TreeSnapshot): TaskInputContext | undefined {
+  if (context.inputContexts.has(snapshot.content)) return context.inputContexts.get(snapshot.content)
+  const created = createTaskInputContext(context.root, snapshot)
+  context.inputContexts.set(snapshot.content, created)
+  return created
 }
 
 interface ContainedOutcome {
@@ -204,9 +214,9 @@ interface ContainedOutcome {
   completedAt: number
 }
 
-function cachedCheckResult(check: CheckDefinition, context: CheckContext, cacheFacet: Facet | undefined, snapshotBefore: TreeSnapshot | undefined, queuedAt: number): CheckResult | undefined {
-  if (cacheFacet === undefined || snapshotBefore === undefined) return undefined
-  const hit = lookupFacet({ root: context.root, facet: cacheFacet, fingerprint: snapshotBefore.content, env: context.env })
+function cachedCheckResult(check: CheckDefinition, context: CheckContext, cacheFacet: Facet | undefined, snapshotBefore: TreeSnapshot | undefined, inputContext: TaskInputContext | undefined, queuedAt: number): CheckResult | undefined {
+  if (cacheFacet === undefined || snapshotBefore === undefined || inputContext === undefined) return undefined
+  const hit = lookupTaskFacet({ root: context.root, facet: cacheFacet, context: inputContext, env: context.env })
   if (!hit) return undefined
   const finishedAt = Date.now()
   const result: CheckResult = {
@@ -276,13 +286,13 @@ function writeOutcomeDiagnostics(logFile: string, outcome: ContainedOutcome): vo
   if (outcome.cleanupFailed) writeFileSync(logFile, `\n# cleanup failure: ${outcome.cleanupDiagnostic ?? "containment cleanup failed"}\n`, { flag: "a" })
 }
 
-function recordGreenFacet(result: CheckResult, cacheFacet: Facet | undefined, snapshotBefore: TreeSnapshot | undefined, context: CheckContext): void {
-  if (result.status !== "passed" || cacheFacet === undefined || snapshotBefore === undefined) return
+function recordGreenFacet(result: CheckResult, cacheFacet: Facet | undefined, snapshotBefore: TreeSnapshot | undefined, inputContext: TaskInputContext | undefined, context: CheckContext): void {
+  if (result.status !== "passed" || cacheFacet === undefined || snapshotBefore === undefined || inputContext === undefined) return
   if (!snapshotUnchanged(context.root, snapshotBefore)) return
-  recordFacet({
+  recordTaskFacet({
     root: context.root,
     facet: cacheFacet,
-    fingerprint: snapshotBefore.content,
+    context: inputContext,
     durationMs: result.durationMs,
     outputTail: readOutputTail(result.logFile),
     env: context.env,
@@ -293,7 +303,8 @@ async function runOne(check: CheckDefinition, context: CheckContext, queuedAt: n
   const facet = facetForCheck(check)
   const cacheFacet = facet !== undefined && !context.coverage ? facet : undefined
   let snapshotBefore: TreeSnapshot | undefined = cacheFacet !== undefined ? safeSnapshot(context.root) : undefined
-  const cached = cachedCheckResult(check, context, cacheFacet, snapshotBefore, queuedAt)
+  let inputContext: TaskInputContext | undefined = snapshotBefore === undefined ? undefined : inputContextFor(context, snapshotBefore)
+  const cached = cachedCheckResult(check, context, cacheFacet, snapshotBefore, inputContext, queuedAt)
   if (cached) return cached
   const slotRequestedAt = Date.now()
   const slot = await acquireSlot({
@@ -307,7 +318,10 @@ async function runOne(check: CheckDefinition, context: CheckContext, queuedAt: n
   const logFile = path.join(context.logDir, `${check.id}.log`)
   writeFileSync(logFile, `# check ${check.id}\n$ ${check.run}\n`)
   const fd = openSync(logFile, "a")
-  if (cacheFacet !== undefined && snapshotBefore === undefined) snapshotBefore = safeSnapshot(context.root)
+  if (cacheFacet !== undefined && (snapshotBefore === undefined || inputContext === undefined)) {
+    snapshotBefore = safeSnapshot(context.root)
+    inputContext = snapshotBefore === undefined ? undefined : inputContextFor(context, snapshotBefore)
+  }
   const outcome = await runContainedCheck(check, context, fd, slot)
   writeOutcomeDiagnostics(logFile, outcome)
   const finishedAt = outcome.completedAt
@@ -326,7 +340,7 @@ async function runOne(check: CheckDefinition, context: CheckContext, queuedAt: n
     logFile,
     reused: false,
   }
-  recordGreenFacet(result, cacheFacet, snapshotBefore, context)
+  recordGreenFacet(result, cacheFacet, snapshotBefore, inputContext, context)
   context.write(formatCheckLine(result))
   return result
 }

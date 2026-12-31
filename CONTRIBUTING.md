@@ -24,17 +24,23 @@ npm run check:ci-map   # map local check facets to CI and flag missing integrati
 ```
 
 `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web` and `npm run check:parallel` reuse a green
-facet when the content fingerprint of the checkout (tracked and untracked non-ignored files plus facet and
-flags) is unchanged, and print an explicit `reused <facet>: green result ...` or `REUSE` line. Only green
-results of runs that left the tree untouched are stored, under a user-private uid-scoped (username-scoped on
-Windows) root in the OS temp folder keyed per checkout (never in the tracked tree or `node_modules`), with
-0700 directories, 0600 files, bounded entries, a TTL and only metadata plus a short output tail; symlinked,
-foreign-owned, oversized, corrupt, missing or unwritable cache state is a miss, never a failed check. The
-temp reaper and `npm run test:clean` never touch the shared cache or slot folders. Coverage runs
-(`DEV_ROVER_COVERAGE=1` or a coverage option) always execute so lcov artifacts are produced; `test:web` is
-always coverage-producing, so its cached green result is reused only while `coverage/web/lcov.info` exists
-and a deleted artifact forces a real run. Set `DEV_ROVER_CACHE_DIR` to isolate the cache in a temporary
-folder.
+facet when the verified task identity is unchanged, and print an explicit `reused <facet>: green result ...`
+or `REUSE` line. The identity includes the task, canonical command, relevant transitive source closure,
+configuration, Node/tool versions, lock inputs and an allow-listed declared environment; only digests are
+stored, never raw environment values or secrets. Per-facet closures cover the typecheck code set, linted
+files, selected Node/web/E2E tests and their imports/assets/literal references plus shared dynamic surfaces;
+selector fallback (`shared`, `uncertain`, `unmapped`, `missing-base`) or an incomplete closure scopes the
+identity to the whole checkout content instead, so uncertainty always gets full invalidation. Unrelated
+edits therefore keep a green result reusable while dependency/configuration/toolchain/lock/environment
+changes and dirty snapshot content invalidate it. Only green results of runs that left the tree untouched
+are stored (atomic writes under a user-private uid-scoped OS temp root keyed per checkout, with 0700
+directories, 0600 files, bounded entries, a TTL, metadata and a short output tail); failed, cancelled,
+timed-out, incomplete or tree-modifying runs are never stored, and symlinked, foreign-owned, oversized,
+old-format, corrupt, missing or unwritable entries are misses, never a failed check. The temp reaper and
+`npm run test:clean` never touch the shared cache or slot folders. Coverage runs (`DEV_ROVER_COVERAGE=1` or a
+coverage option) always execute so lcov artifacts are produced; `test:web` is always coverage-producing, so
+its cached green result is reused only while `coverage/web/lcov.info` exists and a deleted artifact forces a
+real run. Set `DEV_ROVER_CACHE_DIR` to isolate the cache in a temporary folder.
 
 Concurrent checks from every checkout share a machine-wide slot pool in a user-private uid-scoped root in the
 OS temp folder (override `DEV_ROVER_SLOT_DIR`). The slot budget comes from the available CPUs

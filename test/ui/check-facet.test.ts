@@ -177,9 +177,20 @@ test("runFacet reuses a green result, invalidates on edit, skips coverage and re
   assert.equal(logs.some((line) => /reused typecheck/.test(line)), true)
 
   writeFileSync(path.join(project, "edit.txt"), "changed\n")
+  const unrelatedEdit = run()
+  assert.equal(unrelatedEdit.reused, true, "an unrelated documentation edit keeps the green result reusable")
+  assert.equal(markerLines(marker), 1)
+
+  writeFileSync(path.join(project, "package.json"), JSON.stringify({
+    name: "facet-unit-fixture",
+    private: true,
+    type: "module",
+    description: "changed configuration",
+    scripts: { typecheck: `node "${CHECK_FACET_SCRIPT}" typecheck` },
+  }, null, 2))
   const edited = run()
-  assert.equal(edited.reused, false)
-  assert.equal(markerLines(marker), 2, "any non-ignored edit forces a real run")
+  assert.equal(edited.reused, false, "a configuration edit forces a real run")
+  assert.equal(markerLines(marker), 2)
   const afterEdit = run()
   assert.equal(afterEdit.reused, true)
   assert.equal(markerLines(marker), 2)
