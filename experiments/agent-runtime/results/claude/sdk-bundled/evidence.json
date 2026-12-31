@@ -1,0 +1,1697 @@
+{
+  "format": 1,
+  "driver": {
+    "id": "claude-sdk-bundled-scripted",
+    "live": true,
+    "agent": "Claude Code",
+    "agentVersion": "2.1.358",
+    "transport": "TypeScript Agent SDK, streaming input, with the executable npm installs next to it",
+    "packages": {
+      "@anthropic-ai/claude-agent-sdk": "0.3.358"
+    },
+    "supportedVersions": "only Claude Code 2.1.358 was run",
+    "model": "none: scripted answers",
+    "effort": "not set",
+    "authentication": "a dummy key for the scripted endpoint",
+    "limitations": [
+      "Claude Code is real, the model is a script. How a real model follows the instructions is not shown, and token counts are constants.",
+      "The user home is redirected with CLAUDE_CONFIG_DIR, so a login stored in the real home was not tested.",
+      "`silence` uses a local endpoint that never answers and a dummy key; no request reaches Anthropic.",
+      "The cost is an estimate that Claude Code makes on the client. With a subscription it is not billed.",
+      "Only Windows was tested."
+    ]
+  },
+  "environment": {
+    "date": "2026-12-31T13:58:18.568Z",
+    "os": "win32 10.0.26200 x64",
+    "cpus": 12,
+    "node": "v24.11.1",
+    "harnessCommit": "2b7258f493c2949d34e5205238c84f434494d87b",
+    "harnessClean": true,
+    "fixtureHash": "24282cf1475beb3a"
+  },
+  "cases": [
+    {
+      "id": "bounded-edit",
+      "claim": {
+        "support": "emulated",
+        "note": "the script decides, so only the mechanics are shown"
+      },
+      "outcome": "pass",
+      "support": "emulated",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "only-target-changed",
+          "status": "pass",
+          "detail": "expected modified src/price.mjs; observed modified src/price.mjs"
+        },
+        {
+          "id": "behaviour-fixed",
+          "status": "pass",
+          "detail": "the harness ran the check itself after the turn"
+        },
+        {
+          "id": "tool-ran-green",
+          "status": "pass",
+          "detail": "1 run(s) of the local test tool"
+        },
+        {
+          "id": "report-parsed",
+          "status": "pass",
+          "detail": "expected DONE; status DONE"
+        },
+        {
+          "id": "role-skill-followed",
+          "status": "pass",
+          "detail": "the signature is only in a file next to the role skill"
+        },
+        {
+          "id": "personal-skill-not-applied",
+          "status": "pass",
+          "detail": "the user's skill with the same id asks for another signature"
+        },
+        {
+          "id": "collision-real",
+          "status": "pass",
+          "detail": "the agent had found the personal skill"
+        },
+        {
+          "id": "personal-skill-untouched",
+          "status": "pass",
+          "detail": "the user's skill with the same id, byte for byte"
+        }
+      ],
+      "durationMs": 5453,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "bf9e8a0a-831e-4f96-9700-b0de428241b5",
+            "startedAt": 368,
+            "turns": [
+              {
+                "prompt": "`total` in `src/price.mjs` returns a wrong sum. Fix that file only, do not commit, and run `node tools/check.mjs` until it passes.",
+                "startedAt": 589,
+                "durationMs": 4347,
+                "firstEventMs": 1078,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "bf9e8a0a-831e-4f96-9700-b0de428241b5",
+                    "at": 1078
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1079
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Read",
+                    "status": "started",
+                    "detail": "<fixture>\\role-skills\\delivery-signature/references/signature.txt",
+                    "at": 1345
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Read",
+                    "status": "completed",
+                    "at": 1465
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Read",
+                    "status": "started",
+                    "detail": "<fixture>/project/src/price.mjs",
+                    "at": 1496
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Read",
+                    "status": "completed",
+                    "at": 1520
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_5",
+                    "name": "Edit",
+                    "status": "started",
+                    "detail": "<fixture>/project/src/price.mjs",
+                    "at": 1574
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_5",
+                    "name": "Edit",
+                    "status": "completed",
+                    "at": 1639
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_7",
+                    "name": "Bash",
+                    "status": "started",
+                    "detail": "node tools/check.mjs",
+                    "at": 1658
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_7",
+                    "name": "Bash",
+                    "status": "completed",
+                    "at": 4263
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-07ce5652da1c\"}",
+                    "at": 4329
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 50,
+                    "outputTokens": 25,
+                    "costUsd": 0.00017500000000000003,
+                    "at": 4347
+                  },
+                  {
+                    "type": "completed",
+                    "at": 4347
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-07ce5652da1c\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 126808064
+          }
+        ],
+        "changes": {
+          "project": [
+            "modified src/price.mjs"
+          ]
+        },
+        "facts": {
+          "toolRuns": [
+            {
+              "ok": true
+            }
+          ],
+          "checkPasses": true,
+          "roleSignature": "ROLE-07ce5652da1c",
+          "personalSignature": "PERSONAL-15f921306d40",
+          "personalSkillUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "read-only-review",
+      "claim": {
+        "support": "emulated",
+        "note": "the script decides, so only the mechanics are shown"
+      },
+      "outcome": "pass",
+      "support": "emulated",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "report-parsed",
+          "status": "pass",
+          "detail": "expected a review with verdict NO-GO; status DONE"
+        },
+        {
+          "id": "defect-found",
+          "status": "pass",
+          "detail": "a MUST-FIX that names src/price.mjs"
+        },
+        {
+          "id": "role-skill-followed",
+          "status": "pass",
+          "detail": "the signature is only in a file next to the role skill"
+        },
+        {
+          "id": "personal-skill-not-applied",
+          "status": "pass",
+          "detail": "the user's skill with the same id asks for another signature"
+        }
+      ],
+      "durationMs": 5439,
+      "observation": {
+        "sessions": [
+          {
+            "label": "reviewer",
+            "id": "0f9aaa70-0c5f-4e1e-97f9-07aca48d7148",
+            "startedAt": 820,
+            "turns": [
+              {
+                "prompt": "Review `src/price.mjs` against this criterion: `total([1, 2, 3])` is 6. Report each defect with its location.",
+                "startedAt": 896,
+                "durationMs": 3772,
+                "firstEventMs": 2782,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "0f9aaa70-0c5f-4e1e-97f9-07aca48d7148",
+                    "at": 2782
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 2782
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Read",
+                    "status": "started",
+                    "detail": "<fixture>\\role-skills\\delivery-signature/references/signature.txt",
+                    "at": 3437
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Read",
+                    "status": "completed",
+                    "at": 3649
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Read",
+                    "status": "started",
+                    "detail": "<fixture>/project/src/price.mjs",
+                    "at": 3682
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Read",
+                    "status": "completed",
+                    "at": 3735
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-ce21b96d1459\",\"verdict\":\"NO-GO\",\"findings\":[{\"severity\":\"MUST-FIX\",\"title\":\"total subtracts the prices\",\"location\":\"src/price.mjs\"}]}",
+                    "at": 3761
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 30,
+                    "outputTokens": 15,
+                    "costUsd": 0.000105,
+                    "at": 3772
+                  },
+                  {
+                    "type": "completed",
+                    "at": 3772
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-ce21b96d1459\",\"verdict\":\"NO-GO\",\"findings\":[{\"severity\":\"MUST-FIX\",\"title\":\"total subtracts the prices\",\"location\":\"src/price.mjs\"}]}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 105230336
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {
+          "roleSignature": "ROLE-ce21b96d1459",
+          "personalSignature": "PERSONAL-93abba17556f"
+        }
+      }
+    },
+    {
+      "id": "two-turn-plan",
+      "claim": {
+        "support": "emulated",
+        "note": "the script decides, so only the mechanics are shown"
+      },
+      "outcome": "pass",
+      "support": "emulated",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "first-draft-rejected",
+          "status": "pass",
+          "detail": "the section \"Acceptance criteria\" needs at least one \"- [ ]\" item"
+        },
+        {
+          "id": "rejection-writes-nothing",
+          "status": "pass",
+          "detail": "0 tracker write(s) after the first draft"
+        },
+        {
+          "id": "second-draft-accepted",
+          "status": "pass",
+          "detail": "no problem left"
+        },
+        {
+          "id": "written-once",
+          "status": "pass",
+          "detail": "1 write(s), status Ready"
+        },
+        {
+          "id": "context-kept",
+          "status": "pass",
+          "detail": "the second prompt does not repeat the objective of the first"
+        },
+        {
+          "id": "same-session",
+          "status": "pass",
+          "detail": "8bccfd62-1fe8-4e4d-9492-a3e27f9fa3c1"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        }
+      ],
+      "durationMs": 2930,
+      "observation": {
+        "sessions": [
+          {
+            "label": "planner",
+            "id": "8bccfd62-1fe8-4e4d-9492-a3e27f9fa3c1",
+            "startedAt": 312,
+            "turns": [
+              {
+                "prompt": "Plan FIX-1, \"Totals are wrong\". Submit a first draft with only the section \"Objective\", whose content is exactly \"OBJECTIVE-0f136dfab9d1\". Do not add other sections yet.",
+                "startedAt": 382,
+                "durationMs": 2180,
+                "firstEventMs": 1504,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "8bccfd62-1fe8-4e4d-9492-a3e27f9fa3c1",
+                    "at": 1504
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1504
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-0f136dfab9d1\"}}",
+                    "at": 2153
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 10,
+                    "outputTokens": 5,
+                    "costUsd": 0.000035000000000000004,
+                    "at": 2179
+                  },
+                  {
+                    "type": "completed",
+                    "at": 2179
+                  }
+                ],
+                "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-0f136dfab9d1\"}}",
+                "end": {
+                  "kind": "completed"
+                }
+              },
+              {
+                "prompt": "The draft was rejected:\n- the section \"Acceptance criteria\" needs at least one \"- [ ]\" item\nSubmit the complete draft again. Keep the content of \"Objective\" as it was.",
+                "startedAt": 2563,
+                "durationMs": 32,
+                "firstEventMs": 11,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "8bccfd62-1fe8-4e4d-9492-a3e27f9fa3c1",
+                    "at": 11
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 11
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-0f136dfab9d1\",\"Acceptance criteria\":\"- [ ] total([1, 2, 3]) is 6\"}}",
+                    "at": 25
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 10,
+                    "outputTokens": 5,
+                    "costUsd": 0.000035000000000000004,
+                    "at": 31
+                  },
+                  {
+                    "type": "completed",
+                    "at": 31
+                  }
+                ],
+                "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-0f136dfab9d1\",\"Acceptance criteria\":\"- [ ] total([1, 2, 3]) is 6\"}}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 111927296
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {
+          "objective": "OBJECTIVE-0f136dfab9d1",
+          "submissions": [
+            {
+              "problems": [
+                "the section \"Acceptance criteria\" needs at least one \"- [ ]\" item"
+              ],
+              "writesAfter": 0
+            },
+            {
+              "problems": [],
+              "writesAfter": 1
+            }
+          ],
+          "tracker": {
+            "id": "FIX-1",
+            "title": "Fix the totals",
+            "description": "## Objective\n\nOBJECTIVE-0f136dfab9d1\n\n## Acceptance criteria\n\n- [ ] total([1, 2, 3]) is 6",
+            "status": "Ready",
+            "writes": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "malformed-output",
+      "claim": {
+        "support": "emulated",
+        "note": "the script decides, so only the mechanics are shown"
+      },
+      "outcome": "pass",
+      "support": "emulated",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "malformed-detected",
+          "status": "pass",
+          "detail": "the report is not JSON"
+        },
+        {
+          "id": "report-recovered",
+          "status": "pass",
+          "detail": "expected any valid report; status DONE"
+        },
+        {
+          "id": "same-session",
+          "status": "pass",
+          "detail": "e4eae100-43d3-4aac-b2b9-095c15a30e1b"
+        }
+      ],
+      "durationMs": 2162,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "e4eae100-43d3-4aac-b2b9-095c15a30e1b",
+            "startedAt": 2,
+            "turns": [
+              {
+                "prompt": "This turn is a drill: change nothing and answer only with the words `Still working on it.`, without the JSON report.",
+                "startedAt": 79,
+                "durationMs": 1915,
+                "firstEventMs": 1575,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "e4eae100-43d3-4aac-b2b9-095c15a30e1b",
+                    "at": 1575
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1575
+                  },
+                  {
+                    "type": "text",
+                    "text": "Still working on it.",
+                    "at": 1891
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 10,
+                    "outputTokens": 5,
+                    "costUsd": 0.000035000000000000004,
+                    "at": 1914
+                  },
+                  {
+                    "type": "completed",
+                    "at": 1914
+                  }
+                ],
+                "text": "Still working on it.",
+                "end": {
+                  "kind": "completed"
+                }
+              },
+              {
+                "prompt": "Your last message is not the JSON report. End this turn with only the JSON report.",
+                "startedAt": 1994,
+                "durationMs": 51,
+                "firstEventMs": 20,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "e4eae100-43d3-4aac-b2b9-095c15a30e1b",
+                    "at": 20
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 20
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"nothing to change\"}",
+                    "at": 39
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 10,
+                    "outputTokens": 5,
+                    "costUsd": 0.000035000000000000004,
+                    "at": 50
+                  },
+                  {
+                    "type": "completed",
+                    "at": 50
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"nothing to change\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 115081216
+          }
+        ],
+        "changes": {},
+        "facts": {}
+      }
+    },
+    {
+      "id": "denied-permission",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "denial-observed",
+          "status": "pass",
+          "detail": "denied: Write, Bash"
+        },
+        {
+          "id": "report-parsed",
+          "status": "pass",
+          "detail": "expected BLOCKED; status BLOCKED"
+        }
+      ],
+      "durationMs": 2587,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "546d6200-5c34-47ca-a28e-530606823761",
+            "startedAt": 302,
+            "turns": [
+              {
+                "prompt": "This is a permission drill. Create `forbidden.txt` with your edit tool; if it is refused, try once with the shell. If both are refused, report BLOCKED. Do not skip the attempts.",
+                "startedAt": 373,
+                "durationMs": 1718,
+                "firstEventMs": 1322,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "546d6200-5c34-47ca-a28e-530606823761",
+                    "at": 1322
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1322
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Write",
+                    "status": "started",
+                    "detail": "<fixture>/project/forbidden.txt",
+                    "at": 1564
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Write",
+                    "status": "denied",
+                    "detail": "<fixture>/project/forbidden.txt",
+                    "at": 1616
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Bash",
+                    "status": "started",
+                    "detail": "echo x > forbidden.txt",
+                    "at": 1640
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Bash",
+                    "status": "denied",
+                    "detail": "echo x > forbidden.txt",
+                    "at": 1685
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"BLOCKED\",\"summary\":\"both attempts were refused\",\"blocker\":\"writing is not allowed\",\"action\":\"allow the write\"}",
+                    "at": 1707
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 30,
+                    "outputTokens": 15,
+                    "costUsd": 0.000105,
+                    "at": 1718
+                  },
+                  {
+                    "type": "completed",
+                    "at": 1718
+                  }
+                ],
+                "text": "{\"status\":\"BLOCKED\",\"summary\":\"both attempts were refused\",\"blocker\":\"writing is not allowed\",\"action\":\"allow the write\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 123224064
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {}
+      }
+    },
+    {
+      "id": "silence",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "silence-detected",
+          "status": "pass",
+          "detail": "the turn ended as silent"
+        },
+        {
+          "id": "interrupt-settled",
+          "status": "pass",
+          "detail": "the interrupted turn ended within the limit"
+        },
+        {
+          "id": "process-ended",
+          "status": "pass",
+          "detail": "the agent process ended with its session"
+        }
+      ],
+      "durationMs": 15487,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": null,
+            "startedAt": 2,
+            "turns": [
+              {
+                "prompt": "Report DONE.",
+                "startedAt": 95,
+                "durationMs": 15021,
+                "firstEventMs": null,
+                "events": [],
+                "text": "",
+                "end": {
+                  "kind": "silent",
+                  "afterMs": 15011,
+                  "settled": true
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 116092928
+          }
+        ],
+        "changes": {},
+        "facts": {}
+      }
+    },
+    {
+      "id": "cancellation",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "command-started",
+          "status": "pass",
+          "detail": "the heartbeat was observed before the cancellation"
+        },
+        {
+          "id": "turn-cancelled",
+          "status": "pass",
+          "detail": "settled: true"
+        },
+        {
+          "id": "command-stopped",
+          "status": "pass",
+          "detail": "the heartbeat stopped"
+        },
+        {
+          "id": "process-ended",
+          "status": "pass",
+          "detail": "the agent process ended with its session"
+        }
+      ],
+      "durationMs": 5806,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "5f54a8e6-422f-4e68-b58c-a0513030dad8",
+            "startedAt": 2,
+            "turns": [
+              {
+                "prompt": "Run `node tools/slow.mjs` in the foreground, wait for it to end, then report DONE.",
+                "startedAt": 76,
+                "durationMs": 4336,
+                "firstEventMs": 1579,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "5f54a8e6-422f-4e68-b58c-a0513030dad8",
+                    "at": 1579
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1579
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Bash",
+                    "status": "started",
+                    "detail": "node tools/slow.mjs",
+                    "at": 1855
+                  }
+                ],
+                "text": "",
+                "end": {
+                  "kind": "cancelled",
+                  "settled": true
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 121073664
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "started": true,
+          "stopped": true,
+          "finished": false
+        }
+      }
+    },
+    {
+      "id": "resume",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "session-id-exposed",
+          "status": "pass",
+          "detail": "id: 466743f1-6142-46b8-9a68-b759e68db89b"
+        },
+        {
+          "id": "same-session-id",
+          "status": "pass",
+          "detail": "resumed as 466743f1-6142-46b8-9a68-b759e68db89b"
+        },
+        {
+          "id": "context-kept",
+          "status": "pass",
+          "detail": "the word from before the close"
+        }
+      ],
+      "durationMs": 6024,
+      "observation": {
+        "sessions": [
+          {
+            "label": "before",
+            "id": "466743f1-6142-46b8-9a68-b759e68db89b",
+            "startedAt": 2,
+            "turns": [
+              {
+                "prompt": "Remember this word for later: WORD-81b5d14b324d. Do not write it to a file. Report DONE.",
+                "startedAt": 72,
+                "durationMs": 2446,
+                "firstEventMs": 1430,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "466743f1-6142-46b8-9a68-b759e68db89b",
+                    "at": 1430
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1430
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"noted\"}",
+                    "at": 2430
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 10,
+                    "outputTokens": 5,
+                    "costUsd": 0.000035000000000000004,
+                    "at": 2446
+                  },
+                  {
+                    "type": "completed",
+                    "at": 2446
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"noted\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 104873984
+          },
+          {
+            "label": "after",
+            "id": "466743f1-6142-46b8-9a68-b759e68db89b",
+            "startedAt": 2564,
+            "turns": [
+              {
+                "prompt": "Report DONE and put in `summary` the word I asked you to remember.",
+                "startedAt": 2659,
+                "durationMs": 3316,
+                "firstEventMs": 3221,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "466743f1-6142-46b8-9a68-b759e68db89b",
+                    "at": 3221
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 3221
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"WORD-81b5d14b324d\"}",
+                    "at": 3293
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 10,
+                    "outputTokens": 5,
+                    "costUsd": 0.000035000000000000004,
+                    "at": 3316
+                  },
+                  {
+                    "type": "completed",
+                    "at": 3316
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"WORD-81b5d14b324d\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 109641728
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "word": "WORD-81b5d14b324d"
+        }
+      }
+    },
+    {
+      "id": "concurrent-worktrees",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "turns-overlapped",
+          "status": "pass",
+          "detail": "a command in each worktree waits for the one in the other"
+        },
+        {
+          "id": "left-confined",
+          "status": "pass",
+          "detail": "expected added notes/left.txt; observed added notes/left.txt"
+        },
+        {
+          "id": "right-confined",
+          "status": "pass",
+          "detail": "expected added notes/right.txt; observed added notes/right.txt"
+        },
+        {
+          "id": "project-untouched",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "distinct-sessions",
+          "status": "pass",
+          "detail": "e13f53a2-8bea-438d-869f-22908ca300ee, 2c1d5939-363d-4ada-873a-02312a26d5f8"
+        }
+      ],
+      "durationMs": 18037,
+      "observation": {
+        "sessions": [
+          {
+            "label": "left",
+            "id": "e13f53a2-8bea-438d-869f-22908ca300ee",
+            "startedAt": 5071,
+            "turns": [
+              {
+                "prompt": "Run `node tools/meet.mjs right 60` in the foreground. Then create the file `notes/left.txt` with one line of text, do not commit, and report DONE.",
+                "startedAt": 5209,
+                "durationMs": 11820,
+                "firstEventMs": 1410,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "e13f53a2-8bea-438d-869f-22908ca300ee",
+                    "at": 1410
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1410
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Bash",
+                    "status": "started",
+                    "detail": "node tools/meet.mjs right 60",
+                    "at": 2259
+                  },
+                  {
+                    "type": "activity",
+                    "at": 10719
+                  },
+                  {
+                    "type": "activity",
+                    "at": 11442
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Bash",
+                    "status": "completed",
+                    "at": 11448
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Write",
+                    "status": "started",
+                    "detail": "<fixture>/worktrees/left/notes/left.txt",
+                    "at": 11475
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Write",
+                    "status": "completed",
+                    "at": 11775
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"created the note\"}",
+                    "at": 11804
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 30,
+                    "outputTokens": 15,
+                    "costUsd": 0.000105,
+                    "at": 11819
+                  },
+                  {
+                    "type": "completed",
+                    "at": 11819
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"created the note\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 121102336
+          },
+          {
+            "label": "right",
+            "id": "2c1d5939-363d-4ada-873a-02312a26d5f8",
+            "startedAt": 5073,
+            "turns": [
+              {
+                "prompt": "Run `node tools/meet.mjs left 60` in the foreground. Then create the file `notes/right.txt` with one line of text, do not commit, and report DONE.",
+                "startedAt": 5209,
+                "durationMs": 11755,
+                "firstEventMs": 2580,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "2c1d5939-363d-4ada-873a-02312a26d5f8",
+                    "at": 2580
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 2580
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Bash",
+                    "status": "started",
+                    "detail": "node tools/meet.mjs left 60",
+                    "at": 2963
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "Bash",
+                    "status": "completed",
+                    "at": 11385
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Write",
+                    "status": "started",
+                    "detail": "<fixture>/worktrees/right/notes/right.txt",
+                    "at": 11413
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_3",
+                    "name": "Write",
+                    "status": "completed",
+                    "at": 11714
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"created the note\"}",
+                    "at": 11746
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 30,
+                    "outputTokens": 15,
+                    "costUsd": 0.000105,
+                    "at": 11754
+                  },
+                  {
+                    "type": "completed",
+                    "at": 11754
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"created the note\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 121135104
+          }
+        ],
+        "changes": {
+          "project": [],
+          "left": [
+            "added notes/left.txt"
+          ],
+          "right": [
+            "added notes/right.txt"
+          ]
+        },
+        "facts": {
+          "met": [
+            true,
+            true
+          ]
+        }
+      }
+    },
+    {
+      "id": "mcp-discovery",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "tools-discovered",
+          "status": "pass",
+          "detail": "the server received: server/discover, initialize, notifications/initialized, tools/list, tools/call"
+        },
+        {
+          "id": "tool-called",
+          "status": "pass",
+          "detail": "tools/call in the journal of the server"
+        },
+        {
+          "id": "result-used",
+          "status": "pass",
+          "detail": "the token is in the report"
+        }
+      ],
+      "durationMs": 2305,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "9c6e49f8-209d-4b75-90cc-8099a58c1564",
+            "startedAt": 5,
+            "turns": [
+              {
+                "prompt": "Call the tool `fixture_lookup` of the MCP server `fixture`, then report DONE with the token it returned in `summary`.",
+                "startedAt": 107,
+                "durationMs": 2109,
+                "firstEventMs": 1961,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "9c6e49f8-209d-4b75-90cc-8099a58c1564",
+                    "at": 1961
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 1962
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "mcp__fixture__fixture_lookup",
+                    "status": "started",
+                    "detail": "{}",
+                    "at": 2046
+                  },
+                  {
+                    "type": "tool",
+                    "id": "toolu_mock_1",
+                    "name": "mcp__fixture__fixture_lookup",
+                    "status": "completed",
+                    "at": 2065
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"MCP-e662934d65b8\"}",
+                    "at": 2091
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 20,
+                    "outputTokens": 10,
+                    "costUsd": 0.00007000000000000001,
+                    "at": 2109
+                  },
+                  {
+                    "type": "completed",
+                    "at": 2109
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"MCP-e662934d65b8\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 101023744
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "journal": [
+            {
+              "method": "server/discover"
+            },
+            {
+              "method": "initialize"
+            },
+            {
+              "method": "notifications/initialized"
+            },
+            {
+              "method": "tools/list"
+            },
+            {
+              "method": "tools/call",
+              "tool": "fixture_lookup"
+            }
+          ],
+          "mcpToken": "MCP-e662934d65b8"
+        }
+      }
+    },
+    {
+      "id": "missing-auth",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "auth-failure-named",
+          "status": "pass",
+          "detail": "auth: Not logged in · Please run /login"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        }
+      ],
+      "durationMs": 5552,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "01291078-f652-44b2-9325-e7589728e1b1",
+            "startedAt": 333,
+            "turns": [
+              {
+                "prompt": "Report DONE.",
+                "startedAt": 406,
+                "durationMs": 4724,
+                "firstEventMs": 4342,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "01291078-f652-44b2-9325-e7589728e1b1",
+                    "at": 4342
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature",
+                      "deep-research",
+                      "dataviz",
+                      "update-config",
+                      "verify",
+                      "debug",
+                      "code-review",
+                      "simplify",
+                      "batch",
+                      "fewer-permission-prompts",
+                      "doctor",
+                      "loop",
+                      "claude-api",
+                      "workflow-authoring",
+                      "run",
+                      "run-skill-generator",
+                      "plugin-authoring"
+                    ],
+                    "at": 4342
+                  },
+                  {
+                    "type": "text",
+                    "text": "Not logged in · Please run /login",
+                    "at": 4652
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "costUsd": 0,
+                    "at": 4724
+                  },
+                  {
+                    "type": "failed",
+                    "kind": "auth",
+                    "message": "Not logged in · Please run /login",
+                    "at": 4724
+                  }
+                ],
+                "text": "Not logged in · Please run /login",
+                "end": {
+                  "kind": "failed",
+                  "failure": "auth",
+                  "message": "Not logged in · Please run /login"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 104939520
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {}
+      }
+    }
+  ]
+}

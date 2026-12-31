@@ -8,6 +8,7 @@ package, the root checks, CI and the plugin do not use it. Delete the folder whe
 
 ```sh
 cd experiments/agent-runtime
+npm ci                                       # the Claude Agent SDK, with a 313 MiB executable on Windows
 npm test                                     # the harness against itself, offline
 npm run typecheck                            # needs `npm ci` in the repository root
 node src/cli.ts list
@@ -68,6 +69,20 @@ to the root one.
 - Put every credential in `secrets`. Evidence is also cleaned of common token shapes, home paths, and the
   user and host names, but **read `evidence.json` before you commit it**.
 - `RESULTS-TEMPLATE.md` is the page to fill in by hand for a transport the harness cannot drive.
+
+## Claude Code (#137)
+
+The findings and the recommendation are in [results/claude/EVIDENCE.md](results/claude/EVIDENCE.md).
+
+| Driver in `drivers/` | Transport | Executable |
+| --- | --- | --- |
+| `claude-sdk-bundled.ts` | Agent SDK | The one npm installs with the SDK |
+| `claude-sdk-installed.ts` | Agent SDK | The user's, or `CLAUDE_BIN` |
+| `claude-cli.ts` | `claude -p`, one process per turn | The user's, or `CLAUDE_BIN` |
+
+Each one has a `-scripted` twin: the same Claude Code with a scripted Messages API on this machine in place of the
+model. It needs no account and costs nothing, although `--live` is still required because it starts a real agent.
+`probes/claude.ts` uses the same endpoint for what the cases do not cover: settings, permissions, effort, failures.
 
 ## Limits
 
