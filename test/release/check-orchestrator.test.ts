@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, test } from "node:test"
-import { defaultConcurrency, formatSummary, REPOSITORY_CHECKS, runChecks, shardConcurrencyFor, type CheckDefinition } from "../../scripts/check-orchestrator.ts"
+import { criticalPathOf, defaultConcurrency, formatSummary, REPOSITORY_CHECKS, runChecks, shardConcurrencyFor, type CheckDefinition, type CheckResult } from "../../scripts/check-orchestrator.ts"
 import { acquireSuiteLock } from "../../scripts/suite-lock.ts"
 import { cleanStale, tempDir } from "../support/temp.ts"
 import { git, gitFixture } from "../support/git.ts"
@@ -246,6 +246,9 @@ test("runs every check command exactly once with bounded parallelism and reports
   assert.equal(summary.ok, true, `failed: ${summary.failed.join(", ")}`)
   assert.deepEqual(summary.results.map((result) => result.id), ["one", "two", "three", "four"])
   assert.ok(summary.results.every((result) => result.status === "passed" && result.durationMs >= 250))
+  assert.ok(summary.results.every((result) => result.wallMs >= result.durationMs && result.queueMs >= 0))
+  assert.ok(summary.criticalPath.taskIds.length >= 1 && summary.criticalPath.taskIds.length <= 4)
+  assert.ok(summary.criticalPath.totalMs >= 450, `critical path ${summary.criticalPath.totalMs}ms covers the serialized work`)
   assert.deepEqual(readFileSync(path.join(dir, "runs.log"), "utf8").trim().split("\n").sort((left, right) => left.localeCompare(right)), ["four", "one", "three", "two"])
 
   const events = checks
@@ -309,10 +312,11 @@ test("the CLI runs checks once, prints per-check paths and durations, and exits 
     DEV_ROVER_SLOT_DIR: path.join(tempRoot, "slots"),
     DEV_ROVER_CACHE_DIR: path.join(tempRoot, "cache"),
   })
+  const reportFile = path.join(tempRoot, "report.json")
   const green = await runCli(project, [
     { id: "alpha", run: checkCommand("pass", "alpha") },
     { id: "beta", run: checkCommand("pass", "beta") },
-  ], ["--concurrency", "2"], env)
+  ], ["--concurrency", "2", "--report", reportFile], env)
   assert.equal(green.status, 0, green.stdout + green.stderr)
   assert.match(green.stdout, /PASS\s+alpha\s+[\d.]+s\s+log: .*alpha\.log/)
   assert.match(green.stdout, /PASS\s+beta\s+[\d.]+s\s+log: .*beta\.log/)
@@ -321,6 +325,15 @@ test("the CLI runs checks once, prints per-check paths and durations, and exits 
   const greenDir = /check logs: removed on green \((.+)\)/.exec(green.stdout)?.[1]
   assert.ok(greenDir)
   assert.equal(existsSync(greenDir), false)
+  const report = JSON.parse(readFileSync(reportFile, "utf8")) as {
+    results: Array<{ id: string; wallMs: number; queueMs: number; durationMs: number; reused: boolean }>
+    criticalPath: { taskIds: string[]; totalMs: number; queueMs: number }
+    totalMs: number
+  }
+  assert.equal(report.results.length, 2)
+  assert.ok(report.results.every((result) => result.wallMs >= result.durationMs && result.queueMs >= 0 && result.reused === false))
+  assert.ok(report.criticalPath.taskIds.length >= 1 && report.criticalPath.totalMs >= 0)
+  assert.ok(report.totalMs >= report.criticalPath.totalMs)
 
   const red = await runCli(project, [
     { id: "alpha", run: checkCommand("pass", "alpha") },
@@ -410,6 +423,54 @@ test("an orchestrator lets its child shards run concurrently in the same checkou
   assert.match(run.stdout, /PASS\s+shard-a/)
   assert.match(run.stdout, /PASS\s+shard-b/)
   assert.match(run.stdout, /all 2 checks passed/)
+})
+
+function syntheticResult(overrides: Partial<CheckResult> & Pick<CheckResult, "id" | "queuedAt" | "startedAt" | "finishedAt">): CheckResult {
+  return {
+    run: overrides.id,
+    status: "passed",
+    exitCode: 0,
+    signal: null,
+    durationMs: overrides.finishedAt - overrides.startedAt,
+    queueMs: overrides.startedAt - overrides.queuedAt,
+    wallMs: overrides.finishedAt - overrides.queuedAt,
+    logFile: "",
+    reused: false,
+    ...overrides,
+  }
+}
+
+test("critical path follows the tasks that account for elapsed time, including a slot wait", () => {
+  const sequential = criticalPathOf([
+    syntheticResult({ id: "first", queuedAt: 1000, startedAt: 1000, finishedAt: 1400 }),
+    syntheticResult({ id: "second", queuedAt: 1400, startedAt: 1400, finishedAt: 1900 }),
+    syntheticResult({ id: "parallel", queuedAt: 1000, startedAt: 1000, finishedAt: 1150 }),
+  ])
+  assert.deepEqual(sequential.taskIds, ["first", "second"])
+  assert.equal(sequential.totalMs, 900)
+
+  const slotWait = criticalPathOf([
+    syntheticResult({ id: "holder", queuedAt: 1000, startedAt: 1000, finishedAt: 1500 }),
+    syntheticResult({ id: "waiter", queuedAt: 1000, startedAt: 1500, finishedAt: 1800 }),
+  ])
+  assert.deepEqual(slotWait.taskIds, ["holder", "waiter"])
+  assert.equal(slotWait.totalMs, 800)
+  assert.equal(slotWait.queueMs, 500)
+})
+
+test("slot wait time is reported separately from execution time", async () => {
+  const dir = tempDir("dev-rover-orchestrator-queue-")
+  const script = path.join(dir, "sleep.mjs")
+  writeFileSync(script, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120)\n")
+  const summary = await runChecks([
+    { id: "holder", run: command(script) },
+    { id: "waiter", run: command(script) },
+  ], { root: dir, concurrency: 2, tempRoot: dir, env: cleanEnv({ DEV_ROVER_SLOT_BUDGET: "1" }) })
+  assert.equal(summary.ok, true, `failed: ${summary.failed.join(", ")}`)
+  assert.ok(summary.results.some((result) => result.queueMs >= 80), "one check waited for the single machine slot")
+  assert.ok(summary.results.every((result) => result.wallMs >= result.durationMs))
+  assert.ok(summary.criticalPath.queueMs >= 80)
+  assert.ok(summary.criticalPath.totalMs >= 200)
 })
 
 function writeLingeringCheck(dir: string): string {

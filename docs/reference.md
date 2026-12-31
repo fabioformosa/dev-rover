@@ -678,7 +678,14 @@ a model turn.
   ordinary runs never edit it. `npm run test:changed` maps changed source files to their test, web
   sources/tests to relevant Vitest files, and scripts/tooling/test-support/test-only changes to the tests
   that cover or import them; shared/core changes keep the full-suite fallback and docs-only changes run
-  nothing. CI runs typecheck, lint, the shards and a parallel `web` job with consistent npm caching, merges
+  nothing. `npm run check:baseline` measures cold, warm and contended check latency for representative web,
+  engine, adapter, shared-types, docs and full-plan changes with a pinned revision, Node version, CPU
+  count, slot budget and cache state, reporting per-task wall time, slot queue time, critical path and
+  reused results separately (`node scripts/check-baseline.ts --json <file>`); `npm run check:ci-map` maps
+  every local facet to its CI job and flags missing, release-only or partial integration gates
+  (`--json` prints the same map); the recorded baseline is in `docs/check-latency.md` in the repository.
+  `node scripts/check-orchestrator.ts --report <file>` writes the orchestrator timing summary as JSON.
+  CI runs typecheck, lint, the shards and a parallel `web` job with consistent npm caching, merges
   shard and web coverage artifacts in `check`, keeps the required-check failure guard and the SonarQube
   dependency on `check`.
 
