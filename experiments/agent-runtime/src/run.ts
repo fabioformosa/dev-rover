@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { rm } from "node:fs/promises"
+import type { Fixture } from "./fixture.ts"
 import { readdirSync, readFileSync } from "node:fs"
 import { arch, cpus, release } from "node:os"
 import path from "node:path"
@@ -53,12 +55,21 @@ async function runCase(driver: Driver, scenario: Scenario): Promise<CaseResult> 
   }
   try {
     await context?.closeAll()
-    context?.fixture.dispose()
+    if (context) await disposeFixture(context.fixture)
   } catch (error) {
     // Usually a process that outlived the case and still holds the directory.
     result.cleanup = clean.text(String(error))
   }
   return result
+}
+
+/** Windows can briefly lock a profile directory after the native client has exited. */
+export async function disposeFixture(fixture: Fixture) {
+  try { fixture.dispose() }
+  catch (error) {
+    if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error
+    await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
+  }
 }
 
 /** The verdict on an observation, from a run or from a recording. */

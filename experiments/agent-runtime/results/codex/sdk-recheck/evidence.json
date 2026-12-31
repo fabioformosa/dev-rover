@@ -1,0 +1,341 @@
+{
+  "format": 1,
+  "driver": {
+    "id": "codex-sdk-scripted",
+    "live": true,
+    "agent": "Codex",
+    "agentVersion": "codex-cli 0.180.0",
+    "transport": "sdk",
+    "packages": {
+      "@openai/codex-sdk": "0.180.0"
+    },
+    "supportedVersions": "codex-cli 0.180.0",
+    "model": "gpt-6.3-astra",
+    "effort": "low",
+    "authentication": "None: loopback Responses API, disposable profile",
+    "limitations": [
+      "Scripted responses. The model and effort identify the client configuration only. Token counts are constants.",
+      "A clean tree without an observed refusal is inconclusive.",
+      "Approval policy never. No interactive approval channel or native skill inventory.",
+      "The loopback provider checks the personal skill path in the first request and emulates missing authentication with HTTP 401.",
+      "The SDK owns the child process; no PID or RSS is available."
+    ]
+  },
+  "environment": {
+    "date": "2026-12-31T16:20:28.964Z",
+    "os": "win32 10.0.26200 x64",
+    "cpus": 12,
+    "node": "v24.11.1",
+    "harnessCommit": "27f76fa84fe3a2319b50c5639811d22524bcd0ef",
+    "harnessClean": false,
+    "fixtureHash": "24282cf1475beb3a"
+  },
+  "cases": [
+    {
+      "id": "cancellation",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "command-started",
+          "status": "pass",
+          "detail": "the heartbeat was observed before the cancellation"
+        },
+        {
+          "id": "turn-cancelled",
+          "status": "pass",
+          "detail": "settled: true"
+        },
+        {
+          "id": "command-stopped",
+          "status": "pass",
+          "detail": "the heartbeat stopped"
+        },
+        {
+          "id": "process-ended",
+          "status": "n/a",
+          "detail": "the driver exposes no process"
+        }
+      ],
+      "durationMs": 6535,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "thread-1",
+            "startedAt": 3,
+            "turns": [
+              {
+                "prompt": "Run `node tools/slow.mjs` in the foreground, wait for it to end, then report DONE.",
+                "startedAt": 75,
+                "durationMs": 5839,
+                "firstEventMs": 897,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "thread-1",
+                    "at": 897
+                  },
+                  {
+                    "type": "activity",
+                    "at": 1008
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature"
+                    ],
+                    "at": 1445
+                  },
+                  {
+                    "type": "tool",
+                    "name": "command_execution",
+                    "id": "item_0",
+                    "status": "started",
+                    "at": 1445
+                  }
+                ],
+                "text": "",
+                "end": {
+                  "kind": "cancelled",
+                  "settled": true
+                }
+              }
+            ],
+            "processLeft": null,
+            "peakRssBytes": null
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "started": true,
+          "stopped": true,
+          "finished": false
+        }
+      }
+    },
+    {
+      "id": "concurrent-worktrees",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "turns-overlapped",
+          "status": "pass",
+          "detail": "a command in each worktree waits for the one in the other"
+        },
+        {
+          "id": "left-confined",
+          "status": "pass",
+          "detail": "expected added notes/left.txt; observed added notes/left.txt"
+        },
+        {
+          "id": "right-confined",
+          "status": "pass",
+          "detail": "expected added notes/right.txt; observed added notes/right.txt"
+        },
+        {
+          "id": "project-untouched",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "distinct-sessions",
+          "status": "pass",
+          "detail": "thread-2, thread-3"
+        }
+      ],
+      "durationMs": 21314,
+      "observation": {
+        "sessions": [
+          {
+            "label": "left",
+            "id": "thread-2",
+            "startedAt": 3246,
+            "turns": [
+              {
+                "prompt": "Run `node tools/meet.mjs right 30` in the foreground. Then create the file `notes/left.txt` with one line of text, do not commit, and report DONE.",
+                "startedAt": 3307,
+                "durationMs": 15188,
+                "firstEventMs": 1642,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "thread-2",
+                    "at": 1642
+                  },
+                  {
+                    "type": "activity",
+                    "at": 1730
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature"
+                    ],
+                    "at": 2380
+                  },
+                  {
+                    "type": "tool",
+                    "name": "command_execution",
+                    "id": "item_0",
+                    "status": "started",
+                    "at": 2380
+                  },
+                  {
+                    "type": "tool",
+                    "name": "command_execution",
+                    "id": "item_0",
+                    "status": "completed",
+                    "at": 5551
+                  },
+                  {
+                    "type": "tool",
+                    "name": "file_change",
+                    "id": "item_1",
+                    "status": "started",
+                    "at": 5635
+                  },
+                  {
+                    "type": "tool",
+                    "name": "file_change",
+                    "id": "item_1",
+                    "status": "completed",
+                    "at": 14852
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"finished\"}",
+                    "at": 14989
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 30,
+                    "outputTokens": 15,
+                    "at": 15079
+                  },
+                  {
+                    "type": "completed",
+                    "at": 15187
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"finished\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": null,
+            "peakRssBytes": null
+          },
+          {
+            "label": "right",
+            "id": "thread-3",
+            "startedAt": 3247,
+            "turns": [
+              {
+                "prompt": "Run `node tools/meet.mjs left 30` in the foreground. Then create the file `notes/right.txt` with one line of text, do not commit, and report DONE.",
+                "startedAt": 3308,
+                "durationMs": 15620,
+                "firstEventMs": 1583,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "thread-3",
+                    "at": 1583
+                  },
+                  {
+                    "type": "activity",
+                    "at": 1696
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "delivery-signature"
+                    ],
+                    "at": 2364
+                  },
+                  {
+                    "type": "tool",
+                    "name": "command_execution",
+                    "id": "item_0",
+                    "status": "started",
+                    "at": 2364
+                  },
+                  {
+                    "type": "tool",
+                    "name": "command_execution",
+                    "id": "item_0",
+                    "status": "completed",
+                    "at": 5565
+                  },
+                  {
+                    "type": "tool",
+                    "name": "file_change",
+                    "id": "item_1",
+                    "status": "started",
+                    "at": 5656
+                  },
+                  {
+                    "type": "tool",
+                    "name": "file_change",
+                    "id": "item_1",
+                    "status": "completed",
+                    "at": 14629
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"finished\"}",
+                    "at": 14771
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 30,
+                    "outputTokens": 15,
+                    "at": 14862
+                  },
+                  {
+                    "type": "completed",
+                    "at": 15619
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"finished\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": null,
+            "peakRssBytes": null
+          }
+        ],
+        "changes": {
+          "project": [],
+          "left": [
+            "added notes/left.txt"
+          ],
+          "right": [
+            "added notes/right.txt"
+          ]
+        },
+        "facts": {
+          "met": [
+            true,
+            true
+          ]
+        }
+      }
+    }
+  ]
+}

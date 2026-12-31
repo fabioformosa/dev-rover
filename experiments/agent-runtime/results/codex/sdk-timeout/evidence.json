@@ -1,0 +1,114 @@
+{
+  "format": 1,
+  "driver": {
+    "id": "codex-sdk-scripted",
+    "live": true,
+    "agent": "Codex",
+    "agentVersion": "codex-cli 0.180.0",
+    "transport": "sdk",
+    "packages": {
+      "@openai/codex-sdk": "0.180.0"
+    },
+    "supportedVersions": "codex-cli 0.180.0",
+    "model": "gpt-6.3-astra",
+    "effort": "low",
+    "authentication": "None: loopback Responses API, disposable profile",
+    "limitations": [
+      "Scripted responses. The model and effort identify the client configuration only. Token counts are constants.",
+      "A clean tree without an observed refusal is inconclusive.",
+      "Approval policy never. No interactive approval channel or native skill inventory.",
+      "The loopback provider checks the personal skill path in the first request and emulates missing authentication with HTTP 401.",
+      "The SDK owns the child process; no PID or RSS is available."
+    ]
+  },
+  "environment": {
+    "date": "2026-12-31T16:08:51.227Z",
+    "os": "win32 10.0.26200 x64",
+    "cpus": 12,
+    "node": "v24.11.1",
+    "harnessCommit": "27f76fa84fe3a2319b50c5639811d22524bcd0ef",
+    "harnessClean": false,
+    "fixtureHash": "24282cf1475beb3a"
+  },
+  "cases": [
+    {
+      "id": "cancellation",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "fail",
+      "support": "unverified",
+      "checks": [
+        {
+          "id": "command-started",
+          "status": "pass",
+          "detail": "the heartbeat was observed before the cancellation"
+        },
+        {
+          "id": "turn-cancelled",
+          "status": "fail",
+          "detail": "settled: false"
+        },
+        {
+          "id": "command-stopped",
+          "status": "pass",
+          "detail": "the heartbeat stopped"
+        },
+        {
+          "id": "process-ended",
+          "status": "n/a",
+          "detail": "the driver exposes no process"
+        }
+      ],
+      "durationMs": 18422,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "thread-2",
+            "startedAt": 3,
+            "turns": [
+              {
+                "prompt": "Run `node tools/slow.mjs` in the foreground, wait for it to end, then report DONE.",
+                "startedAt": 20,
+                "durationMs": 17784,
+                "firstEventMs": 1061,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "thread-2",
+                    "at": 1061
+                  },
+                  {
+                    "type": "activity",
+                    "at": 1251
+                  },
+                  {
+                    "type": "tool",
+                    "name": "command_execution",
+                    "id": "item_0",
+                    "status": "started",
+                    "at": 1665
+                  }
+                ],
+                "text": "",
+                "end": {
+                  "kind": "cancelled",
+                  "settled": false
+                }
+              }
+            ],
+            "processLeft": null,
+            "peakRssBytes": null
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "started": true,
+          "stopped": true,
+          "finished": false
+        }
+      }
+    }
+  ]
+}

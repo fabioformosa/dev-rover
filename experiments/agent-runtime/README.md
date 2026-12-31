@@ -8,7 +8,7 @@ package, the root checks, CI and the plugin do not use it. Delete the folder whe
 
 ```sh
 cd experiments/agent-runtime
-npm ci                                       # the Claude Agent SDK, with a 313 MiB executable on Windows
+npm ci                                       # Claude Agent SDK and Codex SDK with native executables
 npm test                                     # the harness against itself, offline
 npm run typecheck                            # needs `npm ci` in the repository root
 node src/cli.ts list
@@ -16,6 +16,10 @@ node src/cli.ts run --out results/fake       # every case with the scripted agen
 node src/cli.ts run --case silence --defect ignores-interrupt   # what a red case looks like
 node src/cli.ts replay results/fake/evidence.json --case resume
 ```
+
+For the [Codex comparison (#138)](results/codex/EVIDENCE.md), use `node probes/codex.ts --empty-profile`
+for the local handshake, `node probes/codex.ts --scripted` for real clients with a loopback provider,
+or `node probes/codex.ts --live` for the comparison against your login.
 
 ## Cases
 
