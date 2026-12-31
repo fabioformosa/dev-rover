@@ -222,4 +222,60 @@ Flagged gaps at the baseline revision:
    `wallMs`, `queueMs`, `durationMs` and the separate `reused` entries. Do not compare `recordedMs`
    against elapsed time: it is the duration stored in the cache entry, not work done in this run.
 4. Run `npm run check:ci-map -- --json` after workflow changes and compare the entries that are not
-   `covered`.
+   `covered`. The command exits non-zero when a `required` facet is not completely covered.
+
+## Complete integration coverage (#133)
+
+`npm run check:ci-map` now classifies every facet as `required` or `optional` and fails when a
+required facet has no complete integration gate. The map after #133:
+
+| Facet | Requirement | CI gate |
+| --- | --- | --- |
+| typecheck | **REQUIRED** | `ci.yml#typecheck` |
+| lint | **REQUIRED** | `ci.yml#lint` |
+| test-plugin, test-contract, test-rest | **REQUIRED** | `ci.yml#test` matrix `[plugin, contract, rest]`, one coverage artifact per shard |
+| test-node | **REQUIRED** | covered by the three shards |
+| test-web | **REQUIRED** | `ci.yml#web` + `coverage-web` artifact |
+| test-e2e-web | **REQUIRED** | `ci.yml#e2e`: `npx playwright install --with-deps chromium` then `npm run test:e2e:web` |
+| coverage | **REQUIRED** | `ci.yml#check` downloads `coverage-*`, merges shard and web lcov into `coverage/lcov.info`, uploads `coverage` |
+| packaging, build | optional | release-only (`release.yml#check` on published tags; build is a deliberate human act excluded from repo checks) |
+| test-budget | optional | local gate, not part of the repository check plan |
+| changed-selection | optional | local-only by design; CI always runs the complete suite |
+
+### Aggregate guard
+
+`ci.yml#check` needs `[typecheck, lint, test, web, e2e]` and runs with `if: always()`. Its first guard
+runs `node scripts/check-ci-evidence.ts aggregate` with `NEEDS: ${{ toJSON(needs) }}`: only every
+required job having `result: success` passes, so a missing, skipped, cancelled or failed required job
+cannot produce a green aggregate. Next `node scripts/check-ci-map.ts` fails if any required facet has
+no complete integration gate (including browser setup for E2E). Only then does `check` download and
+merge the coverage artifacts, upload `coverage`, and write `ci-evidence.json` as the `ci-evidence`
+artifact.
+
+### Stale evidence rejection
+
+The evidence artifact records the candidate `headSha` and `baseSha` (PR head/base SHAs, or the pushed
+commit and the previous target tip), the required job results and the required coverage artifact names
+(`coverage-plugin`, `coverage-contract`, `coverage-rest`, `coverage-web`, `coverage`). Verify it against
+the candidate being integrated:
+
+```sh
+gh run download <run-id> -n ci-evidence
+node scripts/check-ci-evidence.ts verify --evidence ci-evidence.json --head <head-sha> --base <base-sha>
+```
+
+The verifier rejects incomplete evidence (missing, skipped, cancelled or failed required job or a
+missing coverage artifact) and stale evidence: a head change or a base change makes the recorded SHAs
+mismatch. Evidence only describes the exact head and base it names.
+
+### Direct target push when branch CI is unavailable
+
+When branch CI cannot be awaited, a direct target push still runs the repository's declared check from
+`.dev-rover/repo.jsonc`: `node scripts/check-orchestrator.ts` (the same command as
+`npm run check:parallel`). It runs the complete local plan `REPOSITORY_CHECKS` — typecheck, lint, the
+three Node shards, `test:web` and `test:e2e:web` (Playwright with its isolated build) — and does not
+reduce it to selection or shadow output. A red check stops the push or enters the bounded check-fixer
+loop; a green check is the local fallback proof for that exact head and base and is invalidated by any
+head or base change, which reruns the full plan. `test/release/check-ci-evidence.test.ts` covers a
+deliberate failing scenario (skipped/failed required job, stale base) and a successful candidate, and
+also proves the full local plan covers every required local facet.

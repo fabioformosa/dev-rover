@@ -12,6 +12,10 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Required integration jobs: typecheck, lint, test (the three balanced Node shards), web and e2e.
+# Every one of them must succeed for the aggregate `check` job to pass. Optional facets stay off
+# the integration path deliberately: packaging and build are release-only, test-budget and
+# changed-selection are local gates; `scripts/check-ci-map.ts` classifies each facet explicitly.
 jobs:
   typecheck:
     runs-on: ubuntu-latest
@@ -79,24 +83,38 @@ jobs:
           path: coverage/web/lcov.info
           if-no-files-found: error
 
-  check:
-    needs: [typecheck, lint, test, web]
+  e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # A job whose needs failed is skipped, and a skipped required status reports success: this job
-    # always runs, and its first step turns a red or cancelled needed job into a red check.
-    if: always()
     steps:
-      - name: Fail when a needed job did not succeed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: |
-          echo "a needed job failed or was cancelled: ${{ join(needs.*.result, ', ') }}"
-          exit 1
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e:web
+
+  check:
+    needs: [typecheck, lint, test, web, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # A job whose needs failed is skipped, and a skipped required status reports success: this job
+    # always runs, and its guard fails when a required job is missing, skipped, cancelled or failed.
+    if: always()
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Fail when a required job is missing or did not succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/check-ci-evidence.ts aggregate
+      - name: Verify every required facet has an integration gate
+        run: node scripts/check-ci-map.ts
       - uses: actions/download-artifact@v4
         with:
           pattern: coverage-*
@@ -106,6 +124,21 @@ jobs:
         with:
           name: coverage
           path: coverage/lcov.info
+          if-no-files-found: error
+      - name: Write CI evidence
+        env:
+          CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CANDIDATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_WORKFLOW: ci.yml
+          CI_EVENT: ${{ github.event_name }}
+          CI_RUN_ID: ${{ github.run_id }}
+          CI_RUN_ATTEMPT: ${{ github.run_attempt }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/check-ci-evidence.ts write --out ci-evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-evidence
+          path: ci-evidence.json
           if-no-files-found: error
 
   sonarqube:

@@ -15,7 +15,7 @@ test("CI isolates every push and cancels only superseded pull requests", () => {
   assert.match(ci, /node-version: 24/)
 })
 
-test("CI runs typecheck, lint, the declared test shards and web tests in parallel, then one aggregating check", () => {
+test("CI runs typecheck, lint, the declared test shards, web tests and Playwright E2E in parallel, then one aggregating check", () => {
   const ci = workflow("ci")
   const shards = Object.keys(SHARDS).join(", ")
   assert.match(ci, /typecheck:\s+runs-on: ubuntu-latest[\s\S]*?- run: npm run typecheck/)
@@ -28,32 +28,42 @@ test("CI runs typecheck, lint, the declared test shards and web tests in paralle
   assert.match(ci, /name: coverage-\$\{\{ matrix\.shard \}\}/)
   assert.match(ci, /path: coverage\/lcov-\$\{\{ matrix\.shard \}\}\.info/)
   assert.match(ci, /web:\s+runs-on: ubuntu-latest[\s\S]*?- run: npm run test:web[\s\S]*?name: coverage-web\s+path: coverage\/web\/lcov\.info\s+if-no-files-found: error/)
-  const webJob = ci.split("\n  web:\n")[1]!.split("\n  check:\n")[0]!
+  const webJob = ci.split("\n  web:\n")[1]!.split("\n  e2e:\n")[0]!
   assert.doesNotMatch(webJob, /^ {4}needs:/m, "the web job runs parallel and off the critical path")
-  assert.match(ci, /check:\s+needs: \[typecheck, lint, test, web\]/)
+  const e2eJob = ci.split("\n  e2e:\n")[1]!.split("\n  check:\n")[0]!
+  assert.match(e2eJob, /- run: npx playwright install --with-deps chromium/, "the E2E job installs the Chromium browser and system deps")
+  assert.match(e2eJob, /- run: npm run test:e2e:web/)
+  assert.doesNotMatch(e2eJob, /^ {4}needs:/m, "the E2E job runs parallel and off the critical path")
+  assert.match(ci, /check:\s+needs: \[typecheck, lint, test, web, e2e\]/)
   assert.match(ci, /actions\/download-artifact@v4[\s\S]*?pattern: coverage-\*/)
   assert.match(ci, /run: node scripts\/merge-lcov\.ts coverage\/lcov\.info coverage-shards\/\*\/lcov-\*\.info coverage-shards\/coverage-web\/lcov\.info/)
   assert.match(ci, /name: coverage\s+path: coverage\/lcov\.info\s+if-no-files-found: error/)
   assert.doesNotMatch(ci, /npm run check/, "the checks are separate jobs now")
   // Every npm install job uses the npm cache consistently.
   const setupBlocks = ci.split("actions/setup-node@v6").slice(1).map((block) => block.split("\n      - ")[0]!)
-  assert.ok(setupBlocks.length >= 4)
+  assert.ok(setupBlocks.length >= 6)
   for (const block of setupBlocks) assert.match(block, /cache: npm/)
-  const check = ci.split("\n  check:\n")[1]!
-  assert.doesNotMatch(check, /npm ci/, "the aggregating check only merges coverage and needs no npm install")
+  const check = ci.split("\n  check:\n")[1]!.split("\n  sonarqube:\n")[0]!
+  assert.doesNotMatch(check, /npm ci/, "the aggregating check only verifies evidence and merges coverage, and needs no npm install")
 })
 
-test("CI's required check job fails when a needed job failed or was cancelled", () => {
+test("CI's required check job fails when a needed job is missing, skipped, cancelled or failed", () => {
   const ci = workflow("ci")
-  const check = ci.split("\n  check:\n")[1]!
+  const check = ci.split("\n  check:\n")[1]!.split("\n  sonarqube:\n")[0]!
   assert.ok(check)
-  assert.match(check, /^ {4}needs: \[typecheck, lint, test, web\]$/m)
+  assert.match(check, /^ {4}needs: \[typecheck, lint, test, web, e2e\]$/m)
   // GitHub skips a job whose needs failed, and a skipped required status reports success.
   assert.match(check, /^ {4}if: always\(\)$/m, "the check job must run even when a needed job failed")
-  const guard = check.indexOf("contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')")
-  assert.ok(guard !== -1, "the check job reads the results of the jobs it needs")
+  assert.match(check, /NEEDS: \$\{\{ toJSON\(needs\) \}\}/)
+  const guard = check.indexOf("node scripts/check-ci-evidence.ts aggregate")
+  assert.ok(guard !== -1, "the check job evaluates every required job result")
+  assert.ok(guard < check.indexOf("node scripts/check-ci-map.ts"), "the aggregate guard runs before the workflow coverage check")
   assert.ok(guard < check.indexOf("node scripts/merge-lcov.ts"), "the guard runs before the merge reads shard artifacts that may not exist")
-  assert.match(check.slice(guard), /exit 1/)
+  assert.match(check, /node scripts\/check-ci-map\.ts/, "the aggregate also fails when a required facet has no integration gate")
+  assert.match(check, /CANDIDATE_HEAD: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/)
+  assert.match(check, /CANDIDATE_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/)
+  assert.match(check, /run: node scripts\/check-ci-evidence\.ts write --out ci-evidence\.json/)
+  assert.match(check, /name: ci-evidence[\s\S]*?path: ci-evidence\.json[\s\S]*?if-no-files-found: error/)
 })
 
 test("SonarQube analyzes pushes and trusted pull requests with full history", () => {

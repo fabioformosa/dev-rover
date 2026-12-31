@@ -184,5 +184,6 @@ suite/slot tokens do not change it.
 - **#134 (rollout):** keep the complete plan as the authority; the shadow report and full-plan
   fallback are the rollback path. The ordinary-change target under three minutes is plausible with
   typecheck full, lint on changed files, selected Node/web tests and full E2E (`1213.6 s` cold full
-  baseline in #129), now that #132 binds reuse to verified inputs; #133 closes CI parity. Do not equate
+  baseline in #129), now that #132 binds reuse to verified inputs; #133 closes CI parity (see
+  `docs/check-latency.md#complete-integration-coverage-133`). Do not equate
   selected green with full green; keep reporting deferred/full-fallback checks explicitly.

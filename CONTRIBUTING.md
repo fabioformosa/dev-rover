@@ -20,7 +20,7 @@ npm run check         # typecheck and full test suite
 npm run check:parallel # every repository check with bounded parallelism and per-check timing
 npm run test:timings  # optional: refresh scripts/test-shard-timings.ts from saved TAP/NDJSON durations
 npm run check:baseline # pinned cold/warm/contended check latency baseline (docs/check-latency.md)
-npm run check:ci-map   # map local check facets to CI and flag missing integration gates
+npm run check:ci-map   # classify facets required/optional; fail on a missing required integration gate
 ```
 
 `npm run typecheck`, `npm run lint`, `npm test`, `npm run test:web` and `npm run check:parallel` reuse a green
@@ -80,11 +80,23 @@ prints the full plan for typecheck, lint, Node/web/E2E checks (`--json`, `--file
 `node scripts/check-orchestrator.ts --shadow-selection` records the plan alongside the unchanged complete
 check without authorising a merge. The decision record and trial evidence are in `docs/check-selection.md`.
 
-CI (`.github/workflows/ci.yml`) runs typecheck, lint, the three test shards and a separate `web` job in
-parallel with consistent npm install caching; shard test concurrency is derived from the available CPUs
-(`DEV_ROVER_TEST_CONCURRENCY` overrides it). The `check` job downloads the shard and web coverage artifacts,
-merges them into `coverage/lcov.info`, and still fails when any needed job failed or was cancelled; SonarQube
-depends on it as before.
+CI (`.github/workflows/ci.yml`) runs the required integration jobs — typecheck, lint, the three test
+shards, web tests and the Playwright E2E job (which installs Chromium with
+`npx playwright install --with-deps chromium` before `npm run test:e2e:web`) — in parallel with consistent
+npm install caching; shard test concurrency is derived from the available CPUs
+(`DEV_ROVER_TEST_CONCURRENCY` overrides it). The `check` aggregate requires all of them, runs
+`node scripts/check-ci-evidence.ts aggregate` (fails when a required job is missing, skipped, cancelled or
+failed) and `node scripts/check-ci-map.ts` (fails when a required facet lacks a complete integration gate),
+then downloads the shard and web coverage artifacts, merges them into `coverage/lcov.info`, uploads
+`coverage`, and writes the `ci-evidence` artifact with the candidate head/base, required job results and
+coverage artifact names. `node scripts/check-ci-evidence.ts verify --evidence ci-evidence.json --head
+<head-sha> --base <base-sha>` rejects incomplete evidence and stale evidence after a head or base change.
+Packaging/build remain optional release-only facets and `test-budget`/`test:changed` optional local gates;
+`scripts/check-ci-map.ts` marks each facet required or optional explicitly. Before a direct target push
+when branch CI is unavailable, the repository's declared check `node scripts/check-orchestrator.ts` (same
+as `npm run check:parallel`) runs the complete local plan covering all required facets including E2E; a red
+check stops the push and a head or base change invalidates a previous green run (see
+`docs/check-latency.md#complete-integration-coverage-133`). SonarQube depends on `check` as before.
 
 The Desktop contribution is the zero-build Psychoscript plugin folder `gui/`: `gui/plugin.toml`
 (contract 1.22, `server-rpc` capability, version kept in sync with `package.json`) and the CommonJS

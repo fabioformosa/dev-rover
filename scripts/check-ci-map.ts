@@ -12,12 +12,15 @@ import { SHARD_NAMES } from "./test-shards.ts"
  */
 
 export type GateStatus = "covered" | "partial" | "release-only" | "missing" | "local-only"
+export type GateRequirement = "required" | "optional"
 
 export interface GateEntry {
   readonly facet: string
   readonly local: string
   readonly ci: string
   readonly status: GateStatus
+  /** A required facet must have a complete integration gate; an optional facet is deliberately outside it. */
+  readonly requirement: GateRequirement
 }
 
 export interface WorkflowFile {
@@ -127,6 +130,25 @@ function combinedStatus(statuses: readonly GateStatus[]): GateStatus {
   return "missing"
 }
 
+/** Required facets that have no complete integration gate: a non-empty list must fail the CI gate. */
+export function requiredGaps(entries: readonly GateEntry[]): GateEntry[] {
+  return entries.filter((entry) => entry.requirement === "required" && entry.status !== "covered")
+}
+
+function playwrightGate(jobs: readonly JobRef[]): { status: GateStatus; ci: string } {
+  const testJobs = jobs.filter((job) => /\bnpm run test:e2e:web\b|\bplaywright test\b|playwright\.config\.ts/.test(job.block))
+  const integration = testJobs.filter((job) => job.integration)
+  const installed = integration.filter((job) => /\bplaywright install\b/.test(job.block))
+  if (installed.length > 0) return { status: "covered", ci: installed.map(describe).join(", ") }
+  if (integration.length > 0) {
+    return { status: "partial", ci: `${integration.map(describe).join(", ")} (missing browser setup: playwright install)` }
+  }
+  if (testJobs.length > 0) {
+    return { status: "release-only", ci: `${testJobs.map(describe).join(", ")} (not on push/pull_request)` }
+  }
+  return { status: "missing", ci: "no CI job" }
+}
+
 export function buildGateMap(workflows: readonly WorkflowFile[], packageScripts: Readonly<Record<string, string>>): GateEntry[] {
   const jobs = allJobs(workflows)
   const matching = (pattern: RegExp): JobRef[] => jobs.filter((job) => pattern.test(job.block))
@@ -135,12 +157,12 @@ export function buildGateMap(workflows: readonly WorkflowFile[], packageScripts:
   const webJobs = matching(/\bnpm run test:web\b/)
   const webCoverage = (job: JobRef): boolean => /DEV_ROVER_COVERAGE:\s*"1"/.test(job.block) && /coverage\/web\/lcov\.info/.test(job.block)
   const mergeJobs = matching(/scripts\/merge-lcov\.ts/)
-  const mergeCoverage = (job: JobRef): boolean => /coverage\/lcov\.info/.test(job.block) && /actions\/upload-artifact@/.test(job.block)
+  const mergeCoverage = (job: JobRef): boolean => /coverage\/lcov\.info/.test(job.block) && /actions\/download-artifact@/.test(job.block) && /actions\/upload-artifact@/.test(job.block)
 
   const shardEntries: GateEntry[] = SHARD_NAMES.map((shard) => {
     const matches = shardJobs.filter((job) => matrixShards(job.block).includes(shard) || new RegExp(`test-shard\\.ts\\s+${shard}\\b`).test(job.block))
     const { status, ci } = gateStatus(matches)
-    return { facet: `test-${shard}`, local: `node scripts/test-shard.ts ${shard}`, ci, status }
+    return { facet: `test-${shard}`, local: `node scripts/test-shard.ts ${shard}`, ci, status, requirement: "required" }
   })
   const shardStatuses = shardEntries.map((entry) => entry.status)
   const nodeStatus = combinedStatus(shardStatuses)
@@ -170,6 +192,7 @@ export function buildGateMap(workflows: readonly WorkflowFile[], packageScripts:
     local: "DEV_ROVER_COVERAGE=1 shards/web + node scripts/merge-lcov.ts",
     ci: coverageCi,
     status: coverageStatus,
+    requirement: "required",
   }
 
   const packageMatches = matching(/\bnpm pack\b/)
@@ -179,49 +202,52 @@ export function buildGateMap(workflows: readonly WorkflowFile[], packageScripts:
   const buildGate = gateStatus(buildMatches)
 
   const playwrightMatches = matching(/\bnpm run test:e2e:web\b|\bplaywright test\b|playwright\.config\.ts/)
-  const playwrightGate = gateStatus(playwrightMatches)
+  const e2eGate = playwrightGate(playwrightMatches)
   const budgetMatches = matching(/\bnpm run test:budget\b|\bnode scripts\/test-budget\.ts\b/)
   const budgetGate = gateStatus(budgetMatches)
 
   return [
-    { facet: "typecheck", local: "npm run typecheck", ...gateStatus(matching(/\bnpm run typecheck\b/)) },
-    { facet: "lint", local: "npm run lint", ...gateStatus(matching(/\bnpm run lint\b/)) },
+    { facet: "typecheck", local: "npm run typecheck", ...gateStatus(matching(/\bnpm run typecheck\b/)), requirement: "required" },
+    { facet: "lint", local: "npm run lint", ...gateStatus(matching(/\bnpm run lint\b/)), requirement: "required" },
     ...shardEntries,
-    { facet: "test-node", local: "npm test (all Node tests)", ci: nodeCi, status: nodeStatus },
-    { facet: "test-web", local: "npm run test:web", ...gateStatus(webJobs) },
-    { facet: "test-e2e-web", local: "npm run test:e2e:web", ...playwrightGate },
+    { facet: "test-node", local: "npm test (all Node tests)", ci: nodeCi, status: nodeStatus, requirement: "required" },
+    { facet: "test-web", local: "npm run test:web", ...gateStatus(webJobs), requirement: "required" },
+    { facet: "test-e2e-web", local: "npm run test:e2e:web", ...e2eGate, requirement: "required" },
     coverageEntry,
     {
       facet: "packaging",
       local: buildPackaged ? "npm pack (prepack runs npm run build)" : "npm pack",
       ...packageGate,
+      requirement: "optional",
     },
     {
       facet: "build",
       local: "npm run build (deliberate human act, excluded from repo checks)",
       ...buildGate,
+      requirement: "optional",
     },
-    { facet: "test-budget", local: "npm run test:budget", ...budgetGate },
+    { facet: "test-budget", local: "npm run test:budget", ...budgetGate, requirement: "optional" },
     {
       facet: "changed-selection",
       local: "npm run test:changed / check:changed",
       ci: "local selector only; CI always runs the complete suite",
       status: "local-only",
+      requirement: "optional",
     },
   ]
 }
 
 export function renderGateMap(entries: readonly GateEntry[], format: "table" | "markdown" = "table"): string {
   if (format === "markdown") {
-    const lines = ["| Facet | Local | CI | Status |", "| --- | --- | --- | --- |"]
+    const lines = ["| Facet | Local | CI | Requirement | Status |", "| --- | --- | --- | --- | --- |"]
     for (const entry of entries) {
-      const cells = [entry.facet, `\`${entry.local}\``, entry.ci, `**${entry.status.toUpperCase()}**`]
+      const cells = [entry.facet, `\`${entry.local}\``, entry.ci, entry.requirement.toUpperCase(), `**${entry.status.toUpperCase()}**`]
       lines.push(`| ${cells.join(" | ")} |`)
     }
     return lines.join("\n")
   }
-  const header = ["facet", "local", "CI", "status"] as const
-  const rows = entries.map((entry) => [entry.facet, entry.local, entry.ci, entry.status.toUpperCase()])
+  const header = ["facet", "local", "CI", "requirement", "status"] as const
+  const rows = entries.map((entry) => [entry.facet, entry.local, entry.ci, entry.requirement.toUpperCase(), entry.status.toUpperCase()])
   const widths = header.map((column, index) => Math.max(column.length, ...rows.map((row) => row[index]!.length)))
   const render = (cells: readonly string[]): string => cells.map((cell, index) => index === cells.length - 1 ? cell : cell.padEnd(widths[index]!)).join("  ")
   return [render(header), widths.map((width) => "-".repeat(width)).join("  "), ...rows.map(render)].join("\n")
@@ -243,16 +269,22 @@ export function loadGateMap(root = process.cwd()): GateEntry[] {
 function main(): void {
   const json = process.argv.slice(2).includes("--json")
   const entries = loadGateMap()
+  const gaps = requiredGaps(entries)
   if (json) {
-    console.log(JSON.stringify({ entries }, null, 2))
-    return
+    console.log(JSON.stringify({ entries, requiredGaps: gaps, ok: gaps.length === 0 }, null, 2))
+  } else {
+    console.log(renderGateMap(entries))
+    const optional = entries.filter((entry) => entry.requirement === "optional" && (entry.status === "missing" || entry.status === "release-only" || entry.status === "partial"))
+    if (optional.length > 0) {
+      const flagged = optional.map((entry) => `${entry.facet} (${entry.status})`).join(", ")
+      console.log(`\noptional facets not on the integration path: ${flagged}`)
+    }
+    if (gaps.length > 0) {
+      const flagged = gaps.map((entry) => `${entry.facet} (${entry.status})`).join(", ")
+      console.error(`\nrequired integration gates missing or incomplete: ${flagged}`)
+    }
   }
-  console.log(renderGateMap(entries))
-  const missing = entries.filter((entry) => entry.status === "missing" || entry.status === "release-only" || entry.status === "partial")
-  if (missing.length > 0) {
-    const flagged = missing.map((entry) => `${entry.facet} (${entry.status})`).join(", ")
-    console.log(`\nflagged: ${flagged}`)
-  }
+  if (gaps.length > 0) process.exitCode = 1
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
