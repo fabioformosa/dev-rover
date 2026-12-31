@@ -2037,12 +2037,18 @@ responses in tests). `engine/` imports nothing from OpenCode.
 
 Three things keep that table honest instead of aspirational:
 
-- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts`,
-  web sources and web tests to their relevant Vitest files, and scripts/tooling/test-support/test-only
-  changes to the tests that cover or import them. Shared/core changes (schema, templates, presets,
-  skills, package files, root build/test configs, `types.ts`) still fall back to the full suite, and
-  documentation-only changes run nothing. It is how a commit gets the tier it touches in seconds,
-  which is what makes "every commit" true for levels 1-3.
+- `npm run test:changed` maps a changed `src/<area>/<file>.ts` to its `test/<area>/<file>.test.ts`, to
+  transitive reverse dependents and to tests that reference runtime assets or fixtures; web sources and
+  web tests map to their relevant Vitest files, changed web inputs (`web/index.html`, styles, setup) to
+  all web tests, and scripts/tooling/test-support/test-only changes to the tests that cover or import
+  them. Shared/core changes (schema, templates, presets, skills, package files, root build/test configs,
+  `types.ts`), uncertain contracts (`gui/plugin.toml`), unmapped changes and a missing merge base fall
+  back to the complete plan with an explicit reason; documentation-only changes run nothing.
+  `npm run check:selection` prints the typecheck/lint/Node/web/E2E plan and
+  `check-orchestrator.ts --shadow-selection` records it alongside the unchanged complete check without
+  authorising a merge. The selector vs npm-workspaces/Nx trial decision and evidence are in
+  `docs/check-selection.md`: keep the existing runners and in-repo selector. It is how a commit gets the
+  tier it touches in seconds, which is what makes "every commit" true for levels 1-3.
 - Documented full scripts and the orchestrator share a content-keyed green-result cache in a
   user-private uid-scoped (username-scoped on Windows) OS temp root per checkout (cache facets keyed by
   the content fingerprint of tracked and untracked non-ignored files plus facet/scope/flags; 0700

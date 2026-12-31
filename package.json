@@ -49,6 +49,7 @@
     "test:contract": "node scripts/test-suite.ts \"test/adapters/*.test.ts\" \"test/repos/*.test.ts\"",
     "test:plugin": "node scripts/test-suite.ts \"test/plugin/*.test.ts\"",
     "test:changed": "node scripts/test-changed.ts",
+    "check:selection": "node scripts/check-selection.ts",
     "test:clean": "node scripts/test-clean.ts",
     "test:budget": "node scripts/test-budget.ts",
     "build:web": "vite build --config vite.web.config.ts",
