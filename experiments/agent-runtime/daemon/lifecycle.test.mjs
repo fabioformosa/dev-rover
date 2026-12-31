@@ -12,6 +12,8 @@ import { discover, request } from "./client.mjs"
 import { Store } from "./store.mjs"
 
 const exec = promisify(execFile)
+process.umask(0o077)
+const authenticated = new Map()
 const cliPath = path.join(import.meta.dirname, "client.mjs")
 const serverPath = path.join(import.meta.dirname, "server.mjs")
 const input = (project = "alpha", task = "task", requestID = "request") =>
@@ -19,15 +21,19 @@ const input = (project = "alpha", task = "task", requestID = "request") =>
 
 async function cli(root, action, body = {}) {
   const { stdout } = await exec(process.execPath, [cliPath, root, action, JSON.stringify(body)], { timeout: 12000 })
+  const endpoint = await discover(root).catch(() => null)
+  if (endpoint) authenticated.set(root, endpoint)
   return JSON.parse(stdout)
 }
 
 function fixture(t) {
   const root = tempDir("daemon-life-")
   t.after(async () => {
-    const endpoint = await discover(root).catch(() => null)
+    const endpoint = await discover(root).catch(() => authenticated.get(root))
     if (endpoint) {
       // Only an authenticated instance from this fixture may be terminated.
+      const health = await request(endpoint, "/health").then((response) => response.json()).catch(() => null)
+      if (health?.instance !== endpoint.instance) return
       try { process.kill(endpoint.pid, "SIGKILL") } catch { /* already stopped */ }
       await waitFor(async () => !(await discover(root).catch(() => null)))
     }
@@ -72,11 +78,12 @@ test("two cold terminal clients converge; retries, projects, slots and discovery
   const snapshot = await cli(root, "snapshot", { project: "alpha" })
   assert.equal(snapshot.runs.length, 1)
   const saved = readFileSync(path.join(root, "endpoint.json"), "utf8")
-  writeFileSync(path.join(root, "endpoint.json"), JSON.stringify({ ...endpoint, protocol: 99 }))
-  await assert.rejects(() => cli(root, "status"), /protocol-mismatch/)
-  writeFileSync(path.join(root, "endpoint.json"), JSON.stringify({ ...endpoint, instance: "wrong" }))
-  await assert.rejects(() => cli(root, "status"), /identity-mismatch/)
-  writeFileSync(path.join(root, "endpoint.json"), saved)
+  try {
+    writeFileSync(path.join(root, "endpoint.json"), JSON.stringify({ ...endpoint, protocol: 99 }))
+    await assert.rejects(() => cli(root, "status"), /protocol-mismatch/)
+    writeFileSync(path.join(root, "endpoint.json"), JSON.stringify({ ...endpoint, instance: "wrong" }))
+    await assert.rejects(() => cli(root, "status"), /identity-mismatch/)
+  } finally { writeFileSync(path.join(root, "endpoint.json"), saved) }
   assert.equal((await cli(root, "status")).instance, left.instance)
 })
 
@@ -156,8 +163,8 @@ test("browser bootstrap is one-use and sessions cannot cross projects", async (t
 
 // Recovery probes below use actual child termination, never an exception standing
 // in for a process crash. The parent's handles let the tests await OS lock release.
-async function foreground(root, fault) {
-  const child = spawn(process.execPath, [serverPath, root, ...(fault ? [fault] : [])], { stdio: ["ignore", "pipe", "pipe"] })
+async function foreground(root, fault = "none", sessionMs = 300000) {
+  const child = spawn(process.execPath, [serverPath, root, fault, String(sessionMs)], { stdio: ["ignore", "pipe", "pipe"] })
   const exit = once(child, "exit")
   let errors = ""
   child.stderr.on("data", (chunk) => { errors += chunk })
@@ -296,4 +303,66 @@ test("killing migration v2 rolls back DDL and ledger; restart upgrades v1 and re
   t.after(() => future.child.kill())
   assert.notEqual((await future.exit)[0], 0)
   assert.match(future.errors(), /newer-schema/)
+})
+
+test("an already-open browser event stream closes when its session expires", async (t) => {
+  const root = fixture(t)
+  const server = await foreground(root, "none", 500)
+  t.after(() => server.child.kill())
+  const endpoint = await waitFor(() => discover(root))
+  const { ticket } = await (await request(endpoint, "/ticket", { project: "alpha" })).json()
+  const session = await fetch(endpoint.url + "/exchange", {
+    method: "POST", headers: { Origin: endpoint.url, "Content-Type": "application/json" },
+    body: JSON.stringify({ ticket }),
+  })
+  const cookie = session.headers.get("set-cookie")
+  const stream = await fetch(endpoint.url + "/events?project=alpha&cursor=0", {
+    headers: { Cookie: cookie }, signal: AbortSignal.timeout(3000),
+  })
+  assert.equal(stream.status, 200)
+  // Without server-side stream expiry this fails on the request deadline.
+  await stream.text()
+  assert.equal((await fetch(endpoint.url + "/snapshot?project=alpha", { headers: { Cookie: cookie } })).status, 401)
+})
+
+test("a quiet project watcher stays attached across other-project retention rollover", async (t) => {
+  const root = fixture(t)
+  const run = await cli(root, "submit", input())
+  const endpoint = await discover(root)
+  const cursor = (await cli(root, "snapshot", { project: "alpha" })).cursor
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const stream = await request(endpoint, `/events?project=alpha&cursor=${cursor}`, undefined, { signal: controller.signal })
+  const reader = stream.body.getReader()
+  await reader.read()
+  for (let i = 0; i < 24; i++) {
+    const other = await (await request(endpoint, "/submit", input("beta", `task-${i}`, `request-${i}`))).json()
+    await request(endpoint, "/stop", { project: "beta", id: other.id })
+  }
+  await request(endpoint, "/finish", { project: "alpha", id: run.id })
+  const result = await reader.read()
+  const frame = new TextDecoder().decode(result.value)
+  assert.match(frame, /"type":"approval"/)
+  assert.doesNotMatch(frame, /event: resync/)
+})
+
+test("a startup contender exits before an idle daemon is explicitly shut down", async (t) => {
+  const root = fixture(t)
+  await cli(root, "status")
+  const contender = await foreground(root)
+  t.after(() => contender.child.kill())
+  // Observe process readiness rather than timing its Node startup.
+  const ready = path.join(root, "contender-ready")
+  const observed = spawn(process.execPath, [serverPath, root, "contender-ready"], { stdio: "ignore" })
+  const exited = once(observed, "exit")
+  t.after(() => observed.kill())
+  await waitFor(() => { try { return readFileSync(ready, "utf8") === "ready" } catch { return false } })
+  await cli(root, "shutdown")
+  const result = await Promise.race([
+    exited,
+    new Promise((resolve) => setTimeout(() => resolve("contender-restarted"), 1500)),
+  ])
+  assert.notEqual(result, "contender-restarted")
+  await contender.exit
+  assert.equal(await discover(root), null)
 })

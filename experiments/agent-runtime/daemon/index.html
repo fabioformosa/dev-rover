@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Daemon lifecycle probe — #139</title>
+    <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Daemon lifecycle probe</h1>
+      <p>Isolated experiment #139 · fake workers and tracker</p>
+      <p id="status" role="status">Connecting…</p>
+      <button id="detach" type="button">Detach</button>
+      <button id="reconnect" type="button">Reconnect</button>
+      <h2>Project runs</h2>
+      <ul id="runs"><li>Loading…</li></ul>
+      <h2>Events since connection</h2>
+      <p>Reconnect uses the saved cursor. Detach leaves work running.</p>
+      <ol id="events"></ol>
+    </main>
+  </body>
+</html>

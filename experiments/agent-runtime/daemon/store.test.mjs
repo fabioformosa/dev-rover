@@ -3,6 +3,8 @@ import { test } from "node:test"
 import { tempDir } from "../../../test/support/temp.ts"
 import { Store } from "./store.mjs"
 
+process.umask(0o077)
+
 function fixture(t) {
   const store = new Store(tempDir("daemon-store-"))
   t.after(() => store.close())

@@ -205,10 +205,14 @@ export class Store {
     })
   }
 
+  cursor() {
+    return this.db.prepare("SELECT coalesce(max(sequence),0) AS n FROM events").get().n
+  }
+
   snapshot(project) {
     // No await: a single owner reads state and high-water cursor together.
     return {
-      cursor: this.db.prepare("SELECT coalesce(max(sequence),0) AS n FROM events").get().n,
+      cursor: this.cursor(),
       runs: this.db.prepare("SELECT * FROM runs WHERE project=? ORDER BY rowid").all(project),
     }
   }

@@ -7,9 +7,12 @@ import { privateRoot } from "./local.mjs"
 import { ProbeError, Store } from "./store.mjs"
 
 process.umask(0o077)
-const [root, failpoint] = process.argv.slice(2)
+const [root, failpoint, lifetime = "300000"] = process.argv.slice(2)
+const sessionMs = Number(lifetime)
+if (!Number.isSafeInteger(sessionMs) || sessionMs < 1 || sessionMs > 300000) throw new Error("invalid-session-lifetime")
 privateRoot(root)
-const ownership = new DatabaseSync(path.join(root, "owner.sqlite"), { timeout: 1000 })
+const ownership = new DatabaseSync(path.join(root, "owner.sqlite"), { timeout: 0 })
+if (failpoint === "contender-ready") writeFileSync(path.join(root, "contender-ready"), "ready", { mode: 0o600 })
 try {
   // Hold for the entire daemon lifetime; SQLite releases this on process death.
   ownership.exec("BEGIN IMMEDIATE")
@@ -62,13 +65,14 @@ function expire(map) {
   for (const [key, value] of map) if (value.expires <= Date.now()) map.delete(key)
 }
 
-function stream(response, project, cursor) {
+function stream(response, project, cursor, expires) {
   const events = store.replay(project, cursor)
   response.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" })
   response.write(": attached\n\n")
   const client = { response, project, cursor }
   streams.add(client)
-  response.on("close", () => streams.delete(client))
+  const timer = expires === undefined ? undefined : setTimeout(() => response.end(), Math.max(1, expires - Date.now()))
+  response.on("close", () => { clearTimeout(timer); streams.delete(client) })
   publish(client, events)
 }
 
@@ -78,6 +82,9 @@ function publish(client, events) {
     client.cursor = event.sequence
     if (!writable) { client.response.end(); break }
   }
+  // Inspecting a committed batch also consumes unrelated projects' positions.
+  // A quiet project must not age out while its subscriber is actively attached.
+  client.cursor = store.cursor()
 }
 
 store.onEvents = () => {
@@ -91,16 +98,18 @@ store.onEvents = () => {
 
 const server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (request, response) => {
   response.setHeader("Cache-Control", "no-store")
-  response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+  response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
   response.setHeader("X-Content-Type-Options", "nosniff")
   response.setHeader("Referrer-Policy", "no-referrer")
   try {
     if (request.headers.host !== `127.0.0.1:${endpoint.port}` ||
         (request.headers.origin && request.headers.origin !== endpoint.url)) throw new ProbeError("origin-or-host", 403)
     const url = new URL(request.url, endpoint.url)
-    if (request.method === "GET" && ["/", "/app.js"].includes(url.pathname)) {
-      response.setHeader("Content-Type", url.pathname === "/" ? "text/html; charset=utf-8" : "text/javascript")
-      response.end(readFileSync(new URL(url.pathname === "/" ? "./index.html" : "./app.js", import.meta.url)))
+    const assets = { "/": ["./index.html", "text/html; charset=utf-8"], "/app.js": ["./app.js", "text/javascript"], "/app.css": ["./app.css", "text/css"] }
+    if (request.method === "GET" && Object.hasOwn(assets, url.pathname)) {
+      const [file, type] = assets[url.pathname]
+      response.setHeader("Content-Type", type)
+      response.end(readFileSync(new URL(file, import.meta.url)))
       return
     }
     if (request.method === "GET" && url.pathname === "/favicon.ico") { response.writeHead(204); response.end(); return }
@@ -114,15 +123,15 @@ const server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, asyn
       if (request.headers.origin !== endpoint.url) throw new ProbeError("origin-required", 403)
       const ticket = tickets.get(body.ticket)
       tickets.delete(body.ticket)
-      if (!ticket) throw new ProbeError("invalid-ticket", 401)
+      if (!ticket || ticket.expires <= Date.now()) throw new ProbeError("invalid-ticket", 401)
       if (sessions.size >= 32) throw new ProbeError("session-limit", 429)
       const id = randomBytes(32).toString("hex")
-      sessions.set(id, { project: ticket.project, expires: Date.now() + 300000 })
-      response.setHeader("Set-Cookie", `probe=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=300`)
+      sessions.set(id, { project: ticket.project, expires: Date.now() + sessionMs })
+      response.setHeader("Set-Cookie", `probe=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.ceil(sessionMs / 1000)}`)
       send(response, 200, { connected: true })
       return
     }
-    if (!bearer && !session) throw new ProbeError("unauthenticated", 401)
+    if (!bearer && (!session || session.expires <= Date.now())) throw new ProbeError("unauthenticated", 401)
     if (!bearer && request.method === "POST" && request.headers.origin !== endpoint.url) throw new ProbeError("origin-required", 403)
     if (request.method === "GET" && url.pathname === "/health") {
       send(response, 200, { instance, pid: process.pid, protocol: 1 })
@@ -140,7 +149,7 @@ const server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, asyn
     if (request.method === "GET" && url.pathname === "/snapshot") { send(response, 200, store.snapshot(project)); return }
     if (request.method === "GET" && url.pathname === "/events") {
       const cursor = Number(request.headers["last-event-id"] ?? url.searchParams.get("cursor") ?? 0)
-      try { stream(response, project, cursor) } catch (error) {
+      try { stream(response, project, cursor, bearer ? undefined : session.expires) } catch (error) {
         if (error.message !== "resync") throw error
         send(response, 409, { error: "resync", snapshot: store.snapshot(project) })
       }

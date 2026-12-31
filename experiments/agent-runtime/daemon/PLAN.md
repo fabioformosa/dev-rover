@@ -4,7 +4,8 @@ Source: [#139](https://github.com/fabioformosa/dev-rover/issues/139),
 [parent experiment rules](https://github.com/fabioformosa/dev-rover/issues/127),
 [architecture](https://github.com/fabioformosa/dev-rover/wiki/Standalone-Daemon).
 
-Everything lives in this private, dependency-free package on an isolated branch.
+Everything lives in this private package on an isolated branch. The runtime has
+no dependencies; the optional browser probe pins its own Playwright dev dependency.
 No production imports, package changes, CI gates, release changes or vendor calls.
 The existing root `tasks/` belongs to another initiative.
 
@@ -46,7 +47,7 @@ The existing root `tasks/` belongs to another initiative.
 
 ## Completion
 
-- [ ] Focused tests pass, including actual process termination.
-- [ ] Browser, two CLIs and detached lifetime have recorded observations.
-- [ ] Unsupported/unverified cases and delivery dependencies are explicit.
+- [x] Focused tests pass, including actual process termination.
+- [x] Browser, two CLIs and detached lifetime have recorded observations.
+- [x] Unsupported/unverified cases and delivery dependencies are explicit.
 - [ ] Independent review and packaging/test-discovery isolation checked.

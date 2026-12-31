@@ -3,10 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "node --test --test-concurrency=1 store.test.mjs lifecycle.test.mjs",
     "test:store": "node --test store.test.mjs",
-    "test:lifecycle": "node --test --test-concurrency=1 lifecycle.test.mjs"
+    "test:lifecycle": "node --test --test-concurrency=1 lifecycle.test.mjs",
+    "probe:browser": "playwright test --config browser.config.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
   }
 }
