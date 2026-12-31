@@ -1,6 +1,6 @@
 import { useRef, useState } from "react"
 import type { AddProjectResponse, ProjectInspection } from "../../../src/ui/contracts/index.ts"
-import type { FetchLike } from "../api.ts"
+import { ApiError, type FetchLike } from "../api.ts"
 import { errorMessage } from "../errors.ts"
 import { useAddProject, useInspectProject, usePickFolder } from "../queries.ts"
 import { PathAddForm } from "./PathAddForm.tsx"
@@ -11,6 +11,8 @@ export interface AddProjectDialogProps {
   readonly onClose: () => void
   readonly onAdded: (result: AddProjectResponse) => void
 }
+
+const PICKER_BUSY_MESSAGE = "A folder dialog is already open. Finish or close it, then try again."
 
 /** Add-project modal: native Choose folder action with inspection and confirmation, plus typed-path fallback. */
 export function AddProjectDialog({ fetchImpl, onClose, onAdded }: AddProjectDialogProps) {
@@ -43,7 +45,9 @@ export function AddProjectDialog({ fetchImpl, onClose, onAdded }: AddProjectDial
         setInspecting(false)
       }
     } catch (failure) {
-      setPickerError(errorMessage(failure, "The folder dialog could not be opened."))
+      setPickerError(failure instanceof ApiError && failure.code === "PICKER_BUSY"
+        ? PICKER_BUSY_MESSAGE
+        : errorMessage(failure, "The folder dialog could not be opened."))
     }
   }
 

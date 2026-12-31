@@ -10,8 +10,11 @@ import {
   UiRuntime,
   UiServiceError,
   WINDOWS_DIALOG_INVOCATION,
+  WINDOWS_LEGACY_DIALOG_INVOCATION,
+  WINDOWS_MODERN_DIALOG_INVOCATION,
   linuxDialogInvocations,
   type DialogChild,
+  type DialogInvocation,
   type DialogSpawn,
   type DialogSpawnOptions,
   type FolderPickerPort,
@@ -111,21 +114,27 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
   }
 }
 
+function decodedScript(invocation: DialogInvocation): string {
+  return Buffer.from(invocation.args.at(-1)!, "base64").toString("utf16le")
+}
+
 describe("native folder dialog adapters", () => {
-  it("invokes the fixed non-shell Windows PowerShell/Windows Forms dialog and classifies its result", async () => {
+  it("invokes the fixed non-shell modern Windows Common Item Dialog and classifies its result", async () => {
     const selected = createFakeSpawn((_call, child) => child.complete(0, "C:\\work\\repo\r\n"))
     const picker = new SystemFolderPicker({ platform: "win32", env: {}, spawn: selected.spawn })
     assert.deepEqual(await picker.pick(), { status: "selected", path: "C:\\work\\repo" })
     assert.equal(selected.calls.length, 1)
     assert.equal(selected.calls[0]!.command, WINDOWS_DIALOG_INVOCATION.command)
     assert.deepEqual(selected.calls[0]!.args, WINDOWS_DIALOG_INVOCATION.args)
+    assert.deepEqual(selected.calls[0]!.args, WINDOWS_MODERN_DIALOG_INVOCATION.args)
     assert.equal(selected.calls[0]!.options.shell, false)
     assert.equal(selected.calls[0]!.options.windowsHide, true)
     assert.deepEqual(selected.calls[0]!.options.stdio, ["ignore", "pipe", "pipe"])
-    const encoded = selected.calls[0]!.args.at(-1)!
-    const script = Buffer.from(encoded, "base64").toString("utf16le")
-    assert.match(script, /System\.Windows\.Forms\.FolderBrowserDialog/)
+    const script = decodedScript(WINDOWS_MODERN_DIALOG_INVOCATION)
+    assert.match(script, /IFileOpenDialog/)
+    assert.match(script, /FOS_PICKFOLDERS/)
     assert.match(script, /\[System\.Text\.Encoding\]::UTF8\.GetBytes/)
+    assert.doesNotMatch(script, /FolderBrowserDialog/)
     assert.ok(!selected.calls[0]!.args.some((arg) => arg.includes("C:\\work\\repo")), "no request path reaches the command line")
 
     const nonAsciiPath = "C:\\Utenti\\Città\\repo"
@@ -134,18 +143,67 @@ describe("native folder dialog adapters", () => {
     const unicode = createFakeSpawn((_call, child) => child.completeBytes(0, [nonAsciiBytes.subarray(0, splitAt), nonAsciiBytes.subarray(splitAt)]))
     const unicodePicker = new SystemFolderPicker({ platform: "win32", env: {}, spawn: unicode.spawn })
     assert.deepEqual(await unicodePicker.pick(), { status: "selected", path: nonAsciiPath })
+  })
 
+  it("treats modern Windows cancellation as a normal result and never invokes the legacy fallback", async () => {
     const cancelled = createFakeSpawn((_call, child) => child.complete(0, "", ""))
     const cancelling = new SystemFolderPicker({ platform: "win32", env: {}, spawn: cancelled.spawn })
     assert.deepEqual(await cancelling.pick(), { status: "cancelled" })
+    assert.equal(cancelled.calls.length, 1)
+    assert.deepEqual(cancelled.calls[0]!.args, WINDOWS_MODERN_DIALOG_INVOCATION.args)
+    assert.ok(!cancelled.calls.some((call) => JSON.stringify(call.args) === JSON.stringify(WINDOWS_LEGACY_DIALOG_INVOCATION.args)))
+  })
 
-    const failed = createFakeSpawn((_call, child) => child.complete(1, "", "dialog failed"))
-    const failing = new SystemFolderPicker({ platform: "win32", env: {}, spawn: failed.spawn })
+  it("falls back to the legacy Windows Forms dialog only when the modern helper fails before showing", async () => {
+    const fallback = createFakeSpawn((_call, child, index) => {
+      if (index === 0) child.complete(2, "", "Add-Type failed")
+      else child.complete(0, "C:\\work\\legacy\r\n")
+    })
+    const picker = new SystemFolderPicker({ platform: "win32", env: {}, spawn: fallback.spawn })
+    assert.deepEqual(await picker.pick(), { status: "selected", path: "C:\\work\\legacy" })
+    assert.equal(fallback.calls.length, 2)
+    assert.deepEqual(fallback.calls[0]!.args, WINDOWS_MODERN_DIALOG_INVOCATION.args)
+    assert.deepEqual(fallback.calls[1]!.args, WINDOWS_LEGACY_DIALOG_INVOCATION.args)
+    assert.equal(fallback.calls[1]!.options.shell, false)
+    const legacyScript = decodedScript(WINDOWS_LEGACY_DIALOG_INVOCATION)
+    assert.match(legacyScript, /System\.Windows\.Forms\.FolderBrowserDialog/)
+
+    const missingModern = createFakeSpawn((_call, child, index) => {
+      if (index === 0) child.fail("ENOENT")
+      else child.complete(0, "C:\\work\\second\r\n")
+    })
+    const missingPicker = new SystemFolderPicker({ platform: "win32", env: {}, spawn: missingModern.spawn })
+    assert.deepEqual(await missingPicker.pick(), { status: "selected", path: "C:\\work\\second" })
+    assert.deepEqual(missingModern.calls.map((call) => call.args), [
+      WINDOWS_MODERN_DIALOG_INVOCATION.args,
+      WINDOWS_LEGACY_DIALOG_INVOCATION.args,
+    ])
+  })
+
+  it("returns PICKER_UNAVAILABLE without the legacy fallback when the modern dialog fails after showing", async () => {
+    const postDisplay = createFakeSpawn((_call, child) => child.complete(3, "", "GetResult failed"))
+    const failing = new SystemFolderPicker({ platform: "win32", env: {}, spawn: postDisplay.spawn })
     await assert.rejects(failing.pick(), (error: unknown) => error instanceof UiServiceError && error.status === 503 && error.code === "PICKER_UNAVAILABLE")
+    assert.equal(postDisplay.calls.length, 1, "a post-display failure never spawns the legacy dialog")
+    assert.deepEqual(postDisplay.calls[0]!.args, WINDOWS_MODERN_DIALOG_INVOCATION.args)
+    const script = decodedScript(WINDOWS_MODERN_DIALOG_INVOCATION)
+    assert.match(script, /exit 3/)
+  })
+
+  it("returns PICKER_UNAVAILABLE when both Windows dialogs fail", async () => {
+    const bothFailed = createFakeSpawn((_call, child) => child.complete(1, "", "dialog failed"))
+    const failing = new SystemFolderPicker({ platform: "win32", env: {}, spawn: bothFailed.spawn })
+    await assert.rejects(failing.pick(), (error: unknown) => error instanceof UiServiceError && error.status === 503 && error.code === "PICKER_UNAVAILABLE")
+    assert.equal(bothFailed.calls.length, 2)
+    assert.deepEqual(bothFailed.calls.map((call) => call.args), [
+      WINDOWS_MODERN_DIALOG_INVOCATION.args,
+      WINDOWS_LEGACY_DIALOG_INVOCATION.args,
+    ])
 
     const missing = createFakeSpawn((_call, child) => child.fail("ENOENT"))
     const missingPicker = new SystemFolderPicker({ platform: "win32", env: {}, spawn: missing.spawn })
     await assert.rejects(missingPicker.pick(), (error: unknown) => error instanceof UiServiceError && error.status === 503 && error.code === "PICKER_UNAVAILABLE")
+    assert.equal(missing.calls.length, 2)
   })
 
   it("invokes the fixed macOS osascript dialog and treats the user cancellation as a normal result", async () => {
@@ -223,6 +281,7 @@ describe("native folder dialog adapters", () => {
     await waitFor(() => fake.children.length === 1)
     await picker.dispose()
     assert.equal(fake.children[0]!.killed, true)
+    assert.equal(fake.children.length, 1, "disposal never falls back to another dialog")
     const error = await outcome
     assert.ok(error instanceof UiServiceError && error.code === "PICKER_UNAVAILABLE")
     await assert.rejects(picker.pick(), (reason: unknown) => reason instanceof UiServiceError && reason.code === "PICKER_UNAVAILABLE")

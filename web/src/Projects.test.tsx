@@ -270,6 +270,10 @@ function hasCall(server: ReturnType<typeof createFakeServer>, method: string, ur
     call.method === method && call.url === url && (body === undefined || JSON.stringify(call.body) === JSON.stringify(body)))
 }
 
+function pickCalls(server: ReturnType<typeof createFakeServer>): number {
+  return server.state.calls.filter((call) => call.method === "POST" && call.url === "/api/folders/pick").length
+}
+
 beforeEach(() => {
   window.matchMedia = vi.fn().mockImplementation(() => ({
     matches: false,
@@ -630,6 +634,72 @@ describe("native folder picker dialog", () => {
     await waitFor(() => expect(listRow("/home/u/dev/beta")).not.toBeNull())
     expect(hasCall(server, "POST", "/api/projects", { path: "~/dev/beta" })).toBe(true)
     expect(screen.getAllByText("Project added.").length).toBeGreaterThan(0)
+  })
+
+  it("shows an inline busy alert on PICKER_BUSY without retrying, re-enables Choose folder and completes a manual retry", async () => {
+    const alpha = inspection("alpha", { canonicalPath: "/home/u/dev/alpha" })
+    const server = createFakeServer({
+      pickResults: [
+        { status: 409, code: "PICKER_BUSY", message: "A folder dialog is already open." },
+        { status: "selected", path: "/home/u/dev/alpha" },
+      ],
+      inspections: { "path:/home/u/dev/alpha": alpha },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    const alert = await within(dialog).findByRole("alert")
+    expect(alert).toHaveTextContent(/folder dialog is already open/i)
+    expect(alert).toHaveTextContent(/finish or close it/i)
+    expect(alert).toHaveTextContent(/try again/i)
+    const choose = within(dialog).getByRole("button", { name: "Choose folder" })
+    await waitFor(() => expect(choose).toBeEnabled())
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(pickCalls(server)).toBe(1)
+    expect(hasCall(server, "POST", "/api/projects/inspect")).toBe(false)
+
+    await user.click(choose)
+    expect(await within(dialog).findByText("/home/u/dev/alpha")).toBeInTheDocument()
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument()
+    expect(pickCalls(server)).toBe(2)
+    expect(hasCall(server, "POST", "/api/projects/inspect", { path: "/home/u/dev/alpha" })).toBe(true)
+  })
+
+  it("shows the same busy alert after closing and reopening the modal while a dialog is still pending, then opens on manual retry", async () => {
+    const alpha = inspection("alpha", { canonicalPath: "/home/u/dev/alpha" })
+    const busy = { status: 409, code: "PICKER_BUSY", message: "A folder dialog is already open." } as const
+    const server = createFakeServer({
+      pickResults: [busy, busy, { status: "selected", path: "/home/u/dev/alpha" }],
+      inspections: { "path:/home/u/dev/alpha": alpha },
+    })
+    const user = userEvent.setup()
+    render(<App fetchImpl={server.fetchImpl} />)
+    await screen.findByRole("heading", { level: 2, name: "Add your first project" })
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const dialog = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(dialog).getByRole("button", { name: "Choose folder" }))
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/folder dialog is already open/i)
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a project" })).not.toBeInTheDocument())
+
+    await user.click(screen.getByRole("button", { name: "Choose a folder." }))
+    const reopened = await screen.findByRole("dialog", { name: "Add a project" })
+    await user.click(within(reopened).getByRole("button", { name: "Choose folder" }))
+    const alert = await within(reopened).findByRole("alert")
+    expect(alert).toHaveTextContent(/folder dialog is already open/i)
+    expect(alert).toHaveTextContent(/finish or close it/i)
+    expect(alert).toHaveTextContent(/try again/i)
+    const retry = within(reopened).getByRole("button", { name: "Choose folder" })
+    await waitFor(() => expect(retry).toBeEnabled())
+    expect(pickCalls(server)).toBe(2)
+
+    await user.click(retry)
+    expect(await within(reopened).findByText("/home/u/dev/alpha")).toBeInTheDocument()
+    expect(pickCalls(server)).toBe(3)
+    expect(hasCall(server, "POST", "/api/projects/inspect", { path: "/home/u/dev/alpha" })).toBe(true)
   })
 
   it("keeps the dialog open with the alert when inspection fails and lets the user choose another folder", async () => {
