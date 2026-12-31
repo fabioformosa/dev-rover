@@ -12,7 +12,7 @@
  * launcher and compose: the outer tree kill or the inner owner-death disconnect ends both.
  */
 import { spawn, type ChildProcess } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { windowsJobHelperPath } from "./containment-windows-job.ts"
@@ -42,21 +42,106 @@ interface LauncherResult {
   spawnError?: string
 }
 
-type OwnerMessage =
-  | { type: "kill"; reason: KillReason }
-  | { type: "ack" }
-
 type CleanupVerification = { confirmed: true } | { confirmed: false; reason: string }
+
+interface ControlPaths {
+  started: string
+  result: string
+  kill: string
+}
 
 const CLEANUP_DEADLINE_MS = 8_000
 const DRAIN_MS = 500
-const ACK_TIMEOUT_MS = 30_000
+const CONTROL_POLL_MS = 20
+const CONTROL_DIR_ENV = "DEV_ROVER_CONTAINMENT_CONTROL"
+const OWNER_PID_ENV = "DEV_ROVER_CONTAINMENT_OWNER_PID"
 const IS_WINDOWS = process.platform === "win32"
 
 function readSpec(): Spec {
   const encoded = process.env.DEV_ROVER_CONTAINMENT_SPEC
   if (!encoded) throw new Error("missing DEV_ROVER_CONTAINMENT_SPEC")
   return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as Spec
+}
+
+function readControlPaths(): ControlPaths {
+  const dir = process.env[CONTROL_DIR_ENV]
+  if (!dir) throw new Error(`missing ${CONTROL_DIR_ENV}`)
+  return {
+    started: join(dir, "started.json"),
+    result: join(dir, "result.json"),
+    kill: join(dir, "kill"),
+  }
+}
+
+function writeControlFile(file: string, content: string): void {
+  const temporary = `${file}.${process.pid}.tmp`
+  writeFileSync(temporary, content)
+  renameSync(temporary, file)
+}
+
+/** The owner polls files, not an IPC channel: the OpenCode host process does not relay Node IPC. */
+function writeStarted(control: ControlPaths, pgid?: number): void {
+  try {
+    writeControlFile(control.started, JSON.stringify(pgid !== undefined ? { pgid } : {}))
+  } catch {
+    // The owner is gone or its control directory was already removed.
+  }
+}
+
+function writeResult(control: ControlPaths, result: LauncherResult): void {
+  try {
+    writeControlFile(control.result, JSON.stringify(result))
+  } catch {
+    // The owner is gone or its control directory was already removed.
+  }
+}
+
+function readKillReason(control: ControlPaths): KillReason | undefined {
+  if (!existsSync(control.kill)) return undefined
+  try {
+    const reason = readFileSync(control.kill, "utf8").trim()
+    return reason === "timeout" || reason === "aborted" ? reason : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+interface ControlWatch {
+  stop: () => void
+}
+
+/** Watches the owner's kill request and its liveness, since there is no IPC disconnect event. */
+function watchControl(
+  control: ControlPaths,
+  events: { onKill: (reason: KillReason) => void; onOwnerDead: () => void },
+): ControlWatch {
+  const parsedOwner = Number(process.env[OWNER_PID_ENV])
+  const ownerPid = Number.isInteger(parsedOwner) && parsedOwner > 0 ? parsedOwner : undefined
+  let killSeen = false
+  let ownerLost = false
+  const timer = setInterval(() => {
+    if (!killSeen) {
+      const reason = readKillReason(control)
+      if (reason) {
+        killSeen = true
+        events.onKill(reason)
+      }
+    }
+    if (!ownerLost && ownerPid !== undefined && !processAlive(ownerPid)) {
+      ownerLost = true
+      events.onOwnerDead()
+    }
+  }, CONTROL_POLL_MS)
+  return { stop: () => clearInterval(timer) }
 }
 
 function spawnCommand(spec: Spec, stdio: "inherit" | "pipe"): ChildProcess {
@@ -120,11 +205,6 @@ function waitForClose(child: ChildProcess, timeoutMs: number): Promise<void> {
   })
 }
 
-function sendStarted(pgid?: number): void {
-  if (typeof process.send !== "function" || !process.connected) return
-  process.send({ type: "started", ...(pgid !== undefined ? { pgid } : {}) }, () => {})
-}
-
 /** Test-only: die hard once the trigger file exists, leaving its unit without cleanup. */
 function crashForTest(spec: Spec): void {
   const trigger = spec.testLauncherCrash
@@ -160,65 +240,29 @@ async function flushOutput(): Promise<void> {
   await Promise.all([flushStream(process.stdout), flushStream(process.stderr)])
 }
 
-function sendResult(result: LauncherResult): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof process.send !== "function" || !process.connected) {
-      resolve()
-      return
-    }
-    process.send({ type: "result", result }, () => resolve())
-  })
-}
-
-/**
- * Waits until the owner has received the result before the launcher exits, so the result message is
- * never lost to an owner that observes the launcher's exit first. The owner acks on receipt, and an
- * owner that died closes the channel and resolves this wait.
- */
-function armAckWait(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof process.send !== "function" || !process.connected) {
-      resolve()
-      return
-    }
-    let done = false
-    const finish = (): void => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      process.off("message", onMessage)
-      process.off("disconnect", finish)
-      resolve()
-    }
-    const onMessage = (message: OwnerMessage): void => {
-      if (message?.type === "ack") finish()
-    }
-    const timer = setTimeout(finish, ACK_TIMEOUT_MS)
-    process.on("message", onMessage)
-    process.on("disconnect", finish)
-  })
-}
-
-function posixManager(spec: Spec): void {
+function posixManager(spec: Spec, control: ControlPaths): void {
   let killed: KillReason | undefined
   let ownerDead = false
   let exitInfo: ExitLike | undefined
   let starting = true
   let cleaning: Promise<void> | undefined
 
-  process.on("message", (message: OwnerMessage) => {
-    if (message?.type !== "kill") return
-    killed = message.reason
-    if (!starting) void beginCleanup()
-  })
-  process.on("disconnect", () => {
-    ownerDead = true
-    if (!starting) void beginCleanup()
+  const watch = watchControl(control, {
+    onKill: (reason) => {
+      if (killed || ownerDead) return
+      killed = reason
+      if (!starting) void beginCleanup()
+    },
+    onOwnerDead: () => {
+      if (ownerDead) return
+      ownerDead = true
+      if (!starting) void beginCleanup()
+    },
   })
 
   const child = spawnCommand(spec, spec.inherit ? "inherit" : "pipe")
   const pgid = child.pid
-  if (pgid !== undefined) sendStarted(pgid)
+  if (pgid !== undefined) writeStarted(control, pgid)
   crashForTest(spec)
   if (spec.inherit !== true) {
     process.stdin.on("data", (chunk) => {
@@ -268,6 +312,7 @@ function posixManager(spec: Spec): void {
       if (!exitInfo && spawnError === undefined) await waitForExit(child, DRAIN_MS)
       const confirmed = await verifyGroupGone(pgid, spec.testCleanupFailure === true)
       if (!spec.inherit && !ownDeath && !childClosed) await waitForClose(child, DRAIN_MS)
+      watch.stop()
       if (ownerDead) {
         process.exit(0)
       }
@@ -279,10 +324,8 @@ function posixManager(spec: Spec): void {
         ...(spawnError ? { spawnError: spawnError.message } : {}),
         ...(confirmed.confirmed ? {} : { cleanupDiagnostic: cleanupDiagnostic(confirmed.reason) }),
       }
-      const acked = armAckWait()
       await flushOutput()
-      await sendResult(result)
-      await acked
+      writeResult(control, result)
       process.exit(0)
     })()
     return cleaning
@@ -325,7 +368,7 @@ interface HelperResult {
   spawnError?: string
 }
 
-function windowsManager(spec: Spec): Promise<void> {
+function windowsManager(spec: Spec, control: ControlPaths): Promise<void> {
   return new Promise((resolve, reject) => {
     let killed: KillReason | undefined
     let ownerDead = false
@@ -347,7 +390,7 @@ function windowsManager(spec: Spec): Promise<void> {
       if (existsSync(startedFile)) {
         startedSent = true
         stopStartedWatch()
-        sendStarted()
+        writeStarted(control)
         crashForTest(spec)
         return
       }
@@ -371,14 +414,17 @@ function windowsManager(spec: Spec): Promise<void> {
       }
     }
 
-    process.on("message", (message: OwnerMessage) => {
-      if (message?.type !== "kill") return
-      killed = message.reason
-      if (!starting) requestKill()
-    })
-    process.on("disconnect", () => {
-      ownerDead = true
-      if (!starting) requestKill()
+    const watch = watchControl(control, {
+      onKill: (reason) => {
+        if (killed || ownerDead) return
+        killed = reason
+        if (!starting) requestKill()
+      },
+      onOwnerDead: () => {
+        if (ownerDead) return
+        ownerDead = true
+        if (!starting) requestKill()
+      },
     })
 
     let helperPath: string
@@ -416,6 +462,7 @@ function windowsManager(spec: Spec): Promise<void> {
 
     const finish = (): void => {
       stopStartedWatch()
+      watch.stop()
       const outcome = readHelperResult(resultFile)
       cleanupWorkDir()
       if (ownerDead) {
@@ -429,23 +476,22 @@ function windowsManager(spec: Spec): Promise<void> {
         ...(outcome.spawnError ? { spawnError: outcome.spawnError } : {}),
         ...(outcome.cleanupDiagnostic ? { cleanupDiagnostic: outcome.cleanupDiagnostic } : {}),
       }
-      const acked = armAckWait()
-      void flushOutput().then(() => sendResult(result)).then(() => acked).then(() => process.exit(0), () => process.exit(0))
+      void flushOutput().then(() => writeResult(control, result)).then(() => process.exit(0), () => process.exit(0))
     }
 
     let spawnError: Error | undefined
     helper.on("error", (error) => {
       spawnError = error
       stopStartedWatch()
+      watch.stop()
       if (ownerDead) process.exit(0)
-      const acked = armAckWait()
-      void flushOutput().then(() => sendResult({
+      void flushOutput().then(() => writeResult(control, {
         exitCode: null,
         signal: null,
         ...(killed ? { killed } : {}),
         cleanupFailed: true,
         cleanupDiagnostic: `containment cleanup could not be confirmed: the Windows containment helper could not start: ${error.message}`,
-      })).then(() => acked).then(() => process.exit(0), () => process.exit(0))
+      })).then(() => process.exit(0), () => process.exit(0))
     })
     helper.on("exit", () => {
       if (spawnError) return
@@ -478,5 +524,6 @@ function readHelperResult(resultFile: string): HelperResult {
 }
 
 const spec = readSpec()
-if (IS_WINDOWS) await windowsManager(spec)
-else posixManager(spec)
+const control = readControlPaths()
+if (IS_WINDOWS) await windowsManager(spec, control)
+else posixManager(spec, control)

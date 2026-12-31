@@ -360,4 +360,46 @@ describe("process containment", () => {
     assert.equal(child.status, 0, child.stderr)
     assert.equal(child.stdout, "entry-ran\n")
   })
+
+  it("runs containment without a Node IPC channel between owner and launcher", () => {
+    const dir = tempDir("dev-rover-contain-no-ipc-")
+    const spawnLog = path.join(dir, "spawn.log")
+    const preload = write(dir, "strip-ipc.mjs", [
+      'import { appendFileSync } from "node:fs"',
+      'import { createRequire } from "node:module"',
+      "const require = createRequire(import.meta.url)",
+      'const childProcess = require("node:child_process")',
+      "const originalSpawn = childProcess.spawn",
+      "childProcess.spawn = (command, args, options) => {",
+      "  if (options && Array.isArray(options.stdio)) {",
+      "    appendFileSync(process.env.STRIP_IPC_LOG, JSON.stringify(options.stdio) + '\\n')",
+      "    options = { ...options, stdio: options.stdio.filter((entry) => entry !== 'ipc') }",
+      "  }",
+      "  return originalSpawn(command, args, options)",
+      "}",
+      "",
+    ].join("\n"))
+    const command = `node -e "process.stdout.write('no-ipc-ok')"`
+    const owner = write(dir, "owner.mjs", [
+      `const { shell } = await import(${JSON.stringify(EXEC_MODULE)})`,
+      `const result = await shell(${JSON.stringify(command)}, { cwd: ${JSON.stringify(dir)} })`,
+      "process.stdout.write(JSON.stringify(result))",
+      "",
+    ].join("\n"))
+    const child = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, owner], {
+      cwd: dir,
+      env: { ...process.env, STRIP_IPC_LOG: spawnLog },
+      encoding: "utf8",
+      timeout: 60_000,
+      windowsHide: true,
+    })
+    assert.equal(child.status, 0, child.stderr)
+    const result = JSON.parse(child.stdout) as { code: number; stdout: string; cleanupFailed?: boolean }
+    assert.equal(result.code, 0)
+    assert.match(result.stdout, /no-ipc-ok/)
+    assert.equal(result.cleanupFailed, undefined)
+    const logged = readFileSync(spawnLog, "utf8")
+    assert.ok(logged.length > 0, "the preload observed the launcher spawn")
+    assert.doesNotMatch(logged, /"ipc"/, "the launcher is started without a Node IPC channel")
+  })
 })
