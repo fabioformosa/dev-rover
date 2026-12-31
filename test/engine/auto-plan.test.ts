@@ -12,6 +12,7 @@ import {
   parseQuestionerTurn,
   questionerPrompt,
   renderAutoPlanSummary,
+  renderAutoPlanTranscriptFailure,
   verifyAnswer,
   verifyCitation,
   type AutoPlanChildPort,
@@ -749,6 +750,12 @@ describe("automatic plan — terminal summary", () => {
     ]
     assert.equal(countAutoPlanExchanges(entries), 1)
     assert.equal(renderAutoPlanSummary(entries, "ABC-1"), "▤ dev-rover▸ automatic plan - ABC-1 · 1 accepted exchange")
+  })
+
+  it("renders a short failure line without dialogue content when the transcript cannot be shown", () => {
+    const line = renderAutoPlanTranscriptFailure("ABC-1", "recording unavailable")
+    assert.match(line, /^🟥 dev-rover▸ transcript - ABC-1 automatic plan\n\nthe transcript could not be shown: recording unavailable$/)
+    assert.doesNotMatch(line, /Which helper|secret-answer/)
   })
 })
 

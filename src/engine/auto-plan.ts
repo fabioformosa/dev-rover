@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { directionsDisplayPath, type DirectionsEntry } from "../directions/index.ts"
-import { formatLine, MONO } from "../plugin/format.ts"
+import { formatBlock, formatLine, MONO, STATE } from "../plugin/format.ts"
 import type { PlanBrief, PlanDraft, PlanValidation } from "./plan.ts"
 
 /** One block of automatic exchanges: at the cap the human is asked whether to continue. */
@@ -173,6 +173,11 @@ export function countAutoPlanExchanges(entries: readonly AutoPlanLogEntry[]): nu
 export function renderAutoPlanSummary(entries: readonly AutoPlanLogEntry[], taskId: string): string {
   const count = countAutoPlanExchanges(entries)
   return formatLine(MONO.plan, "automatic plan", `${taskId} · ${count} accepted exchange${count === 1 ? "" : "s"}`)
+}
+
+/** The one short failure line shown when the automatic plan transcript cannot be read. */
+export function renderAutoPlanTranscriptFailure(taskId: string, reason: string): string {
+  return formatBlock(STATE.blocked, "transcript", `${taskId} automatic plan`, `the transcript could not be shown: ${reason}`)
 }
 
 export interface AutoPlanStorePort {

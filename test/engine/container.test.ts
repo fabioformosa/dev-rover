@@ -257,3 +257,60 @@ describe("container — finished states", () => {
     assert.ok(!developing.includes("A"))
   })
 })
+
+describe("container - routed work items", () => {
+  function routed(route: string): string {
+    return `## Summary\n\nGreet the user.\n\n## Route\n\n${route}\n\n## Tasks\n\n- [ ] greet\n`
+  }
+
+  it("runs a container child whose Route names a discovered repository and stops one naming an unknown repository", async () => {
+    const tracker = new FakeTracker([
+      testTask({ id: "EPIC", type: "Epic", title: "Routed greetings" }),
+      testTask({ id: "OK", parent: "EPIC", title: "Say hi", description: routed("1. app: say hello") }),
+      testTask({ id: "BAD", parent: "EPIC", title: "Say bye", description: routed("1. ledger: say bye") }),
+    ], [])
+    const h = harness({ tracker, repos: ["app"], config: testConfig((c) => { c.run.parallel.work_items = 1 }) })
+    const deps = { config: h.config, tracker, store: h.store, depsFor: () => h.deps }
+
+    const outcome = await runContainer(deps, await planContainer(deps, "EPIC"))
+
+    assert.deepEqual(outcome.done, ["OK"])
+    assert.equal(outcome.stopped.length, 1)
+    assert.equal(outcome.stopped[0]!.id, "BAD")
+    assert.match(outcome.stopped[0]!.reason, /repositories that were not found under repos\.discovery\.roots: ledger/)
+    assert.deepEqual(h.git.created, ["app"], "only the discovered repository got a workspace")
+  })
+
+  it("resumes a container child whose unstarted Route leg was amended to a discovered repository", async () => {
+    const initial = routed("1. helper: say hello\n2. legacy: finish the greeting")
+    const amended = routed("1. helper: say hello\n2. app: finish the greeting")
+    const tracker = new FakeTracker([
+      testTask({ id: "EPIC", type: "Epic", title: "Routed resume" }),
+      testTask({ id: "CHILD", parent: "EPIC", title: "Say hi", description: initial }),
+    ], [])
+    const h = harness({ tracker, repos: ["helper", "legacy", "app"], config: testConfig((c) => { c.run.parallel.work_items = 1 }) })
+    h.worker.script("dev",
+      { status: "BLOCKED", summary: "The greeting needs an owner.", blocker: "the greeting needs an owner" },
+      done(),
+      done(),
+    )
+    const deps = { config: h.config, tracker, store: h.store, depsFor: () => h.deps }
+
+    const stopped = await runContainer(deps, await planContainer(deps, "EPIC"))
+    assert.equal(stopped.stopped[0]!.id, "CHILD")
+    assert.match(stopped.stopped[0]!.reason, /the greeting needs an owner/)
+    assert.deepEqual(h.git.created, ["helper"], "the amended leg did not exist when the child stopped")
+
+    await tracker.update("CHILD", { title: "Say hi", description: amended })
+    await tracker.comment("CHILD", "Plan amendment", "**[dev-rover] Plan amendment**\n\nThe second leg belongs to app.")
+
+    const resumed = await runContainer(deps, await planContainer(deps, "EPIC"))
+
+    assert.deepEqual(resumed.done, ["CHILD"])
+    assert.deepEqual(h.git.created, ["helper", "app"], "the amended second leg ran on app, not legacy")
+    const dev = h.worker.callsOf("dev")
+    assert.equal(dev[1]!.brief.changeRequest[0]!.source, "plan-amendment", "the resumed child addressed the plan amendment")
+    assert.equal(dev[2]!.brief.leg?.number, 2)
+    assert.deepEqual(dev[2]!.workspaces.map((workspace) => workspace.repo), ["app"])
+  })
+})

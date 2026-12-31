@@ -56,10 +56,70 @@ function scripted(role: WorkerRole, responses: string[]) {
   return { run, prompts, notices }
 }
 
+/** A worker context that records accepted prompts and answers with one JSON report per prompt. */
+function releaseWorker(hooks: { watch: (...args: never[]) => () => void }) {
+  const child = { id: "ses_release", parentID: "ses_main", location: { directory: workspace.path }, metadata: {} }
+  const prompts: string[] = []
+  let assistant = "{}"
+  const session = {
+    async get({ sessionID }: { sessionID: string }) {
+      return sessionID === "ses_main" ? { id: "ses_main" } : child
+    },
+    async create(input: Record<string, unknown>) {
+      return { ...child, ...input }
+    },
+    async move() {},
+    async interrupt() {},
+    instructions: { entry: { async put() {} } },
+    async prompt({ text }: { sessionID: string; text: string }) {
+      prompts.push(text)
+    },
+    async wait() {},
+    async context() {
+      return [{ type: "assistant", content: [{ type: "text", text: assistant }] }]
+    },
+  }
+  const worker = new SessionWorker({ session, skill: { list: async () => ({ data: [] }) } } as unknown as WorkerContext, {
+    mainSessionID: "ses_main",
+    hooks: hooks as never,
+  })
+  return {
+    prompts,
+    runSkill: (operation: "check" | "preview" | "publish") => worker.runSkill({
+      skill: "fixture-release",
+      operation,
+      directory: workspace.path,
+      input: { taskId: "76", repo: ".", leg: 1, mainBranch: "main", params: {} },
+      timeout: 60_000,
+      title: `dev-rover · 76 · release ${operation}`,
+    }),
+    setAnswer: (value: unknown) => { assistant = JSON.stringify(value) },
+  }
+}
+
 const workDone = (extra: Record<string, unknown> = {}) => JSON.stringify({ status: "DONE", summary: "ok", ...extra })
 const reviewDone = (extra: Record<string, unknown> = {}) => JSON.stringify({ status: "DONE", summary: "ok", verdict: "GO", findings: [], ...extra })
 const badAnswer = () => workDone({ answers: [{ source: "src/export.ts", addressed: true, what: "fixed a file" }] })
 const badFindings = () => JSON.stringify({ status: "DONE", summary: "ok", verdict: "GO" })
+
+describe("release skill sessions and worktree hooks", () => {
+  it("never registers a release skill session in the worktree hook registry", async () => {
+    const watched: string[] = []
+    const worker = releaseWorker({ watch: (sessionID: string) => { watched.push(sessionID); return () => {} } })
+    worker.setAnswer({ ok: true })
+
+    const check = await worker.runSkill("check")
+    worker.setAnswer({ preview: "snapshot v0.0.1" })
+    const preview = await worker.runSkill("preview")
+    worker.setAnswer({ status: "published", summary: "published", artifacts: [] })
+    const publish = await worker.runSkill("publish")
+
+    assert.deepEqual(check, { ok: true })
+    assert.deepEqual(preview, { preview: "snapshot v0.0.1" })
+    assert.deepEqual(publish, { status: "published", summary: "published", artifacts: [] })
+    assert.equal(watched.length, 0, "release skill turns receive no worktree hook")
+  })
+})
 
 describe("worker report settle — strict validation in the retry loop", () => {
   it("nudges a work report with an unusable answer, echoing the exact rejection and full field rules", async () => {
