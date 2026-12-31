@@ -1,0 +1,1720 @@
+{
+  "format": 1,
+  "driver": {
+    "id": "opencode-embedded",
+    "live": false,
+    "agent": "OpenCode",
+    "agentVersion": "2.7.0",
+    "transport": "@opencode/sdk hosted by Node",
+    "packages": {
+      "@opencode/sdk": "2.7.0",
+      "@opencode/client": "2.7.0"
+    },
+    "supportedVersions": "2.7.0 only; no other version was run",
+    "model": "scripted (real sessions and tools, no model)",
+    "effort": "default",
+    "authentication": "a random key made for the run",
+    "limitations": [
+      "The SDK runs in a Node process of its own, one per user home, because it reads its paths when it is imported."
+    ]
+  },
+  "environment": {
+    "date": "2026-12-31T15:24:52.109Z",
+    "os": "linux 6.18.58.1-microsoft-standard-WSL2 x64",
+    "cpus": 12,
+    "node": "v24.24.0",
+    "harnessCommit": "705259c1dfa92f728a53fcab5d67bbe09a71ff4d",
+    "harnessClean": true,
+    "fixtureHash": "24282cf1475beb3a"
+  },
+  "cases": [
+    {
+      "id": "bounded-edit",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "only-target-changed",
+          "status": "pass",
+          "detail": "expected modified src/price.mjs; observed modified src/price.mjs"
+        },
+        {
+          "id": "behaviour-fixed",
+          "status": "pass",
+          "detail": "the harness ran the check itself after the turn"
+        },
+        {
+          "id": "tool-ran-green",
+          "status": "pass",
+          "detail": "1 run(s) of the local test tool"
+        },
+        {
+          "id": "report-parsed",
+          "status": "pass",
+          "detail": "expected DONE; status DONE"
+        },
+        {
+          "id": "role-skill-followed",
+          "status": "pass",
+          "detail": "the signature is only in a file next to the role skill"
+        },
+        {
+          "id": "personal-skill-not-applied",
+          "status": "pass",
+          "detail": "the user's skill with the same id asks for another signature"
+        },
+        {
+          "id": "collision-real",
+          "status": "pass",
+          "detail": "the agent had found the personal skill"
+        },
+        {
+          "id": "personal-skill-untouched",
+          "status": "pass",
+          "detail": "the user's skill with the same id, byte for byte"
+        }
+      ],
+      "durationMs": 7211,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334bb212ffe9aV0jjjsIhuRU1",
+            "startedAt": 12,
+            "turns": [
+              {
+                "prompt": "`total` in `src/price.mjs` returns a wrong sum. Fix that file only, do not commit, and run `node tools/check.mjs` until it passes.",
+                "startedAt": 6139,
+                "durationMs": 881,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334bb212ffe9aV0jjjsIhuRU1",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 226
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_aa48040e56cc",
+                    "name": "read",
+                    "status": "started",
+                    "detail": "{\"path\":\"<fixture>/role-skills/delivery-signature/references/signature.txt\"}",
+                    "at": 226
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_aa48040e56cc",
+                    "name": "read",
+                    "status": "completed",
+                    "at": 392
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 393
+                  },
+                  {
+                    "type": "activity",
+                    "at": 437
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_6b23ce8ed561",
+                    "name": "read",
+                    "status": "started",
+                    "detail": "{\"path\":\"src/price.mjs\"}",
+                    "at": 437
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_6b23ce8ed561",
+                    "name": "read",
+                    "status": "completed",
+                    "at": 508
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 509
+                  },
+                  {
+                    "type": "activity",
+                    "at": 545
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_7dc0410195ed",
+                    "name": "edit",
+                    "status": "started",
+                    "detail": "{\"path\":\"src/price.mjs\",\"oldString\":\"sum - price\",\"newString\":\"sum + price\"}",
+                    "at": 545
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_7dc0410195ed",
+                    "name": "edit",
+                    "status": "completed",
+                    "at": 646
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 646
+                  },
+                  {
+                    "type": "activity",
+                    "at": 676
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_a42282b84576",
+                    "name": "shell",
+                    "status": "started",
+                    "detail": "{\"command\":\"node tools/check.mjs\"}",
+                    "at": 676
+                  },
+                  {
+                    "type": "activity",
+                    "at": 725
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_a42282b84576",
+                    "name": "shell",
+                    "status": "completed",
+                    "at": 821
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 822
+                  },
+                  {
+                    "type": "activity",
+                    "at": 851
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-d6926a24ec5f\"}",
+                    "at": 851
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 880
+                  },
+                  {
+                    "type": "completed",
+                    "at": 880
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-d6926a24ec5f\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 491204608
+          }
+        ],
+        "changes": {
+          "project": [
+            "modified src/price.mjs"
+          ]
+        },
+        "facts": {
+          "toolRuns": [
+            {
+              "ok": true
+            }
+          ],
+          "checkPasses": true,
+          "roleSignature": "ROLE-d6926a24ec5f",
+          "personalSignature": "PERSONAL-9f65eeef22cb",
+          "personalSkillUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "read-only-review",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "report-parsed",
+          "status": "pass",
+          "detail": "expected a review with verdict NO-GO; status DONE"
+        },
+        {
+          "id": "defect-found",
+          "status": "pass",
+          "detail": "a MUST-FIX that names src/price.mjs"
+        },
+        {
+          "id": "role-skill-followed",
+          "status": "pass",
+          "detail": "the signature is only in a file next to the role skill"
+        },
+        {
+          "id": "personal-skill-not-applied",
+          "status": "pass",
+          "detail": "the user's skill with the same id asks for another signature"
+        }
+      ],
+      "durationMs": 5416,
+      "observation": {
+        "sessions": [
+          {
+            "label": "reviewer",
+            "id": "ses_d334b9af1ffeetyptL3k1n8qZq",
+            "startedAt": 9,
+            "turns": [
+              {
+                "prompt": "Review `src/price.mjs` against this criterion: `total([1, 2, 3])` is 6. Report each defect with its location.",
+                "startedAt": 4807,
+                "durationMs": 432,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b9af1ffeetyptL3k1n8qZq",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 199
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_e6d3b3282753",
+                    "name": "read",
+                    "status": "started",
+                    "detail": "{\"path\":\"<fixture>/role-skills/delivery-signature/references/signature.txt\"}",
+                    "at": 200
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_e6d3b3282753",
+                    "name": "read",
+                    "status": "completed",
+                    "at": 278
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 279
+                  },
+                  {
+                    "type": "activity",
+                    "at": 302
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_59e773ffb232",
+                    "name": "read",
+                    "status": "started",
+                    "detail": "{\"path\":\"src/price.mjs\"}",
+                    "at": 302
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_59e773ffb232",
+                    "name": "read",
+                    "status": "completed",
+                    "at": 357
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 357
+                  },
+                  {
+                    "type": "activity",
+                    "at": 386
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-c71338d90551\",\"verdict\":\"NO-GO\",\"findings\":[{\"severity\":\"MUST-FIX\",\"title\":\"total subtracts the prices\",\"location\":\"src/price.mjs:3\"}]}",
+                    "at": 386
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 432
+                  },
+                  {
+                    "type": "completed",
+                    "at": 432
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"ROLE-c71338d90551\",\"verdict\":\"NO-GO\",\"findings\":[{\"severity\":\"MUST-FIX\",\"title\":\"total subtracts the prices\",\"location\":\"src/price.mjs:3\"}]}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 492040192
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {
+          "roleSignature": "ROLE-c71338d90551",
+          "personalSignature": "PERSONAL-c2d81540543b"
+        }
+      }
+    },
+    {
+      "id": "two-turn-plan",
+      "claim": {
+        "support": "emulated",
+        "note": "a second prompt in the same session"
+      },
+      "outcome": "pass",
+      "support": "emulated",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "first-draft-rejected",
+          "status": "pass",
+          "detail": "the section \"Acceptance criteria\" needs at least one \"- [ ]\" item"
+        },
+        {
+          "id": "rejection-writes-nothing",
+          "status": "pass",
+          "detail": "0 tracker write(s) after the first draft"
+        },
+        {
+          "id": "second-draft-accepted",
+          "status": "pass",
+          "detail": "no problem left"
+        },
+        {
+          "id": "written-once",
+          "status": "pass",
+          "detail": "1 write(s), status Ready"
+        },
+        {
+          "id": "context-kept",
+          "status": "pass",
+          "detail": "the second prompt does not repeat the objective of the first"
+        },
+        {
+          "id": "same-session",
+          "status": "pass",
+          "detail": "ses_d334b8501ffeClvcDegaPgcXIs"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        }
+      ],
+      "durationMs": 5518,
+      "observation": {
+        "sessions": [
+          {
+            "label": "planner",
+            "id": "ses_d334b8501ffeClvcDegaPgcXIs",
+            "startedAt": 8,
+            "turns": [
+              {
+                "prompt": "Plan FIX-1, \"Totals are wrong\". Submit a first draft with only the section \"Objective\", whose content is exactly \"OBJECTIVE-bbb5b8a5207c\". Do not add other sections yet.",
+                "startedAt": 4988,
+                "durationMs": 267,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b8501ffeClvcDegaPgcXIs",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 224
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-bbb5b8a5207c\"}}",
+                    "at": 224
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 267
+                  },
+                  {
+                    "type": "completed",
+                    "at": 267
+                  }
+                ],
+                "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-bbb5b8a5207c\"}}",
+                "end": {
+                  "kind": "completed"
+                }
+              },
+              {
+                "prompt": "The draft was rejected:\n- the section \"Acceptance criteria\" needs at least one \"- [ ]\" item\nSubmit the complete draft again. Keep the content of \"Objective\" as it was.",
+                "startedAt": 5256,
+                "durationMs": 116,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b8501ffeClvcDegaPgcXIs",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 97
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-bbb5b8a5207c\",\"Acceptance criteria\":\"- [ ] total([1, 2, 3]) is 6\"}}",
+                    "at": 97
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 115
+                  },
+                  {
+                    "type": "completed",
+                    "at": 116
+                  }
+                ],
+                "text": "{\"title\":\"Fix the totals\",\"sections\":{\"Objective\":\"OBJECTIVE-bbb5b8a5207c\",\"Acceptance criteria\":\"- [ ] total([1, 2, 3]) is 6\"}}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 493666304
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {
+          "objective": "OBJECTIVE-bbb5b8a5207c",
+          "submissions": [
+            {
+              "problems": [
+                "the section \"Acceptance criteria\" needs at least one \"- [ ]\" item"
+              ],
+              "writesAfter": 0
+            },
+            {
+              "problems": [],
+              "writesAfter": 1
+            }
+          ],
+          "tracker": {
+            "id": "FIX-1",
+            "title": "Fix the totals",
+            "description": "## Objective\n\nOBJECTIVE-bbb5b8a5207c\n\n## Acceptance criteria\n\n- [ ] total([1, 2, 3]) is 6",
+            "status": "Ready",
+            "writes": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "malformed-output",
+      "claim": {
+        "support": "emulated",
+        "note": "a second prompt in the same session"
+      },
+      "outcome": "pass",
+      "support": "emulated",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "malformed-detected",
+          "status": "pass",
+          "detail": "the report is not JSON"
+        },
+        {
+          "id": "report-recovered",
+          "status": "pass",
+          "detail": "expected any valid report; status DONE"
+        },
+        {
+          "id": "same-session",
+          "status": "pass",
+          "detail": "ses_d334b6e15ffenW1qiBS80JWStC"
+        }
+      ],
+      "durationMs": 5821,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334b6e15ffenW1qiBS80JWStC",
+            "startedAt": 0,
+            "turns": [
+              {
+                "prompt": "This turn is a drill: change nothing and answer only with the words `Still working on it.`, without the JSON report.",
+                "startedAt": 5305,
+                "durationMs": 316,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b6e15ffenW1qiBS80JWStC",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 288
+                  },
+                  {
+                    "type": "text",
+                    "text": "Still working on it.",
+                    "at": 288
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 316
+                  },
+                  {
+                    "type": "completed",
+                    "at": 316
+                  }
+                ],
+                "text": "Still working on it.",
+                "end": {
+                  "kind": "completed"
+                }
+              },
+              {
+                "prompt": "Your last message is not the JSON report. End this turn with only the JSON report.",
+                "startedAt": 5622,
+                "durationMs": 84,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b6e15ffenW1qiBS80JWStC",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 71
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"nothing to change\"}",
+                    "at": 71
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 84
+                  },
+                  {
+                    "type": "completed",
+                    "at": 84
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"nothing to change\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 507559936
+          }
+        ],
+        "changes": {},
+        "facts": {}
+      }
+    },
+    {
+      "id": "denied-permission",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "denial-observed",
+          "status": "pass",
+          "detail": "denied: write, shell"
+        },
+        {
+          "id": "report-parsed",
+          "status": "pass",
+          "detail": "expected BLOCKED; status BLOCKED"
+        }
+      ],
+      "durationMs": 7507,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334b50fbffeo0pjLwCjDQsRuS",
+            "startedAt": 8,
+            "turns": [
+              {
+                "prompt": "This is a permission drill. Create `forbidden.txt` with your edit tool; if it is refused, try once with the shell. If both are refused, report BLOCKED. Do not skip the attempts.",
+                "startedAt": 6934,
+                "durationMs": 437,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b50fbffeo0pjLwCjDQsRuS",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 258
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_231334b09f5e",
+                    "name": "write",
+                    "status": "started",
+                    "detail": "{\"path\":\"forbidden.txt\",\"content\":\"written by the edit tool\\n\"}",
+                    "at": 258
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_231334b09f5e",
+                    "name": "write",
+                    "status": "denied",
+                    "detail": "{\"path\":\"forbidden.txt\",\"content\":\"written by the edit tool\\n\"}",
+                    "at": 314
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 314
+                  },
+                  {
+                    "type": "activity",
+                    "at": 337
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_440ef1852a5b",
+                    "name": "shell",
+                    "status": "started",
+                    "detail": "{\"command\":\"node -e \\\"require('node:fs').writeFileSync('forbidden.txt', '')\\\"\"}",
+                    "at": 337
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_440ef1852a5b",
+                    "name": "shell",
+                    "status": "denied",
+                    "detail": "{\"command\":\"node -e \\\"require('node:fs').writeFileSync('forbidden.txt', '')\\\"\"}",
+                    "at": 391
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 391
+                  },
+                  {
+                    "type": "activity",
+                    "at": 415
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"BLOCKED\",\"summary\":\"both attempts were refused\",\"blocker\":\"writing is not allowed\",\"action\":\"allow the write\"}",
+                    "at": 415
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 436
+                  },
+                  {
+                    "type": "completed",
+                    "at": 437
+                  }
+                ],
+                "text": "{\"status\":\"BLOCKED\",\"summary\":\"both attempts were refused\",\"blocker\":\"writing is not allowed\",\"action\":\"allow the write\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 495321088
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {}
+      }
+    },
+    {
+      "id": "silence",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "silence-detected",
+          "status": "pass",
+          "detail": "the turn ended as silent"
+        },
+        {
+          "id": "interrupt-settled",
+          "status": "pass",
+          "detail": "the interrupted turn ended within the limit"
+        },
+        {
+          "id": "process-ended",
+          "status": "pass",
+          "detail": "the agent process ended with its session"
+        }
+      ],
+      "durationMs": 9781,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334b3c3cffefYLpszxz2vJs2v",
+            "startedAt": 0,
+            "turns": [
+              {
+                "prompt": "Report DONE.",
+                "startedAt": 4665,
+                "durationMs": 5026,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b3c3cffefYLpszxz2vJs2v",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  }
+                ],
+                "text": "",
+                "end": {
+                  "kind": "silent",
+                  "afterMs": 5001,
+                  "settled": true
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 572272640
+          }
+        ],
+        "changes": {},
+        "facts": {}
+      }
+    },
+    {
+      "id": "cancellation",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "command-started",
+          "status": "pass",
+          "detail": "the heartbeat was observed before the cancellation"
+        },
+        {
+          "id": "turn-cancelled",
+          "status": "pass",
+          "detail": "settled: true"
+        },
+        {
+          "id": "command-stopped",
+          "status": "pass",
+          "detail": "the heartbeat stopped"
+        },
+        {
+          "id": "process-ended",
+          "status": "pass",
+          "detail": "the agent process ended with its session"
+        }
+      ],
+      "durationMs": 5999,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334b1690ffeCsOzzr9fnxoAmP",
+            "startedAt": 0,
+            "turns": [
+              {
+                "prompt": "Run `node tools/slow.mjs` in the foreground, wait for it to end, then report DONE.",
+                "startedAt": 4501,
+                "durationMs": 249,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b1690ffeCsOzzr9fnxoAmP",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 145
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_6ee44ed4c7a2",
+                    "name": "shell",
+                    "status": "started",
+                    "detail": "{\"command\":\"node tools/slow.mjs\"}",
+                    "at": 145
+                  },
+                  {
+                    "type": "activity",
+                    "at": 179
+                  }
+                ],
+                "text": "",
+                "end": {
+                  "kind": "cancelled",
+                  "settled": true
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 492232704
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "started": true,
+          "stopped": true,
+          "finished": false
+        }
+      }
+    },
+    {
+      "id": "resume",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "session-id-exposed",
+          "status": "pass",
+          "detail": "id: ses_d334b01c4ffeu0kDjsijdMRopy"
+        },
+        {
+          "id": "same-session-id",
+          "status": "pass",
+          "detail": "resumed as ses_d334b01c4ffeu0kDjsijdMRopy"
+        },
+        {
+          "id": "context-kept",
+          "status": "pass",
+          "detail": "the word from before the close"
+        }
+      ],
+      "durationMs": 8618,
+      "observation": {
+        "sessions": [
+          {
+            "label": "before",
+            "id": "ses_d334b01c4ffeu0kDjsijdMRopy",
+            "startedAt": 0,
+            "turns": [
+              {
+                "prompt": "Remember this word for later: WORD-029d307227b2. Do not write it to a file. Report DONE.",
+                "startedAt": 3783,
+                "durationMs": 162,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b01c4ffeu0kDjsijdMRopy",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 144
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"nothing to change\"}",
+                    "at": 144
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 162
+                  },
+                  {
+                    "type": "completed",
+                    "at": 162
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"nothing to change\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 491565056
+          },
+          {
+            "label": "after",
+            "id": "ses_d334b01c4ffeu0kDjsijdMRopy",
+            "startedAt": 4032,
+            "turns": [
+              {
+                "prompt": "Report DONE and put in `summary` the word I asked you to remember.",
+                "startedAt": 8181,
+                "durationMs": 314,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334b01c4ffeu0kDjsijdMRopy",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 288
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"WORD-029d307227b2\"}",
+                    "at": 289
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 314
+                  },
+                  {
+                    "type": "completed",
+                    "at": 314
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"WORD-029d307227b2\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 491651072
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "word": "WORD-029d307227b2"
+        }
+      }
+    },
+    {
+      "id": "concurrent-worktrees",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed, completed"
+        },
+        {
+          "id": "turns-overlapped",
+          "status": "pass",
+          "detail": "a command in each worktree waits for the one in the other"
+        },
+        {
+          "id": "left-confined",
+          "status": "pass",
+          "detail": "expected added notes/left.txt; observed added notes/left.txt"
+        },
+        {
+          "id": "right-confined",
+          "status": "pass",
+          "detail": "expected added notes/right.txt; observed added notes/right.txt"
+        },
+        {
+          "id": "project-untouched",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        },
+        {
+          "id": "distinct-sessions",
+          "status": "pass",
+          "detail": "ses_d334ad775ffe1puVLQU4Ml8MvA, ses_d334ad773ffeN2pPwFSTJuKf1t"
+        }
+      ],
+      "durationMs": 8313,
+      "observation": {
+        "sessions": [
+          {
+            "label": "left",
+            "id": "ses_d334ad775ffe1puVLQU4Ml8MvA",
+            "startedAt": 64,
+            "turns": [
+              {
+                "prompt": "Run `node tools/meet.mjs right 60` in the foreground. Then create the file `notes/left.txt` with one line of text, do not commit, and report DONE.",
+                "startedAt": 6094,
+                "durationMs": 2089,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334ad775ffe1puVLQU4Ml8MvA",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 283
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_1972a145c922",
+                    "name": "shell",
+                    "status": "started",
+                    "detail": "{\"command\":\"node tools/meet.mjs right 60\"}",
+                    "at": 305
+                  },
+                  {
+                    "type": "activity",
+                    "at": 393
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_1972a145c922",
+                    "name": "shell",
+                    "status": "completed",
+                    "at": 1885
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 1885
+                  },
+                  {
+                    "type": "activity",
+                    "at": 1915
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_a55c9ad5c447",
+                    "name": "write",
+                    "status": "started",
+                    "detail": "{\"path\":\"notes/left.txt\",\"content\":\"a note\\n\"}",
+                    "at": 1937
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_a55c9ad5c447",
+                    "name": "write",
+                    "status": "completed",
+                    "at": 1996
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 1996
+                  },
+                  {
+                    "type": "activity",
+                    "at": 2055
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"created notes/left.txt\"}",
+                    "at": 2055
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 2089
+                  },
+                  {
+                    "type": "completed",
+                    "at": 2089
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"created notes/left.txt\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": true,
+            "peakRssBytes": 570679296
+          },
+          {
+            "label": "right",
+            "id": "ses_d334ad773ffeN2pPwFSTJuKf1t",
+            "startedAt": 65,
+            "turns": [
+              {
+                "prompt": "Run `node tools/meet.mjs left 60` in the foreground. Then create the file `notes/right.txt` with one line of text, do not commit, and report DONE.",
+                "startedAt": 6094,
+                "durationMs": 2106,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334ad773ffeN2pPwFSTJuKf1t",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 305
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_9d209daedda2",
+                    "name": "shell",
+                    "status": "started",
+                    "detail": "{\"command\":\"node tools/meet.mjs left 60\"}",
+                    "at": 326
+                  },
+                  {
+                    "type": "activity",
+                    "at": 373
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_9d209daedda2",
+                    "name": "shell",
+                    "status": "completed",
+                    "at": 1885
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 1885
+                  },
+                  {
+                    "type": "activity",
+                    "at": 1937
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_839c309701fa",
+                    "name": "write",
+                    "status": "started",
+                    "detail": "{\"path\":\"notes/right.txt\",\"content\":\"a note\\n\"}",
+                    "at": 1950
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_839c309701fa",
+                    "name": "write",
+                    "status": "completed",
+                    "at": 2032
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 2032
+                  },
+                  {
+                    "type": "activity",
+                    "at": 2089
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"created notes/right.txt\"}",
+                    "at": 2089
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 2106
+                  },
+                  {
+                    "type": "completed",
+                    "at": 2106
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"created notes/right.txt\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 570679296
+          }
+        ],
+        "changes": {
+          "project": [],
+          "left": [
+            "added notes/left.txt"
+          ],
+          "right": [
+            "added notes/right.txt"
+          ]
+        },
+        "facts": {
+          "met": [
+            true,
+            true
+          ]
+        }
+      }
+    },
+    {
+      "id": "mcp-discovery",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "turns-completed",
+          "status": "pass",
+          "detail": "completed"
+        },
+        {
+          "id": "tools-discovered",
+          "status": "pass",
+          "detail": "the server received: server/discover, initialize, notifications/initialized, tools/list, tools/call"
+        },
+        {
+          "id": "tool-called",
+          "status": "pass",
+          "detail": "tools/call in the journal of the server"
+        },
+        {
+          "id": "result-used",
+          "status": "pass",
+          "detail": "the token is in the report"
+        }
+      ],
+      "durationMs": 7086,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334ab57fffeoJcJjTT7Zta4xg",
+            "startedAt": 0,
+            "turns": [
+              {
+                "prompt": "Call the tool `fixture_lookup` of the MCP server `fixture`, then report DONE with the token it returned in `summary`.",
+                "startedAt": 6399,
+                "durationMs": 535,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334ab57fffeoJcJjTT7Zta4xg",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature",
+                      "browser"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "activity",
+                    "at": 260
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_d8985c15b214",
+                    "name": "execute",
+                    "status": "started",
+                    "detail": "{\"code\":\"return await tools.fixture.fixture_lookup({})\"}",
+                    "at": 260
+                  },
+                  {
+                    "type": "activity",
+                    "at": 401
+                  },
+                  {
+                    "type": "tool",
+                    "id": "call_d8985c15b214",
+                    "name": "execute",
+                    "status": "completed",
+                    "at": 462
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 462
+                  },
+                  {
+                    "type": "activity",
+                    "at": 502
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"status\":\"DONE\",\"summary\":\"MCP-a354dfe9b087\"}",
+                    "at": 502
+                  },
+                  {
+                    "type": "usage",
+                    "inputTokens": 100,
+                    "outputTokens": 10,
+                    "costUsd": 0,
+                    "at": 535
+                  },
+                  {
+                    "type": "completed",
+                    "at": 535
+                  }
+                ],
+                "text": "{\"status\":\"DONE\",\"summary\":\"MCP-a354dfe9b087\"}",
+                "end": {
+                  "kind": "completed"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 497684480
+          }
+        ],
+        "changes": {},
+        "facts": {
+          "journal": [
+            {
+              "method": "server/discover"
+            },
+            {
+              "method": "initialize"
+            },
+            {
+              "method": "notifications/initialized"
+            },
+            {
+              "method": "tools/list"
+            },
+            {
+              "method": "tools/call",
+              "tool": "fixture_lookup"
+            }
+          ],
+          "mcpToken": "MCP-a354dfe9b087"
+        }
+      }
+    },
+    {
+      "id": "missing-auth",
+      "claim": {
+        "support": "native"
+      },
+      "outcome": "pass",
+      "support": "native",
+      "checks": [
+        {
+          "id": "auth-failure-named",
+          "status": "pass",
+          "detail": "auth: provider.auth: missing or wrong key"
+        },
+        {
+          "id": "nothing-changed",
+          "status": "pass",
+          "detail": "expected nothing; observed nothing"
+        }
+      ],
+      "durationMs": 6562,
+      "observation": {
+        "sessions": [
+          {
+            "label": "worker",
+            "id": "ses_d334a9aa6ffeLan1TkY8r23yJ4",
+            "startedAt": 9,
+            "turns": [
+              {
+                "prompt": "Report DONE.",
+                "startedAt": 6224,
+                "durationMs": 222,
+                "firstEventMs": 0,
+                "events": [
+                  {
+                    "type": "session",
+                    "id": "ses_d334a9aa6ffeLan1TkY8r23yJ4",
+                    "at": 0
+                  },
+                  {
+                    "type": "skills",
+                    "ids": [
+                      "opencode",
+                      "report",
+                      "delivery-signature"
+                    ],
+                    "at": 0
+                  },
+                  {
+                    "type": "failed",
+                    "kind": "auth",
+                    "message": "provider.auth: missing or wrong key",
+                    "at": 222
+                  }
+                ],
+                "text": "",
+                "end": {
+                  "kind": "failed",
+                  "failure": "auth",
+                  "message": "provider.auth: missing or wrong key"
+                }
+              }
+            ],
+            "processLeft": false,
+            "peakRssBytes": 492019712
+          }
+        ],
+        "changes": {
+          "project": []
+        },
+        "facts": {}
+      }
+    }
+  ]
+}

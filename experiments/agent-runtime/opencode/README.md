@@ -23,9 +23,9 @@ cd experiments/agent-runtime && npm ci
 export TMPDIR=/work/tmp                  # PowerShell: $env:TEMP = $env:TMP = "C:\work\tmp"
 
 for transport in server plugin embedded; do
-  node --no-warnings src/cli.ts run --driver drivers/opencode-$transport.ts --out results/opencode-$transport
+  node --no-warnings src/cli.ts run --driver drivers/opencode-$transport.ts --out results/opencode/windows-$transport
 done
-node --no-warnings opencode/cli.ts --out results/opencode-probes/windows.json          # every probe, both hosts
+node --no-warnings opencode/cli.ts --out results/opencode/probes/windows.json          # every probe, both hosts
 node --no-warnings opencode/cli.ts --host server --probe attach --probe second-host    # some of them
 ```
 
@@ -38,7 +38,7 @@ A real model is opt-in: it needs both the variable and `--live`, and sends the f
 The home is empty and provider keys are removed from the environment, so only a model without a login works.
 
 ```sh
-SPIKE_OPENCODE_MODEL=opencode/<free-model> node --no-warnings src/cli.ts run --driver drivers/opencode-server.ts --live --out results/opencode-server-live
+SPIKE_OPENCODE_MODEL=opencode/<free-model> node --no-warnings src/cli.ts run --driver drivers/opencode-server.ts --live --out results/opencode/windows-server-live
 # PowerShell: $env:SPIKE_OPENCODE_MODEL = "opencode/<free-model>", then the same command
 ```
 
