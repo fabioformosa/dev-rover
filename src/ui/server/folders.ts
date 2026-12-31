@@ -250,29 +250,33 @@ export class SystemFolderPicker implements FolderPickerPort {
   }
 
   private async openDialog(): Promise<PickFolderResponse> {
-    if (this.platform === "win32") {
-      const modern = await this.run(WINDOWS_MODERN_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
-      if (modern.kind !== "failed" && modern.kind !== "missing") return this.finish(modern, this.platform)
-      if (this.disposed) return this.finish(modern, this.platform)
-      const legacy = await this.run(WINDOWS_LEGACY_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
-      return this.finish(legacy, this.platform)
-    }
+    if (this.platform === "win32") return this.openWindowsDialog()
     if (this.platform === "darwin") {
       const outcome = await this.run(MACOS_DIALOG_INVOCATION, (exit) => this.classifyMac(exit))
       return this.finish(outcome, this.platform)
     }
-    if (this.platform === "linux") {
-      if (!this.env.DISPLAY && !this.env.WAYLAND_DISPLAY) {
-        throw unavailableError("No desktop session is available to open the native folder dialog.")
-      }
-      for (const invocation of linuxDialogInvocations(this.home)) {
-        const outcome = await this.run(invocation, (exit) => this.classifyLinux(exit))
-        if (outcome.kind === "missing") continue
-        return this.finish(outcome, this.platform)
-      }
-      throw unavailableError("No native folder dialog helper (zenity or kdialog) is available.")
-    }
+    if (this.platform === "linux") return this.openLinuxDialog()
     throw unavailableError("No native folder dialog is supported on this platform.")
+  }
+
+  private async openWindowsDialog(): Promise<PickFolderResponse> {
+    const modern = await this.run(WINDOWS_MODERN_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
+    if (modern.kind !== "failed" && modern.kind !== "missing") return this.finish(modern, this.platform)
+    if (this.disposed) return this.finish(modern, this.platform)
+    const legacy = await this.run(WINDOWS_LEGACY_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
+    return this.finish(legacy, this.platform)
+  }
+
+  private async openLinuxDialog(): Promise<PickFolderResponse> {
+    if (!this.env.DISPLAY && !this.env.WAYLAND_DISPLAY) {
+      throw unavailableError("No desktop session is available to open the native folder dialog.")
+    }
+    for (const invocation of linuxDialogInvocations(this.home)) {
+      const outcome = await this.run(invocation, (exit) => this.classifyLinux(exit))
+      if (outcome.kind === "missing") continue
+      return this.finish(outcome, this.platform)
+    }
+    throw unavailableError("No native folder dialog helper (zenity or kdialog) is available.")
   }
 
   private finish(outcome: DialogOutcome, platform: NodeJS.Platform): PickFolderResponse {
