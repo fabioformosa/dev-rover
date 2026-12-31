@@ -72,4 +72,27 @@ describe("setup answers", () => {
     void instance.ask([choice])
     assert.equal(instance.answer("#9"), false)
   })
+
+  it("repeats the current question while pending and refuses after it is answered", async () => {
+    const posted: string[] = []
+    const instance = new SetupChat(async (report) => { posted.push(report) }, new AbortController().signal)
+    const asked = instance.ask([choice])
+    assert.equal(await instance.repeat(), true, "the current question is posted again")
+    assert.equal(posted.length, 2)
+    assert.equal(posted[1], posted[0])
+    assert.equal(instance.answer("#1"), true)
+    await asked
+    assert.equal(await instance.repeat(), false, "no question waits after the answer")
+    assert.equal(instance.answer("#1"), false)
+  })
+
+  it("ends a pending question without answers when the wizard is cancelled", async () => {
+    const controller = new AbortController()
+    const instance = new SetupChat(async () => {}, controller.signal)
+    const asked = instance.ask([choice])
+    controller.abort()
+    assert.equal(await asked, undefined)
+    assert.equal(instance.answer("#1"), false)
+    assert.equal(await instance.repeat(), false)
+  })
 })

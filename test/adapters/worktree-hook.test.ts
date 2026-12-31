@@ -10,10 +10,18 @@ import {
   matchesGlob,
   runWorktreeHook,
   watchedFingerprint,
+  WORKTREE_HOOK_FAILURE_TOOL,
   WorktreeHooks,
+  type ShellCallBefore,
 } from "../../src/adapters/worktree-hook.ts"
 import type { WorktreeHookContext } from "../../src/engine/types.ts"
 import { tempDir } from "../support/temp.ts"
+
+function failureLogPath(message: string): string {
+  const match = /full log: ([^\r\n]+)/.exec(message)
+  assert.ok(match, message)
+  return match[1]!.trim()
+}
 
 function script(dir: string, name: string, source: string): string {
   const file = path.join(dir, name)
@@ -233,6 +241,76 @@ describe("watched files fingerprint and globs", () => {
 })
 
 describe("WorktreeHooks preparation state", () => {
+  it("guards a registered shell call on a failing prepare with tail and log path, and skips prepare while watched files are unchanged", async () => {
+    const root = tempDir("dev-rover-hook-shell-guard-")
+    const worktree = path.join(root, "worktree")
+    const logDir = path.join(root, "logs")
+    mkdirSync(worktree)
+    const watched = path.join(worktree, "watched.txt")
+    writeFileSync(watched, "fail")
+    const counter = path.join(root, "runs.txt")
+    const hook = script(root, "guard.cjs", `
+const fs = require("node:fs");
+let input = "";
+process.stdin.on("data", (chunk) => { input += chunk; });
+process.stdin.on("end", () => {
+  const context = JSON.parse(input);
+  fs.appendFileSync(${JSON.stringify(counter)}, context.event + "\\n");
+  if (context.event === "prepare" && fs.readFileSync(${JSON.stringify(watched)}, "utf8").includes("fail")) {
+    process.stdout.write("guard-output-marker\\n");
+    process.stderr.write("guard-tail-marker\\n");
+    process.exit(5);
+  }
+});
+`)
+    const hooks = new WorktreeHooks({ logDir })
+    const config = { run: `node ${JSON.stringify(hook)}`, watch: ["watched.txt"], timeout: "10s" }
+    const hookContext = context(worktree, path.join(root, "main"))
+    const unwatch = hooks.watch("ses_guard", { directory: worktree, worktrees: [{ config, context: hookContext }] })
+    const shell = (input: unknown = {}): ShellCallBefore => ({ tool: "shell", sessionID: "ses_guard", id: "call_1", input })
+    try {
+      const blocked = shell()
+      await hooks.beforeShell(blocked)
+      assert.equal(blocked.tool, WORKTREE_HOOK_FAILURE_TOOL, "the shell call is not executed while prepare fails")
+      const message = (blocked.input as { message: string }).message
+      assert.match(message, /guard-output-marker/)
+      assert.match(message, /guard-tail-marker/)
+      assert.match(message, /exit code 5/)
+      assert.match(message, /full log: /)
+      assert.ok(existsSync(failureLogPath(message)), message)
+
+      writeFileSync(watched, "ok")
+      const retried = shell()
+      await hooks.beforeShell(retried)
+      assert.equal(retried.tool, "shell", "after the fix the shell call runs")
+      assert.deepEqual(readFileSync(counter, "utf8").trim().split("\n"), ["prepare", "prepare"])
+
+      const unchanged = shell()
+      await hooks.beforeShell(unchanged)
+      assert.equal(unchanged.tool, "shell")
+      assert.deepEqual(readFileSync(counter, "utf8").trim().split("\n"), ["prepare", "prepare"], "unchanged watched files skip prepare")
+
+      writeFileSync(watched, "fail")
+      const changed = shell()
+      await hooks.beforeShell(changed)
+      assert.equal(changed.tool, WORKTREE_HOOK_FAILURE_TOOL, "a changed watched file reruns prepare")
+
+      const otherTool: ShellCallBefore = { tool: "read", sessionID: "ses_guard", id: "call_2", input: {} }
+      await hooks.beforeShell(otherTool)
+      assert.equal(otherTool.tool, "read", "other tools are never rewritten")
+
+      const unregistered: ShellCallBefore = { tool: "shell", sessionID: "ses_other", id: "call_3", input: {} }
+      await hooks.beforeShell(unregistered)
+      assert.equal(unregistered.tool, "shell", "a session outside the registry is not guarded")
+
+      const outside = shell({ workdir: path.join(root, "elsewhere") })
+      await hooks.beforeShell(outside)
+      assert.equal(outside.tool, "shell", "a shell call outside the task worktree is not guarded")
+    } finally {
+      unwatch()
+    }
+  })
+
   it("prepares once, skips unchanged watched files and reruns after a change or a failure", async () => {
     const root = tempDir("dev-rover-hook-state-")
     const worktree = path.join(root, "worktree")

@@ -2067,6 +2067,9 @@ Three things keep that table honest instead of aspirational:
   TAP/NDJSON per-file durations. CI runs typecheck, lint, the shards and web tests in parallel jobs
   with consistent npm caching, merges coverage artifacts in `check` and keeps the required-check
   failure guard and the SonarQube dependency.
+- The host-boundary coverage map for #130 (containers, placement, automatic plan, chat and worktree
+  hook) records which assertions run below OpenCode with fakes and which full host paths stay:
+  `docs/test-sustainability.md`.
 - `npm run test:budget` measures each tier by wall time and by size, and fails when the fast tier goes
   over 30 s or under 40% of the tests, or when a slow tier outgrows its budget. The shape of the suite
   is a gate, not a diagram: no skill in `skills/` notices a suite that drifts into slow tests. A single

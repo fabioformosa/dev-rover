@@ -109,6 +109,22 @@ describe("engine - worktree hook lifecycle", { concurrency: true }, () => {
     assert.ok(second.git.restored.length === 1)
   })
 
+  it("hands the hook to ci-fixer turns and reuses preparation while watched files stay unchanged", async () => {
+    const f = fixture()
+    const h = f.harness()
+    h.ci.queue = [{ result: "failure", url: "https://ci.test/1", logTail: "ci-red-marker" }]
+    h.worker.script("ci-fixer", done())
+
+    const state = await startRun(h.deps, "ABC-1")
+
+    assert.equal(state.status, "done", state.stopReason ?? "")
+    const fix = h.worker.callsOf("ci-fixer")[0]!
+    assert.equal(fix.worktreeHooks?.length, 1)
+    assert.equal(fix.worktreeHooks![0]!.context.worktree, fix.workspaces[0]!.path)
+    assert.equal(f.records().filter((record) => record.event === "prepare").length, 1, "creation prepared once; checks and ci-fixer reused the unchanged fingerprint")
+    assert.equal(f.records().filter((record) => record.event === "cleanup").length, 1)
+  })
+
   it("passes hook descriptors to dev, check-fixer and ci-fixer turns, never to reviewers", async () => {
     const f = fixture()
     const h = f.harness()

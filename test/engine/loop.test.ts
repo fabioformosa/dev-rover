@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import type { CheckReadiness } from "../../src/engine/check-readiness.ts"
 import { abortedBy, RunLockedError, resumeRun, startRun, PLUGIN_RELOADED, STOPPED_BY_HUMAN, TURN_INTERRUPTED } from "../../src/engine/engine.ts"
+import { WorkerPlacementError } from "../../src/engine/sessions.ts"
 import type { Finding, LastReview } from "../../src/engine/types.ts"
 import { done, FakeRouter, findings, go, harness, mustFix, note, testConfig, testTask } from "../support/fakes.ts"
 
@@ -749,6 +750,44 @@ describe("loop — model router", () => {
     const rework = router.calls.filter((call) => call.role === "dev")[1]!
     assert.equal(rework.diffLines, 3)
     assert.deepEqual(rework.brief.changeRequest.map((f) => f.title), ["Missing header row"])
+  })
+
+  it("stops on a router placement failure instead of falling back to the drive mode model", async () => {
+    const h = harness({ config: layered("cruise") })
+    const router = new FakeRouter(() => new WorkerPlacementError("router for dev turn #1", "/worktrees/ABC-1", new Error("session ses_router was not linked to ses_run")))
+
+    const state = await startRun({ ...h.deps, router }, "ABC-1")
+
+    assert.equal(state.status, "stopped")
+    assert.match(state.stopReason!, /could not place router for dev turn #1 as a native child in \/worktrees\/ABC-1/)
+    assert.match(state.stopReason!, /was not linked to ses_run/)
+    assert.deepEqual(h.worker.callsOf("dev"), [], "the default model never ran as a fallback")
+    assert.equal(h.git.merges.length, 0)
+    assert.ok(h.tracker.written().includes("Stopped"))
+  })
+})
+
+describe("loop - worker placement failures", () => {
+  it("stops with the placement reason and resumes the work in a new session", async () => {
+    const h = harness()
+    h.worker.script("coordinator", () => {
+      throw new WorkerPlacementError("coordinator turn #1", "/worktrees/ABC-1", new Error("session ses_child is at /elsewhere"))
+    })
+
+    const stopped = await startRun(h.deps, "ABC-1")
+
+    assert.equal(stopped.status, "stopped")
+    assert.match(stopped.stopReason!, /could not place coordinator turn #1 as a native child in \/worktrees\/ABC-1/)
+    assert.match(stopped.stopReason!, /is at \/elsewhere/)
+    assert.equal(h.worker.callsOf("coordinator").length, 1)
+    assert.equal(h.git.merges.length, 0, "nothing was merged after the stop")
+    assert.ok(h.tracker.written().includes("Stopped"))
+
+    const resumed = harness({ tracker: h.tracker, store: h.store, sessionId: "ses_resumed" })
+    const state = await resumeRun(resumed.deps, "ABC-1")
+
+    assert.equal(state.status, "done", state.stopReason ?? "")
+    assert.ok(resumed.worker.callsOf("coordinator").length >= 1, "the resumed work ran in the new session")
   })
 })
 
