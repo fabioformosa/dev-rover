@@ -1,5 +1,5 @@
 // What Claude Code does by itself, observed without a model and without a credential: a scripted
-// Messages API on this machine plays the model. Usage: node probes/claude.ts [--only <probe>] [--out <directory>]
+// Messages API on this machine plays the model. The reading of these rows is in results/claude/EVIDENCE.md. Usage: node probes/claude.ts [--only <probe>] [--out <directory>]
 import { createSdkMcpServer, tool, type SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs"
 import path from "node:path"
@@ -332,6 +332,25 @@ const PROBES: Record<string, (runtime: Runtime) => Promise<Array<Omit<Row, "prob
     return rows
   },
 
+  /** The SDK and an executable of another version: how the MCP servers reach it. */
+  async "mcp-delivery"(runtime) {
+    if (runtime.transport === "cli") return []
+    const rows = []
+    for (const mcpDelivery of [undefined, "argv"] as const) rows.push(await withFixture(async (fixture) => {
+      const { name, command, args } = fixture.mcpServer()
+      const played = await play(runtime, fixture, sequence([call("mcp__fixture__fixture_lookup", {})]), {
+        allowedTools: ["mcp__fixture"],
+        mcpServers: { [name]: { type: "stdio", command, args } },
+        ...(mcpDelivery ? { mcpDelivery } : {}),
+      })
+      return {
+        case: mcpDelivery ?? "default",
+        observed: { servers: played.init?.mcp_servers.map((server) => `${server.name} ${server.status}`) ?? null, toolAnswered: toolResults(played.requests).some((result) => result.text.includes(fixture.mcpToken)), ...(played.error ? { error: played.error.slice(0, 300) } : {}) },
+      }
+    }))
+    return rows
+  },
+
   /** A plan submitted as a tool call: refused by the engine, corrected, accepted. And a question to the user. */
   async plan(runtime) {
     const draft = (complete: boolean) => ({ title: "Fix the totals", objective: "Right sums", criteria: complete ? ["total([1, 2, 3]) is 6"] : [] })
@@ -402,7 +421,10 @@ for (const [probe, run] of Object.entries(PROBES)) {
 }
 if (values.out) {
   const directory = path.resolve(values.out)
+  const file = path.join(directory, "evidence.json")
   mkdirSync(directory, { recursive: true })
+  // With --only, the other probes keep the rows they had.
+  const kept = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { rows: Row[] }).rows.filter((row) => values.only && !values.only.includes(row.probe)) : []
   const evidence = {
     date: new Date().toISOString(),
     os: `${process.platform} ${process.arch}`,
@@ -410,8 +432,8 @@ if (values.out) {
     sdk: SDK_VERSION,
     bundled: versionOf(bundled),
     installed: versionOf(installed),
-    rows,
+    rows: [...kept, ...rows],
   }
-  writeFileSync(path.join(directory, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`)
+  writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`)
   console.log(`written: ${path.relative(EXPERIMENT_ROOT, directory)}`)
 }

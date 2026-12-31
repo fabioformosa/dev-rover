@@ -25,6 +25,8 @@ export interface Launch {
   readable?: string[]
   mcpServers?: Record<string, McpServerConfig>
   strictMcp?: boolean
+  /** SDK only. The default needs Claude Code 2.1.326; `argv` puts the servers on the command line. */
+  mcpDelivery?: "initialize" | "argv"
   resume?: string
   maxBudgetUsd?: number
   schema?: Record<string, unknown>
@@ -111,6 +113,7 @@ function openSdk(executable: string, launch: Launch): ClaudeSession {
     ...(launch.tools ? { tools: launch.tools } : {}),
     ...(launch.readable ? { additionalDirectories: launch.readable } : {}),
     ...(launch.mcpServers ? { mcpServers: launch.mcpServers } : {}),
+    ...(launch.mcpDelivery ? { mcpServersDelivery: launch.mcpDelivery } : {}),
     ...(launch.resume ? { resume: launch.resume } : {}),
     ...(launch.maxBudgetUsd ? { maxBudgetUsd: launch.maxBudgetUsd } : {}),
     ...(launch.schema ? { outputFormat: { type: "json_schema", schema: launch.schema } } : {}),
