@@ -225,4 +225,7 @@ verification configuration only, independent of standalone delivery.
 See `docs/check-latency.md#affected-local-gate-rollout-134` for the re-run baseline scenarios,
 before/after latency and miss investigation. The ordinary-change target is under three minutes with
 typecheck full, lint on changed files, selected Node/web tests and E2E rules; it is evaluated with
-data, not used to drop coverage.
+data, not used to drop coverage. The re-run shows 0 misses in the seeded matrix but the target is not
+met yet: reverse-dependency fan-out (81 Node tests for the engine scenario, 71 for the adapter, 13 web
+tests for the web scenario) and uncached targeted selections dominate wall time. Coverage stays
+complete through the explicit full fallback and full CI evidence.

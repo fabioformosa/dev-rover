@@ -40,7 +40,7 @@ export const BASELINE_SCENARIOS: readonly BaselineScenario[] = [
   { id: "web", description: "web source change (web/src/api.ts)", changedFiles: ["web/src/api.ts"] },
   { id: "engine", description: "engine source change (src/engine/verdict.ts)", changedFiles: ["src/engine/verdict.ts"] },
   { id: "adapter", description: "adapter source change (src/adapters/local-md.ts)", changedFiles: ["src/adapters/local-md.ts"] },
-  { id: "shared-types", description: "shared core change (src/engine/types.ts -> full suite fallback)", changedFiles: ["src/engine/types.ts"] },
+  { id: "shared-types", description: "shared core change (src/engine/types.ts -> complete check plan fallback)", changedFiles: ["src/engine/types.ts"] },
   { id: "docs", description: "documentation-only change (docs/design.md)", changedFiles: ["docs/design.md"] },
   { id: "full", description: "complete repository check plan (check:parallel)", changedFiles: [] },
 ]

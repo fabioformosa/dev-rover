@@ -194,7 +194,7 @@ wired. The map at the baseline revision:
 | packaging | `npm pack` (prepack runs `npm run build`) | `release.yml#check` (not on push/pull_request) | **RELEASE-ONLY** |
 | build | `npm run build` (deliberate human act, excluded from repo checks) | `release.yml#check` (not on push/pull_request) | **RELEASE-ONLY** |
 | test-budget | `npm run test:budget` | no CI job | **MISSING** |
-| changed-selection | `npm run test:changed` / `check:changed` | local selector only; CI always runs the complete suite | **LOCAL-ONLY** |
+| changed-selection | `npm run check:affected` / `check:full` | local selector only; CI always runs the complete suite | **LOCAL-ONLY** |
 
 Flagged gaps at the baseline revision:
 
@@ -299,4 +299,48 @@ otherwise runs the full local gate; branch, direct push and realignment paths ar
 plan (typecheck full, lint on changed files, selected Node/web tests and the E2E rule) and compared with
 the #129 baseline.
 
-TBD_AFTER_BASELINE
+### Re-run: before and after
+
+Method: same machine and method as the #129 baseline (`win32` x64, Node `v24.11.1`, 12 logical CPUs,
+isolated `DEV_ROVER_CACHE_DIR` and slot budget 12, scenario concurrency 1 as recorded for the baseline
+scenarios). The re-run happened while another active checkout was running tests on the same machine, so
+the absolute wall times include external contention; every cold cell passed. The warm `web` cell failed
+because its selected `test-web` run crossed the 10-minute check timeout (`602.5 s`), which is recorded as
+a timeout rather than a green result.
+
+| Scenario | Mode | Before #129 | After #134 | After tasks (wall) |
+| --- | --- | --- | --- | --- |
+| `web` (`web/src/api.ts`) | cold | `12.4 s` | `690.7 s` | typecheck `27.5 s`, lint `38.7 s`, test-web `405.9 s` (13 files), test-e2e-web `210.7 s` |
+| `web` | warm | `7.36 s` | `721.0 s` (exit 1) | typecheck REUSE, lint `100.0 s`, test-web TIMEOUT `602.6 s`, test-e2e-web REUSE |
+| `web` | contended | `16.5 s` | `693.1 s` | typecheck `60.2 s`, lint `122.1 s`, test-web `318.1 s`, test-e2e-web `179.9 s` |
+| `engine` (`src/engine/verdict.ts`) | cold | `8.57 s` | `1001.8 s` | typecheck `15.9 s`, lint `37.7 s`, test-node `893.9 s` (81 files), test-e2e-web `52.5 s` |
+| `adapter` (`src/adapters/local-md.ts`) | cold | `7.11 s` | `628.0 s` | typecheck `14.0 s`, lint `20.1 s`, test-node `536.5 s` (71 files), test-e2e-web `56.0 s` |
+| `docs` (`docs/design.md`) | cold / warm / contended | `10.9 s` / `589 ms` / `11.1 s` | `0 ms` / `0 ms` / `0 ms` | 0 checks selected; all complete-plan checks deferred |
+| `shared-types` (`src/engine/types.ts`) | cold | `984.8 s` | not re-run | complete plan (`REPOSITORY_CHECKS`, 7 checks) with `shared` fallback |
+| `full` | cold | `1213.6 s` | not re-run | complete plan (`REPOSITORY_CHECKS`, 7 checks) |
+
+Warm rows for `engine` and `adapter` were not re-run after the cold cell: the selected `test-node`
+command is a targeted file list with no verified cache facet, so a warm cell would repeat the same
+`893.9 s` / `536.5 s` run; only the canonical facets (`typecheck`, full `lint`, `test-e2e-web`) reuse.
+The declared orchestrator can overlap checks with bounded parallelism, unlike the baseline's scenario
+concurrency 1, so a real `check:affected` wall time can be lower than the serialized critical path; the
+selected Node/web test work still dominates.
+
+### Miss investigation and target evaluation
+
+- **Misses: 0 in the seeded matrix.** `test/release/test-changed.test.ts` still proves same-name,
+  reverse dependency, relative fixture and runtime asset regressions are selected and fail when run;
+  web inputs select all web tests; shared, uncertain (`gui/plugin.toml`), unmapped and missing-base
+  changes take the complete plan. The selector was not weakened to improve the numbers.
+- **False positives explain the regression against #129.** The #129 baseline predates the #131
+  reverse-dependency selector. Re-running the same scenario files with the affected gate selects 81
+  Node test files for `src/engine/verdict.ts`, 71 for `src/adapters/local-md.ts` and 13 web test files
+  for `web/src/api.ts`, plus full E2E for source/web inputs. The old `check:changed` baseline selected
+  only the same-name tests and no E2E. Targeted Node/web runs also have no verified cache facet, so
+  warm reuse covers the full facets only; under the concurrent load of the re-run the warm web cell
+  even timed out instead of reusing `test-web`.
+- **The sub-three-minute ordinary-change target is not met; coverage was not reduced.** The rollout
+  keeps complete-plan fallback, explicit deferred reporting, verified-input reuse for canonical facets
+  and the full local gate / CI evidence integration proof. Narrowing the reverse-dependency fan-out
+  and extending verified-input reuse to targeted selections are follow-up evaluation items; the
+  measured evidence is published here rather than treating the target as achieved.
