@@ -3,7 +3,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { privateRoot } from "./local.mjs"
+import { privateRoot, retryBusy } from "./local.mjs"
 import { ProbeError, Store } from "./store.mjs"
 
 process.umask(0o077)
@@ -13,12 +13,19 @@ if (!Number.isSafeInteger(sessionMs) || sessionMs < 1 || sessionMs > 300000) thr
 privateRoot(root)
 const ownership = new DatabaseSync(path.join(root, "owner.sqlite"), { timeout: 0 })
 if (failpoint === "contender-ready") writeFileSync(path.join(root, "contender-ready"), "ready", { mode: 0o600 })
+if (failpoint === "slow-candidate") {
+  writeFileSync(path.join(root, "slow-candidate"), String(process.pid), { mode: 0o600 })
+  await new Promise((resolve) => setTimeout(resolve, 9000))
+}
 try {
   // Hold for the entire daemon lifetime; SQLite releases this on process death.
   ownership.exec("BEGIN IMMEDIATE")
 } catch (error) {
   ownership.close()
-  if (/locked/.test(error.message)) process.exit(0)
+  if (/locked/.test(error.message)) {
+    if (failpoint === "report-loss") writeFileSync(path.join(root, "candidate-lost"), "lost", { mode: 0o600 })
+    process.exit(0)
+  }
   throw error
 }
 
@@ -66,35 +73,45 @@ function expire(map) {
 }
 
 function stream(response, project, cursor, expires) {
-  const events = store.replay(project, cursor)
+  store.replay(project, cursor) // An unusable cursor must fail before the headers.
   response.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" })
   response.write(": attached\n\n")
-  const client = { response, project, cursor }
+  const client = { response, project, cursor, blocked: false }
   streams.add(client)
-  const timer = expires === undefined ? undefined : setTimeout(() => response.end(), Math.max(1, expires - Date.now()))
+  const timer = expires === undefined ? undefined : setTimeout(() => detach(client), Math.max(1, expires - Date.now()))
+  response.on("error", () => streams.delete(client))
+  response.on("drain", () => { client.blocked = false; publish(client) })
   response.on("close", () => { clearTimeout(timer); streams.delete(client) })
-  publish(client, events)
+  publish(client)
 }
 
-function publish(client, events) {
+// Leave the set first: writing to an ended response would crash the daemon.
+function detach(client, last) {
+  if (streams.delete(client)) client.response.end(last)
+}
+
+// The durable log is the buffer: a slow client pauses at its cursor and resumes
+// on drain. If retention overtakes it meanwhile, it is told to resync.
+function publish(client) {
+  if (client.blocked || !streams.has(client)) return
+  let events
+  try { events = store.replay(client.project, client.cursor) } catch {
+    detach(client, "event: resync\ndata: {}\n\n")
+    return
+  }
   for (const event of events) {
-    const writable = client.response.write(`id: ${event.sequence}\nevent: fact\ndata: ${JSON.stringify(event)}\n\n`)
     client.cursor = event.sequence
-    if (!writable) { client.response.end(); break }
+    if (!client.response.write(`id: ${event.sequence}\nevent: fact\ndata: ${JSON.stringify(event)}\n\n`)) {
+      client.blocked = true
+      return
+    }
   }
   // Inspecting a committed batch also consumes unrelated projects' positions.
   // A quiet project must not age out while its subscriber is actively attached.
   client.cursor = store.cursor()
 }
 
-store.onEvents = () => {
-  for (const client of streams) {
-    try { publish(client, store.replay(client.project, client.cursor)) } catch {
-      client.response.write("event: resync\ndata: {}\n\n")
-      client.response.end()
-    }
-  }
-}
+store.onEvents = () => { for (const client of streams) publish(client) }
 
 const server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (request, response) => {
   response.setHeader("Cache-Control", "no-store")
@@ -188,7 +205,7 @@ function shutdown() {
   })
   server.closeAllConnections()
   const file = path.join(root, "endpoint.json")
-  if (JSON.parse(readFileSync(file, "utf8")).instance === instance) rmSync(file)
+  if (JSON.parse(retryBusy(() => readFileSync(file, "utf8"))).instance === instance) retryBusy(() => rmSync(file))
 }
 
 server.listen(0, "127.0.0.1", () => {
@@ -196,5 +213,5 @@ server.listen(0, "127.0.0.1", () => {
   endpoint = { url: `http://127.0.0.1:${port}`, port, pid: process.pid, protocol: 1, instance, token }
   const temporary = path.join(root, `endpoint-${instance}.tmp`)
   writeFileSync(temporary, JSON.stringify(endpoint), { mode: 0o600, flag: "wx" })
-  renameSync(temporary, path.join(root, "endpoint.json"))
+  retryBusy(() => renameSync(temporary, path.join(root, "endpoint.json")))
 })

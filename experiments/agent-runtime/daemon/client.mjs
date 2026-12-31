@@ -30,12 +30,20 @@ export async function discover(root) {
   return endpoint
 }
 
-export async function ensure(root) {
-  const previous = await discover(root)
-  if (previous) return previous
-  // Every contender starts the same trusted executable. The daemon owns the
-  // startup lock; a dying launcher cannot strand a lock or release it too early.
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, "server.mjs"), root], {
+async function reap(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const exited = new Promise((resolve) => child.once("exit", resolve))
+  child.ref() // Unreferenced, it would let this process exit before the answer.
+  child.kill("SIGKILL")
+  await exited
+}
+
+function owns(root, child) {
+  try { return readEndpoint(root)?.pid === child.pid } catch { return false }
+}
+
+async function launch(root, hook) {
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, "server.mjs"), root, ...(hook ? [hook] : [])], {
     detached: true, stdio: "ignore", windowsHide: true,
   })
   await new Promise((resolve, reject) => {
@@ -43,16 +51,39 @@ export async function ensure(root) {
     child.once("error", reject)
   })
   child.unref()
-  const deadline = Date.now() + 5000
+  return child
+}
+
+// `hook` is a test-only launcher argument; the CLI never passes one.
+export async function ensure(root, hook) {
+  const previous = await discover(root)
+  if (previous) return previous
+  // Every contender starts the same trusted executable. The daemon owns the
+  // startup lock; a dying launcher cannot strand a lock or release it too early.
+  let child = await launch(root, hook)
+  const deadline = Date.now() + 10000
   try {
     while (Date.now() < deadline) {
+      const exited = child.exitCode !== null || child.signalCode !== null
       const current = await discover(root)
-      if (current) return current
+      if (current) {
+        // A candidate still booting could otherwise take the lock after an
+        // explicit shutdown and run on without any client.
+        if (current.pid !== child.pid) await reap(child)
+        return current
+      }
+      if (exited) {
+        if (child.exitCode !== 0) throw new Error("startup-failed")
+        // Exit 0 means another owner held the lock. That owner may be departing
+        // rather than starting, so only this waiting client may try again.
+        child = await launch(root, hook)
+      }
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error("startup-deadline")
   } catch (error) {
-    child.kill()
+    // Our candidate may already own the lock and serve other clients.
+    if (!owns(root, child)) await reap(child)
     throw error
   }
 }

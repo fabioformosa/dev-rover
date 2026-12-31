@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
-import { readFileSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { get as httpGet } from "node:http"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { promisify } from "node:util"
 import { tempDir } from "../../../test/support/temp.ts"
-import { discover, request } from "./client.mjs"
+import { discover, ensure, request } from "./client.mjs"
 import { Store } from "./store.mjs"
 
 const exec = promisify(execFile)
@@ -20,7 +20,7 @@ const input = (project = "alpha", task = "task", requestID = "request") =>
   ({ project, task, request: requestID, head: "h1" })
 
 async function cli(root, action, body = {}) {
-  const { stdout } = await exec(process.execPath, [cliPath, root, action, JSON.stringify(body)], { timeout: 12000 })
+  const { stdout } = await exec(process.execPath, [cliPath, root, action, JSON.stringify(body)], { timeout: 20000 })
   const endpoint = await discover(root).catch(() => null)
   if (endpoint) authenticated.set(root, endpoint)
   return JSON.parse(stdout)
@@ -41,8 +41,17 @@ function fixture(t) {
   return root
 }
 
+// Long identifiers make each fact large enough to exercise socket backpressure.
+async function churn(endpoint, count) {
+  const pad = "x".repeat(110)
+  for (let i = 0; i < count; i++) {
+    const run = await (await request(endpoint, "/submit", input("alpha", `t${i}-${pad}`, `r${i}-${pad}`))).json()
+    await request(endpoint, "/stop", { project: "alpha", id: run.id })
+  }
+}
+
 async function waitFor(probe) {
-  const deadline = Date.now() + 5000
+  const deadline = Date.now() + 8000
   while (Date.now() < deadline) {
     const result = await probe()
     if (result) return result
@@ -346,11 +355,127 @@ test("a quiet project watcher stays attached across other-project retention roll
   assert.doesNotMatch(frame, /event: resync/)
 })
 
+test("a client that meets a departing owner starts a daemon once the lock is released", async (t) => {
+  const root = fixture(t)
+  const departing = new DatabaseSync(path.join(root, "owner.sqlite"))
+  departing.exec("BEGIN IMMEDIATE")
+  let held = true
+  const release = () => { if (held) { held = false; departing.close() } }
+  t.after(release)
+  const pending = ensure(root, "report-loss")
+  pending.catch(() => {})
+  await waitFor(() => existsSync(path.join(root, "candidate-lost")))
+  release()
+  assert.equal((await pending).protocol, 1)
+})
+
+test("a client reaps its own late candidate before using another owner", async (t) => {
+  const root = fixture(t)
+  const pending = ensure(root, "slow-candidate")
+  pending.catch(() => {})
+  const marker = path.join(root, "slow-candidate")
+  await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8"))
+  const candidate = Number(readFileSync(marker, "utf8"))
+  const owner = await foreground(root)
+  t.after(() => owner.child.kill())
+  assert.equal((await pending).pid, owner.child.pid)
+  assert.throws(() => process.kill(candidate, 0), { code: "ESRCH" })
+})
+
+test("an owner publishes its endpoint although a client is reading the stale one", async (t) => {
+  const root = fixture(t)
+  const crashed = await foreground(root)
+  t.after(() => crashed.child.kill())
+  const old = await waitFor(() => discover(root))
+  crashed.child.kill("SIGKILL")
+  await crashed.exit
+  const reader = openSync(path.join(root, "endpoint.json"), "r")
+  let current
+  try {
+    current = await foreground(root)
+    t.after(() => current.child.kill())
+    await waitFor(() => readdirSync(root).some((name) => name.endsWith(".tmp")) || current.child.exitCode !== null ||
+      JSON.parse(readFileSync(path.join(root, "endpoint.json"), "utf8")).instance !== old.instance)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  } finally { closeSync(reader) }
+  assert.equal((await waitFor(() => discover(root))).pid, current.child.pid)
+})
+
+test("many clients recover one stale endpoint onto one owner", async (t) => {
+  const root = fixture(t)
+  const crashed = await foreground(root)
+  t.after(() => crashed.child.kill())
+  await waitFor(() => discover(root))
+  crashed.child.kill("SIGKILL")
+  await crashed.exit
+  const found = await Promise.all(Array.from({ length: 6 }, () => cli(root, "status")))
+  assert.equal(new Set(found.map((health) => health.instance)).size, 1)
+  await cli(root, "shutdown")
+  await waitFor(async () => !(await discover(root)))
+})
+
+test("a full retained history replays completely through stream backpressure", async (t) => {
+  const root = fixture(t)
+  await cli(root, "status")
+  const endpoint = await discover(root)
+  await churn(endpoint, 30)
+  const { cursor } = await (await request(endpoint, "/snapshot?project=alpha")).json()
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const stream = await request(endpoint, `/events?project=alpha&cursor=${cursor - 64}`, undefined, { signal: controller.signal })
+  const reader = stream.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  while (!text.includes(`id: ${cursor}\n`)) {
+    const { done, value } = await reader.read()
+    assert.equal(done, false, "stream ended before the retained history was delivered")
+    text += decoder.decode(value, { stream: true })
+  }
+  assert.deepEqual([...text.matchAll(/^id: (\d+)$/gm)].map((match) => Number(match[1])),
+    Array.from({ length: 64 }, (_, i) => cursor - 63 + i))
+})
+
+test("a stalled watcher neither stops the daemon nor silently misses facts", async (t) => {
+  const root = fixture(t)
+  await cli(root, "status")
+  const endpoint = await discover(root)
+  const stalled = await new Promise((resolve, reject) => {
+    const call = httpGet(endpoint.url + "/events?project=alpha&cursor=0",
+      { headers: { Authorization: `Bearer ${endpoint.token}` } }, resolve)
+    call.on("error", reject)
+    t.after(() => call.destroy())
+  })
+  await churn(endpoint, 400)
+  assert.equal((await discover(root)).instance, endpoint.instance)
+  const { cursor } = await (await request(endpoint, "/snapshot?project=alpha")).json()
+  // Socket buffers decide which outcome occurs: small ones make the watcher fall
+  // behind retention, large ones hold everything. Neither may leave a silent gap.
+  let text = ""
+  for await (const chunk of stalled) {
+    text += chunk
+    if (text.includes(`id: ${cursor}\n`)) break
+  }
+  const ids = [...text.matchAll(/^id: (\d+)$/gm)].map((match) => Number(match[1]))
+  assert.deepEqual(ids, ids.map((_, i) => i + 1))
+  const resynced = text.includes("event: resync")
+  assert.ok(resynced || ids.length === cursor)
+  t.diagnostic(resynced ? "watcher overtaken: resync" : "watcher buffered: complete history")
+})
+
+test("a candidate that fails to start is reported without waiting for the deadline", async (t) => {
+  const root = fixture(t)
+  const store = new Store(root)
+  store.db.exec("PRAGMA user_version=3")
+  store.close()
+  await assert.rejects(() => cli(root, "status"), /startup-failed/)
+})
+
 test("a startup contender exits before an idle daemon is explicitly shut down", async (t) => {
   const root = fixture(t)
   await cli(root, "status")
   const contender = await foreground(root)
   t.after(() => contender.child.kill())
+  await contender.exit
   // Observe process readiness rather than timing its Node startup.
   const ready = path.join(root, "contender-ready")
   const observed = spawn(process.execPath, [serverPath, root, "contender-ready"], { stdio: "ignore" })
@@ -363,6 +488,5 @@ test("a startup contender exits before an idle daemon is explicitly shut down", 
     new Promise((resolve) => setTimeout(() => resolve("contender-restarted"), 1500)),
   ])
   assert.notEqual(result, "contender-restarted")
-  await contender.exit
   assert.equal(await discover(root), null)
 })

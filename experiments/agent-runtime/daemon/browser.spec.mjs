@@ -5,7 +5,7 @@ import path from "node:path"
 import { promisify } from "node:util"
 import { expect, test } from "@playwright/test"
 import { tempDir } from "../../../test/support/temp.ts"
-import { discover } from "./client.mjs"
+import { discover, request } from "./client.mjs"
 
 const exec = promisify(execFile)
 const cliPath = path.join(import.meta.dirname, "client.mjs")
@@ -63,13 +63,23 @@ test("two terminals and browser share events; browser replays its saved cursor a
     await page.getByRole("button", { name: "Reconnect" }).click()
     await expect(page.locator("#events li")).toHaveCount(3)
     await expect(page.getByRole("status")).toContainText("Connected")
+    // A stream that drops before replay must resume from the saved cursor, not
+    // jump to the latest snapshot and lose the facts in between.
+    await page.getByRole("button", { name: "Detach" }).click()
+    for (let i = 0; i < 20; i++) {
+      const other = await (await request(endpoint, "/submit", { project: "alpha", task: `t${i}`, request: `r${i}`, head: "h1" })).json()
+      await request(endpoint, "/stop", { project: "alpha", id: other.id })
+    }
+    await page.route("**/events?*", (route) => route.fulfill({ contentType: "text/event-stream", body: "" }), { times: 1 })
+    await page.getByRole("button", { name: "Reconnect" }).click()
+    await expect(page.locator("#events li")).toHaveCount(63)
     expect(errors).toEqual([])
     await page.screenshot({ path: testInfo.outputPath("daemon-probe.png"), fullPage: true })
     console.log(JSON.stringify({
       platform: process.platform, os: release(), node: process.version,
       sqlite: process.versions.sqlite, chromium: browser.version(),
       coldStartAndDuplicateSubmitMs: startupMs, terminalClients: 2,
-      replayedApprovalEvents: 1, totalBrowserEvents: 3, browserConsoleErrors: errors.length,
+      replayedApprovalEvents: 1, totalBrowserEvents: 63, browserConsoleErrors: errors.length,
     }))
     await page.getByRole("button", { name: "Detach" }).click()
     await cli("shutdown")

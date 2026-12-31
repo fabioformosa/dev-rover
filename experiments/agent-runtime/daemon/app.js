@@ -74,11 +74,13 @@ async function connect(reset = false) {
   })
   connected.addEventListener("resync", () => { if (attempt === generation) connect(true).catch(report) })
   connected.onerror = async () => {
+    const refused = connected.readyState === EventSource.CLOSED
     connected.close()
     if (attempt !== generation) return
-    // A retained-history gap returns HTTP 409; a fresh snapshot is authoritative.
-    // Authentication failures instead fail snapshot() and require a new CLI link.
-    try { await connect(true) } catch (error) { report(error) }
+    // A refused request is a retained-history gap (HTTP 409): a fresh snapshot is
+    // authoritative. A dropped stream resumes from the saved cursor instead.
+    // Authentication failures fail snapshot() and require a new CLI link.
+    try { await connect(refused) } catch (error) { report(error) }
   }
 }
 
