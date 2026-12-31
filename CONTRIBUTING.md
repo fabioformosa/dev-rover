@@ -63,10 +63,16 @@ CI job and flags missing, release-only or partial integration gates (`--json` pr
 `node scripts/check-orchestrator.ts --report <file>` writes the per-check timing summary as JSON.
 
 `npm run test:changed` maps changed `src/<area>/<file>.ts` to `test/<area>/<file>.test.ts`, web sources and
-web test files to their relevant Vitest files, and scripts/tooling/test-support/test-only changes to the tests
-that cover or import them (support helpers transitively). Shared/core changes (`schema/`, `templates/`,
-`presets/`, `skills/`, package files, root build/test configs, core types) still run the full suite;
-documentation-only changes run nothing. `--dry-run` prints the mapping without running it.
+web test files to their relevant Vitest files, runtime assets and fixtures to their importers/referencers,
+and scripts/tooling/test-support/test-only changes to the tests that cover or import them (reverse
+dependencies and support helpers transitively). Changed web inputs (`web/index.html`, `web/src/styles.css`,
+web assets) select all web tests; shared infrastructure (`schema/`, `templates/`, `presets/`, `skills/`,
+package files, root build/test configs, core types), uncertain contracts (`gui/plugin.toml`), unmapped files
+and a missing merge base select the complete fallback plan with an explicit reason; documentation-only
+changes run nothing. `--dry-run` prints the mapping and reasons without running it. `npm run check:selection`
+prints the full plan for typecheck, lint, Node/web/E2E checks (`--json`, `--files`, `--base`/`--head`), and
+`node scripts/check-orchestrator.ts --shadow-selection` records the plan alongside the unchanged complete
+check without authorising a merge. The decision record and trial evidence are in `docs/check-selection.md`.
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, the three test shards and a separate `web` job in
 parallel with consistent npm install caching; shard test concurrency is derived from the available CPUs

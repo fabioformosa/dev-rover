@@ -1,0 +1,156 @@
+# Affected check selection: decision record and shadow trial
+
+Decision record for issue #131 (parent initiative #126, "Test sustainability before standalone
+migration"). The selector builds on `scripts/test-changed.ts` and the existing `node:test` / Vitest
+runners. The decision is recorded before any new tooling is introduced: **keep the existing runners
+and the in-repo selector; do not add Nx or split the repository into npm workspaces now.**
+
+## Decision
+
+- Keep `node:test`, Vitest, Playwright, ESLint and `tsc` as the runners.
+- Keep and strengthen `scripts/test-changed.ts` as the selector. Plan typecheck, lint and the Node,
+  web and E2E test inputs from merge-base, staged, unstaged, deleted, renamed and untracked files,
+  with explicit reasons and a complete-plan fallback on uncertainty.
+- Do not introduce Nx affected or npm workspace packages for this repository. The measured trial
+  below shows project-granular selection cannot narrow tests inside the single root package, needs
+  manual input declarations for dynamic and fixture surfaces, and adds seconds of planning latency
+  and a dependency install for no runtime gain.
+- Shadow selection is advisory only: `scripts/check-orchestrator.ts --shadow-selection` prints the
+  plan and records a report, while the complete check plan still runs every check and decides
+  pass/fail. Selection never authorises a merge.
+- Revisit Nx only after a real multi-package workspace split exists and a future measurement shows
+  the in-repo graph plus `check-cache` cannot cover the needed task boundaries.
+
+## Selector behaviour
+
+`node scripts/check-selection.ts` (also `npm run check:selection`) prints the plan for the current
+working tree, an explicit file list (`--files`), or a historical diff (`--base <ref> --head <ref>`).
+`--json` writes the machine-readable plan and planning time. `--dry-run` on
+`scripts/test-changed.ts` keeps the legacy test-only output with reasons.
+
+What the plan covers:
+
+- **Change discovery.** Merge base with `origin/main`, `main`, `origin/master` or `master`;
+  committed, staged and unstaged changes; deletions; renames (`-M`, both old deleted path and new
+  renamed path); untracked files. A missing merge base is an explicit `missing-base` full fallback
+  instead of silently diffing `HEAD~1` or failing.
+- **Mapping.** Same-name tests plus transitive reverse dependencies (static imports, dynamic
+  imports, `new URL(..., import.meta.url)` runtime assets and relative path references) for
+  `src/**`, web sources, scripts, tooling, support and fixtures. `web/src/styles.css`,
+  `web/index.html`, `web/src/test-setup.ts` and web assets select all web tests. `gui/` inputs
+  select GUI tests; `gui/plugin.toml` is an uncertain external contract and falls back to full.
+  Runtime Markdown under `src/`, `skills/`, `templates/` and `presets/` is content, not
+  documentation.
+- **Checks.** `typecheck: full` for changed TypeScript/JavaScript; `lint: changed-files` for
+  lintable changed files and `lint: full` when a tool configuration or shared surface changes;
+  Node and web tests selected as file lists; `e2e: full` for application/web/GUI inputs because
+  built journeys have no per-file mapping; documentation-only changes select nothing.
+- **Explicit fallback.** `shared` (schema, templates, presets, skills, package files, root
+  build/test/typecheck configuration, core types, `.dev-rover/`), `uncertain` (external desktop
+  manifest), `unmapped` (any code file with no covering test, even beside mapped files) and
+  `missing-base` all select the complete plan: every check runs and the reason is printed.
+- **Shadow mode.** `node scripts/check-orchestrator.ts --shadow-selection [--shadow-report <file>]`
+  prints planning time, fallback and planned facets before running the unchanged complete check
+  plan, then records `authoritative: "complete"` and the complete result. A docs-only selection
+  still runs every check; a red complete check stays red and exits non-zero. Tests in
+  `test/release/check-selection.test.ts` prove this on a fixture repository.
+
+## Trial and evidence
+
+Machine and runtime: Windows, Node `v24.11.1`, 12 logical CPUs, single sample per cell on
+2026-12-31. Selector measurements are on the #131 branch; the Nx trial ran on a temporary copy of
+main at `e61d4f8` with the tree's `package.json` (`workspaces: ["tooling/sonar"]`) and TypeScript
+`7.0.2`.
+
+### Selector overhead and seeded failures
+
+- Cold dependency graph build and first plan: `507 ms` in-process; subsequent per-file plans take
+  `25-37 ms` for source changes and `0.06 ms` for docs-only; CLI JSON `planningMs` is
+  `533-632 ms`, total CLI wall time about `2.1-2.9 s` including Node startup and containment.
+- Seeded regressions (all four Node cases executed with `node --test`, each failed as expected and
+  was included in the selection): same-name `src/calc.ts` -> `test/calc.test.ts`; reverse
+  dependency `src/helper.ts` -> `test/consumer.test.ts`; relative fixture reference
+  `test/fixtures/data.json` -> `test/reader.test.ts`; runtime asset `src/comms/rules.md` ->
+  `test/comms.test.ts`. Web input `web/src/styles.css` planned all `14` web test files; dynamic
+  `skills/dev-rover/SKILL.md` and uncertain `gui/plugin.toml` selected the complete plan;
+  unmapped `misc/data.bin` selected the complete plan with its reason.
+- Misses: `0` in the seeded matrix. False positives are deliberate and measured: reverse
+  dependencies are transitive and include type-only or incidental importers (for example
+  `src/adapters/local-md.ts` selects `69` Node tests where only its same-name test is directly
+  named; `src/adapters/containment.ts` selects `135`). Path mentions also catch the selector's own
+  tests that quote a fixture path. The mitigation is the complete fallback and shadow mode, not a
+  silent skip.
+
+### Historical diffs from main history
+
+| Commit | Change class | Selected plan | Fallback |
+| --- | --- | --- | --- |
+| `e61d4f8` | `src/adapters/containment.ts` + test | typecheck full, lint changed, `135` node tests, e2e full | none (reverse deps) |
+| `d4216fb` | `src/ui/server/folders.ts` + test | typecheck full, lint changed, `37` node tests, e2e full | none |
+| `4394080` | `test/support/plugin-host.ts` | typecheck full, lint changed, `17` node tests, e2e none | none |
+| `ac4fde8` | deleted stray `console.log(Object.keys(m).slice(0` | every check full | `unmapped` (explicit reason) |
+| `3be9154` | config + `schema/repo.schema.json` + web | every check full | `shared` (schema) |
+| `3125537` | `test/release/docs-scope.test.ts` | typecheck full, lint changed, `1` node test, e2e none | none |
+| `1e1a2d5` | `test/plugin/auto-plan.test.ts` | typecheck full, lint changed, `1` node test, e2e none | none |
+
+The historical samples confirm that shared infrastructure and unmapped deletions take the complete
+fallback, test-only edits stay narrow, and ordinary source edits include reverse dependencies
+without selecting the whole suite. They do not replace seeded failure evidence: a historical diff
+alone cannot prove the absence of a miss.
+
+### npm workspaces + Nx affected trial
+
+Setup in a temporary copy of main: `npm install --no-save --legacy-peer-deps nx@24.2.1` after the
+first attempt failed because Nx 24.2.1 declares peer `typescript ^5.9 || ^6` while this repository
+pins `typescript 7.0.2`. The install took `86.6 s` (fresh copy) and produced `529 MB` of
+`node_modules`; the Nx package alone is `30.4 MB`. `NX_DAEMON=false` was used to measure a bounded
+CLI invocation.
+
+| Measurement | Result |
+| --- | --- |
+| `nx show projects` cold / warm | `7.48 s` / `5.46 s` |
+| `nx show projects --affected ... --files=...` | `4.83-8.02 s` per invocation |
+| Projects discovered | `dev-rover` (root `.`), `sonar-lint` (`tooling/sonar`) |
+| Default Nx config: `docs/design.md` | `dev-rover` affected -> all Node targets (false positive) |
+| Default Nx config: `tooling/sonar/eslint.config.js` | `[]` -> **misses** root `check-config.test.ts` |
+| Refined inputs: `skills/dev-rover/SKILL.md` | `[]` -> **misses** dynamic skill change |
+| Refined inputs: `tooling/sonar/eslint.config.js` | `[]` -> **misses** root tool-config test |
+| Refined inputs: `test/fixtures/jira-issue-html.json` | `dev-rover` -> all `192` Node tests (`2` selected by selector) |
+| Refined inputs: `src/comms/rules.md` | `dev-rover` -> all `192` Node tests (`20` selected by selector) |
+| Refined inputs: `src/ui/contracts/index.ts` | all Node tests and all web tests (`49` + `13` selected by selector) |
+| Refined inputs: `web/src/errors.ts` | `dev-rover` web target -> all `14` web tests (`12` selected by selector) |
+
+Nx affected selects projects and targets, not individual test files: with this repository as one
+source package, any root change affects the root project and runs its whole target. Splitting into
+projects or per-test targets would require workspace/package restructuring and manual `inputs`
+for fixtures, dynamic registrations, runtime assets, tool configuration and lockfiles; the wiki's
+decision procedure says to keep the simpler solution when the measured benefit is marginal. The
+selector's graph plus explicit fallback already covers those surfaces with no new dependency,
+no install step and sub-second planning.
+
+## Reproduce
+
+```sh
+node scripts/check-selection.ts --json --files=src/adapters/local-md.ts
+node scripts/check-selection.ts --json --base=<sha>^ --head=<sha>
+node scripts/check-orchestrator.ts --shadow-selection --shadow-report=shadow.json
+node --test test/release/test-changed.test.ts test/release/check-selection.test.ts
+```
+
+For the Nx trial, copy a clean checkout to a temporary directory, add `nx.json`, a root
+`project.json` with command targets and `tooling/sonar/project.json`, install
+`nx@24.2.1` with `--legacy-peer-deps`, set `NX_DAEMON=false`, and run
+`node node_modules/nx/dist/bin/nx.js show projects --affected --withTarget=test-node --files=<file> --json`
+with default `{projectRoot}/**/*` inputs and again with explicit `src/**`/`test/**`/`web/**` inputs.
+
+## Follow-up for #132 and #134
+
+- **#132 (verified-input reuse):** scope green reuse to declared task inputs and commands; reuse
+  the selector's explicit reasons/fallback and never reuse red, cancelled, incomplete or coverage
+  runs. The current checkout-wide fingerprint is safe but invalidates unrelated results; Nx is not
+  a shortcut because its inputs were the manual part that missed fixtures and dynamic surfaces.
+- **#134 (rollout):** keep the complete plan as the authority; the shadow report and full-plan
+  fallback are the rollback path. The ordinary-change target under three minutes is plausible with
+  typecheck full, lint on changed files, selected Node/web tests and full E2E (`1213.6 s` cold full
+  baseline in #129), but only after #132 binds reuse and #133 closes CI parity. Do not equate
+  selected green with full green; keep reporting deferred/full-fallback checks explicitly.

@@ -675,10 +675,15 @@ a model turn.
   `DEFAULT_WEIGHT_MS` (5000 ms) in exactly one shard, and the explicit refresh tool
   (`scripts/refresh-shard-timings.ts`, `npm run test:timings`) parses TAP/NDJSON per-file durations (the
   `scripts/file-duration-reporter.ts` reporter emits NDJSON) and rewrites the table deterministically;
-  ordinary runs never edit it. `npm run test:changed` maps changed source files to their test, web
-  sources/tests to relevant Vitest files, and scripts/tooling/test-support/test-only changes to the tests
-  that cover or import them; shared/core changes keep the full-suite fallback and docs-only changes run
-  nothing. `npm run check:baseline` measures cold, warm and contended check latency for representative web,
+  ordinary runs never edit it. `npm run test:changed` maps changed source files to their test and transitive
+  reverse dependents, web sources/tests to relevant Vitest files, runtime assets/fixtures to their
+  referencers, and scripts/tooling/test-support/test-only changes to the tests that cover or import them;
+  changed web inputs (`web/index.html`, `web/src/styles.css`) select all web tests; shared/core changes,
+  uncertain contracts (`gui/plugin.toml`), unmapped changes and a missing merge base keep the complete
+  fallback with an explicit reason, and docs-only changes run nothing. `npm run check:selection` prints the
+  typecheck/lint/Node/web/E2E plan and `check-orchestrator.ts --shadow-selection` records it alongside the
+  unchanged complete check; see `docs/check-selection.md` for the decision record and Nx/workspaces trial.
+  `npm run check:baseline` measures cold, warm and contended check latency for representative web,
   engine, adapter, shared-types, docs and full-plan changes with a pinned revision, Node version, CPU
   count, slot budget and cache state, reporting per-task wall time, slot queue time, critical path and
   reused results separately (`node scripts/check-baseline.ts --json <file>`); `npm run check:ci-map` maps

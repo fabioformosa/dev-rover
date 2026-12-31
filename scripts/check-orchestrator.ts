@@ -7,6 +7,7 @@ import { resolveExecutable } from "../src/adapters/exec.ts"
 import { CHECK_FACET, coverageRequested, lookupFacet, readOutputTail, recordFacet, safeSnapshot, snapshotUnchanged, type Facet, type TreeSnapshot } from "./check-cache.ts"
 import { acquireSlot, childSlotEnvironment, SLOT_TOKEN_ENV } from "./slot-pool.ts"
 import { acquireSuiteLock, activeRun, isLinkedWorktree, SUITE_TOKEN_ENV } from "./suite-lock.ts"
+import { planChangedChecksFromGit, type CheckSelectionPlan } from "./test-changed.ts"
 import { SHARDS, type ShardName } from "./test-shards.ts"
 
 export interface CheckDefinition {
@@ -392,10 +393,12 @@ interface CliOptions {
   plan?: string
   report?: string
   force: boolean
+  shadowSelection: boolean
+  shadowReport?: string
 }
 
 function parseCli(argv: readonly string[]): CliOptions {
-  const options: CliOptions = { force: false }
+  const options: CliOptions = { force: false, shadowSelection: false }
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index]!
     if (argument === "--force") options.force = true
@@ -405,12 +408,46 @@ function parseCli(argv: readonly string[]): CliOptions {
     else if (argument.startsWith("--plan=")) options.plan = argument.slice("--plan=".length)
     else if (argument === "--report") options.report = argv[++index]
     else if (argument.startsWith("--report=")) options.report = argument.slice("--report=".length)
+    else if (argument === "--shadow-selection") options.shadowSelection = true
+    else if (argument === "--shadow-report") options.shadowReport = argv[++index]
+    else if (argument.startsWith("--shadow-report=")) options.shadowReport = argument.slice("--shadow-report=".length)
     else {
       console.error(`unknown argument "${argument}"`)
       process.exit(2)
     }
   }
   return options
+}
+
+export interface SelectionShadowReport {
+  readonly schemaVersion: 1
+  readonly generatedAt: string
+  readonly authoritative: "complete"
+  readonly planningMs: number
+  readonly selection: CheckSelectionPlan
+  readonly completeChecks: readonly { readonly id: string; readonly run: string }[]
+  readonly ok: boolean
+  readonly failed: readonly string[]
+  readonly totalMs: number
+}
+
+/** Human-readable shadow selection lines; the complete plan still decides pass/fail. */
+export function formatShadowSelection(selection: CheckSelectionPlan, planningMs: number, completeChecks: readonly CheckDefinition[]): string[] {
+  const node = selection.nodeMode === "full" ? "full" : `${selection.nodeMode} (${selection.nodeTests.length} files)`
+  const web = selection.webMode === "full" ? "full" : `${selection.webMode} (${selection.webTests.length} files)`
+  const fallbackName = selection.fallback ?? "none"
+  const fallbackDetail = selection.fallbackReason === undefined ? "" : ` (${selection.fallbackReason})`
+  const lines = [
+    "shadow selection: advisory only; the complete check plan below is authoritative and selection never skips a check",
+    `shadow selection: planning ${planningMs.toFixed(1)}ms; changed ${selection.changed.length} files; fallback ${fallbackName}${fallbackDetail}`,
+    `shadow selection: typecheck ${selection.checks.typecheck.mode}; lint ${selection.checks.lint.mode}; node-tests ${node}; web-tests ${web}; e2e ${selection.checks.e2e.mode}`,
+    `shadow selection: complete plan runs ${completeChecks.length} checks: ${completeChecks.map((check) => check.id).join(", ")}`,
+  ]
+  return lines
+}
+
+function writeShadowReport(root: string, reportPath: string, report: SelectionShadowReport): void {
+  writeFileSync(path.resolve(root, reportPath), `${JSON.stringify(report, null, 2)}\n`)
 }
 
 function parseConcurrency(value: string | undefined): number {
@@ -438,6 +475,44 @@ function loadPlan(planPath: string | undefined): readonly CheckDefinition[] {
   })
 }
 
+function enforceRunGuards(root: string, force: boolean, gitExecutable: string): boolean {
+  if (force) {
+    console.log("--force: skipping the suite and run guards")
+    return true
+  }
+  if (isLinkedWorktree(root, gitExecutable)) {
+    console.log("linked worktree: the run guard does not apply here")
+    return true
+  }
+  const dirty = activeRun(root, gitExecutable)
+  if (!dirty) return true
+  console.error(`checks refused: the run worktree ${dirty} has uncommitted changes: a dev-rover run is working there.\nRunning checks in the main checkout now reads files that are being written, and a check that times out under load is recorded as a red. Wait for the run, or pass --force.`)
+  process.exitCode = 2
+  return false
+}
+
+interface ShadowRun {
+  readonly plan: CheckSelectionPlan
+  readonly planningMs: number
+}
+
+function reportShadow(root: string, checks: readonly CheckDefinition[], summary: Awaited<ReturnType<typeof runChecks>>, shadow: ShadowRun, reportPath: string | undefined): void {
+  const outcome = summary.ok ? "green" : "red"
+  console.log(`shadow selection: complete plan ran all ${checks.length} checks and finished ${outcome}; exit code follows the complete plan only`)
+  if (reportPath === undefined) return
+  writeShadowReport(root, reportPath, {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    authoritative: "complete",
+    planningMs: Math.round(shadow.planningMs * 10) / 10,
+    selection: shadow.plan,
+    completeChecks: checks.map((check) => ({ id: check.id, run: check.run })),
+    ok: summary.ok,
+    failed: summary.failed,
+    totalMs: summary.totalMs,
+  })
+}
+
 async function main(): Promise<void> {
   const options = parseCli(process.argv.slice(2))
   const root = process.cwd()
@@ -451,19 +526,11 @@ async function main(): Promise<void> {
     process.exit(2)
   }
   try {
-    if (force) {
-      console.log("--force: skipping the suite and run guards")
-    } else if (isLinkedWorktree(root, gitExecutable)) {
-      console.log("linked worktree: the run guard does not apply here")
-    } else {
-      const dirty = activeRun(root, gitExecutable)
-      if (dirty) {
-        console.error(`checks refused: the run worktree ${dirty} has uncommitted changes: a dev-rover run is working there.\nRunning checks in the main checkout now reads files that are being written, and a check that times out under load is recorded as a red. Wait for the run, or pass --force.`)
-        process.exitCode = 2
-        return
-      }
+    if (!enforceRunGuards(root, force, gitExecutable)) return
+    const shadow = options.shadowSelection || options.shadowReport !== undefined ? planChangedChecksFromGit(root) : undefined
+    if (shadow) {
+      for (const line of formatShadowSelection(shadow.plan, shadow.planningMs, checks)) console.log(line)
     }
-
     const summary = await runChecks(checks, {
       root,
       concurrency: options.concurrency,
@@ -472,6 +539,7 @@ async function main(): Promise<void> {
     })
     console.log(formatSummary(summary, false))
     if (options.report) writeFileSync(path.resolve(options.report), `${JSON.stringify(summary, null, 2)}\n`, "utf8")
+    if (shadow) reportShadow(root, checks, summary, shadow, options.shadowReport)
     process.exitCode = summary.ok ? 0 : 1
   } finally {
     lock.release()
