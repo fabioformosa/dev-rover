@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.5; }
+body { margin: 0; }
+main { max-width: 60rem; padding: 1.5rem; margin: auto; }
+h1 { font-size: 1.75rem; }
+h2 { font-size: 1.25rem; margin-top: 2rem; }
+button { font: inherit; padding: 0.5rem 1rem; margin: 0.25rem; cursor: pointer; }
+button:focus-visible { outline: 0.2rem solid Highlight; outline-offset: 0.2rem; }
+li { margin-block: 0.5rem; overflow-wrap: anywhere; }
+#status { font-weight: 600; }
