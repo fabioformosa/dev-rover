@@ -180,6 +180,16 @@ describe("native folder dialog adapters", () => {
     ])
   })
 
+  it("returns PICKER_UNAVAILABLE without the legacy fallback when the modern dialog fails after showing", async () => {
+    const postDisplay = createFakeSpawn((_call, child) => child.complete(3, "", "GetResult failed"))
+    const failing = new SystemFolderPicker({ platform: "win32", env: {}, spawn: postDisplay.spawn })
+    await assert.rejects(failing.pick(), (error: unknown) => error instanceof UiServiceError && error.status === 503 && error.code === "PICKER_UNAVAILABLE")
+    assert.equal(postDisplay.calls.length, 1, "a post-display failure never spawns the legacy dialog")
+    assert.deepEqual(postDisplay.calls[0]!.args, WINDOWS_MODERN_DIALOG_INVOCATION.args)
+    const script = decodedScript(WINDOWS_MODERN_DIALOG_INVOCATION)
+    assert.match(script, /exit 3/)
+  })
+
   it("returns PICKER_UNAVAILABLE when both Windows dialogs fail", async () => {
     const bothFailed = createFakeSpawn((_call, child) => child.complete(1, "", "dialog failed"))
     const failing = new SystemFolderPicker({ platform: "win32", env: {}, spawn: bothFailed.spawn })

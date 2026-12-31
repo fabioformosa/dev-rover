@@ -98,6 +98,10 @@ const WINDOWS_MODERN_FOLDER_SCRIPT = [
   "[ComImport, Guid(\"DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7\")]",
   "public class FileOpenDialog { }",
   "",
+  "public class PostDisplayException : Exception {",
+  "  public PostDisplayException(string message, Exception inner) : base(message, inner) { }",
+  "}",
+  "",
   "public static class DevRoverFolderPicker {",
   "  private const uint FOS_PICKFOLDERS = 0x20;",
   "  private const uint FOS_FORCEFILESYSTEM = 0x40;",
@@ -115,28 +119,40 @@ const WINDOWS_MODERN_FOLDER_SCRIPT = [
   "    if (hr == ERROR_CANCELLED) return null;",
   "    if (hr != 0) Marshal.ThrowExceptionForHR(hr);",
   "    IShellItem item;",
-  "    dialog.GetResult(out item);",
-  "    IntPtr namePtr;",
-  "    item.GetDisplayName(SIGDN_FILESYSPATH, out namePtr);",
   "    try {",
-  "      return Marshal.PtrToStringUni(namePtr);",
-  "    } finally {",
-  "      Marshal.FreeCoTaskMem(namePtr);",
+  "      dialog.GetResult(out item);",
+  "      IntPtr namePtr;",
+  "      item.GetDisplayName(SIGDN_FILESYSPATH, out namePtr);",
+  "      try {",
+  "        return Marshal.PtrToStringUni(namePtr);",
+  "      } finally {",
+  "        Marshal.FreeCoTaskMem(namePtr);",
+  "      }",
+  "    } catch (Exception ex) {",
+  "      throw new PostDisplayException(ex.Message, ex);",
   "    }",
   "  }",
   "}",
   "'@",
   "$selected = [DevRoverFolderPicker]::Pick('Choose a project folder')",
+  "} catch {",
+  "[Console]::Error.WriteLine($_.Exception.Message)",
+  "$failure = $_.Exception",
+  "while ($null -ne $failure -and $failure.GetType().Name -ne 'PostDisplayException') { $failure = $failure.InnerException }",
+  "if ($null -ne $failure) { exit 3 }",
+  "exit 2",
+  "}",
   "if ($null -eq $selected -or $selected.Length -eq 0) { exit 0 }",
+  "try {",
   "$bytes = [System.Text.Encoding]::UTF8.GetBytes($selected)",
   "$stream = [Console]::OpenStandardOutput()",
   "$stream.Write($bytes, 0, $bytes.Length)",
   "$stream.Flush()",
-  "exit 0",
   "} catch {",
   "[Console]::Error.WriteLine($_.Exception.Message)",
-  "exit 2",
+  "exit 3",
   "}",
+  "exit 0",
 ].join("\n")
 
 /** Windows PowerShell Common Item Dialog in folder-picking mode with fixed, encoded, non-shell arguments. */
@@ -195,6 +211,7 @@ type DialogOutcome =
   | { readonly kind: "cancelled" }
   | { readonly kind: "missing" }
   | { readonly kind: "failed" }
+  | { readonly kind: "failed-after-display" }
 
 function unavailableError(message = "No native folder dialog is available on this computer."): UiServiceError {
   return new UiServiceError(503, "PICKER_UNAVAILABLE", message)
@@ -260,7 +277,7 @@ export class SystemFolderPicker implements FolderPickerPort {
   }
 
   private async openWindowsDialog(): Promise<PickFolderResponse> {
-    const modern = await this.run(WINDOWS_MODERN_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
+    const modern = await this.run(WINDOWS_MODERN_DIALOG_INVOCATION, (exit) => this.classifyModernWindows(exit))
     if (modern.kind !== "failed" && modern.kind !== "missing") return this.finish(modern, this.platform)
     if (this.disposed) return this.finish(modern, this.platform)
     const legacy = await this.run(WINDOWS_LEGACY_DIALOG_INVOCATION, (exit) => this.classifySimple(exit))
@@ -289,6 +306,11 @@ export class SystemFolderPicker implements FolderPickerPort {
     if (outcome.kind === "cancelled") return { status: "cancelled" }
     if (outcome.kind === "missing") throw unavailableError("The native folder dialog helper is not available.")
     throw unavailableError("The native folder dialog could not be opened.")
+  }
+
+  private classifyModernWindows(exit: DialogExit): DialogOutcome {
+    if (exit.code === 3) return { kind: "failed-after-display" }
+    return this.classifySimple(exit)
   }
 
   private classifySimple(exit: DialogExit): DialogOutcome {
