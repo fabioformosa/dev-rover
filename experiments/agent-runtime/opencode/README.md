@@ -29,6 +29,9 @@ node --no-warnings opencode/cli.ts --out results/opencode/probes/windows.json   
 node --no-warnings opencode/cli.ts --host server --probe attach --probe second-host    # some of them
 ```
 
+The Linux recordings come from the image `node:24`, as the user `node`: clone, then the same commands with
+`linux` in the output names. The user needs `git` and `ps`, which the image has.
+
 The temporary directory must exist, outside your home and outside any repository: OpenCode reads
 configuration and skills from every parent directory, so a fixture in the default `Temp` of Windows
 loads your real skills. The driver refuses to start there, and on a machine with a system-wide OpenCode
@@ -43,5 +46,5 @@ SPIKE_OPENCODE_MODEL=opencode/<free-model> node --no-warnings src/cli.ts run --d
 ```
 
 Every host gets its own home, state directory and free port, and an allowlist of environment variables.
-Your own OpenCode service, its sessions and its credentials are not used. Hosts end with the command that
-started them, also after Ctrl+C.
+Your own OpenCode service, its sessions and its credentials are not used. Hosts normally end with the command
+that started them, also after Ctrl+C; one that is still starting, or a killed command, can leave a server behind.
